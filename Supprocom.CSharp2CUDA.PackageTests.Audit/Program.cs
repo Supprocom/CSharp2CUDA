@@ -52,9 +52,9 @@ ValidateEntries(nupkg, "nupkg");
 ValidateEntries(snupkg, "snupkg");
 ValidateEntries(toolNupkg, "tool nupkg");
 ValidateEntries(toolSnupkg, "tool snupkg");
-Require(nupkg.Entries.Count == 22, "The nupkg entry count is incorrect.");
+Require(nupkg.Entries.Count == 23, "The nupkg entry count is incorrect.");
 Require(snupkg.Entries.Count == 7, "The snupkg entry count is incorrect.");
-Require(toolNupkg.Entries.Count == 128, "The tool nupkg entry count is incorrect.");
+Require(toolNupkg.Entries.Count == 129, "The tool nupkg entry count is incorrect.");
 Require(toolSnupkg.Entries.Count == 8, "The tool snupkg entry count is incorrect.");
 
 RequireEntry(nupkg, "build/Supprocom.CSharp2CUDA.targets");
@@ -67,6 +67,7 @@ RequireEntry(nupkg, "build/task/Supprocom.CSharp2CUDA.dll");
 RequireEntry(nupkg, "build/task/Microsoft.CodeAnalysis.dll");
 RequireEntry(nupkg, "build/task/Microsoft.CodeAnalysis.CSharp.dll");
 RequireEntry(nupkg, "lib/net10.0/Supprocom.CSharp2CUDA.dll");
+RequireEntry(nupkg, "PACKAGE-LICENSE.txt");
 RequireEntry(snupkg, "build/compiler/Supprocom.CSharp2CUDA.Compiler.pdb");
 RequireEntry(snupkg, "build/task/Supprocom.CSharp2CUDA.Build.pdb");
 RequireEntry(snupkg, "lib/net10.0/Supprocom.CSharp2CUDA.pdb");
@@ -88,8 +89,8 @@ var metadata = nuspec.Root!.Elements().Single().Elements().ToDictionary(
 Require(string.Equals(metadata["id"].Value, "Supprocom.CSharp2CUDA", StringComparison.Ordinal), "The package ID is incorrect.");
 Require(string.Equals(metadata["version"].Value, expectedVersion, StringComparison.Ordinal), "The package version is incorrect.");
 Require(
-string.Equals(metadata["license"].Value, "AGPL-3.0-only", StringComparison.Ordinal) &&
-string.Equals(metadata["license"].Attribute("type")?.Value, "expression", StringComparison.Ordinal),
+string.Equals(metadata["license"].Value, "PACKAGE-LICENSE.txt", StringComparison.Ordinal) &&
+string.Equals(metadata["license"].Attribute("type")?.Value, "file", StringComparison.Ordinal),
     "The package license is incorrect.");
 var repository = metadata["repository"];
 Require(
@@ -242,8 +243,8 @@ Require(
 string.Equals(toolMetadata["version"].Value, expectedVersion, StringComparison.Ordinal),
     "The tool package version is incorrect.");
 Require(
-string.Equals(toolMetadata["license"].Value, "AGPL-3.0-only", StringComparison.Ordinal) &&
-string.Equals(toolMetadata["license"].Attribute("type")?.Value, "expression", StringComparison.Ordinal),
+string.Equals(toolMetadata["license"].Value, "PACKAGE-LICENSE.txt", StringComparison.Ordinal) &&
+string.Equals(toolMetadata["license"].Attribute("type")?.Value, "file", StringComparison.Ordinal),
     "The tool package license is incorrect.");
 var toolRepository = toolMetadata["repository"];
 Require(

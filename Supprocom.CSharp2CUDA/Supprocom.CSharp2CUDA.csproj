@@ -3,12 +3,12 @@
     <AssemblyName>Supprocom.CSharp2CUDA</AssemblyName>
     <RootNamespace>Supprocom.CSharp2CUDA</RootNamespace>
     <PackageId>Supprocom.CSharp2CUDA</PackageId>
-    <Description>Translate selected regular C# static methods into deterministic CUDA C++.</Description>
-    <PackageDescription>Roslyn-based translation for selectively accelerating portable C# algorithms with CUDA.</PackageDescription>
+    <PackageLicenseFile>PACKAGE-LICENSE.txt</PackageLicenseFile>
+    <Description>Commercial or AGPL-3.0. Translate selected regular C# static methods into deterministic CUDA C++.</Description>
+    <PackageDescription>Commercial or AGPL-3.0. Roslyn-based translation for selectively accelerating portable C# algorithms with CUDA.</PackageDescription>
     <Authors>Supprocom</Authors>
     <Company>Supprocom</Company>
     <Copyright>Copyright (C) 2026 mkn8rn</Copyright>
-    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/Supprocom/CSharp2CUDA</PackageProjectUrl>
     <RepositoryUrl>https://github.com/Supprocom/CSharp2CUDA</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
@@ -16,7 +16,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>cuda;csharp;roslyn;transpiler;source-translation;gpu</PackageTags>
-    <PackageReleaseNotes>Clean up analyzer findings and establish warning-free compiler, package, and test builds. No new CUDA language features.</PackageReleaseNotes>
+    <PackageReleaseNotes>Dual-licensed: Commercial or AGPL-3.0. Adds the Supprocom Commercial License as an alternative to the AGPL-3.0.
+Security support until November 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -100,5 +101,32 @@
             Pack="true"
             PackagePath="build\compiler\Supprocom.CSharp2CUDA.Compiler.pdb" />
     </ItemGroup>
+  </Target>
+  <!-- The package license file is generated from the repository's COMMERCIAL-LICENSE and LICENSE files. -->
+  <PropertyGroup>
+    <SupprocomPackageLicensePath>$(BaseIntermediateOutputPath)PACKAGE-LICENSE.txt</SupprocomPackageLicensePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(SupprocomPackageLicensePath)" Pack="true" PackagePath="PACKAGE-LICENSE.txt" Visible="false" />
+  </ItemGroup>
+  <Target Name="WriteSupprocomPackageLicense" BeforeTargets="_GetPackageFiles;GenerateNuspec">
+    <PropertyGroup>
+      <_SupprocomCommercialText>$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../COMMERCIAL-LICENSE').TrimEnd())))</_SupprocomCommercialText>
+      <_SupprocomAgplText>$([MSBuild]::Escape($([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../LICENSE').TrimEnd())))</_SupprocomAgplText>
+      <_SupprocomPackageLicenseText>Commercial or AGPL-3.0
+
+This package is available under your choice of two licenses:
+- the Supprocom Commercial License 1.0, for businesses with a registered Supprocom sponsorship (https://github.com/sponsors/Supprocom)%3B or
+- the GNU Affero General Public License, version 3 (AGPL-3.0).
+
+Both texts follow. For each version, the COMMERCIAL-LICENSE file in the project's GitHub repository at the commit this package was built from prevails over this copy.
+
+==============================================================================
+$(_SupprocomCommercialText)
+
+==============================================================================
+$(_SupprocomAgplText)</_SupprocomPackageLicenseText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(SupprocomPackageLicensePath)" Lines="$(_SupprocomPackageLicenseText)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
 </Project>
