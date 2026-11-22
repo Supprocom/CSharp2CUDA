@@ -68,7 +68,7 @@ public sealed class ToolApplicationTests : IDisposable
         var projectText = (await File.ReadAllTextAsync(Path.Combine(output, "Algorithms.Cuda.csproj")).ConfigureAwait(true));
         var adapter = (await File.ReadAllTextAsync(Path.Combine(output, "CudaAdapter.cs")).ConfigureAwait(true));
         Assert.Contains(
-            "PackageReference Include=\"Supprocom.CSharp2CUDA\" Version=\"0.3.3\"",
+            "PackageReference Include=\"Supprocom.CSharp2CUDA\" Version=\"0.3.4\"",
             projectText,
             StringComparison.Ordinal);
         Assert.Contains(

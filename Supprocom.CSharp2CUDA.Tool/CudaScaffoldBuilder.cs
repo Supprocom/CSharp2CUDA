@@ -8,7 +8,7 @@ namespace Supprocom.CSharp2CUDA.Tool;
 
 internal static class CudaScaffoldBuilder
 {
-    public const string CorePackageVersion = "0.3.3";
+    public const string CorePackageVersion = "0.3.4";
 
     public static CudaScaffoldPlan Build(
         CudaProjectModel model,
