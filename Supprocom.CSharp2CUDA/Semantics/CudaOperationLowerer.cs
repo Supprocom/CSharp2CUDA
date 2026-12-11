@@ -208,16 +208,17 @@ internal sealed class CudaOperationLowerer(
             if (viewMutability != CudaViewMutability.None)
                 viewMutabilities[local] = viewMutability;
 
-            if (initializer?.Value.PointsToReadOnly == true && local.Type is IPointerTypeSymbol)
-                readOnlyPointerLocals.Add(local);
             var deepReadOnly = variable.Initializer?.Value is InvocationExpressionSyntax invocation &&
                 semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method &&
                 GetCallPlan(method)?.Kind == CudaCallKind.Unwrap;
+            var declaredReadOnly = deepReadOnly || viewMutability == CudaViewMutability.ReadOnly ||
+                initializer?.Value.PointsToReadOnly == true && local.Type is IPointerTypeSymbol;
+            if (declaredReadOnly && local.Type is IPointerTypeSymbol)
+                readOnlyPointerLocals.Add(local);
             statements.Add(new CudaVariableDeclarationStatementIr(
                 FormatType(
                     local.Type,
-                    deepReadOnly || viewMutability == CudaViewMutability.ReadOnly ||
-                    initializer?.Value.PointsToReadOnly == true && local.Type is IPointerTypeSymbol,
+                    declaredReadOnly,
                     declaration.Type.GetLocation()),
                 plan.GetIdentifier(local),
                 initializer?.Value,
