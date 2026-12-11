@@ -31,7 +31,7 @@ public sealed class CudaAbiLayoutRealExecutionTests
     {
         var result = CudaTestCompiler.Transpile(AbiSource);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("static_assert(__builtin_offsetof(Entry, Value) == 4", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(Entry, Value) == 4", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("stddef.h", result.Source, StringComparison.Ordinal);
 
         // CudaTestRuntime compiles with NVRTC and passes no include path, so any header the

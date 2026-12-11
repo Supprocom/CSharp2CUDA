@@ -5268,7 +5268,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 if (field.Instance is null)
                     return false;
                 if (IsPointerMemberAccess(field))
-                    return IsReadOnlyPointerExpression(field.Instance);
+                    return IsReadOnlyPointerExpression(UnwrapImplicitDereference(field.Instance));
                 if (IsPointerIndirection(field.Instance))
                     return IsReadOnlyPointerExpression(field.Instance.ChildOperations.First());
                 return IsReadOnlyPlace(field.Instance);
@@ -5319,6 +5319,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private static bool IsPointerElement(IOperation operation) =>
         operation.Kind == OperationKind.None &&
         operation.Syntax.IsKind(SyntaxKind.ElementAccessExpression);
+
+    // The receiver of p->f can be bound as an implicit dereference of p; the read-only
+    // question is about the pointer underneath it.
+    private static IOperation UnwrapImplicitDereference(IOperation operation)
+    {
+        while (operation.Type is not IPointerTypeSymbol)
+        {
+            var children = operation.ChildOperations.ToArray();
+            if (children.Length != 1)
+                break;
+            operation = children[0];
+        }
+        return operation;
+    }
 
     private static bool IsPointerMemberAccess(IFieldReferenceOperation field) =>
         field.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression);

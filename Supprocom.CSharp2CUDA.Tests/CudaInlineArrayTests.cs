@@ -75,29 +75,29 @@ public sealed class CudaInlineArrayTests
         Assert.Contains("static_assert(sizeof(Int4) == 16", result.Source, StringComparison.Ordinal);
         Assert.Contains("static_assert(alignof(Int4) == 4", result.Source, StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(Int4, _e0) == 0",
+            "static_assert(CSHARP2CUDA_OFFSETOF(Int4, _e0) == 0",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains("static_assert(sizeof(DType) == 44", result.Source, StringComparison.Ordinal);
         Assert.Contains("static_assert(alignof(DType) == 4", result.Source, StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(DType, kind) == 0",
+            "static_assert(CSHARP2CUDA_OFFSETOF(DType, kind) == 0",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(DType, rows) == 4",
+            "static_assert(CSHARP2CUDA_OFFSETOF(DType, rows) == 4",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(DType, columns) == 8",
+            "static_assert(CSHARP2CUDA_OFFSETOF(DType, columns) == 8",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(DType, num) == 12",
+            "static_assert(CSHARP2CUDA_OFFSETOF(DType, num) == 12",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(DType, den) == 28",
+            "static_assert(CSHARP2CUDA_OFFSETOF(DType, den) == 28",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -126,11 +126,11 @@ public sealed class CudaInlineArrayTests
         Assert.Contains("static_assert(alignof(Pairs) == 4", result.Source, StringComparison.Ordinal);
         Assert.Contains("static_assert(sizeof(Holder) == 32", result.Source, StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(Holder, pairs) == 4",
+            "static_assert(CSHARP2CUDA_OFFSETOF(Holder, pairs) == 4",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(Holder, tail) == 24",
+            "static_assert(CSHARP2CUDA_OFFSETOF(Holder, tail) == 24",
             result.Source,
             StringComparison.Ordinal);
         Assert.DoesNotContain("static_assert(offsetof(", result.Source, StringComparison.Ordinal);
@@ -180,7 +180,7 @@ public sealed class CudaInlineArrayTests
         Assert.Contains("static_assert(sizeof(F) == 16", result.Source, StringComparison.Ordinal);
         Assert.Contains("static_assert(alignof(F) == 4", result.Source, StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(F, a) == 0",
+            "static_assert(CSHARP2CUDA_OFFSETOF(F, a) == 0",
             result.Source,
             StringComparison.Ordinal);
         Assert.DoesNotContain("csharp2cuda_inline_index", result.Source, StringComparison.Ordinal);
@@ -398,11 +398,11 @@ public sealed class CudaInlineArrayTests
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         Assert.Contains(
-            "static_assert(__builtin_offsetof(Entry, Kind) == 0",
+            "static_assert(CSHARP2CUDA_OFFSETOF(Entry, Kind) == 0",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "static_assert(__builtin_offsetof(Entry, Value) == 4",
+            "static_assert(CSHARP2CUDA_OFFSETOF(Entry, Value) == 4",
             result.Source,
             StringComparison.Ordinal);
         Assert.DoesNotContain("stddef.h", result.Source, StringComparison.Ordinal);

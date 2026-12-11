@@ -28,6 +28,8 @@ internal sealed class CudaModuleEmitter(
             sections.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
         if (plan.UsesInlineArrayIndex)
             sections.Add(CudaModuleSection.Raw(NormalizeNewLines(InlineArrayIndex)));
+        if (structures.Any(EmitsOffsetAssertions))
+            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
         if (plan.UsesVolatileMappedMemory)
             sections.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
         if (plan.UsesGlobalTimer)
@@ -179,6 +181,10 @@ internal sealed class CudaModuleEmitter(
         }
     }
 
+    private bool EmitsOffsetAssertions(CudaStructPlan structure) =>
+        structure.Layout is { IsExplicit: false, Fields.Length: > 0 } &&
+        (plan.HasInlineArrayLayout(structure) || plan.RequiresAbiLayout(structure));
+
     private void EmitStructLayoutAssertions(
         TextWriter output,
         CudaStructPlan structure,
@@ -199,7 +205,7 @@ internal sealed class CudaModuleEmitter(
         {
             if (!layout.IsExplicit)
             {
-                output.Write("static_assert(__builtin_offsetof(");
+                output.Write("static_assert(CSHARP2CUDA_OFFSETOF(");
                 output.Write(structure.EmittedName);
                 output.Write(", ");
                 output.Write(plan.GetIdentifier(field.Field.Symbol));
@@ -459,6 +465,17 @@ internal sealed class CudaModuleEmitter(
         {
             *((volatile unsigned long long*)(address + byte_offset)) = value;
         }
+        #endif
+        """;
+
+    private const string OffsetOfMacro = """
+        #ifndef CSHARP2CUDA_OFFSETOF
+        #if defined(__CUDACC_RTC__)
+        #define CSHARP2CUDA_OFFSETOF(type, member) __INTADDR__(&(((type*)0)->member))
+        #else
+        #include <cstddef>
+        #define CSHARP2CUDA_OFFSETOF(type, member) offsetof(type, member)
+        #endif
         #endif
         """;
 
