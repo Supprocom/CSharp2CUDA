@@ -29,6 +29,7 @@
   <ItemGroup>
     <AssemblyMetadata Include="RepositoryCommit" Value="$(RepositoryCommit)" Condition="'$(RepositoryCommit)' != ''" />
     <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Runtime.Tests" />
+    <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Runtime.Benchmarks" />
   </ItemGroup>
 
   <Target Name="ValidatePackageProvenance" BeforeTargets="_IntermediatePack">
