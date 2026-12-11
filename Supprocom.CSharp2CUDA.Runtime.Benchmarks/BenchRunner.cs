@@ -33,11 +33,14 @@ internal static partial class BenchRunner
         {
             var match = KernelPattern().Match(part.Source);
             if (match.Success)
-                return match.Groups[1].Value;
+                return match.Groups["name"].Value;
         }
         return null;
     }
 
-    [GeneratedRegex("extern\\s+\"C\"\\s+__global__\\s+\\w+\\s+(\\w+)\\s*\\(", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(
+        "extern\\s+\"C\"\\s+__global__\\s+\\w+\\s+(?<name>\\w+)\\s*\\(",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
+        matchTimeoutMilliseconds: 10000)]
     private static partial Regex KernelPattern();
 }

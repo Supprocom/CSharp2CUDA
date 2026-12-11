@@ -8,7 +8,7 @@ internal sealed class PipelineResult(
     string linkCache,
     IReadOnlyList<int> partSizes,
     byte[] linkedCubin,
-    LoadedModule module)
+    LoadedModule module) : IDisposable
 {
     public double CompileMilliseconds { get; } = compileMilliseconds;
     public double LinkMilliseconds { get; } = linkMilliseconds;
@@ -18,4 +18,6 @@ internal sealed class PipelineResult(
     public IReadOnlyList<int> PartSizes { get; } = partSizes;
     public byte[] LinkedCubin { get; } = linkedCubin;
     public LoadedModule Module { get; } = module;
+
+    public void Dispose() => Module.Dispose();
 }

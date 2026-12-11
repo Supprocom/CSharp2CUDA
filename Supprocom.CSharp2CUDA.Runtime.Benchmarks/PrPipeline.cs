@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.CSharp2CUDA.Runtime.Benchmarks;
 
@@ -31,26 +32,36 @@ internal sealed class PrPipeline(CudaDevice device, string cacheDirectory) : IBe
         var cubin = PrModuleLinker.GetOrLink(ptxModules, major, minor, cacheDirectory, out var linkHit);
         var linkMilliseconds = timer.Elapsed.TotalMilliseconds;
         timer.Restart();
-        var module = RawModule.Load(cubin);
-        var loadMilliseconds = timer.Elapsed.TotalMilliseconds;
-        var sizes = new List<int>();
-        foreach (var ptx in ptxModules)
-            sizes.Add(ptx.Length);
-        return new PipelineResult(
-            compileMilliseconds,
-            linkMilliseconds,
-            loadMilliseconds,
-            Summarize(hits),
-            linkHit ? "hit" : "miss",
-            sizes,
-            cubin,
-            module);
+        LoadedModule? module = null;
+        try
+        {
+            module = RawModule.Load(cubin);
+            var loadMilliseconds = timer.Elapsed.TotalMilliseconds;
+            var sizes = new List<int>();
+            foreach (ref readonly var ptx in CollectionsMarshal.AsSpan(ptxModules))
+                sizes.Add(ptx.Length);
+            var result = new PipelineResult(
+                compileMilliseconds,
+                linkMilliseconds,
+                loadMilliseconds,
+                Summarize(hits),
+                linkHit ? "hit" : "miss",
+                sizes,
+                cubin,
+                module);
+            module = null;
+            return result;
+        }
+        finally
+        {
+            module?.Dispose();
+        }
     }
 
     internal static string Summarize(List<bool> hits)
     {
         var count = 0;
-        foreach (var hit in hits)
+        foreach (ref readonly var hit in CollectionsMarshal.AsSpan(hits))
             count += hit ? 1 : 0;
         return count == hits.Count ? "hit" : count == 0 ? "miss" : "mixed";
     }

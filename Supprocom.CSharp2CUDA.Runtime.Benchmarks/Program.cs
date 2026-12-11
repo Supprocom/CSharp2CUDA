@@ -22,10 +22,9 @@ IBenchPipeline pipeline = arguments.Side switch
 };
 
 var total = Stopwatch.StartNew();
-var result = pipeline.Run(parts, headers);
+using var result = pipeline.Run(parts, headers);
 var totalMilliseconds = total.Elapsed.TotalMilliseconds;
 var kernelUsable = kernel is not null && result.Module.HasFunction(kernel);
-result.Module.Dispose();
 
 using var stream = new MemoryStream();
 using (var json = new Utf8JsonWriter(stream))

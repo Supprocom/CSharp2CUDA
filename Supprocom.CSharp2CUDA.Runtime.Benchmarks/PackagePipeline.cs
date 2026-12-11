@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace Supprocom.CSharp2CUDA.Runtime.Benchmarks;
 
@@ -52,26 +53,36 @@ internal sealed class PackagePipeline : IBenchPipeline
             new CudaLinkOptions { MaxRegisters = 160, OptimizationLevel = 4, ErrorLogBytes = 16384 });
         var linkMilliseconds = timer.Elapsed.TotalMilliseconds;
         timer.Restart();
-        var module = CudaModule.Load(context, linked.AsSpan());
-        var loadMilliseconds = timer.Elapsed.TotalMilliseconds;
-        var sizes = new List<int>();
-        foreach (var image in images)
-            sizes.Add(image.Bytes.Length);
-        return new PipelineResult(
-            compileMilliseconds,
-            linkMilliseconds,
-            loadMilliseconds,
-            Summarize(CudaStage.Compile),
-            Summarize(CudaStage.Link),
-            sizes,
-            [.. linked],
-            new PackageModule(module));
+        LoadedModule? module = null;
+        try
+        {
+            module = new PackageModule(CudaModule.Load(context, linked.AsSpan()));
+            var loadMilliseconds = timer.Elapsed.TotalMilliseconds;
+            var sizes = new List<int>();
+            foreach (ref readonly var image in CollectionsMarshal.AsSpan(images))
+                sizes.Add(image.Bytes.Length);
+            var result = new PipelineResult(
+                compileMilliseconds,
+                linkMilliseconds,
+                loadMilliseconds,
+                Summarize(CudaStage.Compile),
+                Summarize(CudaStage.Link),
+                sizes,
+                [.. linked],
+                module);
+            module = null;
+            return result;
+        }
+        finally
+        {
+            module?.Dispose();
+        }
     }
 
     private string Summarize(CudaStage stage)
     {
         var hits = new List<bool>();
-        foreach (var stageEvent in stages)
+        foreach (ref readonly var stageEvent in CollectionsMarshal.AsSpan(stages))
         {
             if (stageEvent.Stage == stage)
                 hits.Add(stageEvent.CacheHit);
