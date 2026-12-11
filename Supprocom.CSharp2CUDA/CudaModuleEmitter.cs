@@ -93,18 +93,25 @@ internal sealed class CudaModuleEmitter(
             .Where(static function => function.Kind != CudaFunctionKind.Global)
             .Select(function =>
             {
+                if (function.IsExternal && !emittedPrototypes.Contains(function))
+                {
+                    return new CudaManifestFunction(
+                        function.EmittedName,
+                        GetManagedName(function),
+                        null,
+                        [],
+                        CudaManifestFunctionKind.External);
+                }
+
                 var signature = GetSignature(function);
-                var kind = !function.IsExternal
-                    ? CudaManifestFunctionKind.Defined
-                    : emittedPrototypes.Contains(function)
-                        ? CudaManifestFunctionKind.ExternalDeclaration
-                        : CudaManifestFunctionKind.External;
                 return new CudaManifestFunction(
                     function.EmittedName,
                     GetManagedName(function),
                     signature.ReturnType,
                     signature.Parameters,
-                    kind);
+                    function.IsExternal
+                        ? CudaManifestFunctionKind.ExternalDeclaration
+                        : CudaManifestFunctionKind.Defined);
             })
             .ToImmutableArray();
 
@@ -118,20 +125,47 @@ internal sealed class CudaModuleEmitter(
         var manifestStructs = ImmutableArray.CreateBuilder<CudaManifestStruct>();
         foreach (var structure in structures)
         {
-            if (structure.Layout is not { } layout)
+            if (structure.Layout is { } layout)
+            {
+                manifestStructs.Add(new CudaManifestStruct(
+                    structure.EmittedName,
+                    GetManagedName(structure),
+                    layout.Size,
+                    layout.Alignment,
+                    layout.Fields
+                        .Select(field => new CudaManifestField(
+                            plan.GetIdentifier(field.Field.Symbol),
+                            FormatFieldType(field.Field),
+                            field.Offset,
+                            field.Field.InlineArrayLength))
+                        .ToImmutableArray()));
                 continue;
+            }
+
+            // No layout was computed for this structure, so no size, alignment or offsets exist.
+            var members = ImmutableArray.CreateBuilder<CudaManifestField>();
+            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+            {
+                members.Add(new CudaManifestField(
+                    plan.GetIdentifier(field.Symbol),
+                    FormatFieldType(field),
+                    null,
+                    field.InlineArrayLength));
+            }
+            foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
+            {
+                members.Add(new CudaManifestField(
+                    plan.GetIdentifier(property.Symbol),
+                    FormatPropertyType(property),
+                    null,
+                    0));
+            }
             manifestStructs.Add(new CudaManifestStruct(
                 structure.EmittedName,
-                structure.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
-                layout.Size,
-                layout.Alignment,
-                layout.Fields
-                    .Select(field => new CudaManifestField(
-                        plan.GetIdentifier(field.Field.Symbol),
-                        FormatFieldType(field.Field),
-                        field.Offset,
-                        field.Field.InlineArrayLength))
-                    .ToImmutableArray()));
+                GetManagedName(structure),
+                null,
+                null,
+                members.ToImmutable()));
         }
 
         return new CudaModuleManifest(
@@ -219,6 +253,15 @@ internal sealed class CudaModuleEmitter(
         return output.ToString();
     }
 
+    private string FormatPropertyType(CudaPropertyPlan property) =>
+        plan.FormatType(
+            property.Symbol.Type,
+            false,
+            property.TypeSyntax.GetLocation());
+
+    private static string GetManagedName(CudaStructPlan structure) =>
+        structure.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+
     private string FormatFieldType(CudaFieldPlan field) =>
         plan.FormatType(
             field.ElementType,
@@ -253,10 +296,7 @@ internal sealed class CudaModuleEmitter(
         foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
         {
             output.Write("    ");
-            output.Write(plan.FormatType(
-                property.Symbol.Type,
-                false,
-                property.TypeSyntax.GetLocation()));
+            output.Write(FormatPropertyType(property));
             output.Write(' ');
             output.Write(plan.GetIdentifier(property.Symbol));
             output.WriteLine(";");

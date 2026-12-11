@@ -131,7 +131,7 @@ public sealed class CudaOutputIdentityTests
         Assert.Equal(16, slot.Size);
         Assert.Equal(8, slot.Alignment);
         Assert.Equal(["value", "valid"], slot.Fields.Select(static field => field.Name));
-        Assert.Equal([0, 8], slot.Fields.Select(static field => field.Offset));
+        Assert.Equal(new int?[] { 0, 8 }, slot.Fields.Select(static field => field.Offset));
 
         AssertManifestMatchesSource(result);
     }
@@ -152,7 +152,7 @@ public sealed class CudaOutputIdentityTests
         Assert.Equal(44, dtype.Size);
         Assert.Equal(4, dtype.Alignment);
         Assert.Equal(
-            [0, 4, 8, 12, 28],
+            new int?[] { 0, 4, 8, 12, 28 },
             dtype.Fields.Select(static field => field.Offset));
         Assert.Equal(
             [0, 0, 0, 0, 0],
@@ -188,6 +188,74 @@ public sealed class CudaOutputIdentityTests
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         AssertManifestMatchesSource(result);
+    }
+
+    [Fact]
+    public void ManifestListsEveryStructureAndHasNoLayoutWhereNoneWasComputed()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            internal static unsafe class PropertyModule
+            {
+                public struct Counter
+                {
+                    public int Value { get; set; }
+                }
+
+                [CudaGlobal(Name = "property_kernel")]
+                private static void Run(int* output)
+                {
+                    var counter = new Counter();
+                    counter.Value = 3;
+                    output[0] = counter.Value;
+                }
+            }
+            """;
+
+        var result = TranspileInMemory(source, "/memory/Property.cs");
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        var counter = Assert.Single(result.Manifest.Structs);
+        Assert.Equal("Counter", counter.CudaName);
+        Assert.Null(counter.Size);
+        Assert.Null(counter.Alignment);
+        Assert.All(counter.Fields, static field => Assert.Null(field.Offset));
+        Assert.DoesNotContain("static_assert(sizeof(Counter)", result.Source, StringComparison.Ordinal);
+        AssertManifestMatchesSource(result);
+    }
+
+    [Fact]
+    public void ManifestListsAnExternalWithoutADeclarationWithNoSignature()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            internal static unsafe class ExternalModule
+            {
+                [CudaExternal]
+                private static int external_helper(int value) => throw new NotSupportedException();
+
+                [CudaGlobal(Name = "external_kernel")]
+                private static void Run(int* output)
+                {
+                    output[0] = external_helper(1);
+                }
+            }
+            """;
+
+        var result = TranspileInMemory(source, "/memory/External.cs");
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        var external = Assert.Single(result.Manifest.DeviceFunctions);
+        Assert.Equal("external_helper", external.CudaName);
+        Assert.Equal(CudaManifestFunctionKind.External, external.Kind);
+        Assert.Null(external.ReturnType);
+        Assert.Empty(external.Parameters);
+        Assert.DoesNotContain("__device__ int external_helper", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -242,7 +310,13 @@ public sealed class CudaOutputIdentityTests
         {
             var size = ReadNumber(source, $"static_assert(sizeof({structure.CudaName}) == ");
             if (size is null)
+            {
+                // Without assertions the manifest may still carry a layout, but never one
+                // that the assertions contradict; no assertions means nothing to compare.
                 continue;
+            }
+            Assert.NotNull(structure.Size);
+            Assert.NotNull(structure.Alignment);
             Assert.Equal(size, structure.Size);
             Assert.Equal(
                 ReadNumber(source, $"static_assert(alignof({structure.CudaName}) == "),

@@ -47,18 +47,18 @@ static Supprocom.CSharp2CUDA.CudaManifestKernel.operator !=(Supprocom.CSharp2CUD
 static Supprocom.CSharp2CUDA.CudaManifestKernel.operator ==(Supprocom.CSharp2CUDA.CudaManifestKernel? left, Supprocom.CSharp2CUDA.CudaManifestKernel? right) -> bool
 Supprocom.CSharp2CUDA.CudaManifestFunction
 Supprocom.CSharp2CUDA.CudaManifestFunction.<Clone>$() -> Supprocom.CSharp2CUDA.CudaManifestFunction!
-Supprocom.CSharp2CUDA.CudaManifestFunction.CudaManifestFunction(string! CudaName, string! ManagedName, string! ReturnType, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestParameter!> Parameters, Supprocom.CSharp2CUDA.CudaManifestFunctionKind Kind) -> void
+Supprocom.CSharp2CUDA.CudaManifestFunction.CudaManifestFunction(string! CudaName, string! ManagedName, string? ReturnType, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestParameter!> Parameters, Supprocom.CSharp2CUDA.CudaManifestFunctionKind Kind) -> void
 Supprocom.CSharp2CUDA.CudaManifestFunction.CudaName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestFunction.CudaName.init -> void
 Supprocom.CSharp2CUDA.CudaManifestFunction.ManagedName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestFunction.ManagedName.init -> void
-Supprocom.CSharp2CUDA.CudaManifestFunction.ReturnType.get -> string!
+Supprocom.CSharp2CUDA.CudaManifestFunction.ReturnType.get -> string?
 Supprocom.CSharp2CUDA.CudaManifestFunction.ReturnType.init -> void
 Supprocom.CSharp2CUDA.CudaManifestFunction.Parameters.get -> System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestParameter!>
 Supprocom.CSharp2CUDA.CudaManifestFunction.Parameters.init -> void
 Supprocom.CSharp2CUDA.CudaManifestFunction.Kind.get -> Supprocom.CSharp2CUDA.CudaManifestFunctionKind
 Supprocom.CSharp2CUDA.CudaManifestFunction.Kind.init -> void
-Supprocom.CSharp2CUDA.CudaManifestFunction.Deconstruct(out string! CudaName, out string! ManagedName, out string! ReturnType, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestParameter!> Parameters, out Supprocom.CSharp2CUDA.CudaManifestFunctionKind Kind) -> void
+Supprocom.CSharp2CUDA.CudaManifestFunction.Deconstruct(out string! CudaName, out string! ManagedName, out string? ReturnType, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestParameter!> Parameters, out Supprocom.CSharp2CUDA.CudaManifestFunctionKind Kind) -> void
 Supprocom.CSharp2CUDA.CudaManifestFunction.Equals(Supprocom.CSharp2CUDA.CudaManifestFunction? other) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestFunction.Equals(object? obj) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestFunction.GetHashCode() -> int
@@ -83,16 +83,16 @@ static Supprocom.CSharp2CUDA.CudaManifestConstantArray.operator !=(Supprocom.CSh
 static Supprocom.CSharp2CUDA.CudaManifestConstantArray.operator ==(Supprocom.CSharp2CUDA.CudaManifestConstantArray? left, Supprocom.CSharp2CUDA.CudaManifestConstantArray? right) -> bool
 Supprocom.CSharp2CUDA.CudaManifestField
 Supprocom.CSharp2CUDA.CudaManifestField.<Clone>$() -> Supprocom.CSharp2CUDA.CudaManifestField!
-Supprocom.CSharp2CUDA.CudaManifestField.CudaManifestField(string! Name, string! CudaType, int Offset, int ArrayLength) -> void
+Supprocom.CSharp2CUDA.CudaManifestField.CudaManifestField(string! Name, string! CudaType, int? Offset, int ArrayLength) -> void
 Supprocom.CSharp2CUDA.CudaManifestField.Name.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestField.Name.init -> void
 Supprocom.CSharp2CUDA.CudaManifestField.CudaType.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestField.CudaType.init -> void
-Supprocom.CSharp2CUDA.CudaManifestField.Offset.get -> int
+Supprocom.CSharp2CUDA.CudaManifestField.Offset.get -> int?
 Supprocom.CSharp2CUDA.CudaManifestField.Offset.init -> void
 Supprocom.CSharp2CUDA.CudaManifestField.ArrayLength.get -> int
 Supprocom.CSharp2CUDA.CudaManifestField.ArrayLength.init -> void
-Supprocom.CSharp2CUDA.CudaManifestField.Deconstruct(out string! Name, out string! CudaType, out int Offset, out int ArrayLength) -> void
+Supprocom.CSharp2CUDA.CudaManifestField.Deconstruct(out string! Name, out string! CudaType, out int? Offset, out int ArrayLength) -> void
 Supprocom.CSharp2CUDA.CudaManifestField.Equals(Supprocom.CSharp2CUDA.CudaManifestField? other) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestField.Equals(object? obj) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestField.GetHashCode() -> int
@@ -101,18 +101,18 @@ static Supprocom.CSharp2CUDA.CudaManifestField.operator !=(Supprocom.CSharp2CUDA
 static Supprocom.CSharp2CUDA.CudaManifestField.operator ==(Supprocom.CSharp2CUDA.CudaManifestField? left, Supprocom.CSharp2CUDA.CudaManifestField? right) -> bool
 Supprocom.CSharp2CUDA.CudaManifestStruct
 Supprocom.CSharp2CUDA.CudaManifestStruct.<Clone>$() -> Supprocom.CSharp2CUDA.CudaManifestStruct!
-Supprocom.CSharp2CUDA.CudaManifestStruct.CudaManifestStruct(string! CudaName, string! ManagedName, int Size, int Alignment, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestField!> Fields) -> void
+Supprocom.CSharp2CUDA.CudaManifestStruct.CudaManifestStruct(string! CudaName, string! ManagedName, int? Size, int? Alignment, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestField!> Fields) -> void
 Supprocom.CSharp2CUDA.CudaManifestStruct.CudaName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestStruct.CudaName.init -> void
 Supprocom.CSharp2CUDA.CudaManifestStruct.ManagedName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestStruct.ManagedName.init -> void
-Supprocom.CSharp2CUDA.CudaManifestStruct.Size.get -> int
+Supprocom.CSharp2CUDA.CudaManifestStruct.Size.get -> int?
 Supprocom.CSharp2CUDA.CudaManifestStruct.Size.init -> void
-Supprocom.CSharp2CUDA.CudaManifestStruct.Alignment.get -> int
+Supprocom.CSharp2CUDA.CudaManifestStruct.Alignment.get -> int?
 Supprocom.CSharp2CUDA.CudaManifestStruct.Alignment.init -> void
 Supprocom.CSharp2CUDA.CudaManifestStruct.Fields.get -> System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestField!>
 Supprocom.CSharp2CUDA.CudaManifestStruct.Fields.init -> void
-Supprocom.CSharp2CUDA.CudaManifestStruct.Deconstruct(out string! CudaName, out string! ManagedName, out int Size, out int Alignment, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestField!> Fields) -> void
+Supprocom.CSharp2CUDA.CudaManifestStruct.Deconstruct(out string! CudaName, out string! ManagedName, out int? Size, out int? Alignment, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestField!> Fields) -> void
 Supprocom.CSharp2CUDA.CudaManifestStruct.Equals(Supprocom.CSharp2CUDA.CudaManifestStruct? other) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestStruct.Equals(object? obj) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestStruct.GetHashCode() -> int
