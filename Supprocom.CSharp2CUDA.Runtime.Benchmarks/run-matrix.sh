@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: run-matrix.sh [sourcesDir] [headersDir|-] [kernelName|-]
+# Usage: run-matrix.sh [sourcesDir] [headersDir|-] [kernelName|-]   (headers default: Headers/, PatternResearcher's stddef.h)
 # Runs each variant cold once, then warm 5 times (alternating the variant order between rounds), each run in a fresh
 # process, and prints a summary table. Variants: pr-ptx (PatternResearcher's path), c2c-ptx, c2c-cubin.
 set -euo pipefail
@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DLL="${C2C_BENCH_DLL:-$HERE/bin/Release/net10.0/Supprocom.CSharp2CUDA.Runtime.Benchmarks.dll}"
 SOURCES="${1:-$HERE/SampleUnits}"
-HEADERS="${2:--}"
+HEADERS="${2:-$HERE/Headers}"
 KERNEL="${3:--}"
 CACHE_ROOT="${C2C_BENCH_CACHE_ROOT:-/home/claude/data/csharp2cuda/bench-cache}"
 RESULTS="$(mktemp "${TMPDIR:-/tmp}/c2c-bench-XXXXXX.ndjson")"
