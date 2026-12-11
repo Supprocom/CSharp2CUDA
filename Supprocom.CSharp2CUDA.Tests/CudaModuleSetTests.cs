@@ -322,4 +322,26 @@ public sealed class CudaModuleSetTests
         var collision = Only(result, "CS2CUDA011");
         Assert.True(collision.AdditionalLocations.Count == 1);
     }
+
+    [Fact]
+    public void ExternalDeviceDeclarationResolvesAMatchingPlainStub()
+    {
+        var result = Set(
+            new CudaTranspilationOptions { RequireExternalDefinitions = true },
+            Caller("User"),
+            Caller("Dev", attribute: "[CudaExternalDevice]"));
+
+        Assert.DoesNotContain(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA047", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ExternalDeviceDeclarationWithOtherParametersDoesNotResolveAPlainStub()
+    {
+        var result = Set(
+            new CudaTranspilationOptions { RequireExternalDefinitions = true },
+            Caller("User"),
+            Caller("Dev", parameter: "double", attribute: "[CudaExternalDevice]"));
+
+        Assert.Contains(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA047", StringComparison.Ordinal));
+    }
 }

@@ -259,6 +259,30 @@ internal sealed class CudaEmissionPlan
         return structure is not null;
     }
 
+    // True when the field is an inline array buffer in the struct that is emitted for its type. An
+    // external view may declare the same field as a plain pointer, so the field is also looked up
+    // by name in the canonical plan the view was bound to.
+    public bool IsInlineArrayBufferField(IFieldSymbol field)
+    {
+        if (TryGetField(field, out var fieldPlan) &&
+            fieldPlan.InlineArrayLength > 0 &&
+            fieldPlan.Symbol.Type is IPointerTypeSymbol)
+        {
+            return true;
+        }
+        if (field.ContainingType is not { } type ||
+            !structPlans.TryGetValue(type, out var structure) ||
+            SymbolEqualityComparer.Default.Equals(structure.Symbol, type))
+        {
+            return false;
+        }
+        return structure.Fields.Any(candidate =>
+            !candidate.Symbol.IsStatic &&
+            string.Equals(candidate.Symbol.Name, field.Name, StringComparison.Ordinal) &&
+            candidate.InlineArrayLength > 0 &&
+            candidate.Symbol.Type is IPointerTypeSymbol);
+    }
+
     public bool TryGetField(IFieldSymbol field, out CudaFieldPlan fieldPlan) =>
         fieldPlans.TryGetValue(field, out fieldPlan!);
 
@@ -2992,9 +3016,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         var boundExternals = new HashSet<CudaFunctionPlan>(ReferenceEqualityComparer.Instance);
         foreach (var function in Functions)
         {
-            var parameterTypes = Enumerable.Range(0, function.Symbol.Parameters.Length)
-                .Select(index => FormatParameterType(function, index));
-            var signature = $"{function.EmittedName}({string.Join(",", parameterTypes)})";
+            var signature = GetSignatureKey(function);
             if (!signatures.TryGetValue(signature, out var prior))
             {
                 signatures.Add(signature, function);
@@ -3067,6 +3089,9 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private HashSet<CudaFunctionPlan>? boundStubs;
 
+    private string GetSignatureKey(CudaFunctionPlan function) =>
+        $"{function.EmittedName}({string.Join(",", Enumerable.Range(0, function.Symbol.Parameters.Length).Select(index => FormatParameterType(function, index)))})";
+
     private static bool IsPlainExternal(CudaFunctionPlan function) =>
         function.IsExternal && !function.EmitsDeclaration;
 
@@ -3093,14 +3118,16 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private void ReportMissingExternalDefinitions()
     {
+        // A definition, or a [CudaExternalDevice] declaration (a deliberate link boundary), resolves a
+        // plain stub of the same name and parameter types.
         var definedNames = Functions
-            .Where(static function => !function.IsExternal)
-            .Select(static function => function.EmittedName)
+            .Where(static function => !IsPlainExternal(function))
+            .Select(GetSignatureKey)
             .ToHashSet(StringComparer.Ordinal);
         var reportedNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var function in Functions.Where(IsPlainExternal))
         {
-            if (definedNames.Contains(function.EmittedName) || !reportedNames.Add(function.EmittedName))
+            if (definedNames.Contains(GetSignatureKey(function)) || !reportedNames.Add(function.EmittedName))
                 continue;
             if (externalCalls.TryGetValue(function.Symbol, out var call))
             {
