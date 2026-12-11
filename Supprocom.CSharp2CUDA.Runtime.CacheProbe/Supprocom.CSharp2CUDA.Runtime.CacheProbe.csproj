@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Supprocom.CSharp2CUDA.Runtime.CacheProbe</AssemblyName>
+    <RootNamespace>Supprocom.CSharp2CUDA.Runtime.CacheProbe</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Supprocom.CSharp2CUDA.Runtime\Supprocom.CSharp2CUDA.Runtime.csproj" />
+  </ItemGroup>
+</Project>

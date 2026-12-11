@@ -48,6 +48,7 @@ Security support until November 2031</PackageReleaseNotes>
     <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Build" />
     <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Compiler" />
     <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Tool" />
+    <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Runtime" />
     <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Tests" />
   </ItemGroup>
 

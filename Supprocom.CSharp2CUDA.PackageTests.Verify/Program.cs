@@ -16,6 +16,7 @@ internal static class Program
                 "package" => await PackageCommand.RunAsync(args).ConfigureAwait(false),
                 "tool" => await ToolCommand.RunAsync(args).ConfigureAwait(false),
                 "source-suite" => await SourceSuiteCommand.RunAsync(args).ConfigureAwait(false),
+                "consumer-smoke" => await ConsumerSmokeCommand.RunAsync(args).ConfigureAwait(false),
                 _ => UsageError(null)
             };
         }
@@ -44,12 +45,13 @@ internal static class Program
     public static int UsageError(string? usage)
     {
         Console.Error.WriteLine(
-            "Usage: Supprocom.CSharp2CUDA.PackageTests.Verify <package|tool|source-suite> [options]");
+            "Usage: Supprocom.CSharp2CUDA.PackageTests.Verify <package|tool|source-suite|consumer-smoke> [options]");
         Console.Error.WriteLine("  " + (usage ?? PackageCommand.Usage));
         if (usage is null)
         {
             Console.Error.WriteLine("  " + ToolCommand.Usage);
             Console.Error.WriteLine("  " + SourceSuiteCommand.Usage);
+            Console.Error.WriteLine("  " + ConsumerSmokeCommand.Usage);
         }
 
         return 2;

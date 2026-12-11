@@ -1,0 +1,150 @@
+using System.Collections;
+using System.Reflection;
+using Microsoft.CodeAnalysis;
+using Xunit;
+
+namespace Supprocom.CSharp2CUDA.Runtime.Tests;
+
+public sealed class TranspileCacheKeyTests
+{
+    private static readonly CudaTranspilerIdentity Identity = new(Guid.Parse("11111111-2222-3333-4444-555555555555"), "1.0.0");
+
+    public static TheoryData<string> OptionProperties()
+    {
+        var data = new TheoryData<string>();
+        foreach (var property in PublicProperties(typeof(CudaTranspilationOptions)))
+            data.Add("t:" + property.Name);
+        foreach (var property in PublicProperties(typeof(CudaFileCompilationOptions)))
+            data.Add("f:" + property.Name);
+        return data;
+    }
+
+    [Fact]
+    public void UnchangedInputsGiveAnEqualKey()
+    {
+        Assert.Equal(Key(), Key());
+        Assert.Equal(64, Key().ToString().Length);
+    }
+
+    [Theory]
+    [MemberData(nameof(OptionProperties))]
+    public void EveryPublicOptionPropertyChangesTheKey(string selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        var transpilation = new CudaTranspilationOptions();
+        var compilation = new CudaFileCompilationOptions();
+        var name = selector[2..];
+        if (selector[0] == 't')
+            transpilation = Vary(transpilation, name);
+        else
+            compilation = Vary(compilation, name);
+        Assert.NotEqual(Key(), Key(compilation: compilation, options: transpilation));
+    }
+
+    [Fact]
+    public void NullAndEmptyStringOptionsGiveDifferentKeys()
+    {
+        var withNull = new CudaTranspilationOptions { SourceRoot = null };
+        var withEmpty = new CudaTranspilationOptions { SourceRoot = string.Empty };
+        Assert.NotEqual(Key(options: withNull), Key(options: withEmpty));
+    }
+
+    [Fact]
+    public void CollectionItemBoundariesAreKept()
+    {
+        var joined = new CudaFileCompilationOptions { PreprocessorSymbols = ["A;B"] };
+        var split = new CudaFileCompilationOptions { PreprocessorSymbols = ["A", "B"] };
+        Assert.NotEqual(Key(compilation: joined), Key(compilation: split));
+    }
+
+    [Fact]
+    public void SourcePathChangesTheKey() =>
+        Assert.NotEqual(Key(), Key([new CudaSourceText("Other.cs", "class A {}"), new CudaSourceText("B.cs", "class B {}")]));
+
+    [Fact]
+    public void SourceTextChangesTheKey() =>
+        Assert.NotEqual(Key(), Key([new CudaSourceText("A.cs", "class A { }"), new CudaSourceText("B.cs", "class B {}")]));
+
+    [Fact]
+    public void SourceOrderChangesTheKey() =>
+        Assert.NotEqual(Key(), Key([new CudaSourceText("B.cs", "class B {}"), new CudaSourceText("A.cs", "class A {}")]));
+
+    [Fact]
+    public void AddingASourceChangesTheKey() =>
+        Assert.NotEqual(
+            Key(),
+            Key([new CudaSourceText("A.cs", "class A {}"), new CudaSourceText("B.cs", "class B {}"), new CudaSourceText("C.cs", "class C {}")]));
+
+    [Fact]
+    public void AReferenceChangesTheKey()
+    {
+        var extra = new CudaFileCompilationOptions { MetadataReferencePaths = [typeof(Assert).Assembly.Location] };
+        Assert.NotEqual(Key(), Key(compilation: extra));
+    }
+
+    [Fact]
+    public void DefaultReferencesAreInTheKey() =>
+        Assert.NotEqual(
+            Key(compilation: new CudaFileCompilationOptions { UseDefaultReferences = false }),
+            Key());
+
+    [Fact]
+    public void ATranslatorModuleVersionIdChangesTheKey() =>
+        Assert.NotEqual(Key(), Key(identity: Identity with { ModuleVersionId = Guid.NewGuid() }));
+
+    [Fact]
+    public void ATranslatorVersionChangesTheKey() =>
+        Assert.NotEqual(Key(), Key(identity: Identity with { InformationalVersion = "1.0.1" }));
+
+    [Fact]
+    public void TheCurrentIdentityIsTheTranslatorAssembly()
+    {
+        var assembly = typeof(CudaTranspiler).Assembly;
+        Assert.Equal(assembly.ManifestModule.ModuleVersionId, CudaTranspilerIdentity.Current.ModuleVersionId);
+        Assert.False(string.IsNullOrEmpty(CudaTranspilerIdentity.Current.InformationalVersion));
+    }
+
+    private static CudaCacheKey Key(
+        IReadOnlyList<CudaSourceText>? sources = null,
+        CudaFileCompilationOptions? compilation = null,
+        CudaTranspilationOptions? options = null,
+        CudaTranspilerIdentity? identity = null) =>
+        CudaTranspileCache.ComputeKey(
+            sources ?? [new CudaSourceText("A.cs", "class A {}"), new CudaSourceText("B.cs", "class B {}")],
+            compilation ?? new CudaFileCompilationOptions(),
+            options ?? new CudaTranspilationOptions(),
+            identity ?? Identity);
+
+    private static PropertyInfo[] PublicProperties(Type type) =>
+        type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+
+    // Builds a copy of the defaults with one property changed. A property type this cannot vary fails the test.
+    private static T Vary<T>(T defaults, string propertyName)
+        where T : new()
+    {
+        var property = typeof(T).GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance)!;
+        var current = property.GetValue(defaults);
+        object changed = current switch
+        {
+            bool flag => !flag,
+            int number => number + 1,
+            string text => text + "x",
+            null when property.PropertyType == typeof(string) => "x",
+            Enum value => NextEnum(value),
+            IReadOnlyCollection<string> items => (string[])[.. items, typeof(Assert).Assembly.Location],
+            _ => throw new NotSupportedException($"The test cannot vary {typeof(T).Name}.{propertyName} ({property.PropertyType})."),
+        };
+        var copy = new T();
+        foreach (var other in PublicProperties(typeof(T)))
+            other.SetValue(copy, other.GetValue(defaults));
+        property.SetValue(copy, changed);
+        return copy;
+    }
+
+    private static object NextEnum(Enum value)
+    {
+        var values = Enum.GetValues(value.GetType()).Cast<object>().ToArray();
+        var index = Array.IndexOf(values, value);
+        return values[(index + 1) % values.Length];
+    }
+}

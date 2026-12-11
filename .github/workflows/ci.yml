@@ -40,6 +40,7 @@ jobs:
         run: >-
           dotnet test Supprocom.CSharp2CUDA.slnx
           --configuration Release --no-build
+          --filter "Category!=Gpu&Category!=Nvrtc"
           --logger "console;verbosity=minimal"
 
       - name: Pack exact source
@@ -51,6 +52,12 @@ jobs:
             -p:RepositoryBranch=$GITHUB_REF_NAME \
             -p:ContinuousIntegrationBuild=true
           dotnet pack Supprocom.CSharp2CUDA.Tool/Supprocom.CSharp2CUDA.Tool.csproj \
+            --configuration Release --no-restore \
+            --output artifacts/package \
+            -p:RepositoryCommit=$GITHUB_SHA \
+            -p:RepositoryBranch=$GITHUB_REF_NAME \
+            -p:ContinuousIntegrationBuild=true
+          dotnet pack Supprocom.CSharp2CUDA.Runtime/Supprocom.CSharp2CUDA.Runtime.csproj \
             --configuration Release --no-restore \
             --output artifacts/package \
             -p:RepositoryCommit=$GITHUB_SHA \
@@ -92,6 +99,18 @@ jobs:
           --run-directory "$CSHARP2CUDA_RUN_DIRECTORY"
           --package-version "$CSHARP2CUDA_PACKAGE_VERSION"
           --results-directory "$CSHARP2CUDA_RUN_DIRECTORY/package-source-tests/trx"
+
+      - name: Verify exact-package CUDA consumer smoke
+        env:
+          CSHARP2CUDA_RUN_DIRECTORY: ${{ runner.temp }}/CSharp2CUDA
+        run: >-
+          dotnet run --project Supprocom.CSharp2CUDA.PackageTests.Verify
+          --configuration Release --no-build --
+          consumer-smoke
+          --package-directory artifacts/package
+          --run-directory "$CSHARP2CUDA_RUN_DIRECTORY"
+          --package-version "$CSHARP2CUDA_PACKAGE_VERSION"
+          --cuda auto
 
       - name: Retain exact packages and verification evidence
         uses: actions/upload-artifact@v4
