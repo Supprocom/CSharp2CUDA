@@ -9,10 +9,13 @@ const int KeyCount = 3;
 if (args.Length == 1 && string.Equals(args[0], "trap", StringComparison.Ordinal))
     return TrapProbe.Run();
 
+if (args.Length == 2 && string.Equals(args[0], "transpile", StringComparison.Ordinal))
+    return TranspileProbe.Run(args[1]);
+
 if (args.Length != 6)
 {
     Console.Error.WriteLine(
-        "usage: CacheProbe <cacheDirectory> <keySeed> <payloadSize> <counterFile> <maxBytes> <iterations>");
+        "usage: CacheProbe transpile <cacheDirectory> | CacheProbe trap | CacheProbe <cacheDirectory> <keySeed> <payloadSize> <counterFile> <maxBytes> <iterations>");
     return 2;
 }
 

@@ -46,6 +46,16 @@ public sealed class CudaCacheStore
     /// </summary>
     public byte[] GetOrAdd(CudaCacheKey key, string artifactKind, Func<byte[]> produce)
     {
+        ArgumentNullException.ThrowIfNull(produce);
+        return GetOrAddEntry(key, artifactKind, () => new CudaProducedEntry(produce(), null));
+    }
+
+    /// <summary>
+    /// Like <see cref="GetOrAdd"/>, but the producer may decline storage: the bytes are returned to the caller
+    /// that produced them, a NotStored event carries the reason, and neither disk nor memory keeps them.
+    /// </summary>
+    internal byte[] GetOrAddEntry(CudaCacheKey key, string artifactKind, Func<CudaProducedEntry> produce)
+    {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(artifactKind);
         ArgumentNullException.ThrowIfNull(produce);
@@ -100,7 +110,7 @@ public sealed class CudaCacheStore
         return entry;
     }
 
-    private byte[] Resolve(CudaCacheKey key, string hex, string artifactKind, Func<byte[]> produce)
+    private byte[] Resolve(CudaCacheKey key, string hex, string artifactKind, Func<CudaProducedEntry> produce)
     {
         var timer = Stopwatch.StartNew();
         if (TryReadEntry(key, hex, artifactKind, true, out var bytes))
@@ -111,8 +121,20 @@ public sealed class CudaCacheStore
             if (TryReadEntry(key, hex, artifactKind, false, out bytes))
                 return Adopt(hex, artifactKind, bytes, timer);
             var producing = Stopwatch.StartNew();
-            bytes = produce();
+            var produced = produce();
+            bytes = produced.Bytes;
             Emit(CudaCacheEventKind.Miss, hex, artifactKind, bytes.Length, producing.Elapsed);
+            if (produced.NotStoredReason is not null)
+            {
+                Emit(
+                    CudaCacheEventKind.NotStored,
+                    hex,
+                    artifactKind,
+                    bytes.Length,
+                    TimeSpan.Zero,
+                    produced.NotStoredReason);
+                return bytes;
+            }
             stored = TryStore(key, hex, artifactKind, bytes);
         }
         if (stored)

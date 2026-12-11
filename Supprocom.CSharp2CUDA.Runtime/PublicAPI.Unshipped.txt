@@ -258,3 +258,6 @@ Supprocom.CSharp2CUDA.Runtime.CudaCompileCache.Compile(Supprocom.CSharp2CUDA.Run
 Supprocom.CSharp2CUDA.Runtime.CudaLinkCache
 Supprocom.CSharp2CUDA.Runtime.CudaLinkCache.CudaLinkCache(Supprocom.CSharp2CUDA.Runtime.CudaCacheStore! store, Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents? events = null) -> void
 Supprocom.CSharp2CUDA.Runtime.CudaLinkCache.Link(Supprocom.CSharp2CUDA.Runtime.CudaContext! context, System.Collections.Generic.IReadOnlyList<Supprocom.CSharp2CUDA.Runtime.CudaCompiledImage!>! images, Supprocom.CSharp2CUDA.Runtime.CudaLinkOptions! options) -> System.Collections.Immutable.ImmutableArray<byte>
+Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache
+Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache.CudaTranspileCache(Supprocom.CSharp2CUDA.Runtime.CudaCacheStore! store, Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents? events = null) -> void
+Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache.TranspileSources(System.Collections.Generic.IEnumerable<Supprocom.CSharp2CUDA.CudaSourceText!>! sources, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
