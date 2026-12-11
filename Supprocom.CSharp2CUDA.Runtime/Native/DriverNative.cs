@@ -33,12 +33,6 @@ internal static unsafe partial class DriverNative
     [LibraryImport(Library, EntryPoint = "cuDevicePrimaryCtxRelease_v2")]
     internal static partial int DevicePrimaryCtxRelease(int device);
 
-    [LibraryImport(Library, EntryPoint = "cuCtxCreate_v2")]
-    internal static partial int CtxCreate(out nint context, uint flags, int device);
-
-    [LibraryImport(Library, EntryPoint = "cuCtxDestroy_v2")]
-    internal static partial int CtxDestroy(nint context);
-
     [LibraryImport(Library, EntryPoint = "cuCtxSetCurrent")]
     internal static partial int CtxSetCurrent(nint context);
 

@@ -2,8 +2,12 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Supprocom.CSharp2CUDA.Runtime;
+using Supprocom.CSharp2CUDA.Runtime.CacheProbe;
 
 const int KeyCount = 3;
+
+if (args.Length == 1 && string.Equals(args[0], "trap", StringComparison.Ordinal))
+    return TrapProbe.Run();
 
 if (args.Length != 6)
 {

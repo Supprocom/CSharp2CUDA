@@ -16,8 +16,6 @@ public sealed unsafe class GpuTests
         }
         """;
 
-    private const string TrapSource = "extern \"C\" __global__ void trap_kernel() { asm(\"trap;\"); }";
-
     private const string LinkUnitA = "__device__ int f(int x) { return x * 2 + 1; }";
 
     private const string LinkUnitB = """
@@ -153,24 +151,6 @@ public sealed unsafe class GpuTests
             Assert.Equal((input[index] * 1.5f + 0.25f) / 3.0f, actual[index]);
     }
 
-    [Fact]
-    public void StickyErrorIsPreservedAsTheInnerExceptionOfDispose()
-    {
-        using var gpu = new GpuSession(ownContext: true);
-        var image = gpu.Compile(TrapSource, CudaTargetKind.Real);
-        var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
-        var function = module.GetFunction("trap_kernel");
-        module.Launch(function, (1, 1, 1), (1, 1, 1), 0, default);
-
-        var first = Assert.Throws<CudaDriverException>(module.Synchronize);
-        var moduleDispose = Assert.Throws<CudaDriverException>(module.Dispose);
-
-        Assert.Same(first, moduleDispose.InnerException);
-        var contextDispose = Record.Exception(gpu.Context.Dispose);
-        if (contextDispose is not null)
-            Assert.Same(first, contextDispose.InnerException);
-    }
-
     private static void Run(
         CudaModule module,
         CudaFunction function,
@@ -232,9 +212,9 @@ public sealed unsafe class GpuTests
         private readonly CudaCompiler compiler = new(CudaLibraries.Load());
         private readonly CudaDevice device = CudaDevice.Get(0);
 
-        public GpuSession(bool ownContext = false)
+        public GpuSession()
         {
-            Context = ownContext ? CudaContext.CreateOwned(device) : CudaContext.RetainPrimary(device);
+            Context = CudaContext.RetainPrimary(device);
         }
 
         public CudaContext Context { get; }
