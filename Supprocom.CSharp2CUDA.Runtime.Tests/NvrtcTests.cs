@@ -9,6 +9,22 @@ public sealed class NvrtcTests
     private const string VectorKernel =
         "extern \"C\" __global__ void k(int* p) { *p = 1; }";
 
+    private static readonly byte[] ElfMagic = [0x7F, (byte)'E', (byte)'L', (byte)'F'];
+
+    private static readonly string[] MathNoneOptions = ["--gpu-architecture=sm_86", "--std=c++17"];
+
+    private static readonly string[] EveryOption =
+    [
+        "--gpu-architecture=compute_75",
+        "--std=c++14",
+        "--fmad=false",
+        "--prec-div=true",
+        "--prec-sqrt=true",
+        "--relocatable-device-code=true",
+        "--device-debug",
+        "-lineinfo",
+    ];
+
     private static readonly string[] DefaultOptions =
     [
         "--gpu-architecture=sm_86",
@@ -49,7 +65,7 @@ public sealed class NvrtcTests
         var libraries = CudaLibraries.Load();
 
         Assert.NotEmpty(libraries.SearchedNames);
-        Assert.Contains("libnvrtc.so.12", libraries.SearchedNames);
+        Assert.Contains("libnvrtc.so.12", libraries.SearchedNames, StringComparer.Ordinal);
     }
 
     [Fact]
@@ -82,8 +98,8 @@ public sealed class NvrtcTests
 
         Assert.Equal(CudaImageKind.Cubin, image.Kind);
         Assert.NotEmpty(image.Bytes);
-        Assert.Equal(new byte[] { 0x7F, (byte)'E', (byte)'L', (byte)'F' }, image.Bytes.AsSpan()[..4].ToArray());
-        Assert.Equal(DefaultOptions, image.Options);
+        Assert.Equal(ElfMagic, image.Bytes.AsSpan()[..4].ToArray());
+        Assert.Equal(DefaultOptions, image.Options, StringComparer.Ordinal);
     }
 
     [Fact]
@@ -106,7 +122,7 @@ public sealed class NvrtcTests
         var list = CudaCompiler.BuildOptionList(
             Request(CudaTarget.Real(8, 6), new CudaCompileOptions { Math = CudaMathMode.None }));
 
-        Assert.Equal(new[] { "--gpu-architecture=sm_86", "--std=c++17" }, list);
+        Assert.Equal(MathNoneOptions, list);
     }
 
     [Fact]
@@ -158,19 +174,7 @@ public sealed class NvrtcTests
 
         var list = CudaCompiler.BuildOptionList(Request(CudaTarget.Virtual(7, 5), options));
 
-        Assert.Equal(
-            new[]
-            {
-                "--gpu-architecture=compute_75",
-                "--std=c++14",
-                "--fmad=false",
-                "--prec-div=true",
-                "--prec-sqrt=true",
-                "--relocatable-device-code=true",
-                "--device-debug",
-                "-lineinfo",
-            },
-            list);
+        Assert.Equal(EveryOption, list);
     }
 
     [Fact]
@@ -181,7 +185,7 @@ public sealed class NvrtcTests
         var exception = Assert.Throws<CudaCompileException>(() => NewCompiler().Compile(request));
 
         Assert.NotEmpty(exception.Log);
-        Assert.Equal(DefaultOptions, exception.Options);
+        Assert.Equal(DefaultOptions, exception.Options, StringComparer.Ordinal);
         Assert.NotEqual(0, exception.ResultCode);
     }
 
@@ -240,7 +244,8 @@ public sealed class NvrtcTests
 
         _ = compiler.Compile(Request(CudaTarget.Virtual(8, 6)));
 
-        var stageEvent = Assert.Single(events);
+        Assert.True(events.Count == 1);
+        var stageEvent = events[0];
         Assert.Equal(CudaStage.Compile, stageEvent.Stage);
         Assert.Equal("test.cu", stageEvent.Name);
         Assert.False(stageEvent.CacheHit);

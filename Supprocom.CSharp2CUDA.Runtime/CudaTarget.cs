@@ -19,6 +19,7 @@ public sealed class CudaTarget
 
     public static CudaTarget HighestVirtual(CudaCompiler compiler)
     {
+        ArgumentNullException.ThrowIfNull(compiler);
         var highest = 0;
         foreach (var architecture in compiler.SupportedArchitectures)
             highest = Math.Max(highest, architecture);

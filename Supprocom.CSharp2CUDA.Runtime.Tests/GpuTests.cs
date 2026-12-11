@@ -16,6 +16,8 @@ public sealed unsafe class GpuTests
         }
         """;
 
+    private const string TrapSource = "extern \"C\" __global__ void trap_kernel() { asm(\"trap;\"); }";
+
     private const string LinkUnitA = "__device__ int f(int x) { return x * 2 + 1; }";
 
     private const string LinkUnitB = """
@@ -69,7 +71,7 @@ public sealed unsafe class GpuTests
         Run(module, module.GetFunction("vadd"), 4, 256, deviceA.DevicePointer, deviceB.DevicePointer, deviceC.DevicePointer, count);
         module.Synchronize();
 
-        var result = gpu.Download<int>(deviceC, count);
+        var result = GpuSession.Download<int>(deviceC, count);
         for (var index = 0; index < count; index++)
             Assert.Equal(index * 4, result[index]);
     }
@@ -91,7 +93,7 @@ public sealed unsafe class GpuTests
         RunTwo(module, module.GetFunction("use_f"), output.DevicePointer, count);
         module.Synchronize();
 
-        var result = gpu.Download<int>(output, count);
+        var result = GpuSession.Download<int>(output, count);
         for (var index = 0; index < count; index++)
             Assert.Equal((index * 2) + 1, result[index]);
     }
@@ -146,9 +148,27 @@ public sealed unsafe class GpuTests
         RunScale(module, module.GetFunction("scale_values"), deviceInput.DevicePointer, deviceOutput.DevicePointer, count);
         module.Synchronize();
 
-        var actual = gpu.Download<float>(deviceOutput, count);
+        var actual = GpuSession.Download<float>(deviceOutput, count);
         for (var index = 0; index < count; index++)
             Assert.Equal((input[index] * 1.5f + 0.25f) / 3.0f, actual[index]);
+    }
+
+    [Fact]
+    public void StickyErrorIsPreservedAsTheInnerExceptionOfDispose()
+    {
+        using var gpu = new GpuSession(ownContext: true);
+        var image = gpu.Compile(TrapSource, CudaTargetKind.Real);
+        var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+        var function = module.GetFunction("trap_kernel");
+        module.Launch(function, (1, 1, 1), (1, 1, 1), 0, default);
+
+        var first = Assert.Throws<CudaDriverException>(module.Synchronize);
+        var moduleDispose = Assert.Throws<CudaDriverException>(module.Dispose);
+
+        Assert.Same(first, moduleDispose.InnerException);
+        var contextDispose = Record.Exception(gpu.Context.Dispose);
+        if (contextDispose is not null)
+            Assert.Same(first, contextDispose.InnerException);
     }
 
     private static void Run(
@@ -212,9 +232,9 @@ public sealed unsafe class GpuTests
         private readonly CudaCompiler compiler = new(CudaLibraries.Load());
         private readonly CudaDevice device = CudaDevice.Get(0);
 
-        public GpuSession()
+        public GpuSession(bool ownContext = false)
         {
-            Context = CudaContext.RetainPrimary(device);
+            Context = ownContext ? CudaContext.CreateOwned(device) : CudaContext.RetainPrimary(device);
         }
 
         public CudaContext Context { get; }
@@ -240,7 +260,7 @@ public sealed unsafe class GpuTests
             return buffer;
         }
 
-        public T[] Download<T>(CudaDeviceBuffer buffer, int count)
+        public static T[] Download<T>(CudaDeviceBuffer buffer, int count)
             where T : unmanaged
         {
             var values = new T[count];

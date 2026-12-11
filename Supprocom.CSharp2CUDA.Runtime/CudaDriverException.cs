@@ -36,6 +36,20 @@ public sealed class CudaDriverException : Exception
         Log = log;
     }
 
+    internal CudaDriverException(
+        int code,
+        string errorName,
+        string operation,
+        string log,
+        Exception? innerException)
+        : base(FormatMessage(code, errorName, operation, log), innerException)
+    {
+        Code = code;
+        ErrorName = errorName;
+        Operation = operation;
+        Log = log;
+    }
+
     public int Code { get; }
     public string ErrorName { get; }
     public string Operation { get; }
@@ -47,12 +61,16 @@ public sealed class CudaDriverException : Exception
             throw Create(result, operation, log);
     }
 
-    internal static CudaDriverException Create(int result, string operation, string log)
+    internal static CudaDriverException Create(
+        int result,
+        string operation,
+        string log,
+        Exception? innerException = null)
     {
         var name = DriverNative.GetErrorName(result, out var pointer) == 0
             ? Marshal.PtrToStringUTF8(pointer) ?? "unknown"
             : "unknown";
-        return new CudaDriverException(result, name, operation, log);
+        return new CudaDriverException(result, name, operation, log, innerException);
     }
 
     private static string FormatMessage(int code, string errorName, string operation, string log) =>

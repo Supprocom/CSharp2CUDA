@@ -38,6 +38,8 @@ public sealed unsafe class CudaLinker : IDisposable
         CudaLinkOptions options,
         CudaRuntimeEvents? events = null)
     {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(options);
         context.MakeCurrent();
         var log = (byte*)NativeMemory.AllocZeroed((nuint)options.ErrorLogBytes);
         var keys = stackalloc int[4];
@@ -57,15 +59,16 @@ public sealed unsafe class CudaLinker : IDisposable
         var result = DriverNative.LinkCreate(count, keys, values, out var state);
         if (result != 0)
         {
-            var failure = CudaDriverException.Create(result, "cuLinkCreate", ReadLog(log));
+            var text = ReadLog(log);
             NativeMemory.Free(log);
-            throw failure;
+            context.Require(result, "cuLinkCreate", text);
         }
         return new CudaLinker(context, state, log, events);
     }
 
     public void Add(CudaCompiledImage image)
     {
+        ArgumentNullException.ThrowIfNull(image);
         context.MakeCurrent();
         var isPtx = image.Kind == CudaImageKind.Ptx;
         var data = isPtx
@@ -93,7 +96,7 @@ public sealed unsafe class CudaLinker : IDisposable
         context.MakeCurrent();
         Require(DriverNative.LinkComplete(state, out var image, out var size), "cuLinkComplete");
         var linked = ImmutableArray.Create(new ReadOnlySpan<byte>((void*)image, checked((int)size)));
-        events?.Raise(new CudaStageEvent(CudaStage.Link, "link", timer.Elapsed));
+        events?.Publish(new CudaStageEvent(CudaStage.Link, "link", timer.Elapsed));
         return linked;
     }
 
@@ -102,10 +105,10 @@ public sealed unsafe class CudaLinker : IDisposable
         if (disposed)
             return;
         disposed = true;
-        context.MakeCurrent();
+        context.MakeCurrentOnDispose();
         var result = DriverNative.LinkDestroy(state);
         NativeMemory.Free(errorLog);
-        CudaDriverException.Require(result, "cuLinkDestroy");
+        context.RequireOnDispose(result, "cuLinkDestroy");
     }
 
     private static string ReadLog(byte* log) => Marshal.PtrToStringUTF8((nint)log) ?? string.Empty;
@@ -113,6 +116,6 @@ public sealed unsafe class CudaLinker : IDisposable
     private void Require(int result, string operation)
     {
         if (result != 0)
-            throw CudaDriverException.Create(result, operation, ReadLog(errorLog));
+            context.Require(result, operation, ReadLog(errorLog));
     }
 }

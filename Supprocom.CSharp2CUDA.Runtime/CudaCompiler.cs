@@ -19,11 +19,15 @@ public sealed unsafe class CudaCompiler
     public CudaLibraries Libraries { get; }
     public ImmutableArray<int> SupportedArchitectures { get; }
 
-    public static IReadOnlyList<string> BuildOptionList(CudaCompileRequest request) =>
-        BuildOptions(request);
+    public static IReadOnlyList<string> BuildOptionList(CudaCompileRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return BuildOptions(request);
+    }
 
     public CudaCompiledImage Compile(CudaCompileRequest request)
     {
+        ArgumentNullException.ThrowIfNull(request);
         RequireSupported(request.Target);
         var options = BuildOptions(request);
         var timer = Stopwatch.StartNew();
@@ -34,7 +38,7 @@ public sealed unsafe class CudaCompiler
             var log = ReadLog(program);
             var isReal = request.Target.Kind == CudaTargetKind.Real;
             var bytes = isReal ? ReadCubin(program, options) : ReadPtx(program, options);
-            events?.Raise(new CudaStageEvent(CudaStage.Compile, request.ProgramName, timer.Elapsed));
+            events?.Publish(new CudaStageEvent(CudaStage.Compile, request.ProgramName, timer.Elapsed));
             return new CudaCompiledImage(
                 isReal ? CudaImageKind.Cubin : CudaImageKind.Ptx,
                 bytes,

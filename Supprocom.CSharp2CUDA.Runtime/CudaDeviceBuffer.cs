@@ -15,8 +15,9 @@ public sealed unsafe class CudaDeviceBuffer : IDisposable
 
     public static CudaDeviceBuffer Allocate(CudaContext context, ulong bytes)
     {
+        ArgumentNullException.ThrowIfNull(context);
         context.MakeCurrent();
-        CudaDriverException.Require(DriverNative.MemAlloc(out var pointer, (nuint)bytes), "cuMemAlloc");
+        context.Require(DriverNative.MemAlloc(out var pointer, (nuint)bytes), "cuMemAlloc");
         return new CudaDeviceBuffer(context, pointer);
     }
 
@@ -24,7 +25,7 @@ public sealed unsafe class CudaDeviceBuffer : IDisposable
     {
         context.MakeCurrent();
         fixed (byte* data = source)
-            CudaDriverException.Require(
+            context.Require(
                 DriverNative.MemcpyHtoD(DevicePointer, data, (nuint)source.Length),
                 "cuMemcpyHtoD");
     }
@@ -33,7 +34,7 @@ public sealed unsafe class CudaDeviceBuffer : IDisposable
     {
         context.MakeCurrent();
         fixed (byte* data = destination)
-            CudaDriverException.Require(
+            context.Require(
                 DriverNative.MemcpyDtoH(data, DevicePointer, (nuint)destination.Length),
                 "cuMemcpyDtoH");
     }
@@ -43,7 +44,7 @@ public sealed unsafe class CudaDeviceBuffer : IDisposable
         if (disposed)
             return;
         disposed = true;
-        context.MakeCurrent();
-        CudaDriverException.Require(DriverNative.MemFree(DevicePointer), "cuMemFree");
+        context.MakeCurrentOnDispose();
+        context.RequireOnDispose(DriverNative.MemFree(DevicePointer), "cuMemFree");
     }
 }

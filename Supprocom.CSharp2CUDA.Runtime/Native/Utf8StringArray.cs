@@ -25,13 +25,11 @@ internal sealed class Utf8StringArray : IDisposable
 
     public void Dispose()
     {
-        for (var index = 0; index < pointers.Length; index++)
+        foreach (var pointer in pointers)
         {
-            if (pointers[index] != 0)
-            {
-                Marshal.FreeCoTaskMem(pointers[index]);
-                pointers[index] = 0;
-            }
+            if (pointer != 0)
+                Marshal.FreeCoTaskMem(pointer);
         }
+        Array.Clear(pointers);
     }
 }

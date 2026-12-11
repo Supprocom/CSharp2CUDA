@@ -19,20 +19,21 @@ public sealed unsafe class CudaModule : IDisposable
         ReadOnlySpan<byte> image,
         CudaRuntimeEvents? events = null)
     {
+        ArgumentNullException.ThrowIfNull(context);
         var timer = Stopwatch.StartNew();
         context.MakeCurrent();
         var terminated = CudaImages.EnsureTerminated(image);
         nint module;
         fixed (byte* data = terminated)
-            CudaDriverException.Require(DriverNative.ModuleLoadData(out module, data), "cuModuleLoadData");
-        events?.Raise(new CudaStageEvent(CudaStage.Load, "module", timer.Elapsed));
+            context.Require(DriverNative.ModuleLoadData(out module, data), "cuModuleLoadData");
+        events?.Publish(new CudaStageEvent(CudaStage.Load, "module", timer.Elapsed));
         return new CudaModule(context, module);
     }
 
     public CudaFunction GetFunction(string name)
     {
         context.MakeCurrent();
-        CudaDriverException.Require(
+        context.Require(
             DriverNative.ModuleGetFunction(out var function, handle, name),
             "cuModuleGetFunction");
         return new CudaFunction(name, function);
@@ -41,7 +42,7 @@ public sealed unsafe class CudaModule : IDisposable
     public CudaGlobal GetGlobal(string name)
     {
         context.MakeCurrent();
-        CudaDriverException.Require(
+        context.Require(
             DriverNative.ModuleGetGlobal(out var pointer, out var size, handle, name),
             "cuModuleGetGlobal");
         return new CudaGlobal(pointer, size);
@@ -54,10 +55,11 @@ public sealed unsafe class CudaModule : IDisposable
         uint sharedBytes,
         ReadOnlySpan<nint> argumentPointers)
     {
+        ArgumentNullException.ThrowIfNull(function);
         context.MakeCurrent();
         fixed (nint* arguments = argumentPointers)
         {
-            CudaDriverException.Require(
+            context.Require(
                 DriverNative.LaunchKernel(
                     function.Handle,
                     grid.x,
@@ -77,7 +79,7 @@ public sealed unsafe class CudaModule : IDisposable
     public void Synchronize()
     {
         context.MakeCurrent();
-        CudaDriverException.Require(DriverNative.CtxSynchronize(), "cuCtxSynchronize");
+        context.Require(DriverNative.CtxSynchronize(), "cuCtxSynchronize");
     }
 
     public void Dispose()
@@ -85,7 +87,7 @@ public sealed unsafe class CudaModule : IDisposable
         if (disposed)
             return;
         disposed = true;
-        context.MakeCurrent();
-        CudaDriverException.Require(DriverNative.ModuleUnload(handle), "cuModuleUnload");
+        context.MakeCurrentOnDispose();
+        context.RequireOnDispose(DriverNative.ModuleUnload(handle), "cuModuleUnload");
     }
 }

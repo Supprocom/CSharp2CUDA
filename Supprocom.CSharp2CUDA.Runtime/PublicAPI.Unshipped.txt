@@ -84,7 +84,7 @@ static Supprocom.CSharp2CUDA.Runtime.CudaGlobal.operator !=(Supprocom.CSharp2CUD
 static Supprocom.CSharp2CUDA.Runtime.CudaGlobal.operator ==(Supprocom.CSharp2CUDA.Runtime.CudaGlobal? left, Supprocom.CSharp2CUDA.Runtime.CudaGlobal? right) -> bool
 Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents
 Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents.CudaRuntimeEvents(System.Action<Supprocom.CSharp2CUDA.Runtime.CudaStageEvent!>! sink) -> void
-Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents.Raise(Supprocom.CSharp2CUDA.Runtime.CudaStageEvent! stageEvent) -> void
+Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents.Publish(Supprocom.CSharp2CUDA.Runtime.CudaStageEvent! stageEvent) -> void
 Supprocom.CSharp2CUDA.Runtime.CudaLibraryOptions
 Supprocom.CSharp2CUDA.Runtime.CudaLibraryOptions.CudaLibraryOptions() -> void
 Supprocom.CSharp2CUDA.Runtime.CudaLibraryOptions.NvrtcLibrary.get -> string?
