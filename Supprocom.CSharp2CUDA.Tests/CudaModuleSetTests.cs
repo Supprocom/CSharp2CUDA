@@ -298,4 +298,28 @@ public sealed class CudaModuleSetTests
 
         Assert.True(result.Succeeded, Ids(result));
     }
+
+    [Fact]
+    public void ExternalPointerViewBindsToAnInlineArrayDefinitionField()
+    {
+        var result = Set(
+            null,
+            StructUnit("A", "        [CudaInlineArray(3)] public int* Items;"),
+            StructUnit("B", "        public int* Items;", external: true));
+
+        Assert.True(result.Succeeded, Ids(result));
+        Assert.Equal(1, Count(result.Source, "struct Entry\n{"));
+    }
+
+    [Fact]
+    public void ExternalPointerViewWithADifferentPointeeCollides()
+    {
+        var result = Set(
+            null,
+            StructUnit("A", "        [CudaInlineArray(3)] public int* Items;"),
+            StructUnit("B", "        public float* Items;", external: true));
+
+        var collision = Only(result, "CS2CUDA011");
+        Assert.True(collision.AdditionalLocations.Count == 1);
+    }
 }

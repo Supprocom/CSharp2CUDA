@@ -3168,6 +3168,13 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
             // An external declaration is a partial view: each of its members must exist in the definition.
             var defined = GetStructMemberKeys(canonical).ToHashSet(StringComparer.Ordinal);
+            // A view may spell an inline array field "T* name": element access works on both.
+            foreach (var field in canonical.Fields.Where(static field =>
+                         !field.Symbol.IsStatic && field.InlineArrayLength > 0))
+            {
+                defined.Add(GetIdentifier(field.Symbol) + "=" +
+                    FormatType(field.ElementType, false, field.Declaration.GetLocation()) + "*/0");
+            }
             foreach (var view in externals)
             {
                 if (!GetStructMemberKeys(view).All(defined.Contains))
