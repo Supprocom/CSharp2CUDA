@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,7 +9,18 @@ namespace Supprocom.CSharp2CUDA.Tool;
 
 internal static class CudaScaffoldBuilder
 {
-    public const string CorePackageVersion = "0.3.4";
+    // The scaffold references the core package at the version this tool was packed with.
+    public static string CorePackageVersion { get; } = ReadPackageVersion();
+
+    private static string ReadPackageVersion()
+    {
+        var assembly = typeof(CudaScaffoldBuilder).Assembly;
+        var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? throw new InvalidOperationException(
+                $"The assembly {assembly.GetName().Name} has no informational version.");
+        var separator = informational.IndexOf('+', StringComparison.Ordinal);
+        return separator < 0 ? informational : informational[..separator];
+    }
 
     public static CudaScaffoldPlan Build(
         CudaProjectModel model,

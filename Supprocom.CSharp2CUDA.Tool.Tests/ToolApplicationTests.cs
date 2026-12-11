@@ -12,6 +12,26 @@ public sealed class ToolApplicationTests : IDisposable
         "csharp2cuda-tool-tests",
         Guid.NewGuid().ToString("N"));
 
+    private static string ExpectedCorePackageVersion
+    {
+        get
+        {
+            var informational = System.Reflection.CustomAttributeExtensions
+                .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(
+                    typeof(CudaScaffoldBuilder).Assembly)!
+                .InformationalVersion;
+            var separator = informational.IndexOf('+', StringComparison.Ordinal);
+            return separator < 0 ? informational : informational[..separator];
+        }
+    }
+
+    [Fact]
+    public void ScaffoldCorePackageVersionEqualsTheToolInformationalVersionWithoutBuildMetadata()
+    {
+        Assert.Equal(ExpectedCorePackageVersion, CudaScaffoldBuilder.CorePackageVersion);
+        Assert.DoesNotContain("+", CudaScaffoldBuilder.CorePackageVersion, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task CheckReportsCompatibleMappingsForOrdinaryMethod()
     {
@@ -68,7 +88,7 @@ public sealed class ToolApplicationTests : IDisposable
         var projectText = (await File.ReadAllTextAsync(Path.Combine(output, "Algorithms.Cuda.csproj")).ConfigureAwait(true));
         var adapter = (await File.ReadAllTextAsync(Path.Combine(output, "CudaAdapter.cs")).ConfigureAwait(true));
         Assert.Contains(
-            "PackageReference Include=\"Supprocom.CSharp2CUDA\" Version=\"0.3.4\"",
+            $"PackageReference Include=\"Supprocom.CSharp2CUDA\" Version=\"{ExpectedCorePackageVersion}\"",
             projectText,
             StringComparison.Ordinal);
         Assert.Contains(
