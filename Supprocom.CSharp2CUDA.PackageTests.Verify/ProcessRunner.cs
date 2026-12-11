@@ -44,6 +44,24 @@ internal sealed class ProcessRunner(
         return result.StandardOutput + result.StandardError;
     }
 
+    /// <summary>Runs a process and returns its exit code and combined output without judging the code.</summary>
+    public async Task<(int ExitCode, string Output)> RunForExitCodeAsync(
+        string name,
+        string fileName,
+        string[] arguments)
+    {
+        var result = await CaptureAsync(fileName, arguments, workingDirectory, environment, name)
+            .ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stdout.txt"), result.StandardOutput)
+            .ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stderr.txt"), result.StandardError)
+            .ConfigureAwait(false);
+        await File.WriteAllTextAsync(
+            Path.Combine(evidenceRoot, name + ".exit.txt"),
+            result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)).ConfigureAwait(false);
+        return (result.ExitCode, result.StandardOutput + result.StandardError);
+    }
+
     private static string TailOfStandardError(string standardError)
     {
         var lines = standardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

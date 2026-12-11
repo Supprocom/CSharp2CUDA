@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Supprocom.CSharp2CUDA"
+                      Version="[$(CSharp2CUDAPackageVersion)]" />
+    <PackageReference Include="Supprocom.CSharp2CUDA.Runtime"
+                      Version="[$(CSharp2CUDAPackageVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The program transpiles this same file at run time through CudaTranspileCache. -->
+    <Compile Update="Kernel.cs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
