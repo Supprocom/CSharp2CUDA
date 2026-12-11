@@ -72,8 +72,8 @@ internal sealed class CudaModuleEmitter(
         return new CudaModuleEmission(source, entryPoints, sourceMap, manifest);
     }
 
-    private CudaModuleManifest CreateManifest(
-        CudaStructPlan[] structures,
+    private (ImmutableArray<CudaManifestKernel> Kernels,
+        ImmutableArray<CudaManifestFunction> DeviceFunctions) CreateFunctionManifest(
         CudaFunctionPlan[] prototypes)
     {
         var kernels = plan.Functions
@@ -115,13 +115,12 @@ internal sealed class CudaModuleEmitter(
             })
             .ToImmutableArray();
 
-        var constantArrays = plan.ConstantArrays
-            .Select(static constant => new CudaManifestConstantArray(
-                constant.EmittedName,
-                ConstantArrayElementType,
-                constant.Values.Length))
-            .ToImmutableArray();
+        return (kernels, deviceFunctions);
+    }
 
+    private ImmutableArray<CudaManifestStruct> CreateStructManifest(
+        CudaStructPlan[] structures)
+    {
         var manifestStructs = ImmutableArray.CreateBuilder<CudaManifestStruct>();
         foreach (var structure in structures)
         {
@@ -168,11 +167,28 @@ internal sealed class CudaModuleEmitter(
                 members.ToImmutable()));
         }
 
+        return manifestStructs.ToImmutable();
+    }
+
+    private CudaModuleManifest CreateManifest(
+        CudaStructPlan[] structures,
+        CudaFunctionPlan[] prototypes)
+    {
+        var (kernels, deviceFunctions) = CreateFunctionManifest(prototypes);
+        var constantArrays = plan.ConstantArrays
+            .Select(static constant => new CudaManifestConstantArray(
+                constant.EmittedName,
+                ConstantArrayElementType,
+                constant.Values.Length))
+            .ToImmutableArray();
+
+        var manifestStructs = CreateStructManifest(structures);
+
         return new CudaModuleManifest(
             kernels,
             deviceFunctions,
             constantArrays,
-            manifestStructs.ToImmutable());
+            manifestStructs);
     }
 
     private static string GetManagedName(CudaFunctionPlan function) =>

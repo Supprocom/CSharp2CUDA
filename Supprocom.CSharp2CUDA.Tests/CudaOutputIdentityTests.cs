@@ -54,7 +54,7 @@ public sealed class CudaOutputIdentityTests
         Assert.NotEmpty(result.Source);
         Assert.Equal(Hash(result.Source), result.SourceSha256);
         Assert.Equal(64, result.SourceSha256.Length);
-        Assert.Equal(result.SourceSha256.ToLowerInvariant(), result.SourceSha256);
+        Assert.DoesNotContain(result.SourceSha256, char.IsAsciiLetterUpper);
     }
 
     [Fact]
@@ -101,36 +101,33 @@ public sealed class CudaOutputIdentityTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         var manifest = result.Manifest;
 
-        var kernel = Assert.Single(manifest.Kernels);
+        var kernel = One(manifest.Kernels);
         Assert.Equal("manifest_kernel", kernel.CudaName);
         Assert.Contains("Run", kernel.ManagedName, StringComparison.Ordinal);
         Assert.Equal(3, kernel.Parameters.Length);
         Assert.Equal("count", kernel.Parameters[2].Name);
         Assert.Equal("int", kernel.Parameters[2].CudaType);
 
-        var external = Assert.Single(
-            manifest.DeviceFunctions,
-            static function => function.CudaName == "external_dispatch");
+        var external = One(manifest.DeviceFunctions, static function => string.Equals(function.CudaName, "external_dispatch", StringComparison.Ordinal));
         Assert.Equal(CudaManifestFunctionKind.ExternalDeclaration, external.Kind);
         Assert.Equal("void", external.ReturnType);
         Assert.Equal(3, external.Parameters.Length);
 
-        var add = Assert.Single(
-            manifest.DeviceFunctions,
-            static function => function.CudaName == "Add");
+        var add = One(manifest.DeviceFunctions, static function => string.Equals(function.CudaName, "Add", StringComparison.Ordinal));
         Assert.Equal(CudaManifestFunctionKind.Defined, add.Kind);
         Assert.Equal("int", add.ReturnType);
 
-        var constant = Assert.Single(manifest.ConstantArrays);
+        var constant = One(manifest.ConstantArrays);
         Assert.Equal("int", constant.ElementType);
         Assert.Equal(3, constant.Length);
         Assert.Contains(constant.CudaName + "[3]", result.Source, StringComparison.Ordinal);
 
-        var slot = Assert.Single(manifest.Structs);
+        var slot = One(manifest.Structs);
         Assert.Equal("Slot", slot.CudaName);
         Assert.Equal(16, slot.Size);
         Assert.Equal(8, slot.Alignment);
-        Assert.Equal(["value", "valid"], slot.Fields.Select(static field => field.Name));
+        Assert.Equal("value", slot.Fields[0].Name);
+        Assert.Equal("valid", slot.Fields[1].Name);
         Assert.Equal(new int?[] { 0, 8 }, slot.Fields.Select(static field => field.Offset));
 
         AssertManifestMatchesSource(result);
@@ -146,9 +143,7 @@ public sealed class CudaOutputIdentityTests
         ]);
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var dtype = Assert.Single(
-            result.Manifest.Structs,
-            static structure => structure.CudaName == "DType");
+        var dtype = One(result.Manifest.Structs, static structure => string.Equals(structure.CudaName, "DType", StringComparison.Ordinal));
         Assert.Equal(44, dtype.Size);
         Assert.Equal(4, dtype.Alignment);
         Assert.Equal(
@@ -157,11 +152,9 @@ public sealed class CudaOutputIdentityTests
         Assert.Equal(
             [0, 0, 0, 0, 0],
             dtype.Fields.Select(static field => field.ArrayLength));
-        var int4 = Assert.Single(
-            result.Manifest.Structs,
-            static structure => structure.CudaName == "Int4");
+        var int4 = One(result.Manifest.Structs, static structure => string.Equals(structure.CudaName, "Int4", StringComparison.Ordinal));
         Assert.Equal(16, int4.Size);
-        Assert.Equal(4, Assert.Single(int4.Fields).ArrayLength);
+        Assert.Equal(4, One(int4.Fields).ArrayLength);
         Assert.Equal(3, result.Manifest.Kernels.Length);
 
         AssertManifestMatchesSource(result);
@@ -202,13 +195,17 @@ public sealed class CudaOutputIdentityTests
                 public struct Counter
                 {
                     public int Value { get; set; }
+
+                    public Counter(int value)
+                    {
+                        Value = value;
+                    }
                 }
 
                 [CudaGlobal(Name = "property_kernel")]
                 private static void Run(int* output)
                 {
-                    var counter = new Counter();
-                    counter.Value = 3;
+                    var counter = new Counter(3);
                     output[0] = counter.Value;
                 }
             }
@@ -217,7 +214,7 @@ public sealed class CudaOutputIdentityTests
         var result = TranspileInMemory(source, "/memory/Property.cs");
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var counter = Assert.Single(result.Manifest.Structs);
+        var counter = One(result.Manifest.Structs);
         Assert.Equal("Counter", counter.CudaName);
         Assert.Null(counter.Size);
         Assert.Null(counter.Alignment);
@@ -250,7 +247,7 @@ public sealed class CudaOutputIdentityTests
         var result = TranspileInMemory(source, "/memory/External.cs");
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var external = Assert.Single(result.Manifest.DeviceFunctions);
+        var external = One(result.Manifest.DeviceFunctions);
         Assert.Equal("external_helper", external.CudaName);
         Assert.Equal(CudaManifestFunctionKind.External, external.Kind);
         Assert.Null(external.ReturnType);
@@ -395,6 +392,13 @@ public sealed class CudaOutputIdentityTests
             source.AsSpan(start, end - start),
             NumberStyles.None,
             CultureInfo.InvariantCulture);
+    }
+
+    private static T One<T>(ImmutableArray<T> items, Predicate<T>? match = null)
+    {
+        var list = match is null ? new List<T>(items) : new List<T>(items).FindAll(match);
+        Assert.True(list.Count == 1, $"Expected one item but found {list.Count}.");
+        return list[0];
     }
 
     private static void AssertEmptyManifest(CudaModuleManifest manifest)

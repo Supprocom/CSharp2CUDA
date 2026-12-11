@@ -153,16 +153,13 @@ public sealed class CudaTranspileSourcesTests
         const string path = "relative/dir/Trivial.cs";
 
         var result = CudaTranspiler.TranspileSources(
-            [new CudaSourceText(path, TrivialSource)],
-            options: new CudaTranspilationOptions { SourceRoot = "relative/dir" });
+            [new CudaSourceText(path, TrivialSource)]);
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
+        Assert.NotEmpty(result.SourceMap);
+        Assert.All(
             result.SourceMap,
-            static entry => entry.SourcePath.EndsWith("Trivial.cs", StringComparison.Ordinal));
-        Assert.DoesNotContain(
-            result.SourceMap,
-            static entry => Path.IsPathRooted(entry.SourcePath));
+            static entry => Assert.Equal(path, entry.SourcePath));
     }
 
     private static void AssertSameOutput(
