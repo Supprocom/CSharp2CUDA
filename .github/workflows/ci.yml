@@ -40,6 +40,7 @@ jobs:
         run: >-
           dotnet test Supprocom.CSharp2CUDA.slnx
           --configuration Release --no-build
+          --filter "Category!=Gpu&Category!=Nvrtc"
           --logger "console;verbosity=minimal"
 
       - name: Pack exact source
