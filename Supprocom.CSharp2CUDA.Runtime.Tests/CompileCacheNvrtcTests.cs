@@ -32,8 +32,8 @@ public sealed class CompileCacheNvrtcTests : IDisposable
 
         Assert.Equal([CudaCacheEventKind.MemoryHit], CacheTestKeys.Kinds(events));
         Assert.NotEmpty(first.Bytes);
-        Assert.Equal(first.Bytes, disk.Bytes);
-        Assert.Equal(first.Bytes, memory.Bytes);
+        Assert.True(first.Bytes.AsSpan().SequenceEqual(disk.Bytes.AsSpan()));
+        Assert.True(first.Bytes.AsSpan().SequenceEqual(memory.Bytes.AsSpan()));
         Assert.Equal(first.Options, disk.Options, StringComparer.Ordinal);
     }
 

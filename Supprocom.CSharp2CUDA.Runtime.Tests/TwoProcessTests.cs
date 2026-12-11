@@ -55,19 +55,27 @@ public sealed class TwoProcessTests(ITestOutputHelper output) : IDisposable
         var counterFile = Path.Combine(root.Path, name + ".counter");
         var probe = FindProbe();
         var processes = new List<Process>();
-        var outputs = new List<Task<string>>();
+        var outputs = new List<System.Text.StringBuilder>();
         for (var index = 0; index < count; index++)
         {
             var process = Start(probe, cacheDirectory, counterFile, maxBytes);
+            var captured = new System.Text.StringBuilder();
+            process.OutputDataReceived += (_, received) =>
+            {
+                if (received.Data is not null)
+                    _ = captured.Append(received.Data).Append('\n');
+            };
+            process.BeginOutputReadLine();
             processes.Add(process);
-            outputs.Add(process.StandardOutput.ReadToEndAsync());
+            outputs.Add(captured);
         }
         var results = new List<string>();
         for (var index = 0; index < count; index++)
         {
             Assert.True(processes[index].WaitForExit(120_000), "The probe did not finish.");
+            processes[index].WaitForExit();
             Assert.True(processes[index].ExitCode == 0, processes[index].StandardError.ReadToEnd());
-            results.Add(outputs[index].GetAwaiter().GetResult());
+            results.Add(outputs[index].ToString());
             processes[index].Dispose();
         }
         var productions = File.Exists(counterFile) ? [.. File.ReadAllLines(counterFile)] : new List<string>();

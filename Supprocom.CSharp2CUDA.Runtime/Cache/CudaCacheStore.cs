@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
 namespace Supprocom.CSharp2CUDA.Runtime;
@@ -208,7 +209,7 @@ public sealed class CudaCacheStore
             var byTime = left.LastWriteTimeUtc.CompareTo(right.LastWriteTimeUtc);
             return byTime != 0 ? byTime : string.CompareOrdinal(left.Name, right.Name);
         });
-        foreach (var file in files)
+        foreach (ref readonly var file in CollectionsMarshal.AsSpan(files))
         {
             if (total <= options.MaxBytes)
                 break;
@@ -307,7 +308,7 @@ public sealed class CudaCacheStore
                     evicted.Add(oldest.Value);
                 }
             }
-            foreach (var entry in evicted)
+            foreach (ref readonly var entry in CollectionsMarshal.AsSpan(evicted))
                 onEvicted(entry.Hex, entry.ArtifactKind, entry.Bytes.Length);
         }
 

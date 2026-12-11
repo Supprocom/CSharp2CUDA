@@ -31,7 +31,7 @@ public sealed unsafe class LinkCacheGpuTests : IDisposable
         var second = cache.Link(context, [unitA, unitB], new CudaLinkOptions());
 
         Assert.Equal([CudaCacheEventKind.MemoryHit], CacheTestKeys.Kinds(events));
-        Assert.Equal(first, second);
+        Assert.True(first.AsSpan().SequenceEqual(second.AsSpan()));
         using var module = CudaModule.Load(context, second.AsSpan());
         const int count = 8;
         using var output = CudaDeviceBuffer.Allocate(context, count * sizeof(int));

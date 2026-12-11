@@ -132,7 +132,7 @@ public sealed class CacheStoreTests : IDisposable
             _ = store.GetOrAdd(key, "test", () => CacheTestKeys.Payload(1000, 1));
 
         var memoryEvicted = events.Where(static e => e.Kind == CudaCacheEventKind.MemoryEvicted).ToList();
-        Assert.Equal(1, memoryEvicted.Count);
+        Assert.True(memoryEvicted.Count == 1);
         Assert.Equal(keys[0].ToString(), memoryEvicted[0].KeyHex);
         Assert.Equal(1000, memoryEvicted[0].Bytes);
     }
@@ -189,7 +189,7 @@ public sealed class CacheStoreTests : IDisposable
         foreach (var image in new[] { second, third })
         {
             Assert.Equal(first.Kind, image.Kind);
-            Assert.Equal(first.Bytes, image.Bytes);
+            Assert.True(first.Bytes.AsSpan().SequenceEqual(image.Bytes.AsSpan()));
             Assert.Equal(first.Log, image.Log);
             Assert.Equal(first.Options, image.Options, StringComparer.Ordinal);
             Assert.Equal(first.Target.Kind, image.Target.Kind);

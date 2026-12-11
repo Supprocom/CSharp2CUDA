@@ -7,7 +7,7 @@ const int KeyCount = 3;
 
 if (args.Length != 6)
 {
-    await Console.Error.WriteLineAsync(
+    Console.Error.WriteLine(
         "usage: CacheProbe <cacheDirectory> <keySeed> <payloadSize> <counterFile> <maxBytes> <iterations>");
     return 2;
 }

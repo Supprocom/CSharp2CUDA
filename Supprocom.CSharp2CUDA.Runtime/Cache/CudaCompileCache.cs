@@ -22,7 +22,7 @@ public sealed class CudaCompileCache
 
     /// <summary>Creates a cache in front of a compiler.</summary>
     public CudaCompileCache(CudaCompiler compiler, CudaCacheStore store, CudaRuntimeEvents? events = null)
-        : this(new NvrtcCompilerBackend(compiler), store, events)
+        : this(new NvrtcCompilerBackend(compiler ?? throw new ArgumentNullException(nameof(compiler))), store, events)
     {
     }
 
