@@ -40,8 +40,17 @@ internal sealed class ProcessRunner(
         Check.That(
             result.ExitCode == expectedExitCode,
             name,
-            $"{fileName} returned {result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)} for {name}.");
+            $"{fileName} returned {result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)} for {name}.{TailOfStandardError(result.StandardError)}");
         return result.StandardOutput + result.StandardError;
+    }
+
+    private static string TailOfStandardError(string standardError)
+    {
+        var lines = standardError.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return lines.Length == 0
+            ? string.Empty
+            : Environment.NewLine + "Last standard error lines:" + Environment.NewLine +
+                string.Join(Environment.NewLine, lines.Skip(Math.Max(0, lines.Length - 20)));
     }
 
     public Task<string> DotNetAsync(string name, int expectedExitCode, string[] arguments)
