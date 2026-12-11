@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
@@ -14,10 +15,14 @@ Require(GeneratedPattern.Matches("cuda"), "The generated managed source is incor
 Require(args.Length == 4, "The package tool assembly paths, evidence path, or version are missing.");
 var expectedVersion = args[3];
 Require(
-    Version.TryParse(expectedVersion, out var parsedVersion) &&
-    parsedVersion.ToString(3) == expectedVersion,
+    Regex.IsMatch(
+        expectedVersion,
+        @"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
+        TimeSpan.FromSeconds(1)),
     "The expected package version is invalid.");
-var expectedAssemblyVersion = $"{expectedVersion}.0";
+// The assembly version is the numeric core of the package version; a prerelease label is not part of it.
+var expectedAssemblyVersion = $"{expectedVersion.Split('-')[0]}.0";
 
 var inputRoot = Path.Combine(AppContext.BaseDirectory, "Inputs");
 var singlePath = Path.Combine(inputRoot, "SingleKernel.cs");

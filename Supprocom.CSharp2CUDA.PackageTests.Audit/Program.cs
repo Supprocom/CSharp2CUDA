@@ -3,6 +3,7 @@ using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 if (args.Length != 5)
@@ -23,8 +24,11 @@ Require(
     !string.IsNullOrWhiteSpace(expectedBranch),
     "The expected repository branch is invalid.");
 Require(
-    Version.TryParse(expectedVersion, out var parsedVersion) &&
-string.Equals(parsedVersion.ToString(3), expectedVersion, StringComparison.Ordinal),
+    Regex.IsMatch(
+        expectedVersion,
+        @"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
+        TimeSpan.FromSeconds(1)),
     "The expected package version is invalid.");
 
 var nupkgPath = Path.Combine(
