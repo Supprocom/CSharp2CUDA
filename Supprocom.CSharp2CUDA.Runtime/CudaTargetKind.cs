@@ -1,0 +1,7 @@
+namespace Supprocom.CSharp2CUDA.Runtime;
+
+public enum CudaTargetKind
+{
+    Real,
+    Virtual,
+}
