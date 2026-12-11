@@ -18,5 +18,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Supprocom.CSharp2CUDA.Runtime\Supprocom.CSharp2CUDA.Runtime.csproj" />
+    <ProjectReference Include="..\Supprocom.CSharp2CUDA.Runtime.CacheProbe\Supprocom.CSharp2CUDA.Runtime.CacheProbe.csproj" />
   </ItemGroup>
+
+  <!-- The two-process tests run the probe with `dotnet exec`, which needs its runtimeconfig and deps next to it. -->
+  <Target Name="CopyCacheProbeHostFiles" AfterTargets="CopyFilesToOutputDirectory">
+    <PropertyGroup>
+      <_ProbeOutput>$(MSBuildThisFileDirectory)..\Supprocom.CSharp2CUDA.Runtime.CacheProbe\bin\$(Configuration)\$(TargetFramework)\</_ProbeOutput>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ProbeOutput)Supprocom.CSharp2CUDA.Runtime.CacheProbe.runtimeconfig.json;$(_ProbeOutput)Supprocom.CSharp2CUDA.Runtime.CacheProbe.deps.json"
+          DestinationFolder="$(OutDir)" />
+  </Target>
 </Project>

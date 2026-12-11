@@ -15,6 +15,7 @@ public sealed class CudaContext : IDisposable
     }
 
     internal nint Handle { get; }
+    internal CudaDevice Device => device;
 
     public static CudaContext RetainPrimary(CudaDevice device)
     {
