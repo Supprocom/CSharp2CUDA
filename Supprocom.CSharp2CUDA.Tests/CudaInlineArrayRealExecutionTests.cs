@@ -101,26 +101,6 @@ public sealed class CudaInlineArrayRealExecutionTests
         }
     }
 
-    [CudaFact]
-    public void CudaInlineArrayOutOfRangeIndexTrapsTheLaunch()
-    {
-        var result = InlineArrayProbeSources.Transpile(InlineArrayProbeSources.KernelsSource, "ProbeKernels.cs");
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-
-        // Each CudaTestRuntime owns its context, so the context poisoned by the trap is destroyed
-        // with this runtime and no other test observes it. The device memory is released with the
-        // context; calling Free on it afterwards would fail.
-        using var runtime = CudaTestRuntime.Create(result.Source);
-        var data = runtime.Allocate<DType>([default]);
-
-        runtime.Launch("inline_array_trap", 1, 1, 0, data, 3UL);
-        Assert.Equal(1, runtime.Read<DType>(data, 1)[0].num[3]);
-
-        var failure = Assert.Throws<InvalidOperationException>(() =>
-            runtime.Launch("inline_array_trap", 1, 1, 0, data, 4UL));
-        Assert.Contains("cuCtxSynchronize", failure.Message, StringComparison.Ordinal);
-    }
-
     private static DType CreateValue(
         int kind,
         int rows,

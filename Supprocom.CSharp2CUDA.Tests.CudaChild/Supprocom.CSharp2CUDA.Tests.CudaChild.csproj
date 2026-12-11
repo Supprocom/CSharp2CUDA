@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Supprocom.CSharp2CUDA.Tests.CudaChild</AssemblyName>
+    <RootNamespace>Supprocom.CSharp2CUDA.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Supprocom.CSharp2CUDA.Tests\CudaTestRuntime.cs" Link="CudaTestRuntime.cs" />
+  </ItemGroup>
+</Project>
