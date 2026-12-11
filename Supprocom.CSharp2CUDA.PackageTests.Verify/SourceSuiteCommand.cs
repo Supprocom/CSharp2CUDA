@@ -136,13 +136,14 @@ internal static class SourceSuiteCommand
             sourceRoot,
             "Supprocom.CSharp2CUDA.Tests",
             "Supprocom.CSharp2CUDA.Tests.csproj");
-        string[] common =
+        string[] commonPaths =
         [
             "-p:CSharp2CUDAPackageDirectory=" + context.PackageRoot,
             "-p:CSharp2CUDAPackageVersion=" + version,
             "-p:BaseOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "test-bin"),
             "-p:BaseIntermediateOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "test-obj")
         ];
+        string[] common = [await BuildChildAsync(context, runner, sourceRoot).ConfigureAwait(false), .. commonPaths];
         await runner.DotNetAsync("restore", 0, context.RestoreArguments(testProject, common))
             .ConfigureAwait(false);
         await runner.DotNetAsync(
@@ -162,6 +163,30 @@ internal static class SourceSuiteCommand
                 resultsDirectory,
                 .. common
             ]).ConfigureAwait(false);
+    }
+
+    // The helper the trap test starts is built on its own, so that it does not share the test
+    // project's intermediate directory. Returns the property that tells the test project where it is.
+    private static async Task<string> BuildChildAsync(RunContext context, ProcessRunner runner, string sourceRoot)
+    {
+        var childProject = Path.Combine(
+            sourceRoot,
+            "Supprocom.CSharp2CUDA.Tests.CudaChild",
+            "Supprocom.CSharp2CUDA.Tests.CudaChild.csproj");
+        string[] childPaths =
+        [
+            "-p:BaseOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "child-bin"),
+            "-p:BaseIntermediateOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "child-obj")
+        ];
+        await runner.DotNetAsync("child-restore", 0, context.RestoreArguments(childProject, childPaths))
+            .ConfigureAwait(false);
+        await runner.DotNetAsync(
+            "child-build",
+            0,
+            ["build", childProject, "--configuration", "Release", "--no-restore", .. childPaths])
+            .ConfigureAwait(false);
+        return "-p:CudaChildOutputDirectory=" +
+            PathGuard.WithTrailingSeparator(context.RunRoot, Path.Combine("child-bin", "Release", "net10.0"));
     }
 
     private static async Task CompareAssembliesAsync(RunContext context, string version)
