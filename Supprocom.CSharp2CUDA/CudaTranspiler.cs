@@ -213,6 +213,33 @@ public static class CudaTranspiler
         }
     }
 
+    private static void ReportNonClassMember(
+        MemberDeclarationSyntax member,
+        SemanticModel model,
+        INamedTypeSymbol? attribute,
+        bool attributedClassesOnly,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
+    {
+        var declaredSymbol = model.GetDeclaredSymbol(member);
+        var nonClassMarker = declaredSymbol is null
+            ? null
+            : GetMarker(declaredSymbol, attribute);
+        if (!attributedClassesOnly)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedSyntax,
+                member.GetLocation(),
+                member.Kind().ToString()));
+        }
+        else if (nonClassMarker is not null)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidTranslationUnit,
+                member.GetLocation(),
+                declaredSymbol!.Name));
+        }
+    }
+
     private static TranslationUnitSelection FindTranslationUnits(
         CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
@@ -240,24 +267,7 @@ public static class CudaTranspiler
 
                 if (member is not ClassDeclarationSyntax candidate)
                 {
-                    var declaredSymbol = model.GetDeclaredSymbol(member);
-                    var nonClassMarker = declaredSymbol is null
-                        ? null
-                        : GetMarker(declaredSymbol, attribute);
-                    if (!attributedClassesOnly)
-                    {
-                        diagnostics.Add(Diagnostic.Create(
-                            CudaDiagnostics.UnsupportedSyntax,
-                            member.GetLocation(),
-                            member.Kind().ToString()));
-                    }
-                    else if (nonClassMarker is not null)
-                    {
-                        diagnostics.Add(Diagnostic.Create(
-                            CudaDiagnostics.InvalidTranslationUnit,
-                            member.GetLocation(),
-                            declaredSymbol!.Name));
-                    }
+                    ReportNonClassMember(member, model, attribute, attributedClassesOnly, diagnostics);
                     continue;
                 }
 

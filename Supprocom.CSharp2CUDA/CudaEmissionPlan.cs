@@ -1294,6 +1294,17 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             ValidateStructMember(structure, member);
     }
 
+
+    private static IFieldSymbol? FindInstanceField(INamedTypeSymbol symbol)
+    {
+        foreach (var member in symbol.GetMembers())
+        {
+            if (member is IFieldSymbol { IsStatic: false } candidate)
+                return candidate;
+        }
+
+        return null;
+    }
     private void ValidateInlineArrayStruct(CudaStructPlan structure)
     {
         var attribute = symbols.GetInlineArrayStructAttribute(structure.Symbol);
@@ -1320,15 +1331,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             : 0;
         valid &= ValidateInlineArrayLength(name, length, location);
 
-        IFieldSymbol? element = null;
-        foreach (var member in structure.Symbol.GetMembers())
-        {
-            if (member is IFieldSymbol { IsStatic: false } candidate)
-            {
-                element = candidate;
-                break;
-            }
-        }
+        var element = FindInstanceField(structure.Symbol);
         if (element is null)
         {
             ReportUnsupportedSyntax(structure.Syntax);

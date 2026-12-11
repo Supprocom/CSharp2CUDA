@@ -43,7 +43,7 @@ internal static class PackageCommand
         var summary = $"Package SHA-256: {context.Hash}\nAll package build-integration checks passed.\n";
         await File.WriteAllTextAsync(Path.Combine(context.EvidenceRoot, "summary.txt"), summary)
             .ConfigureAwait(false);
-        Console.Out.WriteLine(summary.TrimEnd());
+        await Console.Out.WriteLineAsync(summary.TrimEnd()).ConfigureAwait(false);
         return 0;
     }
 

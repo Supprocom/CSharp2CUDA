@@ -73,7 +73,7 @@ internal static partial class ToolCommand
             "RefreshDeterminism=passed");
         await File.WriteAllTextAsync(Path.Combine(context.EvidenceRoot, "summary.txt"), summary)
             .ConfigureAwait(false);
-        Console.Out.WriteLine(summary);
+        await Console.Out.WriteLineAsync(summary).ConfigureAwait(false);
     }
 
     private static void CopyInput(RunContext context, string inputRoot)
