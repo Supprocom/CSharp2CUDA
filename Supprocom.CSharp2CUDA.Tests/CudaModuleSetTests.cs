@@ -232,4 +232,70 @@ public sealed class CudaModuleSetTests
 
         Assert.DoesNotContain(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA047", StringComparison.Ordinal));
     }
+
+    private const string FullFields = "        public int Id;\n        public double Weight;\n        public float Extra;";
+
+    [Theory]
+    [InlineData("        public double Weight;")]
+    [InlineData("        public float Extra;\n        public int Id;")]
+    public void ExternalPartialViewBindsToTheDefinition(string view)
+    {
+        var result = Set(null, StructUnit("A", FullFields), StructUnit("B", view, external: true));
+
+        Assert.True(result.Succeeded, Ids(result));
+        Assert.Equal(1, Count(result.Source, "struct Entry\n{"));
+    }
+
+    [Theory]
+    [InlineData("        public int Missing;", "extra field")]
+    [InlineData("        public float Weight;", "different type")]
+    public void ExternalViewDisagreeingWithTheDefinitionCollides(string view, string reason)
+    {
+        var result = Set(null, StructUnit("A", FullFields), StructUnit("B", view, external: true));
+
+        Assert.False(result.Succeeded, reason);
+        var collision = Only(result, "CS2CUDA011");
+        Assert.True(collision.AdditionalLocations.Count == 1, reason);
+    }
+
+    [Fact]
+    public void ConsistentExternalViewsWithoutADefinitionEmitNothingAndDoNotCollide()
+    {
+        var result = Set(
+            null,
+            StructUnit("A", Fields, external: true),
+            StructUnit("B", "        public double Weight;", external: true));
+
+        Assert.True(result.Succeeded, Ids(result));
+        Assert.Empty(result.Manifest.Structs);
+    }
+
+    [Fact]
+    public void InconsistentExternalViewsWithoutADefinitionCollide()
+    {
+        var result = Set(
+            null,
+            StructUnit("A", "        public int Id;", external: true),
+            StructUnit("B", "        public float Id;", external: true));
+
+        var collision = Only(result, "CS2CUDA011");
+        Assert.True(collision.AdditionalLocations.Count == 1);
+    }
+
+    [Fact]
+    public void ExternalStubsOfOneNameWithDifferentSignaturesAndNoDefinitionAreReported()
+    {
+        var result = Set(null, Caller("User"), Caller("Other", parameter: "double"));
+
+        Assert.Contains(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA046", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA011", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void IdenticalExternalStubsWithoutADefinitionDoNotCollide()
+    {
+        var result = Set(null, Caller("User"), Caller("Other"));
+
+        Assert.True(result.Succeeded, Ids(result));
+    }
 }

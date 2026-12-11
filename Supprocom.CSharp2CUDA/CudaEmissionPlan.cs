@@ -3027,6 +3027,17 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 ReportCollision(function.EmittedName, function.Syntax.Identifier.GetLocation(), structureLocation);
         }
 
+        ValidateExternalDeclarationGroups();
+
+        if (options.RequireExternalDefinitions)
+            ReportMissingExternalDefinitions();
+
+        if (boundExternals.Count > 0)
+            boundStubs = boundExternals;
+    }
+
+    private void ValidateExternalDeclarationGroups()
+    {
         // The same name with different parameters is never a legitimate stub of a definition.
         foreach (var group in Functions.GroupBy(static function => function.EmittedName, StringComparer.Ordinal))
         {
@@ -3040,11 +3051,18 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             }
         }
 
-        if (options.RequireExternalDefinitions)
-            ReportMissingExternalDefinitions();
-
-        if (boundExternals.Count > 0)
-            boundStubs = boundExternals;
+        foreach (var group in Functions.GroupBy(static function => function.EmittedName, StringComparer.Ordinal))
+        {
+            // Plain externals of one name with no definition must still agree with each other.
+            if (group.Any(static function => !function.IsExternal))
+                continue;
+            var stubs = group.Where(IsPlainExternal).ToArray();
+            foreach (var stub in stubs.Skip(1))
+            {
+                if (!HasParameterKey(stub, stubs[0]))
+                    ReportExternalMismatch(stub, stubs[0]);
+            }
+        }
     }
 
     private HashSet<CudaFunctionPlan>? boundStubs;
@@ -3126,20 +3144,89 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 .OrderBy(static item => item.Syntax.SyntaxTree.FilePath, StringComparer.Ordinal)
                 .ThenBy(static item => item.Syntax.SpanStart)
                 .ToArray();
-            var sameShape = members.Select(CreateStructShapeKey).Distinct(StringComparer.Ordinal).Count() == 1;
-            var sameLayout = members.Where(static item => !item.IsExternal)
-                .Select(CreateStructLayoutKey).Distinct(StringComparer.Ordinal).Count() <= 1;
+            var definitions = members.Where(static item => !item.IsExternal).ToArray();
+            var externals = members.Where(static item => item.IsExternal).ToArray();
+
+            if (definitions.Length == 0)
+            {
+                MergeExternalViews(structures, externals);
+                continue;
+            }
+
+            // Definitions must be identical, layout included. Otherwise the group stays and collides.
+            var sameShape = definitions.Select(CreateStructShapeKey).Distinct(StringComparer.Ordinal).Count() == 1;
+            var sameLayout = definitions.Select(CreateStructLayoutKey).Distinct(StringComparer.Ordinal).Count() == 1;
             if (!sameShape || !sameLayout)
                 continue;
 
-            var canonical = members.FirstOrDefault(static item => !item.IsExternal) ?? members[0];
-            foreach (var duplicate in members)
+            var canonical = definitions[0];
+            foreach (var duplicate in definitions.Skip(1))
             {
-                if (ReferenceEquals(duplicate, canonical))
-                    continue;
                 structures.Remove(duplicate);
                 structPlans[duplicate.Symbol] = canonical;
             }
+
+            // An external declaration is a partial view: each of its members must exist in the definition.
+            var defined = GetStructMemberKeys(canonical).ToHashSet(StringComparer.Ordinal);
+            foreach (var view in externals)
+            {
+                if (!GetStructMemberKeys(view).All(defined.Contains))
+                {
+                    ReportCollision(
+                        canonical.EmittedName,
+                        canonical.Syntax.Identifier.GetLocation(),
+                        view.Syntax.Identifier.GetLocation());
+                }
+                structures.Remove(view);
+                structPlans[view.Symbol] = canonical;
+            }
+        }
+    }
+
+    private void MergeExternalViews(List<CudaStructPlan> structures, CudaStructPlan[] views)
+    {
+        // Views of a struct with no definition emit nothing; they only have to agree with each other.
+        var seen = new Dictionary<string, (string Key, Location Location)>(StringComparer.Ordinal);
+        var canonical = views[0];
+        foreach (var view in views)
+        {
+            foreach (var key in GetStructMemberKeys(view))
+            {
+                var name = key[..key.IndexOf('=', StringComparison.Ordinal)];
+                if (!seen.TryGetValue(name, out var prior))
+                {
+                    seen.Add(name, (key, view.Syntax.Identifier.GetLocation()));
+                }
+                else if (!string.Equals(prior.Key, key, StringComparison.Ordinal))
+                {
+                    ReportCollision(
+                        view.EmittedName,
+                        view.Syntax.Identifier.GetLocation(),
+                        prior.Location);
+                }
+            }
+            if (!ReferenceEquals(view, canonical))
+            {
+                structures.Remove(view);
+                structPlans[view.Symbol] = canonical;
+            }
+        }
+    }
+
+    // One entry per emitted member: "name=type/inlineLength" (fields) or "name=p:type" (properties).
+    private IEnumerable<string> GetStructMemberKeys(CudaStructPlan structure)
+    {
+        foreach (var field in structure.Fields.Where(static field => !field.Symbol.IsStatic))
+        {
+            yield return GetIdentifier(field.Symbol) + "=" +
+                FormatType(field.ElementType, false, field.Declaration.GetLocation()) + "/" +
+                field.InlineArrayLength.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        for (var index = 0; index < structure.Properties.Count; index++)
+        {
+            var property = structure.Properties[index];
+            yield return GetIdentifier(property.Symbol) + "=p:" +
+                FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation());
         }
     }
 
