@@ -760,6 +760,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         foreach (ref readonly var structure in CollectionsMarshal.AsSpan(structures))
             ValidateStruct(structure);
         ValidateStructLayouts(structures);
+        MergeIdenticalStructs(structures);
 
         Structs = OrderStructs(structures).ToImmutableArray();
         Functions = functions
@@ -778,6 +779,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         ValidateGlobalCollisions();
         ComputePureFunctions();
+        if (boundStubs is not null)
+        {
+            // A bound stub declares nothing of its own; it is neither emitted nor listed.
+            Functions = Functions.Where(function => !boundStubs.Contains(function)).ToImmutableArray();
+        }
 
         if (diagnostics.All(static diagnostic =>
                 diagnostic.Severity != DiagnosticSeverity.Error))
@@ -2968,24 +2974,48 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         var names = new Dictionary<string, Location>(StringComparer.Ordinal);
         foreach (var constant in ConstantArrays)
         {
-            if (!names.TryAdd(constant.EmittedName, constant.Variable.Identifier.GetLocation()))
-                ReportCollision(constant.EmittedName, constant.Variable.Identifier.GetLocation());
+            if (!names.TryGetValue(constant.EmittedName, out var first))
+                names.Add(constant.EmittedName, constant.Variable.Identifier.GetLocation());
+            else
+                ReportCollision(constant.EmittedName, constant.Variable.Identifier.GetLocation(), first);
         }
         foreach (var structure in Structs)
         {
-            if (!names.TryAdd(structure.EmittedName, structure.Syntax.Identifier.GetLocation()))
-                ReportCollision(structure.EmittedName, structure.Syntax.Identifier.GetLocation());
+            if (!names.TryGetValue(structure.EmittedName, out var first))
+                names.Add(structure.EmittedName, structure.Syntax.Identifier.GetLocation());
+            else
+                ReportCollision(structure.EmittedName, structure.Syntax.Identifier.GetLocation(), first);
         }
 
-        var signatures = new Dictionary<string, Location>(StringComparer.Ordinal);
+        var signatures = new Dictionary<string, CudaFunctionPlan>(StringComparer.Ordinal);
         var externCNames = new Dictionary<string, Location>(StringComparer.Ordinal);
+        var boundExternals = new HashSet<CudaFunctionPlan>(ReferenceEqualityComparer.Instance);
         foreach (var function in Functions)
         {
             var parameterTypes = Enumerable.Range(0, function.Symbol.Parameters.Length)
                 .Select(index => FormatParameterType(function, index));
             var signature = $"{function.EmittedName}({string.Join(",", parameterTypes)})";
-            if (!signatures.TryAdd(signature, function.Syntax.Identifier.GetLocation()))
-                ReportCollision(signature, function.Syntax.Identifier.GetLocation());
+            if (!signatures.TryGetValue(signature, out var prior))
+            {
+                signatures.Add(signature, function);
+            }
+            else if (IsPlainExternal(function) || IsPlainExternal(prior))
+            {
+                // A stub binds to an identical definition (or to an identical earlier stub).
+                var stub = IsPlainExternal(function) ? function : prior;
+                var other = ReferenceEquals(stub, function) ? prior : function;
+                if (string.Equals(FormatReturnType(stub), FormatReturnType(other), StringComparison.Ordinal))
+                    boundExternals.Add(stub);
+                else
+                    ReportExternalMismatch(stub, other);
+            }
+            else
+            {
+                ReportCollision(
+                    signature,
+                    function.Syntax.Identifier.GetLocation(),
+                    prior.Syntax.Identifier.GetLocation());
+            }
 
             if (function.Kind == CudaFunctionKind.Global && function.ExternC &&
                 !externCNames.TryAdd(function.EmittedName, function.Syntax.Identifier.GetLocation()))
@@ -2993,9 +3023,157 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 ReportCollision(function.EmittedName, function.Syntax.Identifier.GetLocation());
             }
 
-            if (names.ContainsKey(function.EmittedName))
-                ReportCollision(function.EmittedName, function.Syntax.Identifier.GetLocation());
+            if (names.TryGetValue(function.EmittedName, out var structureLocation))
+                ReportCollision(function.EmittedName, function.Syntax.Identifier.GetLocation(), structureLocation);
         }
+
+        // The same name with different parameters is never a legitimate stub of a definition.
+        foreach (var group in Functions.GroupBy(static function => function.EmittedName, StringComparer.Ordinal))
+        {
+            var definition = group.FirstOrDefault(static function => !function.IsExternal);
+            if (definition is null)
+                continue;
+            foreach (var stub in group.Where(IsPlainExternal))
+            {
+                if (!HasParameterKey(stub, definition))
+                    ReportExternalMismatch(stub, definition);
+            }
+        }
+
+        if (options.RequireExternalDefinitions)
+            ReportMissingExternalDefinitions();
+
+        if (boundExternals.Count > 0)
+            boundStubs = boundExternals;
+    }
+
+    private HashSet<CudaFunctionPlan>? boundStubs;
+
+    private static bool IsPlainExternal(CudaFunctionPlan function) =>
+        function.IsExternal && !function.EmitsDeclaration;
+
+    private bool HasParameterKey(CudaFunctionPlan left, CudaFunctionPlan right) =>
+        left.Symbol.Parameters.Length == right.Symbol.Parameters.Length &&
+        Enumerable.Range(0, left.Symbol.Parameters.Length).All(index =>
+            string.Equals(
+                FormatParameterType(left, index),
+                FormatParameterType(right, index),
+                StringComparison.Ordinal));
+
+    private string FormatReturnType(CudaFunctionPlan function) =>
+        FormatType(
+            function.IsConstructor ? function.Symbol.ContainingType : function.Symbol.ReturnType,
+            false,
+            function.Syntax.ReturnType?.GetLocation() ?? function.Syntax.Identifier.GetLocation());
+
+    private void ReportExternalMismatch(CudaFunctionPlan stub, CudaFunctionPlan other) =>
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.ExternalDeclarationMismatch,
+            stub.Syntax.Identifier.GetLocation(),
+            [other.Syntax.Identifier.GetLocation()],
+            stub.EmittedName));
+
+    private void ReportMissingExternalDefinitions()
+    {
+        var definedNames = Functions
+            .Where(static function => !function.IsExternal)
+            .Select(static function => function.EmittedName)
+            .ToHashSet(StringComparer.Ordinal);
+        var reportedNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var function in Functions.Where(IsPlainExternal))
+        {
+            if (definedNames.Contains(function.EmittedName) || !reportedNames.Add(function.EmittedName))
+                continue;
+            if (externalCalls.TryGetValue(function.Symbol, out var call))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.MissingExternalDefinition,
+                    call.Location,
+                    ImmutableDictionary<string, string?>.Empty.Add("CallPath", call.Path),
+                    function.EmittedName));
+            }
+            else
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.MissingExternalDefinition,
+                    function.Syntax.Identifier.GetLocation(),
+                    function.EmittedName));
+            }
+        }
+        foreach (var structure in Structs.Where(static item => item.IsExternal))
+        {
+            if (reportedNames.Add(structure.EmittedName))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.MissingExternalDefinition,
+                    structure.Syntax.Identifier.GetLocation(),
+                    structure.EmittedName));
+            }
+        }
+    }
+
+    private readonly Dictionary<IMethodSymbol, (Location Location, string Path)> externalCalls =
+        new(SymbolEqualityComparer.Default);
+
+    private void MergeIdenticalStructs(List<CudaStructPlan> structures)
+    {
+        foreach (var group in structures
+                     .GroupBy(static item => item.EmittedName, StringComparer.Ordinal)
+                     .Where(static group => group.Count() > 1)
+                     .ToArray())
+        {
+            var members = group
+                .OrderBy(static item => item.Syntax.SyntaxTree.FilePath, StringComparer.Ordinal)
+                .ThenBy(static item => item.Syntax.SpanStart)
+                .ToArray();
+            var sameShape = members.Select(CreateStructShapeKey).Distinct(StringComparer.Ordinal).Count() == 1;
+            var sameLayout = members.Where(static item => !item.IsExternal)
+                .Select(CreateStructLayoutKey).Distinct(StringComparer.Ordinal).Count() <= 1;
+            if (!sameShape || !sameLayout)
+                continue;
+
+            var canonical = members.FirstOrDefault(static item => !item.IsExternal) ?? members[0];
+            foreach (var duplicate in members)
+            {
+                if (ReferenceEquals(duplicate, canonical))
+                    continue;
+                structures.Remove(duplicate);
+                structPlans[duplicate.Symbol] = canonical;
+            }
+        }
+    }
+
+    private string CreateStructShapeKey(CudaStructPlan structure)
+    {
+        var builder = new StringBuilder();
+        builder.Append(structure.IsInlineArray).Append('/').Append(structure.InlineArrayLength);
+        foreach (var field in structure.Fields.Where(static field => !field.Symbol.IsStatic))
+        {
+            builder.Append('|').Append(GetIdentifier(field.Symbol)).Append(':')
+                .Append(FormatType(field.ElementType, false, field.Declaration.GetLocation()))
+                .Append(':').Append(field.InlineArrayLength);
+        }
+        foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
+        {
+            builder.Append("|p ").Append(GetIdentifier(property.Symbol)).Append(':')
+                .Append(FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation()));
+        }
+        return builder.ToString();
+    }
+
+    private static string CreateStructLayoutKey(CudaStructPlan structure)
+    {
+        if (structure.Layout is not { } layout)
+            return "null";
+        var builder = new StringBuilder();
+        builder.Append(layout.Size).Append('/').Append(layout.Alignment).Append('/')
+            .Append(layout.Pack).Append('/').Append(layout.IsExplicit);
+        foreach (var field in layout.Fields)
+        {
+            builder.Append('|').Append(field.Offset).Append(',').Append(field.Size)
+                .Append(',').Append(field.Alignment);
+        }
+        return builder.ToString();
     }
 
     private void ComputePureFunctions()
@@ -3833,10 +4011,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             syntax.GetLocation(),
             name));
 
-    private void ReportCollision(string name, Location location) =>
+    private void ReportCollision(string name, Location location, Location? first = null) =>
         diagnostics.Add(Diagnostic.Create(
             CudaDiagnostics.DeclarationCollision,
             location,
+            first is null ? null : [first],
             name));
 
     private bool HasOnlyAttributes(
@@ -3948,7 +4127,16 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     continue;
 
                 if (targetFunction.IsExternal)
+                {
+                    if (IsPlainExternal(targetFunction))
+                    {
+                        externalCalls.TryAdd(
+                            targetFunction.Symbol,
+                            (invocation.Syntax.GetLocation(),
+                                BuildCallPath(function.Symbol, targetFunction.Symbol, parents)));
+                    }
                     continue;
+                }
 
                 if (!edges.TryGetValue(function.Symbol, out var functionEdges))
                 {
