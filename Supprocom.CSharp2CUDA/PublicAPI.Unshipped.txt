@@ -145,3 +145,5 @@ Supprocom.CSharp2CUDA.CudaManifestFunctionKind.ExternalDeclaration = 1 -> Suppro
 Supprocom.CSharp2CUDA.CudaTranspilationResult.Manifest.get -> Supprocom.CSharp2CUDA.CudaModuleManifest!
 Supprocom.CSharp2CUDA.CudaTranspilationResult.SourceSha256.get -> string!
 static Supprocom.CSharp2CUDA.CudaTranspiler.TranspileSources(System.Collections.Generic.IEnumerable<Supprocom.CSharp2CUDA.CudaSourceText!>! sources, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExternalDefinitions.get -> bool
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExternalDefinitions.init -> void

@@ -17,3 +17,5 @@ CS2CUDA042 | Supprocom.CSharp2CUDA | Error | Reports an inline array whose lengt
 CS2CUDA043 | Supprocom.CSharp2CUDA | Error | Reports an inline array that exceeds the configured MaxInlineArrayLength.
 CS2CUDA044 | Supprocom.CSharp2CUDA | Error | Reports an inline array structure whose layout is not sequential.
 CS2CUDA045 | Supprocom.CSharp2CUDA | Error | Reports an inline array conversion to Span or ReadOnlySpan.
+CS2CUDA046 | Supprocom.CSharp2CUDA | Error | Reports a plain external declaration whose signature differs from the definition of the same name.
+CS2CUDA047 | Supprocom.CSharp2CUDA | Error | Reports an external with no definition in the module set when RequireExternalDefinitions is set.

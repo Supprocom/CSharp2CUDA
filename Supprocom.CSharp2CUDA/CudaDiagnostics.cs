@@ -367,6 +367,22 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor ExternalDeclarationMismatch = new(
+        "CS2CUDA046",
+        "External declaration does not match its definition",
+        "External declaration '{0}' does not match the definition of '{0}'",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor MissingExternalDefinition = new(
+        "CS2CUDA047",
+        "External has no definition in the module set",
+        "External '{0}' has no definition in this module set",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -413,6 +429,8 @@ internal static class CudaDiagnostics
         InvalidInlineArrayLength,
         InlineArrayLengthLimit,
         InvalidInlineArrayLayout,
-        InlineArraySpanConversion
+        InlineArraySpanConversion,
+        ExternalDeclarationMismatch,
+        MissingExternalDefinition
     ];
 }

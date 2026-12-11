@@ -77,6 +77,7 @@ internal static class CudaTestCompiler
             EmitLineDirectives = options?.EmitLineDirectives ?? true,
             SourceRoot = options?.SourceRoot,
             MaxInlineArrayLength = options?.MaxInlineArrayLength ?? DefaultMaxInlineArrayLength,
+            RequireExternalDefinitions = options?.RequireExternalDefinitions ?? false,
             TranspileAttributedClassesOnly = true
         };
 

@@ -211,11 +211,14 @@ internal sealed class CudaOperationLowerer(
             var deepReadOnly = variable.Initializer?.Value is InvocationExpressionSyntax invocation &&
                 semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method &&
                 GetCallPlan(method)?.Kind == CudaCallKind.Unwrap;
+            var declaredReadOnly = deepReadOnly || viewMutability == CudaViewMutability.ReadOnly ||
+                initializer?.Value.PointsToReadOnly == true && local.Type is IPointerTypeSymbol;
+            if (declaredReadOnly && local.Type is IPointerTypeSymbol)
+                readOnlyPointerLocals.Add(local);
             statements.Add(new CudaVariableDeclarationStatementIr(
                 FormatType(
                     local.Type,
-                    deepReadOnly || viewMutability == CudaViewMutability.ReadOnly ||
-                    initializer?.Value.PointsToReadOnly == true && local.Type is IPointerTypeSymbol,
+                    declaredReadOnly,
                     declaration.Type.GetLocation()),
                 plan.GetIdentifier(local),
                 initializer?.Value,
@@ -5291,6 +5294,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return false;
         if (operation is IParameterReferenceOperation { Parameter: { RefKind: RefKind.None } parameter })
             return plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
+        // A pointer local declared as a pointer to const, and an inline array field read through a
+        // read-only place, both point into read-only storage.
+        if (operation is ILocalReferenceOperation { Local: var pointerLocal })
+            return readOnlyPointerLocals.Contains(pointerLocal);
+        if (operation is IFieldReferenceOperation inlineField && IsInlineArrayBufferField(inlineField.Field))
+            return IsReadOnlyPlace(inlineField);
         if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } binary)
         {
             return IsReadOnlyPointerExpression(binary.LeftOperand) ||
@@ -5308,10 +5317,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     // A fixed buffer or [CudaInlineArray] field is a pointer-typed value that decays from an array
     // stored inline in its structure.
+    private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
+
     private bool IsInlineArrayBufferField(IFieldSymbol field) =>
-        plan.TryGetField(field, out var fieldPlan) &&
-        fieldPlan.InlineArrayLength > 0 &&
-        fieldPlan.Symbol.Type is IPointerTypeSymbol;
+        plan.IsInlineArrayBufferField(field);
 
     private bool IsInlineArrayElementField(IFieldSymbol field) =>
         plan.TryGetField(field, out var fieldPlan) && fieldPlan.IsInlineArrayElementField;
