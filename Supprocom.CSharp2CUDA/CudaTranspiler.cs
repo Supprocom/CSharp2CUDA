@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -44,6 +45,59 @@ public static class CudaTranspiler
             return CSharpSyntaxTree.ParseText(text, parseOptions, path);
         });
 
+        return TranspileSyntaxTrees(syntaxTrees, compilationOptions, options);
+    }
+
+    public static CudaTranspilationResult TranspileSources(
+        IEnumerable<CudaSourceText> sources,
+        CudaFileCompilationOptions? compilationOptions = null,
+        CudaTranspilationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        compilationOptions ??= new CudaFileCompilationOptions();
+        ValidateFileCompilationOptions(compilationOptions);
+
+        var pathComparer = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var uniquePaths = new HashSet<string>(pathComparer);
+        var validated = new List<CudaSourceText>();
+        foreach (var source in sources)
+        {
+            ArgumentNullException.ThrowIfNull(source, nameof(sources));
+            ArgumentNullException.ThrowIfNull(source.Text, nameof(sources));
+            ArgumentException.ThrowIfNullOrWhiteSpace(source.Path, nameof(sources));
+            if (!string.Equals(Path.GetExtension(source.Path), ".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    $"Source path '{source.Path}' must identify a .cs file.",
+                    nameof(sources));
+            }
+            if (!uniquePaths.Add(source.Path))
+            {
+                throw new ArgumentException(
+                    $"Source path '{source.Path}' is specified more than once.",
+                    nameof(sources));
+            }
+            validated.Add(source);
+        }
+
+        if (validated.Count == 0)
+            throw new ArgumentException("At least one C# source is required.", nameof(sources));
+
+        var parseOptions = CreateParseOptions(compilationOptions);
+        var syntaxTrees = validated.Select(source => CSharpSyntaxTree.ParseText(
+            SourceText.From(source.Text, Encoding.UTF8, SourceHashAlgorithm.Sha256),
+            parseOptions,
+            source.Path));
+        return TranspileSyntaxTrees(syntaxTrees, compilationOptions, options);
+    }
+
+    private static CudaTranspilationResult TranspileSyntaxTrees(
+        IEnumerable<SyntaxTree> syntaxTrees,
+        CudaFileCompilationOptions compilationOptions,
+        CudaTranspilationOptions? options)
+    {
         var references = CreateReferences(compilationOptions);
         var compilation = CSharpCompilation.Create(
             compilationOptions.AssemblyName,
@@ -163,7 +217,8 @@ public static class CudaTranspiler
             completedDiagnostics,
             selection.RequestedOutputPath,
             failed ? [] : emission.EntryPoints,
-            failed ? [] : emission.SourceMap);
+            failed ? [] : emission.SourceMap,
+            failed ? CudaModuleManifest.Empty : emission.Manifest);
     }
 
     internal static bool HasAttributedTranslationUnit(CSharpCompilation compilation)

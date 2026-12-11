@@ -11,6 +11,8 @@ internal sealed class CudaModuleEmitter(
     CudaTranspilationOptions options)
 {
     private readonly CudaSourcePathMapper sourceMapper = new(options.SourceRoot);
+    private readonly Dictionary<CudaFunctionPlan, CudaFunctionSignature> signatures =
+        new(ReferenceEqualityComparer.Instance);
 
     public CudaModuleEmission Emit()
     {
@@ -62,17 +64,94 @@ internal sealed class CudaModuleEmitter(
         var sourceMap = CombineSourceMaps(sections);
         var entryPoints = plan.Functions
             .Where(static function => function.Kind == CudaFunctionKind.Global)
-            .Select(static function => new CudaEntryPoint(
-                function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+            .Select(function => new CudaEntryPoint(
+                GetManagedName(function),
                 function.EmittedName))
             .ToImmutableArray();
-        return new CudaModuleEmission(source, entryPoints, sourceMap);
+        var manifest = CreateManifest(structures, prototypes);
+        return new CudaModuleEmission(source, entryPoints, sourceMap, manifest);
     }
+
+    private CudaModuleManifest CreateManifest(
+        CudaStructPlan[] structures,
+        CudaFunctionPlan[] prototypes)
+    {
+        var kernels = plan.Functions
+            .Where(static function => function.Kind == CudaFunctionKind.Global)
+            .Select(function => new CudaManifestKernel(
+                function.EmittedName,
+                GetManagedName(function),
+                GetSignature(function).Parameters))
+            .ToImmutableArray();
+
+        // Every non-kernel function in the plan. Those in the prototype list were emitted as
+        // text; the remaining externals emit nothing but are dependencies of the module.
+        var emittedPrototypes = new HashSet<CudaFunctionPlan>(
+            prototypes,
+            ReferenceEqualityComparer.Instance);
+        var deviceFunctions = plan.Functions
+            .Where(static function => function.Kind != CudaFunctionKind.Global)
+            .Select(function =>
+            {
+                var signature = GetSignature(function);
+                var kind = !function.IsExternal
+                    ? CudaManifestFunctionKind.Defined
+                    : emittedPrototypes.Contains(function)
+                        ? CudaManifestFunctionKind.ExternalDeclaration
+                        : CudaManifestFunctionKind.External;
+                return new CudaManifestFunction(
+                    function.EmittedName,
+                    GetManagedName(function),
+                    signature.ReturnType,
+                    signature.Parameters,
+                    kind);
+            })
+            .ToImmutableArray();
+
+        var constantArrays = plan.ConstantArrays
+            .Select(static constant => new CudaManifestConstantArray(
+                constant.EmittedName,
+                ConstantArrayElementType,
+                constant.Values.Length))
+            .ToImmutableArray();
+
+        var manifestStructs = ImmutableArray.CreateBuilder<CudaManifestStruct>();
+        foreach (var structure in structures)
+        {
+            if (structure.Layout is not { } layout)
+                continue;
+            manifestStructs.Add(new CudaManifestStruct(
+                structure.EmittedName,
+                structure.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                layout.Size,
+                layout.Alignment,
+                layout.Fields
+                    .Select(field => new CudaManifestField(
+                        plan.GetIdentifier(field.Field.Symbol),
+                        FormatFieldType(field.Field),
+                        field.Offset,
+                        field.Field.InlineArrayLength))
+                    .ToImmutableArray()));
+        }
+
+        return new CudaModuleManifest(
+            kernels,
+            deviceFunctions,
+            constantArrays,
+            manifestStructs.ToImmutable());
+    }
+
+    private static string GetManagedName(CudaFunctionPlan function) =>
+        function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+
+    private const string ConstantArrayElementType = "int";
 
     private string EmitConstantArray(CudaConstantArrayPlan constant)
     {
         using var output = CreateWriter();
-        output.Write("__device__ __constant__ int ");
+        output.Write("__device__ __constant__ ");
+        output.Write(ConstantArrayElementType);
+        output.Write(' ');
         output.Write(constant.EmittedName);
         output.Write('[');
         output.Write(constant.Values.Length.ToString(CultureInfo.InvariantCulture));
@@ -140,6 +219,12 @@ internal sealed class CudaModuleEmitter(
         return output.ToString();
     }
 
+    private string FormatFieldType(CudaFieldPlan field) =>
+        plan.FormatType(
+            field.ElementType,
+            false,
+            field.Declaration.Declaration.Type.GetLocation());
+
     private void EmitStructMembers(TextWriter output, CudaStructPlan structure)
     {
         if (structure.Layout is { IsExplicit: true } rawLayout)
@@ -153,10 +238,7 @@ internal sealed class CudaModuleEmitter(
             foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
             {
                 output.Write("    ");
-                output.Write(plan.FormatType(
-                    field.ElementType,
-                    false,
-                    field.Declaration.Declaration.Type.GetLocation()));
+                output.Write(FormatFieldType(field));
                 output.Write(' ');
                 output.Write(plan.GetIdentifier(field.Symbol));
                 if (field.InlineArrayLength > 0)
@@ -261,6 +343,28 @@ internal sealed class CudaModuleEmitter(
             output.Write("__global__ ");
         }
 
+        var signature = GetSignature(function);
+        output.Write(signature.ReturnType);
+        output.Write(' ');
+        output.Write(function.EmittedName);
+        output.Write('(');
+        for (var index = 0; index < signature.Parameters.Length; index++)
+        {
+            WriteParameterStart(output, signature.Multiline, index > 0);
+            output.Write(signature.Parameters[index].CudaType);
+            output.Write(' ');
+            output.Write(signature.Parameters[index].Name);
+        }
+        output.Write(')');
+    }
+
+    // The single place that formats a function's return type and parameters. The prototype, the
+    // definition header and the manifest all read this, so they cannot disagree.
+    private CudaFunctionSignature GetSignature(CudaFunctionPlan function)
+    {
+        if (signatures.TryGetValue(function, out var cached))
+            return cached;
+
         var returnType = plan.FormatType(
             function.IsConstructor
                 ? function.Symbol.ContainingType
@@ -271,65 +375,47 @@ internal sealed class CudaModuleEmitter(
         if (!function.IsConstructor &&
             (function.Symbol.ReturnsByRef || function.Symbol.ReturnsByRefReadonly))
         {
-            if (function.Symbol.ReturnsByRefReadonly)
-                output.Write("const ");
-            output.Write(returnType);
-            output.Write('*');
+            returnType = (function.Symbol.ReturnsByRefReadonly ? "const " : string.Empty) +
+                returnType + "*";
         }
-        else
-        {
-            output.Write(returnType);
-        }
-        output.Write(' ');
-        output.Write(function.EmittedName);
-        EmitParameters(output, function);
-    }
 
-    private void EmitParameters(TextWriter output, CudaFunctionPlan function)
-    {
-        var parameters = function.Syntax.ParameterList;
-        var parameterText = parameters.SyntaxTree is { } tree
-            ? tree.GetText().ToString(parameters.Span)
-            : parameters.ToString();
-        var multiline = parameterText.Contains('\n', StringComparison.Ordinal) || parameterText.Contains('\r', StringComparison.Ordinal);
-        output.Write('(');
-        var wroteParameter = false;
+        var syntaxParameters = function.Syntax.ParameterList;
+        var parameterText = syntaxParameters.SyntaxTree is { } tree
+            ? tree.GetText().ToString(syntaxParameters.Span)
+            : syntaxParameters.ToString();
+        var multiline = parameterText.Contains('\n', StringComparison.Ordinal) ||
+            parameterText.Contains('\r', StringComparison.Ordinal);
+
+        var parameters = ImmutableArray.CreateBuilder<CudaManifestParameter>();
         if (function.HasInstance)
         {
-            WriteParameterStart(output, multiline, false);
-            if (function.IsReadOnlyInstance)
-                output.Write("const ");
-            output.Write(plan.FormatType(
-                function.Symbol.ContainingType,
-                false,
-                function.Syntax.Identifier.GetLocation()));
-            output.Write("* csharp2cuda_this");
-            wroteParameter = true;
+            var instanceType = (function.IsReadOnlyInstance ? "const " : string.Empty) +
+                plan.FormatType(
+                    function.Symbol.ContainingType,
+                    false,
+                    function.Syntax.Identifier.GetLocation()) + "*";
+            parameters.Add(new CudaManifestParameter(instanceType, "csharp2cuda_this"));
         }
-        for (var index = 0; index < parameters.Parameters.Count; index++)
+        for (var index = 0; index < syntaxParameters.Parameters.Count; index++)
         {
-            WriteParameterStart(output, multiline, wroteParameter);
-            output.Write(plan.FormatParameterType(function, index));
-            output.Write(' ');
-            output.Write(plan.GetIdentifier(function.Symbol.Parameters[index]));
-            wroteParameter = true;
+            parameters.Add(new CudaManifestParameter(
+                plan.FormatParameterType(function, index),
+                plan.GetIdentifier(function.Symbol.Parameters[index])));
         }
         foreach (var capture in function.Captures)
         {
-            WriteParameterStart(output, multiline, wroteParameter);
-            if (capture.ByReference && capture.IsReadOnly)
-                output.Write("const ");
-            output.Write(plan.FormatType(
-                capture.Type,
-                plan.IsArrayViewType(capture.Type) && !capture.IsWritableView,
-                capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation()));
-            if (capture.ByReference)
-                output.Write('*');
-            output.Write(' ');
-            output.Write(capture.EmittedName);
-            wroteParameter = true;
+            var captureType = (capture.ByReference && capture.IsReadOnly ? "const " : string.Empty) +
+                plan.FormatType(
+                    capture.Type,
+                    plan.IsArrayViewType(capture.Type) && !capture.IsWritableView,
+                    capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation()) +
+                (capture.ByReference ? "*" : string.Empty);
+            parameters.Add(new CudaManifestParameter(captureType, capture.EmittedName));
         }
-        output.Write(')');
+
+        var signature = new CudaFunctionSignature(returnType, parameters.ToImmutable(), multiline);
+        signatures.Add(function, signature);
+        return signature;
     }
 
     private static void WriteParameterStart(TextWriter output, bool multiline, bool hasPrevious)
