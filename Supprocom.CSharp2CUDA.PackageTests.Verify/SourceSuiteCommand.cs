@@ -63,15 +63,11 @@ internal static class SourceSuiteCommand
         var testSourceRoot = Path.Combine(sourceRoot, "Supprocom.CSharp2CUDA.Tests");
         Directory.CreateDirectory(testSourceRoot);
         var originalTestRoot = Path.Combine(context.RepositoryRoot, "Supprocom.CSharp2CUDA.Tests");
-        foreach (var entry in new DirectoryInfo(originalTestRoot).EnumerateFileSystemInfos())
-        {
-            if (entry.Name is "bin" or "obj" or "TestResults")
-                continue;
-            if (entry is DirectoryInfo directory)
-                CopyDirectory(directory.FullName, Path.Combine(testSourceRoot, entry.Name));
-            else
-                File.Copy(entry.FullName, Path.Combine(testSourceRoot, entry.Name), overwrite: true);
-        }
+        CopyProject(originalTestRoot, testSourceRoot);
+        // The trap test runs this helper project in a child process.
+        CopyProject(
+            Path.Combine(context.RepositoryRoot, "Supprocom.CSharp2CUDA.Tests.CudaChild"),
+            Path.Combine(sourceRoot, "Supprocom.CSharp2CUDA.Tests.CudaChild"));
 
         foreach (var policyFile in PolicyFiles)
         {
@@ -82,6 +78,20 @@ internal static class SourceSuiteCommand
         }
 
         return sourceRoot;
+    }
+
+    private static void CopyProject(string projectRoot, string destinationRoot)
+    {
+        Directory.CreateDirectory(destinationRoot);
+        foreach (var entry in new DirectoryInfo(projectRoot).EnumerateFileSystemInfos())
+        {
+            if (entry.Name is "bin" or "obj" or "TestResults")
+                continue;
+            if (entry is DirectoryInfo directory)
+                CopyDirectory(directory.FullName, Path.Combine(destinationRoot, entry.Name));
+            else
+                File.Copy(entry.FullName, Path.Combine(destinationRoot, entry.Name), overwrite: true);
+        }
     }
 
     private static void CopyDirectory(string source, string destination)

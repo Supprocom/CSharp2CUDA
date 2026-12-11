@@ -31,11 +31,17 @@
 
   <!-- The trap test runs the child with `dotnet exec`, which needs its runtimeconfig and deps next to it. -->
   <Target Name="CopyCudaChildHostFiles" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_ChildReference Include="@(ReferenceCopyLocalPaths)"
+                       Condition="'%(Filename)%(Extension)' == 'Supprocom.CSharp2CUDA.Tests.CudaChild.dll'" />
+    </ItemGroup>
     <PropertyGroup>
-      <_ChildOutput>$(MSBuildThisFileDirectory)..\Supprocom.CSharp2CUDA.Tests.CudaChild\bin\$(Configuration)\$(TargetFramework)\</_ChildOutput>
+      <_ChildOutput>@(_ChildReference->'%(RootDir)%(Directory)')</_ChildOutput>
+      <_TestOutput>$([MSBuild]::NormalizeDirectory('$(OutDir)'))</_TestOutput>
     </PropertyGroup>
     <Copy SourceFiles="$(_ChildOutput)Supprocom.CSharp2CUDA.Tests.CudaChild.runtimeconfig.json;$(_ChildOutput)Supprocom.CSharp2CUDA.Tests.CudaChild.deps.json"
-          DestinationFolder="$(OutDir)" />
+          DestinationFolder="$(OutDir)"
+          Condition="'$(_ChildOutput)' != '' And '$([MSBuild]::NormalizeDirectory($(_ChildOutput)))' != '$(_TestOutput)'" />
   </Target>
 
   <ItemGroup>
