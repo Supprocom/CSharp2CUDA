@@ -25,8 +25,8 @@ public static class CudaSourceComparison
         ArgumentNullException.ThrowIfNull(expected);
         ArgumentNullException.ThrowIfNull(actual);
         options ??= new CudaSourceComparisonOptions();
-        ArgumentOutOfRangeException.ThrowIfNegative(options.ContextLines, nameof(options) + "." + nameof(options.ContextLines));
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxHunks, nameof(options) + "." + nameof(options.MaxHunks));
+        ArgumentOutOfRangeException.ThrowIfNegative(options.ContextLines, nameof(options));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MaxHunks, nameof(options));
 
         if (options.NormalizeLineEndings)
         {
@@ -47,7 +47,8 @@ public static class CudaSourceComparison
 
         var diff = new MyersDiff(expectedIds, actualIds);
         diff.Run();
-        var unified = FormatUnifiedDiff(expectedLines, actualLines, diff, options);
+        var operations = BuildOperations(expectedLines.Length, actualLines.Length, diff);
+        var unified = FormatUnifiedDiff(expectedLines, actualLines, operations, options);
         return new CudaSourceComparisonResult(false, prefix + 1, unified);
     }
 
@@ -95,24 +96,23 @@ public static class CudaSourceComparison
         }
     }
 
-    private static string FormatUnifiedDiff(
-        string[] expected,
-        string[] actual,
-        MyersDiff diff,
-        CudaSourceComparisonOptions options)
+    // One entry per line of the merged sequence: ' ' unchanged, '-' only expected, '+' only actual.
+    private static List<(char Kind, int ExpectedIndex, int ActualIndex)> BuildOperations(
+        int expectedCount,
+        int actualCount,
+        MyersDiff diff)
     {
-        // One entry per line of the merged sequence: ' ' unchanged, '-' only expected, '+' only actual.
         var operations = new List<(char Kind, int ExpectedIndex, int ActualIndex)>();
         var e = 0;
         var a = 0;
-        while (e < expected.Length || a < actual.Length)
+        while (e < expectedCount || a < actualCount)
         {
-            if (e < expected.Length && diff.Deleted[e])
+            if (e < expectedCount && diff.Deleted[e])
             {
                 operations.Add(('-', e, a));
                 e++;
             }
-            else if (a < actual.Length && diff.Inserted[a])
+            else if (a < actualCount && diff.Inserted[a])
             {
                 operations.Add(('+', e, a));
                 a++;
@@ -125,16 +125,23 @@ public static class CudaSourceComparison
             }
         }
 
+        return operations;
+    }
+
+    private static List<(int Start, int End)> BuildHunks(
+        List<(char Kind, int ExpectedIndex, int ActualIndex)> operations,
+        int contextLines)
+    {
         var hunks = new List<(int Start, int End)>();
         for (var index = 0; index < operations.Count; index++)
         {
             if (operations[index].Kind == ' ')
                 continue;
-            var start = Math.Max(0, index - options.ContextLines);
+            var start = Math.Max(0, index - contextLines);
             var changeEnd = index;
             while (changeEnd + 1 < operations.Count && operations[changeEnd + 1].Kind != ' ')
                 changeEnd++;
-            var end = (int)Math.Min((long)operations.Count, (long)changeEnd + 1 + options.ContextLines);
+            var end = (int)Math.Min((long)operations.Count, (long)changeEnd + 1 + contextLines);
             if (hunks.Count > 0 && start <= hunks[^1].End)
                 hunks[^1] = (hunks[^1].Start, end);
             else
@@ -142,46 +149,21 @@ public static class CudaSourceComparison
             index = changeEnd;
         }
 
+        return hunks;
+    }
+
+    private static string FormatUnifiedDiff(
+        string[] expected,
+        string[] actual,
+        List<(char Kind, int ExpectedIndex, int ActualIndex)> operations,
+        CudaSourceComparisonOptions options)
+    {
+        var hunks = BuildHunks(operations, options.ContextLines);
         var builder = new StringBuilder();
         builder.Append("--- expected\n+++ actual\n");
         var written = Math.Min(hunks.Count, options.MaxHunks);
         for (var hunkIndex = 0; hunkIndex < written; hunkIndex++)
-        {
-            var (start, end) = hunks[hunkIndex];
-            var expectedCount = 0;
-            var actualCount = 0;
-            for (var index = start; index < end; index++)
-            {
-                if (operations[index].Kind != '+')
-                    expectedCount++;
-                if (operations[index].Kind != '-')
-                    actualCount++;
-            }
-
-            var expectedBefore = operations[start].ExpectedIndex;
-            var actualBefore = operations[start].ActualIndex;
-            builder.Append("@@ -")
-                .Append(((expectedCount == 0 ? expectedBefore : expectedBefore + 1)).ToString(CultureInfo.InvariantCulture))
-                .Append(',').Append(expectedCount.ToString(CultureInfo.InvariantCulture))
-                .Append(" +")
-                .Append(((actualCount == 0 ? actualBefore : actualBefore + 1)).ToString(CultureInfo.InvariantCulture))
-                .Append(',').Append(actualCount.ToString(CultureInfo.InvariantCulture))
-                .Append(" @@\n");
-            for (var index = start; index < end; index++)
-            {
-                var (kind, expectedIndex, actualIndex) = operations[index];
-                var line = kind == '+' ? actual[actualIndex] : expected[expectedIndex];
-                builder.Append(kind);
-                if (line.EndsWith('\n'))
-                {
-                    builder.Append(line);
-                }
-                else
-                {
-                    builder.Append(line).Append("\n\\ No newline at end of file\n");
-                }
-            }
-        }
+            AppendHunk(builder, expected, actual, operations, hunks[hunkIndex]);
 
         if (hunks.Count > written)
         {
@@ -192,6 +174,43 @@ public static class CudaSourceComparison
         return builder.ToString();
     }
 
+    private static void AppendHunk(
+        StringBuilder builder,
+        string[] expected,
+        string[] actual,
+        List<(char Kind, int ExpectedIndex, int ActualIndex)> operations,
+        (int Start, int End) hunk)
+    {
+        var expectedCount = 0;
+        var actualCount = 0;
+        for (var index = hunk.Start; index < hunk.End; index++)
+        {
+            if (operations[index].Kind != '+')
+                expectedCount++;
+            if (operations[index].Kind != '-')
+                actualCount++;
+        }
+
+        // An empty side is numbered by the line before it, as in other unified diffs.
+        var expectedBefore = operations[hunk.Start].ExpectedIndex;
+        var actualBefore = operations[hunk.Start].ActualIndex;
+        builder.Append("@@ -")
+            .Append((expectedCount == 0 ? expectedBefore : expectedBefore + 1).ToString(CultureInfo.InvariantCulture))
+            .Append(',').Append(expectedCount.ToString(CultureInfo.InvariantCulture))
+            .Append(" +")
+            .Append((actualCount == 0 ? actualBefore : actualBefore + 1).ToString(CultureInfo.InvariantCulture))
+            .Append(',').Append(actualCount.ToString(CultureInfo.InvariantCulture))
+            .Append(" @@\n");
+        for (var index = hunk.Start; index < hunk.End; index++)
+        {
+            var (kind, expectedIndex, actualIndex) = operations[index];
+            var line = kind == '+' ? actual[actualIndex] : expected[expectedIndex];
+            builder.Append(kind).Append(line);
+            if (!line.EndsWith('\n'))
+                builder.Append("\n\\ No newline at end of file\n");
+        }
+    }
+
     /// <summary>
     /// The linear-space variant of the Myers difference algorithm: time O((N+M)D), memory O(N+M).
     /// </summary>
@@ -200,152 +219,176 @@ public static class CudaSourceComparison
         private readonly int[] forward = new int[(((expected.Length + actual.Length + 1) / 2) + 1) * 2 + 2];
         private readonly int[] backward = new int[(((expected.Length + actual.Length + 1) / 2) + 1) * 2 + 2];
 
+        // State of the current middle-snake search, over expected[expectedStart..] and actual[actualStart..].
+        private int expectedStart;
+        private int expectedEnd;
+        private int actualStart;
+        private int actualEnd;
+        private int n;
+        private int m;
+        private int offset;
+        private int length;
+        private int delta;
+        private int forwardLow;
+        private int forwardHigh;
+        private int backwardLow;
+        private int backwardHigh;
+
         public bool[] Deleted { get; } = new bool[expected.Length];
 
         public bool[] Inserted { get; } = new bool[actual.Length];
 
         public void Run() => Solve(0, expected.Length, 0, actual.Length);
 
-        private void Solve(int expectedStart, int expectedEnd, int actualStart, int actualEnd)
+        private void Solve(int expectedFrom, int expectedTo, int actualFrom, int actualTo)
         {
-            while (expectedStart < expectedEnd && actualStart < actualEnd &&
-                   expected[expectedStart] == actual[actualStart])
+            while (expectedFrom < expectedTo && actualFrom < actualTo &&
+                   expected[expectedFrom] == actual[actualFrom])
             {
-                expectedStart++;
-                actualStart++;
+                expectedFrom++;
+                actualFrom++;
             }
 
-            while (expectedStart < expectedEnd && actualStart < actualEnd &&
-                   expected[expectedEnd - 1] == actual[actualEnd - 1])
+            while (expectedFrom < expectedTo && actualFrom < actualTo &&
+                   expected[expectedTo - 1] == actual[actualTo - 1])
             {
-                expectedEnd--;
-                actualEnd--;
+                expectedTo--;
+                actualTo--;
             }
 
-            if (expectedStart == expectedEnd)
+            if (expectedFrom == expectedTo || actualFrom == actualTo)
             {
-                for (var index = actualStart; index < actualEnd; index++)
-                    Inserted[index] = true;
+                Array.Fill(Deleted, true, expectedFrom, expectedTo - expectedFrom);
+                Array.Fill(Inserted, true, actualFrom, actualTo - actualFrom);
                 return;
             }
 
-            if (actualStart == actualEnd)
-            {
-                for (var index = expectedStart; index < expectedEnd; index++)
-                    Deleted[index] = true;
-                return;
-            }
-
-            if (!TryFindMiddle(expectedStart, expectedEnd, actualStart, actualEnd, out var splitX, out var splitY) ||
+            if (!TryFindMiddle(expectedFrom, expectedTo, actualFrom, actualTo, out var splitX, out var splitY) ||
                 (splitX == 0 && splitY == 0) ||
-                (splitX == expectedEnd - expectedStart && splitY == actualEnd - actualStart))
+                (splitX == expectedTo - expectedFrom && splitY == actualTo - actualFrom))
             {
-                for (var index = expectedStart; index < expectedEnd; index++)
-                    Deleted[index] = true;
-                for (var index = actualStart; index < actualEnd; index++)
-                    Inserted[index] = true;
+                Array.Fill(Deleted, true, expectedFrom, expectedTo - expectedFrom);
+                Array.Fill(Inserted, true, actualFrom, actualTo - actualFrom);
                 return;
             }
 
-            Solve(expectedStart, expectedStart + splitX, actualStart, actualStart + splitY);
-            Solve(expectedStart + splitX, expectedEnd, actualStart + splitY, actualEnd);
+            Solve(expectedFrom, expectedFrom + splitX, actualFrom, actualFrom + splitY);
+            Solve(expectedFrom + splitX, expectedTo, actualFrom + splitY, actualTo);
         }
 
         // Finds a point on a shortest edit path by growing a forward and a backward search until they meet.
         private bool TryFindMiddle(
-            int expectedStart,
-            int expectedEnd,
-            int actualStart,
-            int actualEnd,
+            int expectedFrom,
+            int expectedTo,
+            int actualFrom,
+            int actualTo,
             out int splitX,
             out int splitY)
         {
-            var n = expectedEnd - expectedStart;
-            var m = actualEnd - actualStart;
+            expectedStart = expectedFrom;
+            expectedEnd = expectedTo;
+            actualStart = actualFrom;
+            actualEnd = actualTo;
+            n = expectedTo - expectedFrom;
+            m = actualTo - actualFrom;
             var maxD = (n + m + 1) / 2;
-            var offset = maxD;
-            var length = 2 * maxD + 2;
+            offset = maxD;
+            length = (2 * maxD) + 2;
             Array.Fill(forward, -1, 0, length);
             Array.Fill(backward, -1, 0, length);
             forward[offset + 1] = 0;
             backward[offset + 1] = 0;
-            var delta = n - m;
-            var front = delta % 2 != 0;
-            var forwardStart = 0;
-            var forwardEnd = 0;
-            var backwardStart = 0;
-            var backwardEnd = 0;
+            delta = n - m;
+            forwardLow = 0;
+            forwardHigh = 0;
+            backwardLow = 0;
+            backwardHigh = 0;
             for (var d = 0; d < maxD; d++)
             {
-                for (var k = -d + forwardStart; k <= d - forwardEnd; k += 2)
-                {
-                    var index = offset + k;
-                    var x = k == -d || (k != d && forward[index - 1] < forward[index + 1])
-                        ? forward[index + 1]
-                        : forward[index - 1] + 1;
-                    var y = x - k;
-                    while (x < n && y < m && expected[expectedStart + x] == actual[actualStart + y])
-                    {
-                        x++;
-                        y++;
-                    }
+                if (ForwardPass(d, out splitX, out splitY) || BackwardPass(d, out splitX, out splitY))
+                    return true;
+            }
 
-                    forward[index] = x;
-                    if (x > n)
-                    {
-                        forwardEnd += 2;
-                    }
-                    else if (y > m)
-                    {
-                        forwardStart += 2;
-                    }
-                    else if (front)
-                    {
-                        var other = offset + delta - k;
-                        if (other >= 0 && other < length && backward[other] != -1 && x >= n - backward[other])
-                        {
-                            splitX = x;
-                            splitY = y;
-                            return true;
-                        }
-                    }
+            splitX = 0;
+            splitY = 0;
+            return false;
+        }
+
+        private bool ForwardPass(int d, out int splitX, out int splitY)
+        {
+            var odd = delta % 2 != 0;
+            for (var k = -d + forwardLow; k <= d - forwardHigh; k += 2)
+            {
+                var index = offset + k;
+                var x = k == -d || (k != d && forward[index - 1] < forward[index + 1])
+                    ? forward[index + 1]
+                    : forward[index - 1] + 1;
+                var y = x - k;
+                while (x < n && y < m && expected[expectedStart + x] == actual[actualStart + y])
+                {
+                    x++;
+                    y++;
                 }
 
-                for (var k = -d + backwardStart; k <= d - backwardEnd; k += 2)
+                forward[index] = x;
+                if (x > n)
                 {
-                    var index = offset + k;
-                    var x = k == -d || (k != d && backward[index - 1] < backward[index + 1])
-                        ? backward[index + 1]
-                        : backward[index - 1] + 1;
-                    var y = x - k;
-                    while (x < n && y < m && expected[expectedEnd - 1 - x] == actual[actualEnd - 1 - y])
+                    forwardHigh += 2;
+                }
+                else if (y > m)
+                {
+                    forwardLow += 2;
+                }
+                else if (odd)
+                {
+                    var other = offset + delta - k;
+                    if (other >= 0 && other < length && backward[other] != -1 && x >= n - backward[other])
                     {
-                        x++;
-                        y++;
+                        splitX = x;
+                        splitY = y;
+                        return true;
                     }
+                }
+            }
 
-                    backward[index] = x;
-                    if (x > n)
+            splitX = 0;
+            splitY = 0;
+            return false;
+        }
+
+        private bool BackwardPass(int d, out int splitX, out int splitY)
+        {
+            var even = delta % 2 == 0;
+            for (var k = -d + backwardLow; k <= d - backwardHigh; k += 2)
+            {
+                var index = offset + k;
+                var x = k == -d || (k != d && backward[index - 1] < backward[index + 1])
+                    ? backward[index + 1]
+                    : backward[index - 1] + 1;
+                var y = x - k;
+                while (x < n && y < m && expected[expectedEnd - 1 - x] == actual[actualEnd - 1 - y])
+                {
+                    x++;
+                    y++;
+                }
+
+                backward[index] = x;
+                if (x > n)
+                {
+                    backwardHigh += 2;
+                }
+                else if (y > m)
+                {
+                    backwardLow += 2;
+                }
+                else if (even)
+                {
+                    var other = offset + delta - k;
+                    if (other >= 0 && other < length && forward[other] != -1 && forward[other] >= n - x)
                     {
-                        backwardEnd += 2;
-                    }
-                    else if (y > m)
-                    {
-                        backwardStart += 2;
-                    }
-                    else if (!front)
-                    {
-                        var other = offset + delta - k;
-                        if (other >= 0 && other < length && forward[other] != -1)
-                        {
-                            var forwardX = forward[other];
-                            if (forwardX >= n - x)
-                            {
-                                splitX = forwardX;
-                                splitY = forwardX - (other - offset);
-                                return true;
-                            }
-                        }
+                        splitX = forward[other];
+                        splitY = splitX - (other - offset);
+                        return true;
                     }
                 }
             }

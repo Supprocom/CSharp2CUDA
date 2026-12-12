@@ -89,23 +89,24 @@ public sealed class CudaAnalyzerBuildPropertyTests
         // A non-positive limit is rejected by the transpiler itself and surfaces as CS2CUDA023.
         Assert.Contains(zero.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA023", StringComparison.Ordinal));
         Assert.Null(zero.Payload);
-        Assert.Contains(external.Diagnostics, static item => item.Severity == DiagnosticSeverity.Error);
+        Assert.Contains(external.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA047", StringComparison.Ordinal));
         Assert.DoesNotContain(relaxed.Diagnostics, static item => item.Severity == DiagnosticSeverity.Error);
     }
 
     private const string ExternalSource = """
+        using System;
         using Supprocom.CSharp2CUDA;
 
         namespace Demo;
 
         [TranspileToCUDA]
-        internal static unsafe class Layout
+        public static unsafe class Layout
         {
-            [CudaExternal(Name = "external_fn")]
-            private static int External(int value) => value;
+            [CudaExternal]
+            public static int Shared(int value) { throw new NotSupportedException(); }
 
             [CudaGlobal]
-            private static void Run(int* output) { output[0] = External(1); }
+            public static void Run(int* output) { output[0] = Shared(1); }
         }
         """;
 
@@ -121,7 +122,9 @@ public sealed class CudaAnalyzerBuildPropertyTests
     {
         var outcome = await AnalyzeAsync((name, value));
 
-        var diagnostic = Assert.Single(outcome.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA023", StringComparison.Ordinal));
+        var diagnostics = outcome.Diagnostics.Where(static item => string.Equals(item.Id, "CS2CUDA023", StringComparison.Ordinal)).ToList();
+        Assert.True(diagnostics.Count is 1, "Expected exactly one CS2CUDA023 diagnostic.");
+        var diagnostic = diagnostics[0];
         Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
         var message = diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture);
         Assert.Contains("'" + name + "'", message, StringComparison.Ordinal);

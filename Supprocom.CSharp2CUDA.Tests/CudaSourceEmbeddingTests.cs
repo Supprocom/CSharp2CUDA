@@ -43,6 +43,21 @@ public sealed class CudaSourceEmbeddingTests
         builder.AppendLine();
         builder.Append("internal static class ").AppendLine(className);
         builder.AppendLine("{");
+        var partCount = AppendParts(builder, text);
+        builder.AppendLine();
+        builder.Append("    public const string Source =");
+        if (partCount == 0)
+            builder.Append(" \"\"");
+        for (var part = 0; part < partCount; part++)
+            builder.Append(part == 0 ? " " : " + ").Append("Part").Append(part.ToString(CultureInfo.InvariantCulture));
+        builder.AppendLine(";");
+        builder.AppendLine("}");
+        return builder.ToString();
+    }
+
+    // The parts loop of the method above, moved out only to satisfy the analyzers' method-length limit; its statements are unchanged.
+    private static int AppendParts(StringBuilder builder, string text)
+    {
         // The source is split into constants of at most LinesPerPart lines: one chain of thousands of concatenations nests so deeply that the compiler's analyzers run out of stack.
         const int LinesPerPart = 500;
         var partCount = 0;
@@ -92,15 +107,7 @@ public sealed class CudaSourceEmbeddingTests
             lineStart = lineEnd;
         }
 
-        builder.AppendLine();
-        builder.Append("    public const string Source =");
-        if (partCount == 0)
-            builder.Append(" \"\"");
-        for (var part = 0; part < partCount; part++)
-            builder.Append(part == 0 ? " " : " + ").Append("Part").Append(part.ToString(CultureInfo.InvariantCulture));
-        builder.AppendLine(";");
-        builder.AppendLine("}");
-        return builder.ToString();
+        return partCount;
     }
 
     private static void AppendEscapedCSharpString(StringBuilder builder, string value)
@@ -203,11 +210,14 @@ public sealed class CudaSourceEmbeddingTests
         Assert.Equal("x", ReadConstant(Compile(actual, "MemberName"), "N.C", "Text"));
     }
 
+    private static readonly int[] PartSizes = [500, 1, 7];
+
     [Theory]
     [MemberData(nameof(Cases))]
     public void GeneratedClassCompilesAndTheConstantEqualsTheInput(string name, string source)
     {
-        foreach (var linesPerPart in new[] { 500, 1, 7 })
+        _ = name;
+        foreach (var linesPerPart in PartSizes)
         {
             var text = CudaSourceEmbedding.CreateCSharpClass(
                 source,
@@ -215,7 +225,7 @@ public sealed class CudaSourceEmbeddingTests
                 "Generated",
                 new CudaSourceEmbeddingOptions { LinesPerPart = linesPerPart });
 
-            var assembly = Compile(text, "Case" + Math.Abs(name.GetHashCode(StringComparison.Ordinal)).ToString(CultureInfo.InvariantCulture) + "_" + linesPerPart.ToString(CultureInfo.InvariantCulture));
+            var assembly = Compile(text, "Case_" + linesPerPart.ToString(CultureInfo.InvariantCulture));
 
             Assert.Equal(source, ReadConstant(assembly, "Embedded.Test.Generated", "Source"));
         }

@@ -115,13 +115,19 @@ public sealed class CudaBuildPropertiesTests
     public void MaxInlineArrayLengthRejectsNonIntegers(string value) =>
         Assert.Contains("'" + value + "'", Fail(CudaBuildProperties.MaxInlineArrayLengthName, value), StringComparison.Ordinal);
 
+    private static readonly string[] ExpectedRuntimeParameters = ["Demo.A.Rows", "Demo.A.Cols", "Demo.B.X"];
+
+    private static readonly double[] ExpectedWeights = [0.5, 0.25];
+
     [Fact]
     public void RuntimeParametersAreSplitOnSemicolons()
     {
         var options = Create((CudaBuildProperties.RuntimeParametersName, " Demo.A.Rows ;Demo.A.Cols;;\n Demo.B.X ;"));
 
-        Assert.Equal(["Demo.A.Rows", "Demo.A.Cols", "Demo.B.X"], options.RuntimeParameters);
+        Assert.Equal(ExpectedRuntimeParameters, options.RuntimeParameters);
     }
+
+    private static T[] Arr<T>(params T[] items) => items;
 
     public static TheoryData<string, object> ValidSpecializations => new()
     {
@@ -145,19 +151,19 @@ public sealed class CudaBuildPropertiesTests
         { "char:65", 'A' },
         { "char:0", '\0' },
         { "char:65535", '￿' },
-        { "bool[]:true,false,true", new[] { true, false, true } },
-        { "byte[]:1,2,255", new byte[] { 1, 2, 255 } },
-        { "sbyte[]:-1, 2", new sbyte[] { -1, 2 } },
-        { "short[]:-1,32767", new short[] { -1, 32767 } },
-        { "ushort[]:0,65535", new ushort[] { 0, 65535 } },
-        { "int[]:1,-2,3", new[] { 1, -2, 3 } },
-        { "int[]:7", new[] { 7 } },
-        { "uint[]:1,4000000000", new[] { 1u, 4000000000u } },
-        { "long[]:1,-2", new[] { 1L, -2L } },
-        { "ulong[]:1,18446744073709551615", new[] { 1UL, ulong.MaxValue } },
-        { "float[]:0.5,1.5,-2", new[] { 0.5f, 1.5f, -2f } },
-        { "double[]:1.5,2.5,3.5", new[] { 1.5, 2.5, 3.5 } },
-        { "char[]:97,98", new[] { 'a', 'b' } },
+        { "bool[]:true,false,true", Arr(true, false, true) },
+        { "byte[]:1,2,255", Arr<byte>(1, 2, 255) },
+        { "sbyte[]:-1, 2", Arr<sbyte>(-1, 2) },
+        { "short[]:-1,32767", Arr<short>(-1, 32767) },
+        { "ushort[]:0,65535", Arr<ushort>(0, 65535) },
+        { "int[]:1,-2,3", Arr(1, -2, 3) },
+        { "int[]:7", Arr(7) },
+        { "uint[]:1,4000000000", Arr(1u, 4000000000u) },
+        { "long[]:1,-2", Arr(1L, -2L) },
+        { "ulong[]:1,18446744073709551615", Arr(1UL, ulong.MaxValue) },
+        { "float[]:0.5,1.5,-2", Arr(0.5f, 1.5f, -2f) },
+        { "double[]:1.5,2.5,3.5", Arr(1.5, 2.5, 3.5) },
+        { "char[]:97,98", Arr('a', 'b') },
     };
 
     [Theory]
@@ -170,10 +176,11 @@ public sealed class CudaBuildPropertiesTests
         {
             var options = Create((CudaBuildProperties.SpecializationsName, "Demo.Layout.P=" + typeAndValue));
 
-            var value = Assert.Single(options.Specializations);
-            Assert.Equal("Demo.Layout.P", value.Key);
-            Assert.Equal(expected.GetType(), value.Value.GetType());
-            Assert.Equal(expected, value.Value);
+            ArgumentNullException.ThrowIfNull(expected);
+            Assert.True(options.Specializations.Count is 1, "Expected exactly one specialization.");
+            var value = options.Specializations["Demo.Layout.P"];
+            Assert.Equal(expected.GetType(), value.GetType());
+            Assert.Equal(expected, value);
         }
         finally
         {
@@ -188,7 +195,7 @@ public sealed class CudaBuildPropertiesTests
 
         Assert.Equal(3, options.Specializations.Count);
         Assert.Equal(64, options.Specializations["Demo.A.Rows"]);
-        Assert.Equal(new[] { 0.5, 0.25 }, options.Specializations["Demo.A.Weights"]);
+        Assert.Equal(ExpectedWeights, options.Specializations["Demo.A.Weights"]);
         Assert.Equal(true, options.Specializations["Demo.B.Flag"]);
     }
 

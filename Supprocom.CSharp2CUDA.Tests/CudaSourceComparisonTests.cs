@@ -57,7 +57,7 @@ public sealed class CudaSourceComparisonTests(ITestOutputHelper output)
 
         Assert.Equal(6, result.FirstDifferentLine);
         Assert.Equal(
-            "--- expected\n+++ actual\n@@ -2,7 +2,8 @@\n l2\n l3\n l4\n l5\n+new\n l6\n l7\n l8\n",
+            "--- expected\n+++ actual\n@@ -3,6 +3,7 @@\n l3\n l4\n l5\n+new\n l6\n l7\n l8\n",
             result.UnifiedDiff);
     }
 
@@ -246,11 +246,17 @@ public sealed class CudaSourceComparisonTests(ITestOutputHelper output)
     [Fact]
     public void RandomEditsRoundTripAndAreMinimal()
     {
-        var random = new Random(20260612);
+        var state = 20260612u;
+        int Next(int limit)
+        {
+            state = unchecked((state * 1664525u) + 1013904223u);
+            return (int)((state >> 8) % (uint)limit);
+        }
+
         for (var trial = 0; trial < 300; trial++)
         {
-            var expectedLines = Enumerable.Range(0, random.Next(0, 40)).Select(_ => "v" + random.Next(0, 6).ToString(CultureInfo.InvariantCulture)).ToList();
-            var actualLines = Enumerable.Range(0, random.Next(0, 40)).Select(_ => "v" + random.Next(0, 6).ToString(CultureInfo.InvariantCulture)).ToList();
+            var expectedLines = Enumerable.Range(0, Next(40)).Select(_ => "v" + Next(6).ToString(CultureInfo.InvariantCulture)).ToList();
+            var actualLines = Enumerable.Range(0, Next(40)).Select(_ => "v" + Next(6).ToString(CultureInfo.InvariantCulture)).ToList();
             var expected = string.Concat(expectedLines.Select(static line => line + "\n"));
             var actual = string.Concat(actualLines.Select(static line => line + "\n"));
 
@@ -263,8 +269,8 @@ public sealed class CudaSourceComparisonTests(ITestOutputHelper output)
             if (result.AreEqual)
                 continue;
             var body = result.UnifiedDiff.Split('\n').Skip(3).Where(static line => line.Length > 0).ToList();
-            Assert.Equal(expectedLines, body.Where(static line => line[0] != '+').Select(static line => line[1..]));
-            Assert.Equal(actualLines, body.Where(static line => line[0] != '-').Select(static line => line[1..]));
+            Assert.Equal(expectedLines, body.Where(static line => line[0] != '+').Select(static line => line[1..]), StringComparer.Ordinal);
+            Assert.Equal(actualLines, body.Where(static line => line[0] != '-').Select(static line => line[1..]), StringComparer.Ordinal);
             Assert.Equal(
                 expectedLines.Count + actualLines.Count - (2 * LongestCommonSubsequence(expectedLines, actualLines)),
                 body.Count(static line => line[0] != ' '));
@@ -273,17 +279,18 @@ public sealed class CudaSourceComparisonTests(ITestOutputHelper output)
 
     private static int LongestCommonSubsequence(List<string> a, List<string> b)
     {
-        var table = new int[a.Count + 1, b.Count + 1];
+        var width = b.Count + 1;
+        var table = new int[(a.Count + 1) * width];
         for (var i = a.Count - 1; i >= 0; i--)
         {
             for (var j = b.Count - 1; j >= 0; j--)
             {
-                table[i, j] = string.Equals(a[i], b[j], StringComparison.Ordinal)
-                    ? table[i + 1, j + 1] + 1
-                    : Math.Max(table[i + 1, j], table[i, j + 1]);
+                table[(i * width) + j] = string.Equals(a[i], b[j], StringComparison.Ordinal)
+                    ? table[((i + 1) * width) + j + 1] + 1
+                    : Math.Max(table[((i + 1) * width) + j], table[(i * width) + j + 1]);
             }
         }
 
-        return table[0, 0];
+        return table[0];
     }
 }
