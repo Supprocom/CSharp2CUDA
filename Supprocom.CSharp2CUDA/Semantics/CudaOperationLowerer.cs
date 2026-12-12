@@ -1214,8 +1214,36 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             });
     }
 
+    private CudaParameterPlan? TryGetParameterField(IOperation operation)
+    {
+        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+            operation = conversion.Operand;
+        return operation is IFieldReferenceOperation field &&
+            plan.TryGetParameter(field.Field, out var parameter)
+            ? parameter
+            : null;
+    }
+
+    private void ReportParameterWrite(IOperation operation) =>
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.ConstantWrite,
+            operation.Syntax.GetLocation(),
+            ((IFieldReferenceOperation)UnwrapIdentity(operation)).Field.Name));
+
+    private static IOperation UnwrapIdentity(IOperation operation)
+    {
+        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+            operation = conversion.Operand;
+        return operation;
+    }
+
     private CudaExpressionIr LowerAddress(IAddressOfOperation address)
     {
+        if (TryGetParameterField(address.Reference) is not null)
+        {
+            ReportParameterWrite(address.Reference);
+            return InvalidExpression(address.Syntax.GetLocation());
+        }
         var place = LowerPlace(address.Reference);
         return new CudaExpressionIr(
             place.Prefix,
@@ -1624,7 +1652,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (parameter.RefKind == RefKind.None)
             return Materialize(LowerOperation(operation), prefix).Code;
 
-        if (IsAddressable(operation))
+        var parameterField = TryGetParameterField(operation);
+        if (parameterField is not null && parameter.RefKind is RefKind.Ref or RefKind.Out)
+        {
+            ReportParameterWrite(operation);
+            return "nullptr";
+        }
+
+        // A baked parameter has no storage: an in argument takes a temporary, as any other value does.
+        if (IsAddressable(operation) && parameterField?.Mode != CudaParameterMode.Baked)
             return MaterializeAddress(LowerPlace(operation), prefix).Code;
 
         if (parameter.RefKind != RefKind.In)

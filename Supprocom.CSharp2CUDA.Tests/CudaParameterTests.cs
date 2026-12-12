@@ -456,4 +456,129 @@ public sealed class CudaParameterTests
 
         Assert.True(result.Succeeded, Describe(result));
     }
+
+    private const string TwiceDevice =
+        "[CudaDevice] private static int Twice(in int value) => value * 2; ";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AParameterPassedToAnInParameterCompiles(bool runtime)
+    {
+        var members = TwiceDevice +
+            "[CudaGlobal] private static void Run(int* output) { output[0] = Twice(in Rows); }";
+
+        var result = CudaTestCompiler.Transpile(Module(members), runtime ? Options(runtime: [Rows]) : null);
+
+        Assert.True(result.Succeeded, Describe(result));
+        if (runtime)
+        {
+            Assert.Contains("&(Rows)", result.Source, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("&(Rows)", result.Source, StringComparison.Ordinal);
+            Assert.Contains("= 128;", result.Source, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("Bump(ref Rows);", false)]
+    [InlineData("Bump(ref Rows);", true)]
+    [InlineData("Make(out Rows);", false)]
+    [InlineData("Make(out Rows);", true)]
+    public void ARefOutOrAddressOfParameterIsAWrite(string statement, bool runtime)
+    {
+        var members = "[CudaDevice] private static void Bump(ref int value) { value = 1; } " +
+            "[CudaDevice] private static void Make(out int value) { value = 1; } " +
+            $"[CudaGlobal] private static void Run(int* output) {{ {statement} output[0] = 1; }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members), runtime ? Options(runtime: [Rows]) : null);
+
+        AssertFailsWith(result, "CS2CUDA020");
+    }
+
+    [Fact]
+    public void FoldedExpressionsOfBakedParametersAreShapes()
+    {
+        var members = """
+            [CudaParameter] public static int Pad = 10;
+            private const int Base = 4;
+
+            [CudaGlobal]
+            private static void Run(int* output)
+            {
+                int* shared = Cuda.SharedArray<int>(Rows * 2);
+                int* stack = stackalloc int[Rows + Pad];
+                int[] fixedArray = new int[(Rows << 1) / 3];
+                int* negated = stackalloc int[-(-Base) + (int)Pad % 7 - (Pad ^ 8) * 0 + 1];
+                shared[0] = stack[0] + fixedArray[0] + negated[0];
+                output[0] = shared[0];
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(Module(members));
+
+        Assert.True(result.Succeeded, Describe(result));
+        Assert.Contains("[256]", result.Source, StringComparison.Ordinal);
+        Assert.Contains("[138]", result.Source, StringComparison.Ordinal);
+        Assert.Contains("[85]", result.Source, StringComparison.Ordinal);
+        Assert.Contains("[8]", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FoldingHonorsSpecializationValues()
+    {
+        var members = "[CudaGlobal] private static void Run(int* output) { int* shared = Cuda.SharedArray<int>(Rows * 3); shared[0] = 1; output[0] = shared[0]; }";
+
+        var result = CudaTestCompiler.Transpile(Module(members), Options(Spec(Rows, 5)));
+
+        Assert.True(result.Succeeded, Describe(result));
+        Assert.Contains("[15]", result.Source, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Cuda.SharedArray<int>(Rows * Width)", "int* s = {0}; s[0] = 1;")]
+    [InlineData("Width + 1", "int* s = stackalloc int[{0}]; s[0] = 1;")]
+    [InlineData("(Rows << 1) / Width", "int[] s = new int[{0}]; s[0] = 1;")]
+    public void AMixWithARuntimeParameterIsRejected(string expression, string statement)
+    {
+        var members = "[CudaParameter] public static int Width; " +
+            $"[CudaGlobal] private static void Run(int* output) {{ {string.Format(System.Globalization.CultureInfo.InvariantCulture, statement, expression)} output[0] = 1; }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members), Options(runtime: ["Demo.Layout.Width"]));
+
+        AssertFailsWith(result, "CS2CUDA050");
+        Assert.Contains("Demo.Layout.Width", result.Diagnostics.First(static item => string.Equals(item.Id, "CS2CUDA050", StringComparison.Ordinal)).GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("int.MaxValue + Rows")]
+    [InlineData("Rows / (Rows - 128)")]
+    [InlineData("Rows % (128 - Rows)")]
+    [InlineData("-(int.MinValue + Rows - 128)")]
+    [InlineData("Rows * 100000000")]
+    public void OverflowAndDivisionByZeroAreNotConstants(string expression)
+    {
+        var members = $"[CudaGlobal] private static void Run(int* output) {{ int* s = Cuda.SharedArray<int>({expression}); output[0] = 1; }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members));
+
+        AssertFailsWith(result, "CS2CUDA013");
+        Assert.DoesNotContain(result.Diagnostics, static diagnostic =>
+            string.Equals(diagnostic.Id, "CS2CUDA050", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void OverflowWithARuntimeParameterAlsoReportsTheParameter()
+    {
+        var members = "[CudaParameter] public static int Width; " +
+            "[CudaGlobal] private static void Run(int* output) { int* s = Cuda.SharedArray<int>(int.MaxValue + Rows + Width); output[0] = 1; }";
+
+        var result = CudaTestCompiler.Transpile(Module(members), Options(runtime: ["Demo.Layout.Width"]));
+
+        AssertFailsWith(result, "CS2CUDA050");
+        Assert.Contains(result.Diagnostics, static diagnostic =>
+            string.Equals(diagnostic.Id, "CS2CUDA013", StringComparison.Ordinal));
+    }
 }

@@ -261,3 +261,5 @@ Supprocom.CSharp2CUDA.Runtime.CudaLinkCache.Link(Supprocom.CSharp2CUDA.Runtime.C
 Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache
 Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache.CudaTranspileCache(Supprocom.CSharp2CUDA.Runtime.CudaCacheStore! store, Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents? events = null) -> void
 Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache.TranspileSources(System.Collections.Generic.IEnumerable<Supprocom.CSharp2CUDA.CudaSourceText!>! sources, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
+Supprocom.CSharp2CUDA.Runtime.CudaModule.SetParameter<T>(string! cudaName, T value) -> void
+Supprocom.CSharp2CUDA.Runtime.CudaModule.SetParameter<T>(Supprocom.CSharp2CUDA.CudaManifestSpecialization! parameter, T value) -> void

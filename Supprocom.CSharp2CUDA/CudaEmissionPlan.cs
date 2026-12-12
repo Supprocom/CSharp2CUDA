@@ -1082,37 +1082,165 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public bool TryGetCompileTimeInt(ExpressionSyntax expression, SemanticModel model, out int value)
     {
-        if (model.GetConstantValue(expression) is { HasValue: true, Value: int constant })
-        {
-            value = constant;
+        if (TryEvaluateInt(expression, model, out value))
             return true;
-        }
 
         value = 0;
         foreach (var node in expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
         {
             if (node is not (IdentifierNameSyntax or MemberAccessExpressionSyntax) ||
                 model.GetSymbolInfo(node).Symbol is not IFieldSymbol field ||
-                !parameterPlans.TryGetValue(field, out var parameter))
+                !parameterPlans.TryGetValue(field, out var parameter) ||
+                parameter.Mode != CudaParameterMode.Runtime)
             {
                 continue;
             }
 
-            if (parameter.Mode == CudaParameterMode.Runtime)
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.RuntimeParameterInShape,
-                    node.GetLocation(),
-                    parameter.ManagedName));
-                return false;
-            }
-            if (ReferenceEquals(node, expression) && parameter.BakedValue is int baked)
-            {
-                value = baked;
-                return true;
-            }
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.RuntimeParameterInShape,
+                node.GetLocation(),
+                parameter.ManagedName));
+            break;
         }
         return false;
+    }
+
+    // Folds an int expression built from constants, baked parameters, parentheses, unary + and -, int casts and
+    // the binary operators + - * / % << >> & | ^. Arithmetic is checked: an overflow or a division by zero is not
+    // a constant.
+    private bool TryEvaluateInt(ExpressionSyntax expression, SemanticModel model, out int value)
+    {
+        value = 0;
+        if (model.GetConstantValue(expression) is { HasValue: true, Value: int constant })
+        {
+            value = constant;
+            return true;
+        }
+
+        switch (expression)
+        {
+            case ParenthesizedExpressionSyntax parenthesized:
+                return TryEvaluateInt(parenthesized.Expression, model, out value);
+            case IdentifierNameSyntax or MemberAccessExpressionSyntax:
+                return TryGetBakedInt(expression, model, out value);
+            case CastExpressionSyntax cast when
+                model.GetTypeInfo(cast).Type?.SpecialType == SpecialType.System_Int32:
+                return TryEvaluateInt(cast.Expression, model, out value);
+            case PrefixUnaryExpressionSyntax unary when IsIntTyped(unary, model) &&
+                TryEvaluateInt(unary.Operand, model, out var operand):
+                return TryApplyUnary(unary.Kind(), operand, out value);
+            case BinaryExpressionSyntax binary when IsIntTyped(binary, model) &&
+                TryEvaluateInt(binary.Left, model, out var left) &&
+                TryEvaluateInt(binary.Right, model, out var right):
+                return TryApplyBinary(binary.Kind(), left, right, out value);
+            default:
+                return false;
+        }
+    }
+
+    private static bool IsIntTyped(ExpressionSyntax expression, SemanticModel model) =>
+        model.GetTypeInfo(expression).Type?.SpecialType == SpecialType.System_Int32;
+
+    private bool TryGetBakedInt(ExpressionSyntax expression, SemanticModel model, out int value)
+    {
+        value = 0;
+        if (model.GetSymbolInfo(expression).Symbol is not IFieldSymbol field ||
+            !parameterPlans.TryGetValue(field, out var parameter) ||
+            parameter.Mode != CudaParameterMode.Baked)
+        {
+            return false;
+        }
+
+        switch (parameter.BakedValue)
+        {
+            case int number:
+                value = number;
+                return true;
+            case short number:
+                value = number;
+                return true;
+            case ushort number:
+                value = number;
+                return true;
+            case sbyte number:
+                value = number;
+                return true;
+            case byte number:
+                value = number;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryApplyUnary(SyntaxKind kind, int operand, out int value)
+    {
+        value = 0;
+        try
+        {
+            switch (kind)
+            {
+                case SyntaxKind.UnaryPlusExpression:
+                    value = operand;
+                    return true;
+                case SyntaxKind.UnaryMinusExpression:
+                    value = checked(-operand);
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryApplyBinary(SyntaxKind kind, int left, int right, out int value)
+    {
+        value = 0;
+        try
+        {
+            switch (kind)
+            {
+                case SyntaxKind.AddExpression:
+                    value = checked(left + right);
+                    return true;
+                case SyntaxKind.SubtractExpression:
+                    value = checked(left - right);
+                    return true;
+                case SyntaxKind.MultiplyExpression:
+                    value = checked(left * right);
+                    return true;
+                case SyntaxKind.DivideExpression:
+                    value = checked(left / right);
+                    return true;
+                case SyntaxKind.ModuloExpression:
+                    value = checked(left % right);
+                    return true;
+                case SyntaxKind.LeftShiftExpression:
+                    value = left << (right & 31);
+                    return true;
+                case SyntaxKind.RightShiftExpression:
+                    value = left >> (right & 31);
+                    return true;
+                case SyntaxKind.BitwiseAndExpression:
+                    value = left & right;
+                    return true;
+                case SyntaxKind.BitwiseOrExpression:
+                    value = left | right;
+                    return true;
+                case SyntaxKind.ExclusiveOrExpression:
+                    value = left ^ right;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+        catch (Exception exception) when (exception is OverflowException or DivideByZeroException)
+        {
+            return false;
+        }
     }
 
     private void ValidateUnit(CudaUnitPlan unit)

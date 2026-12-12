@@ -187,13 +187,7 @@ public sealed unsafe class GpuTests
 
         foreach (var value in new[] { 77, 1234 })
         {
-            var global = module.GetGlobal(parameter.CudaName);
-            Assert.Equal((ulong)sizeof(int), global.Size);
-            var host = value;
-            gpu.Context.MakeCurrent();
-            CudaDriverException.Require(
-                DriverNative.MemcpyHtoD(global.DevicePointer, (byte*)&host, sizeof(int)),
-                "cuMemcpyHtoD");
+            module.SetParameter(parameter, value);
             RunTwo(module, kernel, output.DevicePointer, 2);
             module.Synchronize();
 
@@ -201,6 +195,33 @@ public sealed unsafe class GpuTests
             Assert.Equal(value, actual[0]);
             Assert.Equal(3, actual[1]);
         }
+
+        module.SetParameter(parameter.CudaName, 5);
+        RunTwo(module, kernel, output.DevicePointer, 2);
+        module.Synchronize();
+        Assert.Equal(5, GpuSession.Download<int>(output, 2)[0]);
+    }
+
+    [Fact]
+    public void SetParameterRejectsSizeTypeAndBakedMisuse()
+    {
+        var result = CudaTranspiler.Transpile(
+            CreateCompilation(ParameterSource),
+            new CudaTranspilationOptions { RuntimeParameters = ["Demo.Tuned.Rows"] });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        var runtime = result.Manifest.Parameters.First(static item => item.Mode == CudaParameterMode.Runtime);
+        var baked = result.Manifest.Parameters.First(static item => item.Mode == CudaParameterMode.Baked);
+        using var gpu = new GpuSession();
+        var image = gpu.Compile(result.Source, CudaTargetKind.Real);
+        using var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+
+        var size = Assert.Throws<ArgumentException>(() => module.SetParameter(runtime.CudaName, 1L));
+        Assert.Contains("4 bytes", size.Message, StringComparison.Ordinal);
+        Assert.Contains("8 bytes", size.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => module.SetParameter(runtime, 1L));
+        Assert.Throws<ArgumentException>(() => module.SetParameter(runtime, 1u));
+        var bakedError = Assert.Throws<InvalidOperationException>(() => module.SetParameter(baked, 1));
+        Assert.Contains("baked parameters are compiled in", bakedError.Message, StringComparison.Ordinal);
     }
 
     private static void Run(
