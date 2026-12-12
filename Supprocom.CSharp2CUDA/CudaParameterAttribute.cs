@@ -10,4 +10,10 @@ public sealed class CudaParameterAttribute : Attribute
 {
     /// <summary>Gets or sets the CUDA symbol name. The default is the field identifier.</summary>
     public string? Name { get; set; }
+
+    /// <summary>
+    /// Gets or sets where a baked array lives. The default is <see cref="CudaMemory.Constant"/>.
+    /// <see cref="CudaMemory.Global"/> is valid only for baked arrays.
+    /// </summary>
+    public CudaMemory Memory { get; set; }
 }

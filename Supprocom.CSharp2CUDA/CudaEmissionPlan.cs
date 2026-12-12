@@ -24,6 +24,7 @@ internal sealed class CudaEmissionPlan
         "System.Runtime.CompilerServices.InlineArrayAttribute";
     internal const string ConstantAttributeName = "Supprocom.CSharp2CUDA.CudaConstantAttribute";
     internal const string ParameterAttributeName = "Supprocom.CSharp2CUDA.CudaParameterAttribute";
+    internal const string InlineAttributeName = "Supprocom.CSharp2CUDA.CudaInlineAttribute";
     internal const string DeviceAttributeName = "Supprocom.CSharp2CUDA.CudaDeviceAttribute";
     internal const string GlobalAttributeName = "Supprocom.CSharp2CUDA.CudaGlobalAttribute";
     internal const string ReadOnlyAttributeName = "Supprocom.CSharp2CUDA.CudaReadOnlyAttribute";
@@ -894,7 +895,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             name,
             constantElementType,
             FormatType(constantElementType, false, syntax.Declaration.Type.GetLocation()),
-            values);
+            values,
+            GetNamedMemory(GetAttribute(symbol, ConstantAttributeName)));
         constants.Add(constant);
         constantArrayPlans[symbol] = constant;
     }
@@ -992,6 +994,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             variable.Identifier.GetLocation());
         var managedName = GetParameterManagedName(symbol);
         var runtime = options.RuntimeParameters.Contains(managedName, StringComparer.Ordinal);
+        var memory = GetParameterMemory(syntax, attribute, managedName, runtime || arrayType is null);
         if (arrayType is not null)
         {
             RegisterArrayParameter(
@@ -1004,6 +1007,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 name,
                 managedName,
                 runtime,
+                memory,
                 parameters);
             return;
         }
@@ -1070,6 +1074,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         string name,
         string managedName,
         bool runtime,
+        CudaMemory memory,
         List<CudaParameterPlan> parameters)
     {
         var elementType = arrayType.ElementType;
@@ -1124,7 +1129,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             literal,
             elementType,
             elementCType,
-            values.Length);
+            values.Length,
+            memory);
         parameters.Add(plan);
         parameterPlans[symbol] = plan;
     }
@@ -1251,6 +1257,19 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             arrayParameter is { IsArray: true, Mode: CudaParameterMode.Baked })
         {
             value = arrayParameter.ArrayLength;
+            return true;
+        }
+
+        if (expression is MemberAccessExpressionSyntax constantMember &&
+            model.GetSymbolInfo(expression).Symbol is IPropertySymbol
+            {
+                Name: "Length",
+                ContainingType.SpecialType: SpecialType.System_Array
+            } &&
+            model.GetSymbolInfo(constantMember.Expression).Symbol is IFieldSymbol constantField &&
+            constantArrayPlans.TryGetValue(constantField, out var constantArray))
+        {
+            value = constantArray.Values.Length;
             return true;
         }
 
@@ -1548,7 +1567,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             device is not null,
             global is not null,
             externalDevice is not null,
-            isInferred);
+            isInferred)
+        {
+            Inlining = GetInlining(symbol)
+        };
         functions.Add(function);
         functionPlans[symbol] = function;
 
@@ -2278,9 +2300,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 ExternalAttributeName,
                 ExternalDeviceAttributeName,
                 DeviceAttributeName,
-                GlobalAttributeName)))
+                GlobalAttributeName,
+                InlineAttributeName)))
         {
             ReportUnsupportedSyntax(syntax.Node);
+        }
+
+        if (function.Inlining is not null &&
+            (function.Kind == CudaFunctionKind.Global || function.IsExternal))
+        {
+            ReportInvalidStorage(syntax.Node, function.Symbol.Name + " (CudaInline)");
         }
 
         if (function.IsConstructor &&
@@ -4683,6 +4712,42 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 return argument.Value.Value as string;
         }
         return null;
+    }
+
+    private static CudaMemory GetNamedMemory(AttributeData? attribute)
+    {
+        if (attribute is null)
+            return CudaMemory.Constant;
+        foreach (var argument in attribute.NamedArguments)
+        {
+            if (string.Equals(argument.Key, nameof(CudaConstantAttribute.Memory), StringComparison.Ordinal) &&
+                argument.Value.Value is int value)
+            {
+                return (CudaMemory)value;
+            }
+        }
+        return CudaMemory.Constant;
+    }
+
+    private CudaMemory GetParameterMemory(
+        FieldDeclarationSyntax syntax,
+        AttributeData? attribute,
+        string managedName,
+        bool globalIsInvalid)
+    {
+        var memory = GetNamedMemory(attribute);
+        if (memory != CudaMemory.Global || !globalIsInvalid)
+            return memory;
+        ReportInvalidStorage(syntax, "device parameter " + managedName + " (Memory = Global)");
+        return CudaMemory.Constant;
+    }
+
+    private CudaInlining? GetInlining(IMethodSymbol symbol)
+    {
+        var attribute = GetAttribute(symbol, InlineAttributeName);
+        return attribute is { ConstructorArguments: [{ Value: int value }] }
+            ? (CudaInlining)value
+            : null;
     }
 
     private static bool GetNamedBoolean(AttributeData attribute, string name, bool defaultValue)

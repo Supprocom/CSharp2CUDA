@@ -18,4 +18,5 @@ internal sealed record CudaConstantArrayPlan(
     string EmittedName,
     ITypeSymbol ElementType,
     string ElementCType,
-    ImmutableArray<object> Values);
+    ImmutableArray<object> Values,
+    CudaMemory Memory = CudaMemory.Constant);

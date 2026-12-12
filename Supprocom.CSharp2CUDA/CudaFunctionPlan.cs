@@ -27,6 +27,7 @@ internal sealed record CudaFunctionPlan(
     bool HasExternalDeviceAttribute,
     bool IsInferred)
 {
+    public CudaInlining? Inlining { get; init; }
     public CudaFunctionBodyIr? Body { get; set; }
     public ImmutableArray<CudaCapturePlan> Captures { get; set; } = [];
     public bool HasInstance => !Syntax.IsConstructor &&

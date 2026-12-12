@@ -85,7 +85,8 @@ internal sealed class CudaModuleEmitter(
                             parameter.ElementCType!,
                             parameter.CudaName,
                             parameter.ArrayLength,
-                            parameter.BakedLiteral!)
+                            parameter.BakedLiteral!,
+                            parameter.Memory)
                         : $"__device__ __constant__ const {parameter.ElementCType}* {parameter.CudaName};" +
                           options.NewLine +
                           $"__device__ __constant__ int {parameter.LengthName};",
@@ -207,7 +208,8 @@ internal sealed class CudaModuleEmitter(
             .Select(static constant => new CudaManifestConstantArray(
                 constant.EmittedName,
                 constant.ElementCType,
-                constant.Values.Length))
+                constant.Values.Length,
+                constant.Memory))
             .ToImmutableArray();
 
         var manifestStructs = CreateStructManifest(structures);
@@ -221,7 +223,8 @@ internal sealed class CudaModuleEmitter(
                 parameter.BakedLiteral,
                 parameter.IsArray && parameter.Mode == CudaParameterMode.Baked
                     ? parameter.ArrayLength
-                    : null))
+                    : null,
+                parameter.Memory))
             .ToImmutableArray();
 
         return new CudaModuleManifest(
@@ -240,12 +243,13 @@ internal sealed class CudaModuleEmitter(
             constant.ElementCType,
             constant.EmittedName,
             constant.Values.Length,
-            CudaEmissionPlan.FormatConstantList(constant.Values, constant.ElementType));
+            CudaEmissionPlan.FormatConstantList(constant.Values, constant.ElementType),
+            constant.Memory);
 
-    private string EmitConstantArrayText(string elementType, string name, int length, string list)
+    private string EmitConstantArrayText(string elementType, string name, int length, string list, CudaMemory memory)
     {
         using var output = CreateWriter();
-        output.Write("__device__ __constant__ ");
+        output.Write(memory == CudaMemory.Global ? "__device__ const " : "__device__ __constant__ ");
         output.Write(elementType);
         output.Write(' ');
         output.Write(name);
@@ -429,6 +433,8 @@ internal sealed class CudaModuleEmitter(
         if (function.Kind == CudaFunctionKind.Device)
         {
             output.Write("__device__ ");
+            if (function.Inlining is { } inlining)
+                output.Write(inlining == CudaInlining.Always ? "__forceinline__ " : "__noinline__ ");
         }
         else
         {
