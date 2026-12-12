@@ -40,7 +40,7 @@ public sealed class PlacementNvrtcTests(ITestOutputHelper output)
         internal static unsafe class Big
         {
             [CudaConstant{{memory}}]
-            private static readonly int[] Table = [{{string.Join(", ", Enumerable.Range(0, 20000))}}];
+            private static readonly int[] Table = [{{string.Join(", ", Enumerable.Range(0, 20000).Select(static value => value.ToString(System.Globalization.CultureInfo.InvariantCulture)))}}];
 
             [CudaGlobal]
             private static void Kernel(int* output)

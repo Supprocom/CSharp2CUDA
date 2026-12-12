@@ -324,7 +324,7 @@ public sealed unsafe class GpuTests
     public void GlobalMemoryTableOver64KilobytesIsReadByAKernel()
     {
         var values = Enumerable.Range(0, 20000).Select(static index => (index * 7) % 1013 - 500).ToArray();
-        var source = GlobalTableSource.Replace("%TABLE%", string.Join(", ", values), StringComparison.Ordinal);
+        var source = GlobalTableSource.Replace("%TABLE%", string.Join(", ", values.Select(static value => value.ToString(System.Globalization.CultureInfo.InvariantCulture))), StringComparison.Ordinal);
         var result = CudaTranspiler.Transpile(CreateCompilation(source), new CudaTranspilationOptions());
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         using var gpu = new GpuSession();
