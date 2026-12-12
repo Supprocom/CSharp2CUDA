@@ -400,7 +400,9 @@ public sealed class CudaParameterTests
     [InlineData("public static string Rows = \"x\";", "static")]
     [InlineData("public static System.IntPtr Rows;", "static")]
     [InlineData("public static decimal Rows;", "static")]
-    [InlineData("public static int[] Rows = [1];", "static")]
+    [InlineData("public static string[] Rows = [\"x\"];", "static")]
+    [InlineData("public static int[,] Rows = new int[,] { { 1 } };", "static")]
+    [InlineData("public static readonly int[] Rows = [1];", "static")]
     public void InvalidParameterDeclarationsAreRejected(string field, string modifiers)
     {
         var source = $$"""

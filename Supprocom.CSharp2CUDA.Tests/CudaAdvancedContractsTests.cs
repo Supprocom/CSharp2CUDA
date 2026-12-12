@@ -305,7 +305,9 @@ public sealed class CudaAdvancedContractsTests
     public static TheoryData<string, string> InvalidConstantSources => new()
     {
         { "[CudaConstant] private static int[] Values = [1];", "CS2CUDA013" },
-        { "[CudaConstant] private static readonly double[] Values = [1.0];", "CS2CUDA014" },
+        { "[CudaConstant] private static readonly string[] Values = [\"a\"];", "CS2CUDA014" },
+        { "[CudaConstant] private static readonly decimal[] Values = [1m];", "CS2CUDA014" },
+        { "[CudaConstant] private static readonly int[,] Values = new int[,] { { 1 } };", "CS2CUDA014" },
         { "[CudaConstant] private static readonly int[] Values = [];", "CS2CUDA016" },
         {
             "[CudaConstant] private static readonly int[] Values = [GetValue()]; private static int GetValue() => 1;",

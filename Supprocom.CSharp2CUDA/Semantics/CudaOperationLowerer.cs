@@ -700,6 +700,14 @@ internal sealed class CudaOperationLowerer(
     {
         if (plan.TryGetParameter(field.Field, out var parameter))
         {
+            if (parameter.IsArray)
+            {
+                return ReferenceExpression(
+                    parameter.CudaName,
+                    field.Field.Type,
+                    field.Syntax.GetLocation(),
+                    CudaViewMutability.ReadOnly);
+            }
             return parameter.Mode == CudaParameterMode.Baked
                 ? ValueExpression(new CudaValueIr(
                     parameter.BakedLiteral!,
@@ -863,6 +871,19 @@ internal sealed class CudaOperationLowerer(
             plan.TryGetDimensionReplacement(member, out var replacement))
         {
             return ReferenceExpression(replacement, property.Type, property.Syntax.GetLocation());
+        }
+        if (property.Instance is not null &&
+            property.Property is { Name: "Length", ContainingType.SpecialType: SpecialType.System_Array } &&
+            TryGetParameterField(property.Instance) is { IsArray: true } lengthParameter)
+        {
+            return ValueExpression(new CudaValueIr(
+                lengthParameter.Mode == CudaParameterMode.Baked
+                    ? lengthParameter.ArrayLength.ToString(CultureInfo.InvariantCulture)
+                    : lengthParameter.LengthName,
+                property.Type,
+                CudaEffectIr.None,
+                lengthParameter.Mode == CudaParameterMode.Baked,
+                property.Syntax.GetLocation()));
         }
         if (plan.TryGetProperty(property.Property, out var propertyPlan))
         {
@@ -1656,6 +1677,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (parameterField is not null && parameter.RefKind is RefKind.Ref or RefKind.Out)
         {
             ReportParameterWrite(operation);
+            return "nullptr";
+        }
+
+        if (parameter.RefKind is RefKind.Ref or RefKind.Out && FindConstantArrayField(operation) is { } arrayField)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ConstantWrite,
+                operation.Syntax.GetLocation(),
+                arrayField.Name));
             return "nullptr";
         }
 
@@ -4633,6 +4663,17 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             : CudaViewMutability.Writable;
     }
 
+    // The [CudaConstant] array or array [CudaParameter] a place is stored in, if any.
+    private IFieldSymbol? FindConstantArrayField(IOperation target) =>
+        EnumerateOperationTree(target)
+            .OfType<IFieldReferenceOperation>()
+            .Select(reference => plan.TryGetConstantArray(reference.Field, out var value)
+                ? value.Symbol
+                : plan.TryGetParameter(reference.Field, out var arrayParameter) && arrayParameter.IsArray
+                    ? arrayParameter.Symbol
+                    : null)
+            .FirstOrDefault(static value => value is not null);
+
     private void RejectWrite(CudaPlaceIr place, IOperation target)
     {
         if (target is ILocalReferenceOperation local &&
@@ -4650,18 +4691,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 target.Syntax.ToString()));
             return;
         }
-        var constant = EnumerateOperationTree(target)
-            .OfType<IFieldReferenceOperation>()
-            .Select(reference => plan.TryGetConstantArray(reference.Field, out var value)
-                ? value
-                : null)
-            .FirstOrDefault(static value => value is not null);
+        var constant = FindConstantArrayField(target);
         if (constant is not null)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ConstantWrite,
                 target.Syntax.GetLocation(),
-                constant.Symbol.Name));
+                constant.Name));
             return;
         }
 

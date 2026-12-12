@@ -5,4 +5,5 @@ public sealed record CudaManifestSpecialization(
     string CudaName,
     string CudaType,
     CudaParameterMode Mode,
-    string? BakedValue);
+    string? BakedValue,
+    int? Length = null);
