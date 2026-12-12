@@ -37,6 +37,8 @@ public sealed class CudaBuildPropertiesTests
         Assert.Equal(defaults.EmitLineDirectives, options.EmitLineDirectives);
         Assert.Equal(defaults.MaxInlineArrayLength, options.MaxInlineArrayLength);
         Assert.Equal(defaults.RequireExternalDefinitions, options.RequireExternalDefinitions);
+        Assert.Equal(defaults.RequireExactMathOptions, options.RequireExactMathOptions);
+        Assert.True(options.RequireExactMathOptions);
         Assert.Empty(options.RuntimeParameters);
         Assert.Empty(options.Specializations);
         Assert.Empty(options.EntryPointNames);
@@ -51,6 +53,7 @@ public sealed class CudaBuildPropertiesTests
             (CudaBuildProperties.EmitLineDirectivesName, " "),
             (CudaBuildProperties.MaxInlineArrayLengthName, ""),
             (CudaBuildProperties.RequireExternalDefinitionsName, "\n"),
+            (CudaBuildProperties.RequireExactMathOptionsName, " "),
             (CudaBuildProperties.RuntimeParametersName, " "),
             (CudaBuildProperties.SpecializationsName, ""),
             (CudaBuildProperties.EntryPointNamesName, "\r\n  "));
@@ -59,6 +62,7 @@ public sealed class CudaBuildPropertiesTests
         Assert.True(options.EmitLineDirectives);
         Assert.Equal(4096, options.MaxInlineArrayLength);
         Assert.False(options.RequireExternalDefinitions);
+        Assert.True(options.RequireExactMathOptions);
         Assert.Empty(options.RuntimeParameters);
         Assert.Empty(options.Specializations);
         Assert.Empty(options.EntryPointNames);
@@ -88,6 +92,7 @@ public sealed class CudaBuildPropertiesTests
     {
         Assert.Equal(expected, Create((CudaBuildProperties.EmitLineDirectivesName, value)).EmitLineDirectives);
         Assert.Equal(expected, Create((CudaBuildProperties.RequireExternalDefinitionsName, value)).RequireExternalDefinitions);
+        Assert.Equal(expected, Create((CudaBuildProperties.RequireExactMathOptionsName, value)).RequireExactMathOptions);
     }
 
     [Theory]
@@ -95,6 +100,8 @@ public sealed class CudaBuildPropertiesTests
     [InlineData(CudaBuildProperties.EmitLineDirectivesName, "1")]
     [InlineData(CudaBuildProperties.RequireExternalDefinitionsName, "maybe")]
     [InlineData(CudaBuildProperties.RequireExternalDefinitionsName, "0")]
+    [InlineData(CudaBuildProperties.RequireExactMathOptionsName, "off")]
+    [InlineData(CudaBuildProperties.RequireExactMathOptionsName, "0")]
     public void BooleanPropertiesRejectOtherValues(string name, string value) =>
         Assert.Contains("'" + value + "'", Fail(name, value), StringComparison.Ordinal);
 
@@ -295,6 +302,7 @@ public sealed class CudaBuildPropertiesTests
             CudaBuildProperties.EmitLineDirectivesName,
             CudaBuildProperties.MaxInlineArrayLengthName,
             CudaBuildProperties.RequireExternalDefinitionsName,
+            CudaBuildProperties.RequireExactMathOptionsName,
             CudaBuildProperties.RuntimeParametersName,
             CudaBuildProperties.SpecializationsName,
             CudaBuildProperties.EntryPointNamesName,

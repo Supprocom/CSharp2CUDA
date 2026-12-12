@@ -93,6 +93,20 @@ public sealed class CudaAnalyzerBuildPropertyTests
         Assert.DoesNotContain(relaxed.Diagnostics, static item => item.Severity == DiagnosticSeverity.Error);
     }
 
+    [Fact]
+    public async Task RequireExactMathOptionsFalseRemovesTheGuardFromThePayload()
+    {
+        var byDefault = await AnalyzeAsync();
+        var explicitTrue = await AnalyzeAsync((CudaBuildProperties.RequireExactMathOptionsName, "true"));
+        var relaxed = await AnalyzeAsync((CudaBuildProperties.RequireExactMathOptionsName, "false"));
+
+        Assert.Contains("__USE_FAST_MATH__", byDefault.Payload, StringComparison.Ordinal);
+        Assert.Contains("__USE_FAST_MATH__", explicitTrue.Payload, StringComparison.Ordinal);
+        Assert.DoesNotContain(relaxed.Diagnostics, static item => item.Severity == DiagnosticSeverity.Error);
+        Assert.NotNull(relaxed.Payload);
+        Assert.DoesNotContain("__USE_FAST_MATH__", relaxed.Payload, StringComparison.Ordinal);
+    }
+
     private const string ExternalSource = """
         using System;
         using Supprocom.CSharp2CUDA;
@@ -118,6 +132,7 @@ public sealed class CudaAnalyzerBuildPropertyTests
     [InlineData(CudaBuildProperties.EmitLineDirectivesName, "maybe", "maybe")]
     [InlineData(CudaBuildProperties.MaxInlineArrayLengthName, "lots", "lots")]
     [InlineData(CudaBuildProperties.RequireExternalDefinitionsName, "perhaps", "perhaps")]
+    [InlineData(CudaBuildProperties.RequireExactMathOptionsName, "sometimes", "sometimes")]
     public async Task AMalformedPropertyIsReportedAsCs2Cuda023AndNothingIsTranspiled(string name, string value, string entry)
     {
         var outcome = await AnalyzeAsync((name, value));

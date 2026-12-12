@@ -33,6 +33,7 @@
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDAEmitLineDirectives" />
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDAMaxInlineArrayLength" />
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDARequireExternalDefinitions" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDARequireExactMathOptions" />
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDARuntimeParameters" />
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDASpecializations" />
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDAEntryPointNames" />

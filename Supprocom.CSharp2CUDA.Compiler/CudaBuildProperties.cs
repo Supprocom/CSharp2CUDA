@@ -14,6 +14,7 @@ internal static class CudaBuildProperties
     internal const string EmitLineDirectivesName = "SupprocomCSharp2CUDAEmitLineDirectives";
     internal const string MaxInlineArrayLengthName = "SupprocomCSharp2CUDAMaxInlineArrayLength";
     internal const string RequireExternalDefinitionsName = "SupprocomCSharp2CUDARequireExternalDefinitions";
+    internal const string RequireExactMathOptionsName = "SupprocomCSharp2CUDARequireExactMathOptions";
     internal const string RuntimeParametersName = "SupprocomCSharp2CUDARuntimeParameters";
     internal const string SpecializationsName = "SupprocomCSharp2CUDASpecializations";
     internal const string EntryPointNamesName = "SupprocomCSharp2CUDAEntryPointNames";
@@ -36,6 +37,7 @@ internal static class CudaBuildProperties
             !TryParseBoolean(EmitLineDirectivesName, Read(properties, EmitLineDirectivesName), out var emitLineDirectives, out error) ||
             !TryParseInt32(MaxInlineArrayLengthName, Read(properties, MaxInlineArrayLengthName), out var maxInlineArrayLength, out error) ||
             !TryParseBoolean(RequireExternalDefinitionsName, Read(properties, RequireExternalDefinitionsName), out var requireExternal, out error) ||
+            !TryParseBoolean(RequireExactMathOptionsName, Read(properties, RequireExactMathOptionsName), out var requireExactMath, out error) ||
             !TryParseRuntimeParameters(Read(properties, RuntimeParametersName), out var runtimeParameters, out error) ||
             !TryParseSpecializations(Read(properties, SpecializationsName), out var specializations, out error) ||
             !TryParseEntryPointNames(Read(properties, EntryPointNamesName), out var entryPointNames, out error))
@@ -51,6 +53,7 @@ internal static class CudaBuildProperties
             EmitLineDirectives = emitLineDirectives ?? defaults.EmitLineDirectives,
             MaxInlineArrayLength = maxInlineArrayLength ?? defaults.MaxInlineArrayLength,
             RequireExternalDefinitions = requireExternal ?? defaults.RequireExternalDefinitions,
+            RequireExactMathOptions = requireExactMath ?? defaults.RequireExactMathOptions,
             RuntimeParameters = runtimeParameters,
             Specializations = specializations,
             EntryPointNames = entryPointNames,

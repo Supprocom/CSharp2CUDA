@@ -479,6 +479,27 @@ public sealed class CudaConversionParityTests
         Assert.True(index < result.Source.IndexOf("#ifndef CSHARP2CUDA_INTEGER_SEMANTICS_0_1", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void DisablingTheExactMathRequirementRemovesOnlyTheGuard()
+    {
+        var withGuard = Transpile(MinimalSource);
+        var withoutGuard = CudaTestCompiler.Transpile(
+            MinimalSource,
+            new CudaTranspilationOptions { RequireExactMathOptions = false });
+        Assert.True(withoutGuard.Succeeded, string.Join(Environment.NewLine, withoutGuard.Diagnostics));
+
+        const string Guard = "#if defined(__CUDACC_RTC__) || defined(__CUDACC__)\n" +
+            "#if __USE_FAST_MATH__ || !__CUDA_PREC_DIV || !__CUDA_PREC_SQRT || __CUDA_FTZ\n" +
+            "#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"\n" +
+            "#endif\n" +
+            "#endif";
+        Assert.Contains(Guard, withGuard.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__USE_FAST_MATH__", withoutGuard.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("#error", withoutGuard.Source, StringComparison.Ordinal);
+        // The guard section is followed by the section separator, a blank line.
+        Assert.Equal(withGuard.Source.Replace(Guard + "\n\n", string.Empty, StringComparison.Ordinal), withoutGuard.Source);
+    }
+
     // ---- B7 trap (Category Gpu; child process) ----
 
     private const string TrapKernelSource = """

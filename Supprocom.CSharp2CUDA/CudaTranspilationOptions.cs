@@ -21,6 +21,14 @@ public sealed class CudaTranspilationOptions
     public bool RequireExternalDefinitions { get; init; }
 
     /// <summary>
+    /// Gets a value indicating whether the emitted module refuses to compile unless the compiler uses exact
+    /// floating-point options (<c>--use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false</c>).
+    /// The default is <see langword="true"/>. Set it to <see langword="false"/> only for code that tolerates
+    /// fast math; no other output changes.
+    /// </summary>
+    public bool RequireExactMathOptions { get; init; } = true;
+
+    /// <summary>
     /// Gets the values of baked <c>[CudaParameter]</c> fields, by managed name such as <c>Demo.Layout.RowCount</c>.
     /// Each value's runtime type must be exactly the field's type. The default is empty.
     /// </summary>
