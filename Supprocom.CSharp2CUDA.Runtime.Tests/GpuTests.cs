@@ -298,6 +298,45 @@ public sealed unsafe class GpuTests
         Assert.Throws<InvalidOperationException>(() => module.SetParameter<double>(baked, small, 1));
     }
 
+    private const string GlobalTableSource = """
+        using Supprocom.CSharp2CUDA;
+
+        namespace Demo;
+
+        [TranspileToCUDA]
+        internal static unsafe class GlobalTable
+        {
+            [CudaConstant(Memory = CudaMemory.Global)]
+            private static readonly int[] Table = [%TABLE%];
+
+            [CudaGlobal]
+            private static void Kernel(long* output, int unused)
+            {
+                if (Cuda.ThreadIdx.X != 0) return;
+                long sum = 0;
+                for (var i = 0; i < Table.Length; i++) sum += Table[i];
+                output[0] = sum;
+            }
+        }
+        """;
+
+    [Fact]
+    public void GlobalMemoryTableOver64KilobytesIsReadByAKernel()
+    {
+        var values = Enumerable.Range(0, 20000).Select(static index => (index * 7) % 1013 - 500).ToArray();
+        var source = GlobalTableSource.Replace("%TABLE%", string.Join(", ", values), StringComparison.Ordinal);
+        var result = CudaTranspiler.Transpile(CreateCompilation(source), new CudaTranspilationOptions());
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        using var gpu = new GpuSession();
+        var image = gpu.Compile(result.Source, CudaTargetKind.Real);
+        using var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+        using var output = CudaDeviceBuffer.Allocate(gpu.Context, sizeof(long));
+        RunTwo(module, module.GetFunction(result.EntryPoints[0].CudaName), output.DevicePointer, 0);
+        module.Synchronize();
+
+        Assert.Equal(values.Sum(static value => (long)value), GpuSession.Download<long>(output, 1)[0]);
+    }
+
     private static void Run(
         CudaModule module,
         CudaFunction function,

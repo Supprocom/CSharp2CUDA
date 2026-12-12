@@ -67,14 +67,16 @@ static Supprocom.CSharp2CUDA.CudaManifestFunction.operator !=(Supprocom.CSharp2C
 static Supprocom.CSharp2CUDA.CudaManifestFunction.operator ==(Supprocom.CSharp2CUDA.CudaManifestFunction? left, Supprocom.CSharp2CUDA.CudaManifestFunction? right) -> bool
 Supprocom.CSharp2CUDA.CudaManifestConstantArray
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.<Clone>$() -> Supprocom.CSharp2CUDA.CudaManifestConstantArray!
-Supprocom.CSharp2CUDA.CudaManifestConstantArray.CudaManifestConstantArray(string! CudaName, string! ElementType, int Length) -> void
+Supprocom.CSharp2CUDA.CudaManifestConstantArray.CudaManifestConstantArray(string! CudaName, string! ElementType, int Length, Supprocom.CSharp2CUDA.CudaMemory Memory) -> void
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.CudaName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.CudaName.init -> void
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.ElementType.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.ElementType.init -> void
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.Length.get -> int
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.Length.init -> void
-Supprocom.CSharp2CUDA.CudaManifestConstantArray.Deconstruct(out string! CudaName, out string! ElementType, out int Length) -> void
+Supprocom.CSharp2CUDA.CudaManifestConstantArray.Memory.get -> Supprocom.CSharp2CUDA.CudaMemory
+Supprocom.CSharp2CUDA.CudaManifestConstantArray.Memory.init -> void
+Supprocom.CSharp2CUDA.CudaManifestConstantArray.Deconstruct(out string! CudaName, out string! ElementType, out int Length, out Supprocom.CSharp2CUDA.CudaMemory Memory) -> void
 Supprocom.CSharp2CUDA.CudaManifestConstantArray.Equals(Supprocom.CSharp2CUDA.CudaManifestConstantArray? other) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestConstantArray.Equals(object? obj) -> bool
 override Supprocom.CSharp2CUDA.CudaManifestConstantArray.GetHashCode() -> int
@@ -149,19 +151,21 @@ Supprocom.CSharp2CUDA.CudaManifestSpecialization
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.<Clone>$() -> Supprocom.CSharp2CUDA.CudaManifestSpecialization!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.BakedValue.get -> string?
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.BakedValue.init -> void
-Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaManifestSpecialization(string! ManagedName, string! CudaName, string! CudaType, Supprocom.CSharp2CUDA.CudaParameterMode Mode, string? BakedValue, int? Length = null) -> void
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaManifestSpecialization(string! ManagedName, string! CudaName, string! CudaType, Supprocom.CSharp2CUDA.CudaParameterMode Mode, string? BakedValue, int? Length = null, Supprocom.CSharp2CUDA.CudaMemory Memory = Supprocom.CSharp2CUDA.CudaMemory.Constant) -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.Length.get -> int?
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.Length.init -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaName.init -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaType.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaType.init -> void
-Supprocom.CSharp2CUDA.CudaManifestSpecialization.Deconstruct(out string! ManagedName, out string! CudaName, out string! CudaType, out Supprocom.CSharp2CUDA.CudaParameterMode Mode, out string? BakedValue, out int? Length) -> void
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.Deconstruct(out string! ManagedName, out string! CudaName, out string! CudaType, out Supprocom.CSharp2CUDA.CudaParameterMode Mode, out string? BakedValue, out int? Length, out Supprocom.CSharp2CUDA.CudaMemory Memory) -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.Equals(Supprocom.CSharp2CUDA.CudaManifestSpecialization? other) -> bool
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.ManagedName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.ManagedName.init -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.Mode.get -> Supprocom.CSharp2CUDA.CudaParameterMode
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.Mode.init -> void
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.Memory.get -> Supprocom.CSharp2CUDA.CudaMemory
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.Memory.init -> void
 Supprocom.CSharp2CUDA.CudaModuleManifest.CudaModuleManifest(System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestKernel!> Kernels, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestFunction!> DeviceFunctions, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestConstantArray!> ConstantArrays, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestStruct!> Structs, System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestSpecialization!> Parameters) -> void
 Supprocom.CSharp2CUDA.CudaModuleManifest.Deconstruct(out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestKernel!> Kernels, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestFunction!> DeviceFunctions, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestConstantArray!> ConstantArrays, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestStruct!> Structs, out System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestSpecialization!> Parameters) -> void
 Supprocom.CSharp2CUDA.CudaModuleManifest.Parameters.get -> System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaManifestSpecialization!>
@@ -184,3 +188,16 @@ override Supprocom.CSharp2CUDA.CudaManifestSpecialization.GetHashCode() -> int
 override Supprocom.CSharp2CUDA.CudaManifestSpecialization.ToString() -> string!
 static Supprocom.CSharp2CUDA.CudaManifestSpecialization.operator !=(Supprocom.CSharp2CUDA.CudaManifestSpecialization? left, Supprocom.CSharp2CUDA.CudaManifestSpecialization? right) -> bool
 static Supprocom.CSharp2CUDA.CudaManifestSpecialization.operator ==(Supprocom.CSharp2CUDA.CudaManifestSpecialization? left, Supprocom.CSharp2CUDA.CudaManifestSpecialization? right) -> bool
+Supprocom.CSharp2CUDA.CudaConstantAttribute.Memory.get -> Supprocom.CSharp2CUDA.CudaMemory
+Supprocom.CSharp2CUDA.CudaConstantAttribute.Memory.set -> void
+Supprocom.CSharp2CUDA.CudaParameterAttribute.Memory.get -> Supprocom.CSharp2CUDA.CudaMemory
+Supprocom.CSharp2CUDA.CudaParameterAttribute.Memory.set -> void
+Supprocom.CSharp2CUDA.CudaMemory
+Supprocom.CSharp2CUDA.CudaMemory.Constant = 0 -> Supprocom.CSharp2CUDA.CudaMemory
+Supprocom.CSharp2CUDA.CudaMemory.Global = 1 -> Supprocom.CSharp2CUDA.CudaMemory
+Supprocom.CSharp2CUDA.CudaInlining
+Supprocom.CSharp2CUDA.CudaInlining.Always = 1 -> Supprocom.CSharp2CUDA.CudaInlining
+Supprocom.CSharp2CUDA.CudaInlining.Never = 0 -> Supprocom.CSharp2CUDA.CudaInlining
+Supprocom.CSharp2CUDA.CudaInlineAttribute
+Supprocom.CSharp2CUDA.CudaInlineAttribute.CudaInlineAttribute(Supprocom.CSharp2CUDA.CudaInlining inlining) -> void
+Supprocom.CSharp2CUDA.CudaInlineAttribute.Inlining.get -> Supprocom.CSharp2CUDA.CudaInlining

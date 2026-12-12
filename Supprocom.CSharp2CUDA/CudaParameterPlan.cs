@@ -15,7 +15,8 @@ internal sealed record CudaParameterPlan(
     string? BakedLiteral,
     ITypeSymbol? ElementType = null,
     string? ElementCType = null,
-    int ArrayLength = 0)
+    int ArrayLength = 0,
+    CudaMemory Memory = CudaMemory.Constant)
 {
     public bool IsArray => ElementType is not null;
 

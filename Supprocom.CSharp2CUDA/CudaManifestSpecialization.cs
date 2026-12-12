@@ -6,4 +6,5 @@ public sealed record CudaManifestSpecialization(
     string CudaType,
     CudaParameterMode Mode,
     string? BakedValue,
-    int? Length = null);
+    int? Length = null,
+    CudaMemory Memory = CudaMemory.Constant);
