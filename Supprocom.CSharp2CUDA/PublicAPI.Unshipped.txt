@@ -147,6 +147,8 @@ Supprocom.CSharp2CUDA.CudaTranspilationResult.SourceSha256.get -> string!
 static Supprocom.CSharp2CUDA.CudaTranspiler.TranspileSources(System.Collections.Generic.IEnumerable<Supprocom.CSharp2CUDA.CudaSourceText!>! sources, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExternalDefinitions.get -> bool
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExternalDefinitions.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExactMathOptions.get -> bool
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExactMathOptions.init -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.<Clone>$() -> Supprocom.CSharp2CUDA.CudaManifestSpecialization!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.BakedValue.get -> string?

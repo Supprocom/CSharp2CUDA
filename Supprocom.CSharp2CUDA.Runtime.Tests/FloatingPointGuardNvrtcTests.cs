@@ -66,9 +66,23 @@ public sealed class FloatingPointGuardNvrtcTests
             StringComparison.Ordinal);
     }
 
-    private static CudaCompiledImage Compile(string[] extraOptions)
+    [Theory]
+    [InlineData("--use_fast_math")]
+    [InlineData("--prec-div=false")]
+    [InlineData("--prec-sqrt=false")]
+    [InlineData("--ftz=true")]
+    public void EachInexactOptionCompilesWhenTheRequirementIsDisabled(string badOption)
     {
-        var result = CudaTranspiler.TranspileSources([new CudaSourceText("/guard/floating.cs", Source)]);
+        var image = Compile([badOption], requireExact: false);
+
+        Assert.NotEmpty(image.Bytes);
+    }
+
+    private static CudaCompiledImage Compile(string[] extraOptions, bool requireExact = true)
+    {
+        var result = CudaTranspiler.TranspileSources(
+            [new CudaSourceText("/guard/floating.cs", Source)],
+            options: new CudaTranspilationOptions { RequireExactMathOptions = requireExact });
         Assert.True(result.Succeeded, string.Join("\n", result.Diagnostics));
         return new CudaCompiler(CudaLibraries.Load()).Compile(new CudaCompileRequest
         {

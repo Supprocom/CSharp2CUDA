@@ -24,7 +24,8 @@ internal sealed class CudaModuleEmitter(
 
         if (functions.Length > 0)
         {
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
+            if (options.RequireExactMathOptions)
+                sections.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
             sections.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
         }
         if (plan.UsesTupleTypes)
