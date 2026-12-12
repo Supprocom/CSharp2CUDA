@@ -25,8 +25,8 @@ public sealed class CudaTranspilerTests
     {
         var goldenDirectory = Path.Combine(AppContext.BaseDirectory, "Golden");
         var sourcePath = Path.Combine(goldenDirectory, $"{catalog}Module.cs");
-        var first = CudaTranspiler.TranspileFile(sourcePath);
-        var second = CudaTranspiler.TranspileFile(sourcePath);
+        var first = TranspileGolden(sourcePath);
+        var second = TranspileGolden(sourcePath);
 
         Assert.True(first.Succeeded, FormatDiagnostics(first.Diagnostics));
         Assert.True(second.Succeeded, FormatDiagnostics(second.Diagnostics));
@@ -34,6 +34,10 @@ public sealed class CudaTranspilerTests
         Assert.DoesNotContain("csharp2cuda_invalid", first.Source, StringComparison.Ordinal);
         Assert.Equal(first.Source, second.Source);
     }
+
+    // Reads the checked-in golden source as text; the file API is covered by CudaInputApiTests.
+    private static CudaTranspilationResult TranspileGolden(string sourcePath) =>
+        CudaTranspiler.TranspileSources([new CudaSourceText(sourcePath, File.ReadAllText(sourcePath))]);
 
     [Fact]
     public void TranspileProducesExactReferenceDeviceModule()
@@ -60,13 +64,13 @@ public sealed class CudaTranspilerTests
             foreach (var (catalog, entryPoint) in catalogs)
             {
                 var sourcePath = Path.Combine(goldenDirectory, $"{catalog}Module.cs");
-                var result = CudaTranspiler.TranspileFile(sourcePath);
+                var result = TranspileGolden(sourcePath);
 
                 Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
                 AppendDeviceCatalog(builder, result.Source, entryPoint);
             }
 
-            var dispatch = CudaTranspiler.TranspileFile(
+            var dispatch = TranspileGolden(
                 Path.Combine(goldenDirectory, "DeviceDispatchModule.cs"));
             Assert.True(dispatch.Succeeded, FormatDiagnostics(dispatch.Diagnostics));
             builder.Append('\n').Append(dispatch.Source);

@@ -22,7 +22,7 @@ public sealed class CudaSourceMappingTests
             }
             """;
         var sourceRoot = Path.GetFullPath(Path.Combine(
-            Path.GetTempPath(),
+            Path.DirectorySeparatorChar.ToString(),
             "csharp2cuda-source-map"));
         var sourcePath = Path.Combine(sourceRoot, "Algorithms", "Kernel.cs");
 

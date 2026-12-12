@@ -4,6 +4,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
+// These tests read the small checked-in FileInputs fixtures because they test the file-path API itself (TranspileFile, TranspileFiles).
 public sealed class CudaInputApiTests
 {
     [Fact]
@@ -154,25 +155,16 @@ public sealed class CudaInputApiTests
     }
 
     [Fact]
-    public void TranspileFileReturnsEmptySourceForACompilerError()
+    public void TranspileSourcesReturnsEmptySourceForACompilerError()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.cs");
-        try
-        {
-            File.WriteAllText(
-                path,
-                "public static class Broken { public static int Value() => missing; }");
+        var result = CudaTranspiler.TranspileSources(
+            [new CudaSourceText(
+                "/memory/Broken.cs",
+                "public static class Broken { public static int Value() => missing; }")]);
 
-            var result = CudaTranspiler.TranspileFile(path);
-
-            Assert.False(result.Succeeded);
-            Assert.Empty(result.Source);
-            Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS0103", StringComparison.Ordinal));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Source);
+        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS0103", StringComparison.Ordinal));
     }
 
     [Fact]
