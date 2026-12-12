@@ -104,6 +104,61 @@ public sealed class TranspileCacheKeyTests
         Assert.False(string.IsNullOrEmpty(CudaTranspilerIdentity.Current.InformationalVersion));
     }
 
+    [Fact]
+    public void DictionaryOptionsAreCanonicalAcrossInsertionOrder()
+    {
+        var first = new CudaTranspilationOptions
+        {
+            Specializations = new Dictionary<string, object>(StringComparer.Ordinal) { ["B"] = 2, ["A"] = 1.5, ["C"] = true },
+            EntryPointNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["x"] = "1", ["y"] = "2" },
+        };
+        var second = new CudaTranspilationOptions
+        {
+            Specializations = new Dictionary<string, object>(StringComparer.Ordinal) { ["C"] = true, ["A"] = 1.5, ["B"] = 2 },
+            EntryPointNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["y"] = "2", ["x"] = "1" },
+        };
+
+        Assert.Equal(Key(options: first), Key(options: second));
+    }
+
+    [Fact]
+    public void DictionaryValueAndTypeChangeTheKey()
+    {
+        CudaTranspilationOptions With(object value) => new()
+        {
+            Specializations = new Dictionary<string, object>(StringComparer.Ordinal) { ["A"] = value },
+        };
+
+        Assert.NotEqual(Key(options: With(1)), Key(options: With(2)));
+        Assert.NotEqual(Key(options: With(1)), Key(options: With(1L)));
+        Assert.NotEqual(Key(options: With(0.1)), Key(options: With(0.1000000000000001)));
+        Assert.Equal(Key(options: With(0.1)), Key(options: With(0.1)));
+    }
+
+    [Fact]
+    public void DictionaryKeysAndValuesDoNotRunTogether()
+    {
+        var left = new CudaTranspilationOptions
+        {
+            EntryPointNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["a"] = "bc" },
+        };
+        var right = new CudaTranspilationOptions
+        {
+            EntryPointNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["ab"] = "c" },
+        };
+
+        Assert.NotEqual(Key(options: left), Key(options: right));
+    }
+
+    [Fact]
+    public void RuntimeParameterOrderIsKept()
+    {
+        var first = new CudaTranspilationOptions { RuntimeParameters = ["A", "B"] };
+        var second = new CudaTranspilationOptions { RuntimeParameters = ["B", "A"] };
+
+        Assert.NotEqual(Key(options: first), Key(options: second));
+    }
+
     private static CudaCacheKey Key(
         IReadOnlyList<CudaSourceText>? sources = null,
         CudaFileCompilationOptions? compilation = null,
@@ -132,6 +187,10 @@ public sealed class TranspileCacheKeyTests
             null when property.PropertyType == typeof(string) => "x",
             Enum value => NextEnum(value),
             IReadOnlyCollection<string> items => (string[])[.. items, typeof(Assert).Assembly.Location],
+            IReadOnlyDictionary<string, object> map =>
+                new Dictionary<string, object>(map, StringComparer.Ordinal) { ["Demo.Layout.Rows"] = 1 },
+            IReadOnlyDictionary<string, string> map =>
+                new Dictionary<string, string>(map, StringComparer.Ordinal) { ["Demo.Layout.Run()"] = "k" },
             _ => throw new NotSupportedException($"The test cannot vary {typeof(T).Name}.{propertyName} ({property.PropertyType})."),
         };
         var copy = new T();

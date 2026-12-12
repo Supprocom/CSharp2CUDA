@@ -42,6 +42,7 @@ internal sealed class CudaModuleEmitter(
                 EmitConstantArray(constant),
                 constant.Declaration.GetLocation()));
         }
+        AddRuntimeParameterSections(sections);
         if (structures.Length > 0)
         {
             sections.Add(CudaModuleSection.Raw(
@@ -70,6 +71,16 @@ internal sealed class CudaModuleEmitter(
             .ToImmutableArray();
         var manifest = CreateManifest(structures, prototypes);
         return new CudaModuleEmission(source, entryPoints, sourceMap, manifest);
+    }
+
+    private void AddRuntimeParameterSections(List<CudaModuleSection> sections)
+    {
+        foreach (var parameter in plan.Parameters.Where(static parameter => parameter.Mode == CudaParameterMode.Runtime))
+        {
+            sections.Add(CreateMappedSection(
+                $"__device__ __constant__ {parameter.CudaType} {parameter.CudaName};",
+                parameter.Declaration.GetLocation()));
+        }
     }
 
     private (ImmutableArray<CudaManifestKernel> Kernels,
@@ -184,11 +195,21 @@ internal sealed class CudaModuleEmitter(
 
         var manifestStructs = CreateStructManifest(structures);
 
+        var parameters = plan.Parameters
+            .Select(static parameter => new CudaManifestSpecialization(
+                parameter.ManagedName,
+                parameter.CudaName,
+                parameter.CudaType,
+                parameter.Mode,
+                parameter.BakedLiteral))
+            .ToImmutableArray();
+
         return new CudaModuleManifest(
             kernels,
             deviceFunctions,
             constantArrays,
-            manifestStructs);
+            manifestStructs,
+            parameters);
     }
 
     private static string GetManagedName(CudaFunctionPlan function) =>

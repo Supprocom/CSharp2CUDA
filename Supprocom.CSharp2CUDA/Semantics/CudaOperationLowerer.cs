@@ -698,6 +698,20 @@ internal sealed class CudaOperationLowerer(
 
     private CudaExpressionIr LowerField(IFieldReferenceOperation field)
     {
+        if (plan.TryGetParameter(field.Field, out var parameter))
+        {
+            return parameter.Mode == CudaParameterMode.Baked
+                ? ValueExpression(new CudaValueIr(
+                    parameter.BakedLiteral!,
+                    field.Field.Type,
+                    CudaEffectIr.None,
+                    true,
+                    field.Syntax.GetLocation()))
+                : ReferenceExpression(
+                    parameter.CudaName,
+                    field.Field.Type,
+                    field.Syntax.GetLocation());
+        }
         if (field.Field.HasConstantValue)
         {
             if (field.Field.Type.TypeKind != TypeKind.Enum &&
@@ -4615,6 +4629,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
+        if (target is IFieldReferenceOperation parameterTarget &&
+            plan.TryGetParameter(parameterTarget.Field, out _))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ConstantWrite,
+                target.Syntax.GetLocation(),
+                parameterTarget.Field.Name));
+            return;
+        }
+
         if (target is IFieldReferenceOperation field &&
             plan.TryGetField(field.Field, out var fieldPlan) &&
             fieldPlan.InlineArrayLength > 0)
@@ -5183,7 +5207,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         _ => throw new InvalidOperationException($"Unknown unary operator '{kind}'.")
     };
 
-    private static string FormatConstant(object? value, ITypeSymbol? type)
+    internal static string FormatConstant(object? value, ITypeSymbol? type)
     {
         if (value is null)
             return "nullptr";

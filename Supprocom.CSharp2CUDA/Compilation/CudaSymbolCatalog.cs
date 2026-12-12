@@ -39,6 +39,7 @@ internal sealed class CudaSymbolCatalog
         AddPackageAttribute(compilation, CudaEmissionPlan.ExternalDeviceAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.InlineArrayAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ConstantAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ParameterAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.DeviceAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.GlobalAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ReadOnlyAttributeName);

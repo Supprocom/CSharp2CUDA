@@ -23,6 +23,7 @@ internal sealed class CudaEmissionPlan
     internal const string InlineArrayStructAttributeName =
         "System.Runtime.CompilerServices.InlineArrayAttribute";
     internal const string ConstantAttributeName = "Supprocom.CSharp2CUDA.CudaConstantAttribute";
+    internal const string ParameterAttributeName = "Supprocom.CSharp2CUDA.CudaParameterAttribute";
     internal const string DeviceAttributeName = "Supprocom.CSharp2CUDA.CudaDeviceAttribute";
     internal const string GlobalAttributeName = "Supprocom.CSharp2CUDA.CudaGlobalAttribute";
     internal const string ReadOnlyAttributeName = "Supprocom.CSharp2CUDA.CudaReadOnlyAttribute";
@@ -112,6 +113,9 @@ internal sealed class CudaEmissionPlan
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, CudaConstantArrayPlan> constantArrayPlans =
         new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IFieldSymbol, CudaParameterPlan> parameterPlans =
+        new(SymbolEqualityComparer.Default);
+    private readonly HashSet<string> matchedEntryPointNames = new(StringComparer.Ordinal);
     private readonly HashSet<IMethodSymbol> pureFunctions =
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<IParameterSymbol> writableViewParameters =
@@ -143,6 +147,11 @@ internal sealed class CudaEmissionPlan
     public ImmutableArray<CudaFunctionPlan> Functions { get; private set; } = [];
 
     public ImmutableArray<CudaConstantArrayPlan> ConstantArrays { get; private set; } = [];
+
+    public ImmutableArray<CudaParameterPlan> Parameters { get; private set; } = [];
+
+    public bool TryGetParameter(IFieldSymbol field, out CudaParameterPlan parameter) =>
+        parameterPlans.TryGetValue(field, out parameter!);
 
     public bool UsesVolatileMappedMemory { get; private set; }
 
@@ -740,6 +749,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var structures = new List<CudaStructPlan>();
         var functions = new List<CudaFunctionPlan>();
         var constants = new List<CudaConstantArrayPlan>();
+        RegisterParameters();
 
         foreach (var unit in Units)
         {
@@ -881,6 +891,228 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var constant = new CudaConstantArrayPlan(syntax, variable, symbol, name, values);
         constants.Add(constant);
         constantArrayPlans[symbol] = constant;
+    }
+
+    // Parameters are registered before any function: a function declared above a parameter may use it in a shape
+    // position.
+    private void RegisterParameters()
+    {
+        var parameters = new List<CudaParameterPlan>();
+        foreach (var unit in Units)
+        {
+            foreach (var field in unit.Syntax.Members.OfType<FieldDeclarationSyntax>())
+            {
+                if (HasCudaParameterContract(unit.Model, field))
+                    RegisterParameter(unit, field, parameters);
+            }
+        }
+        Parameters = parameters
+            .OrderBy(static parameter => parameter.ManagedName, StringComparer.Ordinal)
+            .ToImmutableArray();
+    }
+
+    private string GetEntryPointName(IMethodSymbol symbol, CudaFunctionKind kind, bool isInferred, string name)
+    {
+        var managedName = symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+        if (isInferred || kind != CudaFunctionKind.Global ||
+            !options.EntryPointNames.TryGetValue(managedName, out var entryPointName))
+        {
+            return name;
+        }
+        matchedEntryPointNames.Add(managedName);
+        return entryPointName;
+    }
+
+    private bool HasCudaParameterContract(SemanticModel model, FieldDeclarationSyntax syntax) =>
+        syntax.Declaration.Variables
+            .Select(variable => model.GetDeclaredSymbol(variable))
+            .OfType<IFieldSymbol>()
+            .Any(symbol => GetAttribute(symbol, ParameterAttributeName) is not null);
+
+    private static Type? GetParameterClrType(SpecialType type) => type switch
+    {
+        SpecialType.System_Boolean => typeof(bool),
+        SpecialType.System_Byte => typeof(byte),
+        SpecialType.System_SByte => typeof(sbyte),
+        SpecialType.System_Int16 => typeof(short),
+        SpecialType.System_UInt16 => typeof(ushort),
+        SpecialType.System_Int32 => typeof(int),
+        SpecialType.System_UInt32 => typeof(uint),
+        SpecialType.System_Int64 => typeof(long),
+        SpecialType.System_UInt64 => typeof(ulong),
+        SpecialType.System_Single => typeof(float),
+        SpecialType.System_Double => typeof(double),
+        SpecialType.System_Char => typeof(char),
+        _ => null
+    };
+
+    private static string GetParameterManagedName(IFieldSymbol field) =>
+        field.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) +
+        "." + field.Name;
+
+    private void RegisterParameter(
+        CudaUnitPlan unit,
+        FieldDeclarationSyntax syntax,
+        List<CudaParameterPlan> parameters)
+    {
+        if (syntax.Declaration.Variables.Count != 1)
+        {
+            ReportInvalidStorage(syntax, "device parameter");
+            return;
+        }
+
+        var variable = syntax.Declaration.Variables[0];
+        if (unit.Model.GetDeclaredSymbol(variable) is not IFieldSymbol symbol)
+            return;
+        var clrType = GetParameterClrType(symbol.Type.SpecialType);
+        if (!symbol.IsStatic || symbol.IsConst || symbol.IsReadOnly || clrType is null)
+        {
+            ReportInvalidStorage(syntax, "device parameter");
+            return;
+        }
+
+        var attribute = GetAttribute(symbol, ParameterAttributeName);
+        var sourceName = (attribute is null
+            ? null
+            : GetNamedString(attribute, nameof(CudaParameterAttribute.Name))) ?? symbol.Name;
+        var name = RegisterIdentifier(
+            symbol,
+            sourceName,
+            variable.Identifier.GetLocation());
+        var managedName = GetParameterManagedName(symbol);
+        var runtime = options.RuntimeParameters.Contains(managedName, StringComparer.Ordinal);
+        var cudaType = FormatType(symbol.Type, false, syntax.Declaration.Type.GetLocation());
+
+        object? value = null;
+        string? literal = null;
+        if (!runtime)
+        {
+            if (options.Specializations.TryGetValue(managedName, out var specialized))
+            {
+                if (specialized is null || specialized.GetType() != clrType)
+                {
+                    ReportSpecialization(
+                        managedName,
+                        specialized is null
+                            ? "the value is null"
+                            : $"the value has type '{specialized.GetType().Name}' but the parameter has type '{clrType.Name}'");
+                    return;
+                }
+                value = specialized;
+            }
+            else if (variable.Initializer is { } initializer &&
+                     unit.Model.GetConstantValue(initializer.Value) is { HasValue: true, Value: { } constant })
+            {
+                value = clrType == typeof(char) || clrType == typeof(bool)
+                    ? constant
+                    : Convert.ChangeType(constant, clrType, System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            if (value is null)
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.BakedParameterWithoutValue,
+                    variable.GetLocation(),
+                    managedName));
+                return;
+            }
+            literal = CudaOperationLowerer.FormatConstant(value, symbol.Type);
+        }
+
+        var plan = new CudaParameterPlan(
+            syntax,
+            variable,
+            symbol,
+            name,
+            managedName,
+            runtime ? CudaParameterMode.Runtime : CudaParameterMode.Baked,
+            cudaType,
+            value,
+            literal);
+        parameters.Add(plan);
+        parameterPlans[symbol] = plan;
+    }
+
+    private void ReportSpecialization(string name, string reason) =>
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.InvalidSpecialization,
+            Location.None,
+            name,
+            reason));
+
+    private void ValidateSpecializationOptions()
+    {
+        var parameterNames = new HashSet<string>(
+            parameterPlans.Values.Select(static parameter => parameter.ManagedName),
+            StringComparer.Ordinal);
+        // A parameter that failed its own validation has no plan; it already has a diagnostic.
+        foreach (var unit in Units)
+        {
+            foreach (var field in unit.Syntax.Members.OfType<FieldDeclarationSyntax>())
+            {
+                foreach (var variable in field.Declaration.Variables)
+                {
+                    if (unit.Model.GetDeclaredSymbol(variable) is IFieldSymbol symbol &&
+                        GetAttribute(symbol, ParameterAttributeName) is not null)
+                    {
+                        parameterNames.Add(GetParameterManagedName(symbol));
+                    }
+                }
+            }
+        }
+
+        foreach (var name in options.Specializations.Keys.OrderBy(static key => key, StringComparer.Ordinal))
+        {
+            if (!parameterNames.Contains(name))
+                ReportSpecialization(name, "no parameter has this name");
+            else if (options.RuntimeParameters.Contains(name, StringComparer.Ordinal))
+                ReportSpecialization(name, "the parameter is also listed in RuntimeParameters");
+        }
+        foreach (var name in options.RuntimeParameters.Distinct(StringComparer.Ordinal))
+        {
+            if (!parameterNames.Contains(name))
+                ReportSpecialization(name, "no parameter has this name");
+        }
+        foreach (var name in options.EntryPointNames.Keys.OrderBy(static key => key, StringComparer.Ordinal))
+        {
+            if (!matchedEntryPointNames.Contains(name))
+                ReportSpecialization(name, "no kernel has this name");
+        }
+    }
+
+    public bool TryGetCompileTimeInt(ExpressionSyntax expression, SemanticModel model, out int value)
+    {
+        if (model.GetConstantValue(expression) is { HasValue: true, Value: int constant })
+        {
+            value = constant;
+            return true;
+        }
+
+        value = 0;
+        foreach (var node in expression.DescendantNodesAndSelf().OfType<ExpressionSyntax>())
+        {
+            if (node is not (IdentifierNameSyntax or MemberAccessExpressionSyntax) ||
+                model.GetSymbolInfo(node).Symbol is not IFieldSymbol field ||
+                !parameterPlans.TryGetValue(field, out var parameter))
+            {
+                continue;
+            }
+
+            if (parameter.Mode == CudaParameterMode.Runtime)
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.RuntimeParameterInShape,
+                    node.GetLocation(),
+                    parameter.ManagedName));
+                return false;
+            }
+            if (ReferenceEquals(node, expression) && parameter.BakedValue is int baked)
+            {
+                value = baked;
+                return true;
+            }
+        }
+        return false;
     }
 
     private void ValidateUnit(CudaUnitPlan unit)
@@ -1050,11 +1282,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 ? CudaFunctionKind.Global
                 : CudaFunctionKind.External;
         var namingAttribute = device ?? global ?? externalDevice;
-        var name = isInferred
+        var name = GetEntryPointName(symbol, kind, isInferred, isInferred
             ? CreateInferredFunctionName(symbol)
             : namingAttribute is null
             ? symbol.Name
-            : GetNamedString(namingAttribute, nameof(CudaDeviceAttribute.Name)) ?? symbol.Name;
+            : GetNamedString(namingAttribute, nameof(CudaDeviceAttribute.Name)) ?? symbol.Name);
         var location = namingAttribute is null
             ? syntax.Identifier.GetLocation()
             : GetNameLocation(symbol, namingAttribute);
@@ -1210,8 +1442,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         if (local.Type is not IPointerTypeSymbol pointer ||
             !SymbolEqualityComparer.Default.Equals(pointer.PointedAtType, elementType) ||
             invocation.ArgumentList.Arguments.Count != 1 ||
-            function.Model.GetConstantValue(invocation.ArgumentList.Arguments[0].Expression) is not
-            { HasValue: true, Value: int length } ||
+            !TryGetCompileTimeInt(
+                invocation.ArgumentList.Arguments[0].Expression,
+                function.Model,
+                out var length) ||
             length <= 0)
         {
             ReportInvalidStorage(declaration, method.Name);
@@ -2995,6 +3229,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private void ValidateGlobalCollisions()
     {
+        ValidateSpecializationOptions();
         var names = new Dictionary<string, Location>(StringComparer.Ordinal);
         foreach (var constant in ConstantArrays)
         {
@@ -3002,6 +3237,13 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 names.Add(constant.EmittedName, constant.Variable.Identifier.GetLocation());
             else
                 ReportCollision(constant.EmittedName, constant.Variable.Identifier.GetLocation(), first);
+        }
+        foreach (var parameter in Parameters.Where(static parameter => parameter.Mode == CudaParameterMode.Runtime))
+        {
+            if (!names.TryGetValue(parameter.CudaName, out var first))
+                names.Add(parameter.CudaName, parameter.Variable.Identifier.GetLocation());
+            else
+                ReportCollision(parameter.CudaName, parameter.Variable.Identifier.GetLocation(), first);
         }
         foreach (var structure in Structs)
         {
@@ -3902,7 +4144,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         int length;
         if (size is not null)
         {
-            if (model.GetConstantValue(size) is not { HasValue: true, Value: int value })
+            if (!TryGetCompileTimeInt(size, model, out var value))
                 return false;
             length = value;
         }

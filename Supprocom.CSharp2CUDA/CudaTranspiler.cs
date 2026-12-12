@@ -260,6 +260,18 @@ public static class CudaTranspiler
                 "SourceRoot must be a fully qualified path when it is specified.",
                 nameof(options));
         }
+        if (options.Specializations is null)
+        {
+            throw new ArgumentException("Specializations must not be null.", nameof(options));
+        }
+        if (options.RuntimeParameters is null)
+        {
+            throw new ArgumentException("RuntimeParameters must not be null.", nameof(options));
+        }
+        if (options.EntryPointNames is null)
+        {
+            throw new ArgumentException("EntryPointNames must not be null.", nameof(options));
+        }
         if (options.MaxInlineArrayLength <= 0)
         {
             throw new ArgumentException(

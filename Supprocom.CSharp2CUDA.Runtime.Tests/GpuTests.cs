@@ -151,6 +151,58 @@ public sealed unsafe class GpuTests
             Assert.Equal((input[index] * 1.5f + 0.25f) / 3.0f, actual[index]);
     }
 
+    private const string ParameterSource = """
+        using Supprocom.CSharp2CUDA;
+
+        namespace Demo;
+
+        [TranspileToCUDA]
+        internal static unsafe class Tuned
+        {
+            [CudaParameter] public static int Rows;
+            [CudaParameter] public static int Scale = 3;
+
+            [CudaGlobal]
+            private static void Kernel(int* output)
+            {
+                output[0] = Rows;
+                output[1] = Scale;
+            }
+        }
+        """;
+
+    [Fact]
+    public void RuntimeParameterIsSetThroughGetGlobalAndRead()
+    {
+        var result = CudaTranspiler.Transpile(
+            CreateCompilation(ParameterSource),
+            new CudaTranspilationOptions { RuntimeParameters = ["Demo.Tuned.Rows"] });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        var parameter = result.Manifest.Parameters.First(static item => item.Mode == CudaParameterMode.Runtime);
+        using var gpu = new GpuSession();
+        var image = gpu.Compile(result.Source, CudaTargetKind.Real);
+        using var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+        using var output = CudaDeviceBuffer.Allocate(gpu.Context, 2 * sizeof(int));
+        var kernel = module.GetFunction(result.EntryPoints[0].CudaName);
+
+        foreach (var value in new[] { 77, 1234 })
+        {
+            var global = module.GetGlobal(parameter.CudaName);
+            Assert.Equal((ulong)sizeof(int), global.Size);
+            var host = value;
+            gpu.Context.MakeCurrent();
+            CudaDriverException.Require(
+                DriverNative.MemcpyHtoD(global.DevicePointer, (byte*)&host, sizeof(int)),
+                "cuMemcpyHtoD");
+            RunTwo(module, kernel, output.DevicePointer, 2);
+            module.Synchronize();
+
+            var actual = GpuSession.Download<int>(output, 2);
+            Assert.Equal(value, actual[0]);
+            Assert.Equal(3, actual[1]);
+        }
+    }
+
     private static void Run(
         CudaModule module,
         CudaFunction function,

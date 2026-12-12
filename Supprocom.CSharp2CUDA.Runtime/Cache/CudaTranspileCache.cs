@@ -115,6 +115,40 @@ public sealed class CudaTranspileCache
         return builder.Build();
     }
 
+    private static bool IsStringKeyedDictionary(Type type) =>
+        type.IsGenericType &&
+        type.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>) &&
+        type.GetGenericArguments()[0] == typeof(string);
+
+    // Entries are sorted by key, so two equal dictionaries built in a different order give the same key. Each value
+    // is its runtime type name plus its invariant text, so 1 (int) and 1L (long) differ.
+    private static void AddDictionary(CudaCacheKeyBuilder builder, string name, IEnumerable entries)
+    {
+        var items = new List<(string Key, object? Value)>();
+        foreach (var entry in entries)
+        {
+            var entryType = entry.GetType();
+            items.Add((
+                (string)entryType.GetProperty("Key")!.GetValue(entry)!,
+                entryType.GetProperty("Value")!.GetValue(entry)));
+        }
+        foreach (var (key, value) in items.OrderBy(static item => item.Key, StringComparer.Ordinal))
+        {
+            _ = builder.Add(name + ".key", key);
+            _ = builder.Add(name + ".value", FormatDictionaryValue(value));
+        }
+        _ = builder.Add(name + ".count", items.Count);
+    }
+
+    private static string FormatDictionaryValue(object? value) =>
+        value switch
+        {
+            null => "null",
+            double number => nameof(Double) + ":" + number.ToString("R", CultureInfo.InvariantCulture),
+            float number => nameof(Single) + ":" + number.ToString("R", CultureInfo.InvariantCulture),
+            _ => value.GetType().FullName + ":" + Convert.ToString(value, CultureInfo.InvariantCulture),
+        };
+
     private static void AddProperties(CudaCacheKeyBuilder builder, string prefix, object instance)
     {
         var properties = instance
@@ -132,6 +166,9 @@ public sealed class CudaTranspileCache
                     break;
                 case string text:
                     _ = builder.Add(name, text);
+                    break;
+                case IEnumerable entries when IsStringKeyedDictionary(property.PropertyType):
+                    AddDictionary(builder, name, entries);
                     break;
                 case IEnumerable items:
                     var count = 0;
