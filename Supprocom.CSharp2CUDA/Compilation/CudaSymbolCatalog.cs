@@ -112,7 +112,7 @@ internal sealed class CudaSymbolCatalog
             "remainder",
             SpecialType.System_Double,
             SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "ILogB", "ilogb", SpecialType.System_Double);
+        AddRuntime(compilation, "System.Math", "ILogB", "csharp2cuda_f64_ilogb", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Log", "log", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Log10", "log10", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Log2", "log2", SpecialType.System_Double);
@@ -178,7 +178,7 @@ internal sealed class CudaSymbolCatalog
         AddRuntime(compilation, "System.MathF", "Floor", "floorf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "FusedMultiplyAdd", "fmaf", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "IEEERemainder", "remainderf", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "ILogB", "ilogbf", SpecialType.System_Single);
+        AddRuntime(compilation, "System.MathF", "ILogB", "csharp2cuda_f32_ilogb", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Log", "logf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Log10", "log10f", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Log2", "log2f", SpecialType.System_Single);
