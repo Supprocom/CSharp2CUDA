@@ -23,7 +23,10 @@ internal sealed class CudaModuleEmitter(
             !function.IsExternal || function.EmitsDeclaration).ToArray();
 
         if (functions.Length > 0)
+        {
+            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
             sections.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
+        }
         if (plan.UsesTupleTypes)
             sections.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
         if (plan.UsesArrayViews)
@@ -989,6 +992,18 @@ internal sealed class CudaModuleEmitter(
         #endif
         """;
 
+    // The generated code assumes IEEE-exact floating point. NVRTC always defines these macros
+    // with the value 0 or 1, reflecting --use_fast_math, --prec-div, --prec-sqrt and --ftz.
+    // --fmad has no macro, so a contracting fused multiply-add cannot be detected here; the
+    // caller must pass --fmad=false.
+    private const string FloatingPointConfigurationGuard = """
+        #if defined(__CUDACC_RTC__) || defined(__CUDACC__)
+        #if __USE_FAST_MATH__ || !__CUDA_PREC_DIV || !__CUDA_PREC_SQRT || __CUDA_FTZ
+        #error "CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false"
+        #endif
+        #endif
+        """;
+
     private const string IntegerSemantics = """
         #ifndef CSHARP2CUDA_INTEGER_SEMANTICS_0_1
         #define CSHARP2CUDA_INTEGER_SEMANTICS_0_1
@@ -1380,7 +1395,10 @@ internal sealed class CudaModuleEmitter(
                 return 0;
             }
             if (left == (-2147483647 - 1) && right == -1)
+            {
+                __trap();
                 return 0;
+            }
             return left % right;
         }
 
@@ -1496,7 +1514,10 @@ internal sealed class CudaModuleEmitter(
                 return 0LL;
             }
             if (left == (-9223372036854775807LL - 1LL) && right == -1LL)
+            {
+                __trap();
                 return 0LL;
+            }
             return left % right;
         }
 
