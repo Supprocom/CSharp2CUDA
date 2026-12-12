@@ -25,4 +25,11 @@ public sealed class ParityOptions
     /// A trap poisons the CUDA context, so only the child process sets this.
     /// </summary>
     public bool ProbeTraps { get; init; }
+
+    /// <summary>
+    /// A rewrite of the emitted CUDA text before NVRTC, used only by tests to build a deliberately wrong device function.
+    /// It is not sent to the child process.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Func<string, string>? CudaSourceTransform { get; init; }
 }

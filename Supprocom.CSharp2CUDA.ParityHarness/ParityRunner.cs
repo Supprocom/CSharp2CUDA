@@ -112,7 +112,7 @@ public static class ParityRunner
         CudaModule module;
         try
         {
-            module = gpu.Compile(cudaSource, options);
+            module = gpu.Compile(options.CudaSourceTransform?.Invoke(cudaSource) ?? cudaSource, options);
         }
         catch (CudaCompileException exception)
         {

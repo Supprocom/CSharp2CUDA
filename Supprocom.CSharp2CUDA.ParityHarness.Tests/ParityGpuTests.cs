@@ -40,77 +40,126 @@ public sealed class ParityGpuTests(ITestOutputHelper output)
         Assert.Equal(0, result.Mismatches);
     }
 
+    private static ParityCase MulAdd(string id) => ParityCaseFactory.OneLine(
+        id,
+        "proof",
+        "proof",
+        [ParityType.F64, ParityType.F64, ParityType.F64],
+        ParityType.F64,
+        "a * b + c");
+
     [Fact]
-    public void ContractingMultiplyAddIsReportedAsMismatchesAndExactMathAsNone()
+    public void EmittedArithmeticIsImmuneToFmad()
     {
-        var parityCase = ParityCaseFactory.OneLine(
-            "proof.double.muladd",
-            "proof",
-            "proof",
-            [ParityType.F64, ParityType.F64, ParityType.F64],
-            ParityType.F64,
-            "a * b + c");
+        // The translator emits __dmul_rn and __dadd_rn, which the compiler never contracts, so --fmad=true changes nothing.
+        // This pins that, because the exact-math guard cannot detect --fmad.
+        var parityCase = MulAdd("proof.double.muladd.fmad");
+        var inputs = ParityInputs.Create(parityCase, new ParityOptions { Count = 4096 });
+
+        var result = ParityRunner.Run(
+            parityCase,
+            inputs,
+            new ParityOptions { MathMode = CudaMathMode.None, ExtraCompilerOptions = ["--fmad=true"] });
+
+        Write(result);
+        AssertSound(result);
+        Assert.Equal(0, result.Mismatches);
+    }
+
+    [Fact]
+    public void AMutatedDeviceFunctionIsReportedAndTheUnmutatedOneIsNot()
+    {
+        var parityCase = MulAdd("proof.double.muladd.mutation");
+        var inputs = ParityInputs.Create(parityCase, new ParityOptions { Count = 4096 });
+        var applied = false;
+
+        var clean = ParityRunner.Run(parityCase, inputs, new ParityOptions());
+        // A wrong translation: every device add becomes a subtract.
+        var mutated = ParityRunner.Run(
+            parityCase,
+            inputs,
+            new ParityOptions
+            {
+                CudaSourceTransform = text =>
+                {
+                    var changed = text.Replace("__dadd_rn(", "__dsub_rn(", StringComparison.Ordinal);
+                    applied = !string.Equals(changed, text, StringComparison.Ordinal);
+                    return changed;
+                },
+            });
+
+        Write(clean);
+        Write(mutated);
+        AssertSound(clean);
+        AssertSound(mutated);
+        Assert.True(applied, "The emitted text has no __dadd_rn call to mutate.");
+        Assert.Equal(0, clean.Mismatches);
+        Assert.True(mutated.Mismatches > 0);
+        Assert.NotEmpty(mutated.FirstMismatches);
+        Assert.Equal(clean.InputSha256, mutated.InputSha256);
+        foreach (var mismatch in mutated.FirstMismatches)
+        {
+            var left = BitConverter.UInt64BitsToDouble(mismatch.InputBits[0]) * BitConverter.UInt64BitsToDouble(mismatch.InputBits[1]);
+            var expected = left + BitConverter.UInt64BitsToDouble(mismatch.InputBits[2]);
+            Assert.Equal(BitConverter.DoubleToUInt64Bits(expected), mismatch.CpuBits);
+            Assert.NotEqual(mismatch.CpuBits, mismatch.GpuBits);
+        }
+    }
+
+    [Fact]
+    public void FastMathIsReportedWithALargeUlpDistanceAndExactMathIsNot()
+    {
+        var parityCase = ParityCatalog.ById("math.MathF.Sin.float");
         var inputs = ParityInputs.Create(parityCase, new ParityOptions { Count = 4096 });
 
         var exact = ParityRunner.Run(parityCase, inputs, new ParityOptions());
-        // --fmad=true turns a * b + c into one fused multiply-add: a deliberately wrong translation.
-        var contracted = ParityRunner.Run(
+        // The exact-math guard is turned off so the module compiles; __sinf replaces sinf.
+        var fast = ParityRunner.Run(
             parityCase,
             inputs,
             new ParityOptions
             {
                 MathMode = CudaMathMode.None,
-                ExtraCompilerOptions = ["--fmad=true"],
+                ExtraCompilerOptions = ["--use_fast_math"],
+                RequireExactMathOptions = false,
             });
 
         Write(exact);
-        Write(contracted);
+        Write(fast);
         AssertSound(exact);
-        AssertSound(contracted);
-        Assert.Equal(0, exact.Mismatches);
-        Assert.True(contracted.Mismatches > 0, "A contracted a * b + c must differ from the CPU in some inputs.");
-        Assert.NotEmpty(contracted.FirstMismatches);
-        Assert.True(contracted.MaxUlp > 0);
-        Assert.Equal(exact.InputSha256, contracted.InputSha256);
-        foreach (var mismatch in contracted.FirstMismatches)
-        {
-            Assert.NotEqual(mismatch.CpuBits, mismatch.GpuBits);
-            Assert.Equal(3, mismatch.InputBits.Length);
-        }
+        AssertSound(fast);
+        Assert.True(exact.MaxUlp is null or <= 3, $"ExactMath MathF.Sin max ulp {exact.MaxUlp}");
+        Assert.True(fast.Mismatches > exact.Mismatches);
+        Assert.True(fast.MaxUlp > 1000, $"fast math max ulp {fast.MaxUlp}");
     }
 
-    [Fact]
-    public void TheReportedBitsAreTheTwoRoundingsOfMultiplyAdd()
+    [Theory]
+    [InlineData("math.Math.ILogB.double")]
+    [InlineData("math.MathF.ILogB.float")]
+    public void ILogBMatchesDotNetIncludingNaN(string id)
     {
-        // Each reported mismatch must show the CPU's two-rounding result and the device's one-rounding (fused) result, so the
-        // report names the difference correctly in both columns.
-        var parityCase = ParityCaseFactory.OneLine(
-            "proof.double.muladd.swapped",
-            "proof",
-            "proof",
-            [ParityType.F64, ParityType.F64, ParityType.F64],
-            ParityType.F64,
-            "a * b + c");
-        var inputs = ParityInputs.Create(parityCase, new ParityOptions { Count = 4096, Seed = 99 });
-        var options = new ParityOptions { MathMode = CudaMathMode.None, ExtraCompilerOptions = ["--fmad=true"] };
+        var result = ParityRunner.Run(ParityCatalog.ById(id), new ParityOptions());
 
-        var result = ParityRunner.Run(parityCase, inputs, options);
-
+        Write(result);
         AssertSound(result);
-        foreach (var mismatch in result.FirstMismatches)
-        {
-            var fused = Math.FusedMultiplyAdd(
-                BitConverter.UInt64BitsToDouble(mismatch.InputBits[0]),
-                BitConverter.UInt64BitsToDouble(mismatch.InputBits[1]),
-                BitConverter.UInt64BitsToDouble(mismatch.InputBits[2]));
-            var separate = (BitConverter.UInt64BitsToDouble(mismatch.InputBits[0]) * BitConverter.UInt64BitsToDouble(mismatch.InputBits[1]))
-                + BitConverter.UInt64BitsToDouble(mismatch.InputBits[2]);
-            if (!double.IsNaN(fused) && !double.IsNaN(separate))
-            {
-                Assert.Equal(BitConverter.DoubleToUInt64Bits(separate), mismatch.CpuBits);
-                Assert.Equal(BitConverter.DoubleToUInt64Bits(fused), mismatch.GpuBits);
-            }
-        }
+        Assert.Equal(0, result.Mismatches);
+    }
+
+    [Theory]
+    [InlineData("operators")]
+    [InlineData("conversions")]
+    [InlineData("intrinsics")]
+    public void ExactCategoriesHaveNoMismatches(string category)
+    {
+        var cases = ParityCatalog.All.Where(item => string.Equals(item.Category, category, StringComparison.Ordinal)).ToList();
+
+        var results = ParityRunAll.Run(cases, new ParityOptions(), onResult: Write);
+
+        output.WriteLine(ParityReport.Table(results));
+        // NaN results with different payloads are counted apart (BothNaNPayloadDiffers) and are not asserted here.
+        var failing = results.Where(result => !result.Ran || result.Mismatches > 0 || !result.InputShaAgrees).Select(result => result.CaseId + ": " + (result.Error ?? result.Mismatches + " mismatches")).ToList();
+        Assert.True(failing.Count == 0, string.Join(Environment.NewLine, failing));
+        Assert.Equal(cases.Count, results.Count);
     }
 
     [Fact]

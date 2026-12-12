@@ -163,6 +163,24 @@ public sealed class ParityCatalogTests(ITestOutputHelper output)
         Assert.Contains("(byte)(", text, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheMutationProofHasAnAddToMutateAndTheFastMathProofHasASineToReplace()
+    {
+        var muladd = ParityCaseFactory.OneLine(
+            "proof.double.muladd.text",
+            "proof",
+            "proof",
+            [ParityType.F64, ParityType.F64, ParityType.F64],
+            ParityType.F64,
+            "a * b + c");
+
+        var mulAddText = CudaTranspiler.TranspileSources(ParitySources.Build([muladd])).Source;
+        var sineText = CudaTranspiler.TranspileSources(ParitySources.Build([ParityCatalog.ById("math.MathF.Sin.float")])).Source;
+
+        Assert.Contains("__dadd_rn(", mulAddText, StringComparison.Ordinal);
+        Assert.Contains("sinf(", sineText, StringComparison.Ordinal);
+    }
+
     private static string Describe(MethodInfo method) =>
         $"{method.DeclaringType!.Name}.{method.Name}({string.Join(", ", method.GetParameters().Select(static parameter => parameter.ParameterType.Name))}) -> {method.ReturnType.Name}";
 }
