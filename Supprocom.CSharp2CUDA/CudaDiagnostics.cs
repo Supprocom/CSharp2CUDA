@@ -383,6 +383,30 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor BakedParameterWithoutValue = new(
+        "CS2CUDA048",
+        "Baked parameter has no value",
+        "Baked parameter '{0}' has no value",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidSpecialization = new(
+        "CS2CUDA049",
+        "Specialization does not match a parameter",
+        "Specialization '{0}' does not match a parameter: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor RuntimeParameterInShape = new(
+        "CS2CUDA050",
+        "Runtime parameter used as a compile-time constant",
+        "Runtime parameter '{0}' is used where a compile-time constant is required; bake it",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -431,6 +455,9 @@ internal static class CudaDiagnostics
         InvalidInlineArrayLayout,
         InlineArraySpanConversion,
         ExternalDeclarationMismatch,
-        MissingExternalDefinition
+        MissingExternalDefinition,
+        BakedParameterWithoutValue,
+        InvalidSpecialization,
+        RuntimeParameterInShape
     ];
 }

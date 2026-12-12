@@ -698,6 +698,20 @@ internal sealed class CudaOperationLowerer(
 
     private CudaExpressionIr LowerField(IFieldReferenceOperation field)
     {
+        if (plan.TryGetParameter(field.Field, out var parameter))
+        {
+            return parameter.Mode == CudaParameterMode.Baked
+                ? ValueExpression(new CudaValueIr(
+                    parameter.BakedLiteral!,
+                    field.Field.Type,
+                    CudaEffectIr.None,
+                    true,
+                    field.Syntax.GetLocation()))
+                : ReferenceExpression(
+                    parameter.CudaName,
+                    field.Field.Type,
+                    field.Syntax.GetLocation());
+        }
         if (field.Field.HasConstantValue)
         {
             if (field.Field.Type.TypeKind != TypeKind.Enum &&
@@ -1200,8 +1214,36 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             });
     }
 
+    private CudaParameterPlan? TryGetParameterField(IOperation operation)
+    {
+        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+            operation = conversion.Operand;
+        return operation is IFieldReferenceOperation field &&
+            plan.TryGetParameter(field.Field, out var parameter)
+            ? parameter
+            : null;
+    }
+
+    private void ReportParameterWrite(IOperation operation) =>
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.ConstantWrite,
+            operation.Syntax.GetLocation(),
+            ((IFieldReferenceOperation)UnwrapIdentity(operation)).Field.Name));
+
+    private static IOperation UnwrapIdentity(IOperation operation)
+    {
+        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+            operation = conversion.Operand;
+        return operation;
+    }
+
     private CudaExpressionIr LowerAddress(IAddressOfOperation address)
     {
+        if (TryGetParameterField(address.Reference) is not null)
+        {
+            ReportParameterWrite(address.Reference);
+            return InvalidExpression(address.Syntax.GetLocation());
+        }
         var place = LowerPlace(address.Reference);
         return new CudaExpressionIr(
             place.Prefix,
@@ -1610,7 +1652,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (parameter.RefKind == RefKind.None)
             return Materialize(LowerOperation(operation), prefix).Code;
 
-        if (IsAddressable(operation))
+        var parameterField = TryGetParameterField(operation);
+        if (parameterField is not null && parameter.RefKind is RefKind.Ref or RefKind.Out)
+        {
+            ReportParameterWrite(operation);
+            return "nullptr";
+        }
+
+        // A baked parameter has no storage: an in argument takes a temporary, as any other value does.
+        if (IsAddressable(operation) && parameterField?.Mode != CudaParameterMode.Baked)
             return MaterializeAddress(LowerPlace(operation), prefix).Code;
 
         if (parameter.RefKind != RefKind.In)
@@ -4615,6 +4665,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
+        if (target is IFieldReferenceOperation parameterTarget &&
+            plan.TryGetParameter(parameterTarget.Field, out _))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ConstantWrite,
+                target.Syntax.GetLocation(),
+                parameterTarget.Field.Name));
+            return;
+        }
+
         if (target is IFieldReferenceOperation field &&
             plan.TryGetField(field.Field, out var fieldPlan) &&
             fieldPlan.InlineArrayLength > 0)
@@ -5183,7 +5243,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         _ => throw new InvalidOperationException($"Unknown unary operator '{kind}'.")
     };
 
-    private static string FormatConstant(object? value, ITypeSymbol? type)
+    internal static string FormatConstant(object? value, ITypeSymbol? type)
     {
         if (value is null)
             return "nullptr";

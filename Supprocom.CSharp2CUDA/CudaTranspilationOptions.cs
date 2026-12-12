@@ -20,5 +20,25 @@ public sealed class CudaTranspilationOptions
     /// </summary>
     public bool RequireExternalDefinitions { get; init; }
 
+    /// <summary>
+    /// Gets the values of baked <c>[CudaParameter]</c> fields, by managed name such as <c>Demo.Layout.RowCount</c>.
+    /// Each value's runtime type must be exactly the field's type. The default is empty.
+    /// </summary>
+    public IReadOnlyDictionary<string, object> Specializations { get; init; } =
+        new Dictionary<string, object>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Gets the managed names of <c>[CudaParameter]</c> fields compiled in runtime mode. The default is empty,
+    /// which bakes every parameter.
+    /// </summary>
+    public IReadOnlyCollection<string> RuntimeParameters { get; init; } = [];
+
+    /// <summary>
+    /// Gets the CUDA names of <c>[CudaGlobal]</c> kernels, by managed name. A listed name overrides the kernel's
+    /// <c>Name</c>. The default is empty.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> EntryPointNames { get; init; } =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+
     internal bool TranspileAttributedClassesOnly { get; init; }
 }

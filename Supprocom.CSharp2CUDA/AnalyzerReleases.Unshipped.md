@@ -19,3 +19,6 @@ CS2CUDA044 | Supprocom.CSharp2CUDA | Error | Reports an inline array structure w
 CS2CUDA045 | Supprocom.CSharp2CUDA | Error | Reports an inline array conversion to Span or ReadOnlySpan.
 CS2CUDA046 | Supprocom.CSharp2CUDA | Error | Reports a plain external declaration whose signature differs from the definition of the same name.
 CS2CUDA047 | Supprocom.CSharp2CUDA | Error | Reports an external with no definition in the module set when RequireExternalDefinitions is set.
+CS2CUDA048 | Supprocom.CSharp2CUDA | Error | Reports a baked [CudaParameter] with neither a specialization value nor a constant initializer.
+CS2CUDA049 | Supprocom.CSharp2CUDA | Error | Reports a specialization, runtime parameter or entry point name option that does not match a parameter or kernel, or whose value has the wrong type.
+CS2CUDA050 | Supprocom.CSharp2CUDA | Error | Reports a runtime-mode [CudaParameter] used where a compile-time constant is required.

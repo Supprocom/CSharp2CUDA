@@ -151,6 +151,79 @@ public sealed unsafe class GpuTests
             Assert.Equal((input[index] * 1.5f + 0.25f) / 3.0f, actual[index]);
     }
 
+    private const string ParameterSource = """
+        using Supprocom.CSharp2CUDA;
+
+        namespace Demo;
+
+        [TranspileToCUDA]
+        internal static unsafe class Tuned
+        {
+            [CudaParameter] public static int Rows;
+            [CudaParameter] public static int Scale = 3;
+
+            [CudaGlobal]
+            private static void Kernel(int* output)
+            {
+                output[0] = Rows;
+                output[1] = Scale;
+            }
+        }
+        """;
+
+    [Fact]
+    public void RuntimeParameterIsSetThroughGetGlobalAndRead()
+    {
+        var result = CudaTranspiler.Transpile(
+            CreateCompilation(ParameterSource),
+            new CudaTranspilationOptions { RuntimeParameters = ["Demo.Tuned.Rows"] });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        var parameter = result.Manifest.Parameters.First(static item => item.Mode == CudaParameterMode.Runtime);
+        using var gpu = new GpuSession();
+        var image = gpu.Compile(result.Source, CudaTargetKind.Real);
+        using var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+        using var output = CudaDeviceBuffer.Allocate(gpu.Context, 2 * sizeof(int));
+        var kernel = module.GetFunction(result.EntryPoints[0].CudaName);
+
+        foreach (var value in new[] { 77, 1234 })
+        {
+            module.SetParameter(parameter, value);
+            RunTwo(module, kernel, output.DevicePointer, 2);
+            module.Synchronize();
+
+            var actual = GpuSession.Download<int>(output, 2);
+            Assert.Equal(value, actual[0]);
+            Assert.Equal(3, actual[1]);
+        }
+
+        module.SetParameter(parameter.CudaName, 5);
+        RunTwo(module, kernel, output.DevicePointer, 2);
+        module.Synchronize();
+        Assert.Equal(5, GpuSession.Download<int>(output, 2)[0]);
+    }
+
+    [Fact]
+    public void SetParameterRejectsSizeTypeAndBakedMisuse()
+    {
+        var result = CudaTranspiler.Transpile(
+            CreateCompilation(ParameterSource),
+            new CudaTranspilationOptions { RuntimeParameters = ["Demo.Tuned.Rows"] });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        var runtime = result.Manifest.Parameters.First(static item => item.Mode == CudaParameterMode.Runtime);
+        var baked = result.Manifest.Parameters.First(static item => item.Mode == CudaParameterMode.Baked);
+        using var gpu = new GpuSession();
+        var image = gpu.Compile(result.Source, CudaTargetKind.Real);
+        using var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+
+        var size = Assert.Throws<ArgumentException>(() => module.SetParameter(runtime.CudaName, 1L));
+        Assert.Contains("4 bytes", size.Message, StringComparison.Ordinal);
+        Assert.Contains("8 bytes", size.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => module.SetParameter(runtime, 1L));
+        Assert.Throws<ArgumentException>(() => module.SetParameter(runtime, 1u));
+        var bakedError = Assert.Throws<InvalidOperationException>(() => module.SetParameter(baked, 1));
+        Assert.Contains("baked parameters are compiled in", bakedError.Message, StringComparison.Ordinal);
+    }
+
     private static void Run(
         CudaModule module,
         CudaFunction function,

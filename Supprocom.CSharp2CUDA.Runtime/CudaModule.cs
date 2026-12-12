@@ -48,6 +48,52 @@ public sealed unsafe class CudaModule : IDisposable
         return new CudaGlobal(pointer, size);
     }
 
+    /// <summary>
+    /// Sets a runtime-mode <c>[CudaParameter]</c> symbol. The value's size must equal the symbol's size.
+    /// </summary>
+    public void SetParameter<T>(string cudaName, T value)
+        where T : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(cudaName);
+        var global = GetGlobal(cudaName);
+        if (global.Size != (ulong)sizeof(T))
+        {
+            throw new ArgumentException(
+                $"Parameter '{cudaName}' is {global.Size} bytes but {typeof(T).Name} is {sizeof(T)} bytes.",
+                nameof(value));
+        }
+
+        context.MakeCurrent();
+        context.Require(
+            DriverNative.MemcpyHtoD(global.DevicePointer, (byte*)&value, (nuint)sizeof(T)),
+            "cuMemcpyHtoD");
+    }
+
+    /// <summary>
+    /// Sets a runtime-mode parameter described by the manifest. The parameter must be in runtime mode and
+    /// <typeparamref name="T"/> must be its CUDA type.
+    /// </summary>
+    public void SetParameter<T>(CudaManifestSpecialization parameter, T value)
+        where T : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        if (parameter.Mode != CudaParameterMode.Runtime)
+        {
+            throw new InvalidOperationException(
+                $"Parameter '{parameter.ManagedName}' is baked: baked parameters are compiled in.");
+        }
+
+        var expected = CudaTypeNames.For(typeof(T));
+        if (!string.Equals(expected, parameter.CudaType, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Parameter '{parameter.ManagedName}' has CUDA type '{parameter.CudaType}' but {typeof(T).Name} is '{expected ?? "not a primitive"}'.",
+                nameof(value));
+        }
+
+        SetParameter(parameter.CudaName, value);
+    }
+
     public void Launch(
         CudaFunction function,
         (uint x, uint y, uint z) grid,

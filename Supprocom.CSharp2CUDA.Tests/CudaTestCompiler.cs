@@ -78,6 +78,9 @@ internal static class CudaTestCompiler
             SourceRoot = options?.SourceRoot,
             MaxInlineArrayLength = options?.MaxInlineArrayLength ?? DefaultMaxInlineArrayLength,
             RequireExternalDefinitions = options?.RequireExternalDefinitions ?? false,
+            Specializations = options?.Specializations ?? new Dictionary<string, object>(StringComparer.Ordinal),
+            RuntimeParameters = options?.RuntimeParameters ?? [],
+            EntryPointNames = options?.EntryPointNames ?? new Dictionary<string, string>(StringComparer.Ordinal),
             TranspileAttributedClassesOnly = true
         };
 
