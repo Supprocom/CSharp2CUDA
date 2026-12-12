@@ -183,4 +183,29 @@ public sealed class CudaPlacementTests
             runtime ? new CudaTranspilationOptions { RuntimeParameters = ["Demo.Placed.Width"] } : null);
         AssertFailsWith(result, "CS2CUDA013");
     }
+
+    [Theory]
+    [InlineData("Constant", "")]
+    [InlineData("Global", "(Memory = CudaMemory.Global)")]
+    public void ConstantArrayLengthFoldsToTheLiteral(string placement, string arguments)
+    {
+        var result = Transpile($$"""
+            [CudaConstant{{arguments}}]
+            private static readonly int[] Table = [1, 2, 3, 4, 5];
+
+            [CudaGlobal]
+            private static void Kernel(int* output)
+            {
+                int* shared = Cuda.SharedArray<int>(Table.Length);
+                shared[0] = Table.Length;
+                int sum = 0;
+                for (var i = 0; i < Table.Length; i++) sum += Table[i];
+                output[0] = sum + shared[0];
+            }
+            """);
+        Assert.True(result.Succeeded, placement + ": " + Describe(result));
+        Assert.DoesNotContain("Table.length", result.Source, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("(i) < (5)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("shared[5];", result.Source, StringComparison.Ordinal);
+    }
 }

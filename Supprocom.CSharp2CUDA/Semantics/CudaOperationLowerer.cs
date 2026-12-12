@@ -874,6 +874,17 @@ internal sealed class CudaOperationLowerer(
         }
         if (property.Instance is not null &&
             property.Property is { Name: "Length", ContainingType.SpecialType: SpecialType.System_Array } &&
+            TryGetConstantArrayField(property.Instance) is { } constantArray)
+        {
+            return ValueExpression(new CudaValueIr(
+                constantArray.Values.Length.ToString(CultureInfo.InvariantCulture),
+                property.Type,
+                CudaEffectIr.None,
+                true,
+                property.Syntax.GetLocation()));
+        }
+        if (property.Instance is not null &&
+            property.Property is { Name: "Length", ContainingType.SpecialType: SpecialType.System_Array } &&
             TryGetParameterField(property.Instance) is { IsArray: true } lengthParameter)
         {
             return ValueExpression(new CudaValueIr(
@@ -1233,6 +1244,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             {
                 PointsToReadOnly = IsReadOnlyPointerExpression(indirection)
             });
+    }
+
+    private CudaConstantArrayPlan? TryGetConstantArrayField(IOperation operation)
+    {
+        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+            operation = conversion.Operand;
+        return operation is IFieldReferenceOperation field &&
+            plan.TryGetConstantArray(field.Field, out var constant)
+            ? constant
+            : null;
     }
 
     private CudaParameterPlan? TryGetParameterField(IOperation operation)

@@ -46,7 +46,7 @@ public sealed class PlacementNvrtcTests(ITestOutputHelper output)
             private static void Kernel(int* output)
             {
                 int sum = 0;
-                for (var i = 0; i < 20000; i++) sum += Table[i];
+                for (var i = 0; i < Table.Length; i++) sum += Table[i];
                 output[0] = sum;
             }
         }
@@ -97,5 +97,33 @@ public sealed class PlacementNvrtcTests(ITestOutputHelper output)
                 output.WriteLine($"Constant variant of the 80000-byte table ({target}) failed: {exception.Message}");
             }
         }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("(Memory = CudaMemory.Global)")]
+    public void TableLengthInALoopBoundCompiles(string arguments)
+    {
+        var source = $$"""
+            using Supprocom.CSharp2CUDA;
+
+            namespace Demo;
+
+            [TranspileToCUDA]
+            internal static unsafe class Looped
+            {
+                [CudaConstant{{arguments}}]
+                private static readonly double[] Table = [1.5, 2.5, 3.5];
+
+                [CudaGlobal]
+                private static void Kernel(double* output)
+                {
+                    double sum = 0.0;
+                    for (var i = 0; i < Table.Length; i++) sum += Table[i];
+                    output[0] = sum;
+                }
+            }
+            """;
+        Compile("/placement/looped.cs", source);
     }
 }

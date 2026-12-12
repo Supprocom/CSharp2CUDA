@@ -1260,6 +1260,19 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return true;
         }
 
+        if (expression is MemberAccessExpressionSyntax constantMember &&
+            model.GetSymbolInfo(expression).Symbol is IPropertySymbol
+            {
+                Name: "Length",
+                ContainingType.SpecialType: SpecialType.System_Array
+            } &&
+            model.GetSymbolInfo(constantMember.Expression).Symbol is IFieldSymbol constantField &&
+            constantArrayPlans.TryGetValue(constantField, out var constantArray))
+        {
+            value = constantArray.Values.Length;
+            return true;
+        }
+
         if (model.GetSymbolInfo(expression).Symbol is not IFieldSymbol field ||
             !parameterPlans.TryGetValue(field, out var parameter) ||
             parameter.Mode != CudaParameterMode.Baked)
