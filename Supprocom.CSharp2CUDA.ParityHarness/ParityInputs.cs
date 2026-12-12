@@ -165,12 +165,12 @@ public sealed class ParityInputs
     private static ulong CrossSize(int core, ulong[][] edges) =>
         edges.Aggregate(1UL, (product, list) => product * (ulong)Math.Min(core, list.Length));
 
-    private static ulong RandomValue(ParityType type, ParityDomain? domain, ParityRandom random)
+    internal static ulong RandomValue(ParityType type, ParityDomain? domain, ParityRandom random, bool allowRaw = true)
     {
         if (type == ParityType.Bool)
             return random.NextBits() & 1UL;
         if (ParityTypes.IsFloating(type))
-            return RandomFloating(type, random);
+            return RandomFloating(type, random, allowRaw);
         if (domain is null)
             return ParityTypes.Mask(type, random.NextBits());
         var span = unchecked((ulong)(domain.Max - domain.Min)) + 1UL;
@@ -178,11 +178,11 @@ public sealed class ParityInputs
         return ParityTypes.Mask(type, unchecked((ulong)domain.Min + offset));
     }
 
-    private static ulong RandomFloating(ParityType type, ParityRandom random)
+    private static ulong RandomFloating(ParityType type, ParityRandom random, bool allowRaw)
     {
         var single = type == ParityType.F32;
         double value;
-        switch (random.NextBelow(5))
+        switch (allowRaw ? random.NextBelow(5) : random.NextBelow(4) + 1)
         {
             case 0:
                 // Raw bits reach NaN, infinities and denormals.

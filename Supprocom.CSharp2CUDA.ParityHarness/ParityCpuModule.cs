@@ -60,6 +60,8 @@ internal sealed class ParityCpuModule : IDisposable
         return new ParityCpuModule(loadContext, loaded);
     }
 
+    internal Type GetType(string name) => assembly.GetType(name, throwOnError: true)!;
+
     public ParityCpuRun Evaluate(ParityCase parityCase, ParityInputs inputs)
     {
         ArgumentNullException.ThrowIfNull(parityCase);

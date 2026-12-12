@@ -99,7 +99,7 @@ internal sealed unsafe class ParityGpu : IDisposable
         }
     }
 
-    private static void Launch(CudaModule module, CudaFunction function, ulong[] pointers, int count)
+    internal static void Launch(CudaModule module, CudaFunction function, ulong[] pointers, int count)
     {
         var countBox = new int[] { count };
         var arguments = new nint[pointers.Length + 1];
