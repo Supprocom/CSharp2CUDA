@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -44,6 +45,59 @@ public static class CudaTranspiler
             return CSharpSyntaxTree.ParseText(text, parseOptions, path);
         });
 
+        return TranspileSyntaxTrees(syntaxTrees, compilationOptions, options);
+    }
+
+    public static CudaTranspilationResult TranspileSources(
+        IEnumerable<CudaSourceText> sources,
+        CudaFileCompilationOptions? compilationOptions = null,
+        CudaTranspilationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        compilationOptions ??= new CudaFileCompilationOptions();
+        ValidateFileCompilationOptions(compilationOptions);
+
+        var pathComparer = OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal;
+        var uniquePaths = new HashSet<string>(pathComparer);
+        var validated = new List<CudaSourceText>();
+        foreach (var source in sources)
+        {
+            ArgumentNullException.ThrowIfNull(source, nameof(sources));
+            ArgumentNullException.ThrowIfNull(source.Text, nameof(sources));
+            ArgumentException.ThrowIfNullOrWhiteSpace(source.Path, nameof(sources));
+            if (!string.Equals(Path.GetExtension(source.Path), ".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    $"Source path '{source.Path}' must identify a .cs file.",
+                    nameof(sources));
+            }
+            if (!uniquePaths.Add(source.Path))
+            {
+                throw new ArgumentException(
+                    $"Source path '{source.Path}' is specified more than once.",
+                    nameof(sources));
+            }
+            validated.Add(source);
+        }
+
+        if (validated.Count == 0)
+            throw new ArgumentException("At least one C# source is required.", nameof(sources));
+
+        var parseOptions = CreateParseOptions(compilationOptions);
+        var syntaxTrees = validated.Select(source => CSharpSyntaxTree.ParseText(
+            SourceText.From(source.Text, Encoding.UTF8, SourceHashAlgorithm.Sha256),
+            parseOptions,
+            source.Path));
+        return TranspileSyntaxTrees(syntaxTrees, compilationOptions, options);
+    }
+
+    private static CudaTranspilationResult TranspileSyntaxTrees(
+        IEnumerable<SyntaxTree> syntaxTrees,
+        CudaFileCompilationOptions compilationOptions,
+        CudaTranspilationOptions? options)
+    {
         var references = CreateReferences(compilationOptions);
         var compilation = CSharpCompilation.Create(
             compilationOptions.AssemblyName,
@@ -148,7 +202,7 @@ public static class CudaTranspiler
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
         }
 
-        var plan = CudaEmissionPlan.Create(compilation, units, diagnostics);
+        var plan = CudaEmissionPlan.Create(compilation, units, selection.Structures, options, diagnostics);
         if (diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
 
@@ -163,7 +217,8 @@ public static class CudaTranspiler
             completedDiagnostics,
             selection.RequestedOutputPath,
             failed ? [] : emission.EntryPoints,
-            failed ? [] : emission.SourceMap);
+            failed ? [] : emission.SourceMap,
+            failed ? CudaModuleManifest.Empty : emission.Manifest);
     }
 
     internal static bool HasAttributedTranslationUnit(CSharpCompilation compilation)
@@ -205,6 +260,51 @@ public static class CudaTranspiler
                 "SourceRoot must be a fully qualified path when it is specified.",
                 nameof(options));
         }
+        if (options.Specializations is null)
+        {
+            throw new ArgumentException("Specializations must not be null.", nameof(options));
+        }
+        if (options.RuntimeParameters is null)
+        {
+            throw new ArgumentException("RuntimeParameters must not be null.", nameof(options));
+        }
+        if (options.EntryPointNames is null)
+        {
+            throw new ArgumentException("EntryPointNames must not be null.", nameof(options));
+        }
+        if (options.MaxInlineArrayLength <= 0)
+        {
+            throw new ArgumentException(
+                "MaxInlineArrayLength must be greater than zero.",
+                nameof(options));
+        }
+    }
+
+    private static void ReportNonClassMember(
+        MemberDeclarationSyntax member,
+        SemanticModel model,
+        INamedTypeSymbol? attribute,
+        bool attributedClassesOnly,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
+    {
+        var declaredSymbol = model.GetDeclaredSymbol(member);
+        var nonClassMarker = declaredSymbol is null
+            ? null
+            : GetMarker(declaredSymbol, attribute);
+        if (!attributedClassesOnly)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedSyntax,
+                member.GetLocation(),
+                member.Kind().ToString()));
+        }
+        else if (nonClassMarker is not null)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidTranslationUnit,
+                member.GetLocation(),
+                declaredSymbol!.Name));
+        }
     }
 
     private static TranslationUnitSelection FindTranslationUnits(
@@ -214,6 +314,7 @@ public static class CudaTranspiler
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         var units = new List<ClassDeclarationSyntax>();
+        var structures = new List<TypeDeclarationSyntax>();
         string? requestedOutputPath = null;
 
         foreach (var tree in compilation.SyntaxTrees)
@@ -225,26 +326,15 @@ public static class CudaTranspiler
 
             foreach (var member in EnumerateTopLevelMembers(root))
             {
+                if (!attributedClassesOnly && TryGetStructDeclaration(member, out var structure))
+                {
+                    structures.Add(structure);
+                    continue;
+                }
+
                 if (member is not ClassDeclarationSyntax candidate)
                 {
-                    var declaredSymbol = model.GetDeclaredSymbol(member);
-                    var nonClassMarker = declaredSymbol is null
-                        ? null
-                        : GetMarker(declaredSymbol, attribute);
-                    if (!attributedClassesOnly)
-                    {
-                        diagnostics.Add(Diagnostic.Create(
-                            CudaDiagnostics.UnsupportedSyntax,
-                            member.GetLocation(),
-                            member.Kind().ToString()));
-                    }
-                    else if (nonClassMarker is not null)
-                    {
-                        diagnostics.Add(Diagnostic.Create(
-                            CudaDiagnostics.InvalidTranslationUnit,
-                            member.GetLocation(),
-                            declaredSymbol!.Name));
-                    }
+                    ReportNonClassMember(member, model, attribute, attributedClassesOnly, diagnostics);
                     continue;
                 }
 
@@ -268,7 +358,23 @@ public static class CudaTranspiler
             }
         }
 
-        return new TranslationUnitSelection(units, requestedOutputPath);
+        return new TranslationUnitSelection(units, structures, requestedOutputPath);
+    }
+
+    private static bool TryGetStructDeclaration(
+        MemberDeclarationSyntax member,
+        out TypeDeclarationSyntax structure)
+    {
+        if (member is TypeDeclarationSyntax
+            {
+                RawKind: (int)SyntaxKind.StructDeclaration or (int)SyntaxKind.RecordStructDeclaration
+            } declaration)
+        {
+            structure = declaration;
+            return true;
+        }
+        structure = null!;
+        return false;
     }
 
     private static void ValidateNestedTranslationUnitMarkers(
@@ -404,6 +510,17 @@ public static class CudaTranspiler
                 nameof(value))
         };
 
+    /// <summary>
+    /// Returns the references a transpile with these options compiles against, in the order it uses them.
+    /// A transpile cache keys on their identities.
+    /// </summary>
+    internal static ImmutableArray<MetadataReference> GetReferences(CudaFileCompilationOptions compilationOptions)
+    {
+        ArgumentNullException.ThrowIfNull(compilationOptions);
+        ValidateFileCompilationOptions(compilationOptions);
+        return CreateReferences(compilationOptions);
+    }
+
     private static ImmutableArray<MetadataReference> CreateReferences(
         CudaFileCompilationOptions options)
     {
@@ -469,5 +586,6 @@ public static class CudaTranspiler
 
     private sealed record TranslationUnitSelection(
         List<ClassDeclarationSyntax> Units,
+        List<TypeDeclarationSyntax> Structures,
         string? RequestedOutputPath);
 }

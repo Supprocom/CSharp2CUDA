@@ -25,6 +25,29 @@
                       Version="[$(CSharp2CUDAPackageVersion)]" />
   </ItemGroup>
 
+  <!-- The exact-package source suite builds the child itself, into its own output directory,
+       because its shared BaseOutputPath and BaseIntermediateOutputPath would make two projects
+       share one project.assets.json. -->
+  <ItemGroup Condition="'$(CudaChildOutputDirectory)' == ''">
+    <ProjectReference Include="..\Supprocom.CSharp2CUDA.Tests.CudaChild\Supprocom.CSharp2CUDA.Tests.CudaChild.csproj" />
+  </ItemGroup>
+
+  <!-- The trap test runs the child with `dotnet exec`, which needs its assembly, runtimeconfig and deps next to it. -->
+  <Target Name="CopyCudaChildHostFiles" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_ChildReference Include="@(ReferenceCopyLocalPaths)"
+                       Condition="'%(Filename)%(Extension)' == 'Supprocom.CSharp2CUDA.Tests.CudaChild.dll'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ChildOutput Condition="'$(CudaChildOutputDirectory)' != ''">$([MSBuild]::NormalizeDirectory('$(CudaChildOutputDirectory)'))</_ChildOutput>
+      <_ChildOutput Condition="'$(CudaChildOutputDirectory)' == ''">@(_ChildReference->'%(RootDir)%(Directory)')</_ChildOutput>
+      <_TestOutput>$([MSBuild]::NormalizeDirectory('$(OutDir)'))</_TestOutput>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ChildOutput)Supprocom.CSharp2CUDA.Tests.CudaChild.dll;$(_ChildOutput)Supprocom.CSharp2CUDA.Tests.CudaChild.runtimeconfig.json;$(_ChildOutput)Supprocom.CSharp2CUDA.Tests.CudaChild.deps.json"
+          DestinationFolder="$(OutDir)"
+          Condition="'$(_ChildOutput)' != '' And '$([MSBuild]::NormalizeDirectory($(_ChildOutput)))' != '$(_TestOutput)'" />
+  </Target>
+
   <ItemGroup>
     <Compile Update="Golden\*Module.cs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Update="FileInputs\**\*.cs" CopyToOutputDirectory="PreserveNewest" />

@@ -327,6 +327,86 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor InvalidInlineArrayElement = new(
+        "CS2CUDA041",
+        "Inline array element type is not supported",
+        "Inline array '{0}' has element type '{1}', which is not a supported primitive, enumeration, or emitted structure",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidInlineArrayLength = new(
+        "CS2CUDA042",
+        "Inline array length is not positive",
+        "Inline array '{0}' has length {1}; the length must be greater than zero",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InlineArrayLengthLimit = new(
+        "CS2CUDA043",
+        "Inline array is too long",
+        "Inline array '{0}' has {1} elements; the configured limit is {2} elements (MaxInlineArrayLength)",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidInlineArrayLayout = new(
+        "CS2CUDA044",
+        "Inline array layout is not supported",
+        "Inline array structure '{0}' uses {1} layout; only sequential layout is supported",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InlineArraySpanConversion = new(
+        "CS2CUDA045",
+        "Inline array to span conversion is not supported",
+        "Inline array expression '{0}' cannot be converted to Span or ReadOnlySpan; this conversion is not supported",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor ExternalDeclarationMismatch = new(
+        "CS2CUDA046",
+        "External declaration does not match its definition",
+        "External declaration '{0}' does not match the definition of '{0}'",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor MissingExternalDefinition = new(
+        "CS2CUDA047",
+        "External has no definition in the module set",
+        "External '{0}' has no definition in this module set",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor BakedParameterWithoutValue = new(
+        "CS2CUDA048",
+        "Baked parameter has no value",
+        "Baked parameter '{0}' has no value",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidSpecialization = new(
+        "CS2CUDA049",
+        "Specialization does not match a parameter",
+        "Specialization '{0}' does not match a parameter: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor RuntimeParameterInShape = new(
+        "CS2CUDA050",
+        "Runtime parameter used as a compile-time constant",
+        "Runtime parameter '{0}' is used where a compile-time constant is required; bake it",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -368,6 +448,16 @@ internal static class CudaDiagnostics
         UnsupportedPattern,
         UnsupportedOperator,
         UnsupportedRangeOperation,
-        FixedLocalStorageLimit
+        FixedLocalStorageLimit,
+        InvalidInlineArrayElement,
+        InvalidInlineArrayLength,
+        InlineArrayLengthLimit,
+        InvalidInlineArrayLayout,
+        InlineArraySpanConversion,
+        ExternalDeclarationMismatch,
+        MissingExternalDefinition,
+        BakedParameterWithoutValue,
+        InvalidSpecialization,
+        RuntimeParameterInShape
     ];
 }
