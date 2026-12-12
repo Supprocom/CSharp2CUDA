@@ -6,6 +6,7 @@ namespace Supprocom.CSharp2CUDA.Tests;
 
 // B6 (saturating floating point to integer conversions), B7 (int.MinValue % -1 traps) and
 // B8 (the floating point configuration guard).
+// Real files needed in the two host tests: g++ compiles a .cpp that includes the emitted module.inc and writes an executable; each test owns one small temp directory (a few KB) and deletes it in finally.
 public sealed class CudaConversionParityTests
 {
     private static readonly string[] TargetNames =

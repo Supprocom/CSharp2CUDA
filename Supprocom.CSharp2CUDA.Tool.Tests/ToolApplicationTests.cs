@@ -7,10 +7,10 @@ namespace Supprocom.CSharp2CUDA.Tool.Tests;
 [Collection(ToolSuite.Name)]
 public sealed class ToolApplicationTests : IDisposable
 {
+    // Real files needed: the Tool loads a project through MSBuild and scaffold/refresh write and compare project files; one test-owned directory, deleted in Dispose.
     private readonly string testRoot = Path.Combine(
         Path.GetTempPath(),
-        "csharp2cuda-tool-tests",
-        Guid.NewGuid().ToString("N"));
+        "csharp2cuda-tool-tests-" + Guid.NewGuid().ToString("N"));
 
     private static string ExpectedCorePackageVersion
     {

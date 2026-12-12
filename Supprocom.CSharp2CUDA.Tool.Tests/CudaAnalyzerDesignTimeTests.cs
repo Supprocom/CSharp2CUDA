@@ -11,6 +11,9 @@ namespace Supprocom.CSharp2CUDA.Tool.Tests;
 
 public sealed class CudaAnalyzerDesignTimeTests
 {
+    // A rooted path that is never touched on disk; the analyzer only maps source paths relative to it.
+    private static readonly string VirtualRoot = Path.GetFullPath(Path.DirectorySeparatorChar.ToString());
+
     [Fact]
     public async Task DesignTimeBuildReportsCudaSemanticErrorsWithoutPayload()
     {
@@ -59,7 +62,7 @@ public sealed class CudaAnalyzerDesignTimeTests
         var tree = CSharpSyntaxTree.ParseText(
             SourceText.From(source, Encoding.UTF8),
             new CSharpParseOptions(LanguageVersion.CSharp14),
-            Path.Combine(Path.GetTempPath(), "DesignTimeKernel.cs"));
+            Path.Combine(VirtualRoot, "DesignTimeKernel.cs"));
         var references = new Dictionary<string, MetadataReference>(
             StringComparer.OrdinalIgnoreCase);
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedAssemblies)
@@ -83,7 +86,7 @@ public sealed class CudaAnalyzerDesignTimeTests
             ["build_property.TranspileToCUDA"] = "false",
             ["build_property.DesignTimeBuild"] = "true",
             ["build_property.IsCrossTargetingBuild"] = "false",
-            ["build_property.SupprocomCSharp2CUDASourceRoot"] = Path.GetTempPath()
+            ["build_property.SupprocomCSharp2CUDASourceRoot"] = VirtualRoot
         };
         var analyzerOptions = new AnalyzerOptions(
             [],

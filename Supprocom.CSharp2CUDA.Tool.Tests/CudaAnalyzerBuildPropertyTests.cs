@@ -11,6 +11,9 @@ namespace Supprocom.CSharp2CUDA.Tool.Tests;
 
 public sealed class CudaAnalyzerBuildPropertyTests
 {
+    // A rooted path that is never touched on disk; the analyzer only maps source paths relative to it.
+    private static readonly string VirtualRoot = Path.GetFullPath(Path.DirectorySeparatorChar.ToString());
+
     private const string Source = """
         using Supprocom.CSharp2CUDA;
 
@@ -169,7 +172,7 @@ public sealed class CudaAnalyzerBuildPropertyTests
         var tree = CSharpSyntaxTree.ParseText(
             SourceText.From(source, Encoding.UTF8),
             new CSharpParseOptions(LanguageVersion.CSharp14),
-            Path.Combine(Path.GetTempPath(), "BuildPropertyKernel.cs"));
+            Path.Combine(VirtualRoot, "BuildPropertyKernel.cs"));
         var references = new Dictionary<string, MetadataReference>(StringComparer.OrdinalIgnoreCase);
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedAssemblies)
         {
@@ -186,6 +189,7 @@ public sealed class CudaAnalyzerBuildPropertyTests
                 OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: OptimizationLevel.Release,
                 allowUnsafe: true));
+        // Real file needed: the analyzer writes its payload to the path named by a build property, so the test owns this one directory and deletes it in finally.
         var directory = Path.Combine(Path.GetTempPath(), "c2c-build-properties-" + Guid.NewGuid().ToString("N"));
         var payloadPath = Path.Combine(directory, "Supprocom.CSharp2CUDA.payload");
         try
@@ -196,7 +200,7 @@ public sealed class CudaAnalyzerBuildPropertyTests
                 ["build_property.TranspileToCUDA"] = "false",
                 ["build_property.DesignTimeBuild"] = designTime ? "true" : "false",
                 ["build_property.IsCrossTargetingBuild"] = "false",
-                ["build_property.SupprocomCSharp2CUDASourceRoot"] = Path.GetTempPath(),
+                ["build_property.SupprocomCSharp2CUDASourceRoot"] = VirtualRoot,
                 ["build_property.SupprocomCSharp2CUDAIntermediatePayloadPath"] = payloadPath
             };
             foreach (var (name, value) in properties)
