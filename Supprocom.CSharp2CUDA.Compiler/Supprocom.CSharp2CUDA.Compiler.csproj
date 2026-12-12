@@ -17,6 +17,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Supprocom.CSharp2CUDA.Tool.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <AssemblyMetadata Include="RepositoryCommit"
                       Value="$(RepositoryCommit)"
                       Condition="'$(RepositoryCommit)' != ''" />

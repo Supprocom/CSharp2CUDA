@@ -201,3 +201,27 @@ Supprocom.CSharp2CUDA.CudaInlining.Never = 0 -> Supprocom.CSharp2CUDA.CudaInlini
 Supprocom.CSharp2CUDA.CudaInlineAttribute
 Supprocom.CSharp2CUDA.CudaInlineAttribute.CudaInlineAttribute(Supprocom.CSharp2CUDA.CudaInlining inlining) -> void
 Supprocom.CSharp2CUDA.CudaInlineAttribute.Inlining.get -> Supprocom.CSharp2CUDA.CudaInlining
+Supprocom.CSharp2CUDA.CudaSourceEmbedding
+static Supprocom.CSharp2CUDA.CudaSourceEmbedding.CreateCSharpClass(string! source, string! namespaceName, string! className, Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions? options = null) -> string!
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions.CudaSourceEmbeddingOptions() -> void
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions.LinesPerPart.get -> int
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions.LinesPerPart.init -> void
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions.MemberName.get -> string!
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions.MemberName.init -> void
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions.Public.get -> bool
+Supprocom.CSharp2CUDA.CudaSourceEmbeddingOptions.Public.init -> void
+Supprocom.CSharp2CUDA.CudaSourceComparison
+static Supprocom.CSharp2CUDA.CudaSourceComparison.Compare(string! expected, string! actual, Supprocom.CSharp2CUDA.CudaSourceComparisonOptions? options = null) -> Supprocom.CSharp2CUDA.CudaSourceComparisonResult!
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions.ContextLines.get -> int
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions.ContextLines.init -> void
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions.CudaSourceComparisonOptions() -> void
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions.MaxHunks.get -> int
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions.MaxHunks.init -> void
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions.NormalizeLineEndings.get -> bool
+Supprocom.CSharp2CUDA.CudaSourceComparisonOptions.NormalizeLineEndings.init -> void
+Supprocom.CSharp2CUDA.CudaSourceComparisonResult
+Supprocom.CSharp2CUDA.CudaSourceComparisonResult.AreEqual.get -> bool
+Supprocom.CSharp2CUDA.CudaSourceComparisonResult.FirstDifferentLine.get -> int?
+Supprocom.CSharp2CUDA.CudaSourceComparisonResult.UnifiedDiff.get -> string!

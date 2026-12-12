@@ -50,12 +50,27 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
         try
         {
             var entireProject = GetBoolean(globalOptions, EntireProjectProperty);
+            if (!CudaBuildProperties.TryCreateOptions(
+                    globalOptions,
+                    GetProperty(globalOptions, SourceRootProperty),
+                    !entireProject,
+                    out var options,
+                    out var configurationError))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.BuildFailure,
+                    Location.None,
+                    configurationError));
+                return;
+            }
+
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
                 return;
             Transpile(
                 context,
                 globalOptions,
                 compilation,
+                options!,
                 entireProject,
                 GetBoolean(globalOptions, DesignTimeBuildProperty));
         }
@@ -72,16 +87,13 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
         CompilationAnalysisContext context,
         AnalyzerConfigOptions globalOptions,
         CSharpCompilation compilation,
+        CudaTranspilationOptions options,
         bool entireProject,
         bool designTimeBuild)
     {
         var result = CudaTranspiler.Transpile(
             compilation,
-            new CudaTranspilationOptions
-            {
-                SourceRoot = GetProperty(globalOptions, SourceRootProperty),
-                TranspileAttributedClassesOnly = !entireProject
-            });
+            options);
         foreach (var diagnostic in result.Diagnostics)
         {
             if (diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal))

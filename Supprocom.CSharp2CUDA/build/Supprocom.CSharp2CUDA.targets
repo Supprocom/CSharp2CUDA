@@ -29,6 +29,13 @@
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDAEnabled" />
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDAIntermediatePayloadPath" />
     <CompilerVisibleProperty Include="SupprocomCSharp2CUDASourceRoot" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDANewLine" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDAEmitLineDirectives" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDAMaxInlineArrayLength" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDARequireExternalDefinitions" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDARuntimeParameters" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDASpecializations" />
+    <CompilerVisibleProperty Include="SupprocomCSharp2CUDAEntryPointNames" />
     <CompilerVisibleProperty Include="TranspileToCUDA" />
     <CompilerVisibleProperty Include="TranspileToCUDAOutputPath" />
     <CompilerVisibleProperty Include="DesignTimeBuild" />
