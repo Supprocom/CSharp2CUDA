@@ -74,6 +74,49 @@ public sealed class TranspileCacheTests : IDisposable
     }
 
     [Fact]
+    public void ParametersAndSpecializationsRoundTripAndKeyTheCache()
+    {
+        const string Parameterized = """
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class Tuned
+            {
+                [CudaParameter] public static int Rows = 4;
+                [CudaParameter] public static double Scale = 0.5;
+
+                [CudaGlobal(Name = "tuned")]
+                public static void Kernel(double* values) { values[0] = Rows * Scale; }
+            }
+            """;
+        var sources = new[] { new CudaSourceText("Tuned.cs", Parameterized) };
+        var options = new CudaTranspilationOptions
+        {
+            RuntimeParameters = ["Tuned.Rows"],
+            Specializations = new Dictionary<string, object>(StringComparer.Ordinal) { ["Tuned.Scale"] = 0.25 },
+        };
+        var fresh = CudaTranspiler.TranspileSources(sources, options: options);
+        Assert.True(fresh.Diagnostics.IsEmpty, string.Join(Environment.NewLine, fresh.Diagnostics));
+
+        _ = NewCache().TranspileSources(sources, options: options);
+        cacheEvents.Clear();
+        var hit = NewCache().TranspileSources(sources, options: options);
+        Assert.Equal([CudaCacheEventKind.DiskHit], cacheEvents.Select(static e => e.Kind));
+        AssertEqual(fresh, hit);
+        Assert.Equal(2, hit.Manifest.Parameters.Length);
+        AssertSequence(fresh.Manifest.Parameters, hit.Manifest.Parameters);
+
+        cacheEvents.Clear();
+        var other = new CudaTranspilationOptions
+        {
+            RuntimeParameters = options.RuntimeParameters,
+            Specializations = new Dictionary<string, object>(StringComparer.Ordinal) { ["Tuned.Scale"] = 0.125 },
+        };
+        _ = NewCache().TranspileSources(sources, options: other);
+        Assert.Equal(CudaCacheEventKind.Miss, cacheEvents[0].Kind);
+    }
+
+    [Fact]
     public void ADiskHitFromAFreshStoreEqualsAFreshTranspile()
     {
         var sources = new[] { new CudaSourceText("Cache.cs", Good) };
