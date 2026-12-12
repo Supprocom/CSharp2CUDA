@@ -140,10 +140,30 @@ public sealed class CudaTranspileCache
         _ = builder.Add(name + ".count", items.Count);
     }
 
+    // An array is its type name, its count and each element in invariant text, so double[] { 1 } and int[] { 1 }
+    // differ and so does a change of one element.
     private static string FormatDictionaryValue(object? value) =>
         value switch
         {
             null => "null",
+            Array array => array.GetType().FullName + "#" +
+                array.Length.ToString(CultureInfo.InvariantCulture) + ":" +
+                string.Join(",", array.Cast<object>().Select(FormatElement)),
+            _ => FormatScalar(value),
+        };
+
+    private static string FormatElement(object element) =>
+        element switch
+        {
+            double number => number.ToString("R", CultureInfo.InvariantCulture),
+            float number => number.ToString("R", CultureInfo.InvariantCulture),
+            char character => ((int)character).ToString(CultureInfo.InvariantCulture),
+            _ => Convert.ToString(element, CultureInfo.InvariantCulture)!,
+        };
+
+    private static string FormatScalar(object value) =>
+        value switch
+        {
             double number => nameof(Double) + ":" + number.ToString("R", CultureInfo.InvariantCulture),
             float number => nameof(Single) + ":" + number.ToString("R", CultureInfo.InvariantCulture),
             _ => value.GetType().FullName + ":" + Convert.ToString(value, CultureInfo.InvariantCulture),

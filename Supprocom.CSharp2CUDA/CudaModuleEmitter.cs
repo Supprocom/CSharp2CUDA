@@ -75,11 +75,28 @@ internal sealed class CudaModuleEmitter(
 
     private void AddRuntimeParameterSections(List<CudaModuleSection> sections)
     {
-        foreach (var parameter in plan.Parameters.Where(static parameter => parameter.Mode == CudaParameterMode.Runtime))
+        foreach (var parameter in plan.Parameters)
         {
-            sections.Add(CreateMappedSection(
-                $"__device__ __constant__ {parameter.CudaType} {parameter.CudaName};",
-                parameter.Declaration.GetLocation()));
+            if (parameter.IsArray)
+            {
+                sections.Add(CreateMappedSection(
+                    parameter.Mode == CudaParameterMode.Baked
+                        ? EmitConstantArrayText(
+                            parameter.ElementCType!,
+                            parameter.CudaName,
+                            parameter.ArrayLength,
+                            parameter.BakedLiteral!)
+                        : $"__device__ __constant__ const {parameter.ElementCType}* {parameter.CudaName};" +
+                          options.NewLine +
+                          $"__device__ __constant__ int {parameter.LengthName};",
+                    parameter.Declaration.GetLocation()));
+            }
+            else if (parameter.Mode == CudaParameterMode.Runtime)
+            {
+                sections.Add(CreateMappedSection(
+                    $"__device__ __constant__ {parameter.CudaType} {parameter.CudaName};",
+                    parameter.Declaration.GetLocation()));
+            }
         }
     }
 
@@ -189,7 +206,7 @@ internal sealed class CudaModuleEmitter(
         var constantArrays = plan.ConstantArrays
             .Select(static constant => new CudaManifestConstantArray(
                 constant.EmittedName,
-                ConstantArrayElementType,
+                constant.ElementCType,
                 constant.Values.Length))
             .ToImmutableArray();
 
@@ -201,7 +218,10 @@ internal sealed class CudaModuleEmitter(
                 parameter.CudaName,
                 parameter.CudaType,
                 parameter.Mode,
-                parameter.BakedLiteral))
+                parameter.BakedLiteral,
+                parameter.IsArray && parameter.Mode == CudaParameterMode.Baked
+                    ? parameter.ArrayLength
+                    : null))
             .ToImmutableArray();
 
         return new CudaModuleManifest(
@@ -215,28 +235,25 @@ internal sealed class CudaModuleEmitter(
     private static string GetManagedName(CudaFunctionPlan function) =>
         function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
 
-    private const string ConstantArrayElementType = "int";
+    private string EmitConstantArray(CudaConstantArrayPlan constant) =>
+        EmitConstantArrayText(
+            constant.ElementCType,
+            constant.EmittedName,
+            constant.Values.Length,
+            CudaEmissionPlan.FormatConstantList(constant.Values, constant.ElementType));
 
-    private string EmitConstantArray(CudaConstantArrayPlan constant)
+    private string EmitConstantArrayText(string elementType, string name, int length, string list)
     {
         using var output = CreateWriter();
         output.Write("__device__ __constant__ ");
-        output.Write(ConstantArrayElementType);
+        output.Write(elementType);
         output.Write(' ');
-        output.Write(constant.EmittedName);
+        output.Write(name);
         output.Write('[');
-        output.Write(constant.Values.Length.ToString(CultureInfo.InvariantCulture));
-        output.Write("] = { ");
-        for (var index = 0; index < constant.Values.Length; index++)
-        {
-            if (index > 0)
-                output.Write(", ");
-            var value = constant.Values[index];
-            output.Write(value == int.MinValue
-                ? "(-2147483647 - 1)"
-                : value.ToString(CultureInfo.InvariantCulture));
-        }
-        output.Write(" };");
+        output.Write(length.ToString(CultureInfo.InvariantCulture));
+        output.Write("] = ");
+        output.Write(list);
+        output.Write(';');
         return output.ToString();
     }
 

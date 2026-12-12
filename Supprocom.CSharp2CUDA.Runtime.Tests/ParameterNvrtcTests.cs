@@ -98,4 +98,59 @@ public sealed class ParameterNvrtcTests
 
         Assert.Equal(CudaImageKind.Ptx, image.Kind);
     }
+
+    private const string ArraySource = """
+        using Supprocom.CSharp2CUDA;
+
+        namespace Demo;
+
+        [TranspileToCUDA]
+        internal static unsafe class Arrays
+        {
+            [CudaConstant] private static readonly double[] Fixed = [0.1, 2.5];
+            [CudaParameter] public static double[] BakedWeights = [1.5, 2.5, 3.5];
+            [CudaParameter] public static int[] BakedIndices = [3, 1, 2];
+            [CudaParameter] public static double[] RuntimeWeights;
+            [CudaParameter] public static int[] RuntimeIndices;
+
+            [CudaGlobal]
+            private static void Kernel(double* output)
+            {
+                int* shared = Cuda.SharedArray<int>(BakedIndices.Length);
+                double sum = Fixed[1];
+                for (var index = 0; index < BakedWeights.Length; index++)
+                    sum += BakedWeights[index] * BakedIndices[index];
+                for (var index = 0; index < RuntimeWeights.Length; index++)
+                    sum += RuntimeWeights[index] * RuntimeIndices[index];
+                shared[0] = RuntimeIndices.Length;
+                output[0] = sum + shared[0];
+            }
+        }
+        """;
+
+    [Fact]
+    public void BakedAndRuntimeArraysOfDoubleAndIntCompile()
+    {
+        var result = CudaTranspiler.TranspileSources(
+            [new CudaSourceText("/params/arrays.cs", ArraySource)],
+            options: new CudaTranspilationOptions
+            {
+                RuntimeParameters = ["Demo.Arrays.RuntimeWeights", "Demo.Arrays.RuntimeIndices"],
+            });
+        Assert.True(result.Succeeded, string.Join("\n", result.Diagnostics));
+        Assert.Contains("__device__ __constant__ double BakedWeights[3] = { 1.5, 2.5, 3.5 };", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__device__ __constant__ int BakedIndices[3] = { 3, 1, 2 };", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__device__ __constant__ const double* RuntimeWeights;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__device__ __constant__ int RuntimeWeights_length;", result.Source, StringComparison.Ordinal);
+
+        var image = new CudaCompiler(CudaLibraries.Load()).Compile(new CudaCompileRequest
+        {
+            Source = result.Source,
+            ProgramName = "arrays.cu",
+            Target = CudaTarget.Virtual(8, 6),
+        });
+
+        Assert.Equal(CudaImageKind.Ptx, image.Kind);
+        Assert.Contains("RuntimeWeights_length", System.Text.Encoding.ASCII.GetString(image.Bytes.AsSpan()), StringComparison.Ordinal);
+    }
 }

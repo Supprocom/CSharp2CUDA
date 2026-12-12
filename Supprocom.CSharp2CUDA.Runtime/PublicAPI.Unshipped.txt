@@ -188,6 +188,7 @@ Supprocom.CSharp2CUDA.Runtime.CudaDeviceBuffer.CopyFrom(System.ReadOnlySpan<byte
 Supprocom.CSharp2CUDA.Runtime.CudaDeviceBuffer.CopyTo(System.Span<byte> destination) -> void
 Supprocom.CSharp2CUDA.Runtime.CudaDeviceBuffer.DevicePointer.get -> ulong
 Supprocom.CSharp2CUDA.Runtime.CudaDeviceBuffer.Dispose() -> void
+Supprocom.CSharp2CUDA.Runtime.CudaDeviceBuffer.Size.get -> ulong
 Supprocom.CSharp2CUDA.Runtime.CudaLinker
 static Supprocom.CSharp2CUDA.Runtime.CudaLinker.Create(Supprocom.CSharp2CUDA.Runtime.CudaContext! context, Supprocom.CSharp2CUDA.Runtime.CudaLinkOptions! options, Supprocom.CSharp2CUDA.Runtime.CudaRuntimeEvents? events = null) -> Supprocom.CSharp2CUDA.Runtime.CudaLinker!
 Supprocom.CSharp2CUDA.Runtime.CudaLinker.Add(Supprocom.CSharp2CUDA.Runtime.CudaCompiledImage! image) -> void
@@ -263,3 +264,5 @@ Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache.CudaTranspileCache(Supprocom.CS
 Supprocom.CSharp2CUDA.Runtime.CudaTranspileCache.TranspileSources(System.Collections.Generic.IEnumerable<Supprocom.CSharp2CUDA.CudaSourceText!>! sources, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
 Supprocom.CSharp2CUDA.Runtime.CudaModule.SetParameter<T>(string! cudaName, T value) -> void
 Supprocom.CSharp2CUDA.Runtime.CudaModule.SetParameter<T>(Supprocom.CSharp2CUDA.CudaManifestSpecialization! parameter, T value) -> void
+Supprocom.CSharp2CUDA.Runtime.CudaModule.SetParameter<T>(Supprocom.CSharp2CUDA.CudaManifestSpecialization! parameter, Supprocom.CSharp2CUDA.Runtime.CudaDeviceBuffer! data, int length) -> void
+Supprocom.CSharp2CUDA.Runtime.CudaModule.SetParameter<T>(Supprocom.CSharp2CUDA.CudaManifestSpecialization! parameter, System.ReadOnlySpan<T> values) -> Supprocom.CSharp2CUDA.Runtime.CudaDeviceBuffer!

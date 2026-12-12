@@ -149,12 +149,14 @@ Supprocom.CSharp2CUDA.CudaManifestSpecialization
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.<Clone>$() -> Supprocom.CSharp2CUDA.CudaManifestSpecialization!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.BakedValue.get -> string?
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.BakedValue.init -> void
-Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaManifestSpecialization(string! ManagedName, string! CudaName, string! CudaType, Supprocom.CSharp2CUDA.CudaParameterMode Mode, string? BakedValue) -> void
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaManifestSpecialization(string! ManagedName, string! CudaName, string! CudaType, Supprocom.CSharp2CUDA.CudaParameterMode Mode, string? BakedValue, int? Length = null) -> void
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.Length.get -> int?
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.Length.init -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaName.init -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaType.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.CudaType.init -> void
-Supprocom.CSharp2CUDA.CudaManifestSpecialization.Deconstruct(out string! ManagedName, out string! CudaName, out string! CudaType, out Supprocom.CSharp2CUDA.CudaParameterMode Mode, out string? BakedValue) -> void
+Supprocom.CSharp2CUDA.CudaManifestSpecialization.Deconstruct(out string! ManagedName, out string! CudaName, out string! CudaType, out Supprocom.CSharp2CUDA.CudaParameterMode Mode, out string? BakedValue, out int? Length) -> void
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.Equals(Supprocom.CSharp2CUDA.CudaManifestSpecialization? other) -> bool
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.ManagedName.get -> string!
 Supprocom.CSharp2CUDA.CudaManifestSpecialization.ManagedName.init -> void

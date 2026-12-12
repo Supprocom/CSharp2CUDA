@@ -94,6 +94,67 @@ public sealed unsafe class CudaModule : IDisposable
         SetParameter(parameter.CudaName, value);
     }
 
+    /// <summary>
+    /// Sets a runtime-mode array <c>[CudaParameter]</c> described by the manifest to the first
+    /// <paramref name="length"/> elements of <paramref name="data"/>. The parameter must be in runtime mode,
+    /// an array of <typeparamref name="T"/>, and <paramref name="data"/> must hold at least
+    /// <c>length * sizeof(T)</c> bytes. The module stores only the device pointer and the length: the caller
+    /// keeps <paramref name="data"/> alive for as long as any launch uses the parameter.
+    /// </summary>
+    public void SetParameter<T>(CudaManifestSpecialization parameter, CudaDeviceBuffer data, int length)
+        where T : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(parameter);
+        ArgumentNullException.ThrowIfNull(data);
+        if (parameter.Mode != CudaParameterMode.Runtime)
+        {
+            throw new InvalidOperationException(
+                $"Parameter '{parameter.ManagedName}' is baked: baked parameters are compiled in.");
+        }
+
+        var expected = CudaTypeNames.For(typeof(T)) is { } name ? name + "[]" : null;
+        if (!string.Equals(expected, parameter.CudaType, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"Parameter '{parameter.ManagedName}' has CUDA type '{parameter.CudaType}' but {typeof(T).Name}[] is '{expected ?? "not a primitive array"}'.",
+                nameof(data));
+        }
+
+        var required = (ulong)(long)length * (ulong)sizeof(T);
+        if (data.Size < required)
+        {
+            throw new ArgumentException(
+                $"Parameter '{parameter.ManagedName}' needs {required} bytes for {length} elements of {typeof(T).Name} but the buffer holds {data.Size} bytes.",
+                nameof(data));
+        }
+
+        SetParameter(parameter.CudaName, (nint)data.DevicePointer);
+        SetParameter(parameter.CudaName + "_length", length);
+    }
+
+    /// <summary>
+    /// Allocates a device buffer, uploads <paramref name="values"/>, sets the runtime-mode array parameter to it and
+    /// returns the buffer. The caller owns the buffer and keeps it alive for as long as any launch uses the
+    /// parameter.
+    /// </summary>
+    public CudaDeviceBuffer SetParameter<T>(CudaManifestSpecialization parameter, ReadOnlySpan<T> values)
+        where T : unmanaged
+    {
+        var bytes = (ulong)values.Length * (ulong)sizeof(T);
+        var buffer = CudaDeviceBuffer.Allocate(context, Math.Max(bytes, 1UL));
+        try
+        {
+            buffer.CopyFrom(System.Runtime.InteropServices.MemoryMarshal.AsBytes(values));
+            SetParameter<T>(parameter, buffer, values.Length);
+            return buffer;
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+    }
+
     public void Launch(
         CudaFunction function,
         (uint x, uint y, uint z) grid,

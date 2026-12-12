@@ -224,6 +224,80 @@ public sealed unsafe class GpuTests
         Assert.Contains("baked parameters are compiled in", bakedError.Message, StringComparison.Ordinal);
     }
 
+    private const string ArrayParameterSource = """
+        using Supprocom.CSharp2CUDA;
+
+        namespace Demo;
+
+        [TranspileToCUDA]
+        internal static unsafe class Summed
+        {
+            [CudaParameter] public static double[] Weights;
+
+            [CudaGlobal]
+            private static void Kernel(double* output)
+            {
+                double sum = 0.0;
+                for (var index = 0; index < Weights.Length; index++)
+                    sum += Weights[index];
+                output[0] = sum;
+            }
+        }
+        """;
+
+    private static (CudaTranspilationResult Result, CudaManifestSpecialization Parameter) TranspileWeights()
+    {
+        var result = CudaTranspiler.Transpile(
+            CreateCompilation(ArrayParameterSource),
+            new CudaTranspilationOptions { RuntimeParameters = ["Demo.Summed.Weights"] });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        return (result, result.Manifest.Parameters[0]);
+    }
+
+    [Fact]
+    public void RuntimeArrayParameterIsSetThroughTheConvenienceOverloadAndSummed()
+    {
+        var (result, parameter) = TranspileWeights();
+        using var gpu = new GpuSession();
+        var image = gpu.Compile(result.Source, CudaTargetKind.Real);
+        using var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+        using var output = CudaDeviceBuffer.Allocate(gpu.Context, sizeof(double));
+        var kernel = module.GetFunction(result.EntryPoints[0].CudaName);
+
+        foreach (var count in new[] { 5, 64 })
+        {
+            var weights = new double[count];
+            for (var index = 0; index < count; index++)
+                weights[index] = (index * 0.37) - 1.0 / (index + 3);
+            using var buffer = module.SetParameter<double>(parameter, weights);
+            RunTwo(module, kernel, output.DevicePointer, 0);
+            module.Synchronize();
+
+            var expected = 0.0;
+            foreach (var weight in weights)
+                expected += weight;
+            Assert.Equal(expected, GpuSession.Download<double>(output, 1)[0]);
+        }
+    }
+
+    [Fact]
+    public void RuntimeArrayParameterRejectsShortBuffersAndMisuse()
+    {
+        var (result, parameter) = TranspileWeights();
+        using var gpu = new GpuSession();
+        var image = gpu.Compile(result.Source, CudaTargetKind.Real);
+        using var module = CudaModule.Load(gpu.Context, image.Bytes.AsSpan());
+        using var small = CudaDeviceBuffer.Allocate(gpu.Context, 4 * sizeof(double));
+
+        var length = Assert.Throws<ArgumentException>(() => module.SetParameter<double>(parameter, small, 5));
+        Assert.Contains("40 bytes", length.Message, StringComparison.Ordinal);
+        Assert.Contains("32 bytes", length.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => module.SetParameter<float>(parameter, small, 2));
+        module.SetParameter<double>(parameter, small, 4);
+        var baked = parameter with { Mode = CudaParameterMode.Baked };
+        Assert.Throws<InvalidOperationException>(() => module.SetParameter<double>(baked, small, 1));
+    }
+
     private static void Run(
         CudaModule module,
         CudaFunction function,

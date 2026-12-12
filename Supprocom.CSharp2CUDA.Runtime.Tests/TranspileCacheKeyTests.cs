@@ -49,6 +49,32 @@ public sealed class TranspileCacheKeyTests
         Assert.NotEqual(Key(options: withNull), Key(options: withEmpty));
     }
 
+    private static CudaTranspilationOptions Specialized(object value) =>
+        new() { Specializations = new Dictionary<string, object>(StringComparer.Ordinal) { ["Demo.Layout.Weights"] = value } };
+
+    private static readonly double[] Doubles = [1.5, 2.5, 3.5];
+    private static readonly double[] DoublesChanged = [1.5, 2.5, 3.75];
+    private static readonly double[] DoublesShorter = [1.5, 2.5];
+    private static readonly float[] Floats = [1.5f, 2.5f, 3.5f];
+    private static readonly int[] Ints = [1, 2];
+    private static readonly long[] Longs = [1, 2];
+    private static readonly char[] CharsComma = ['a', ','];
+    private static readonly char[] CharsLetter = ['a', 'b'];
+    private static readonly int[] One = [1];
+
+    [Fact]
+    public void ChangingOneArrayElementChangesTheKey()
+    {
+        var baseline = Key(options: Specialized(Doubles));
+        Assert.Equal(baseline, Key(options: Specialized(Doubles.ToArray())));
+        Assert.NotEqual(baseline, Key(options: Specialized(DoublesChanged)));
+        Assert.NotEqual(baseline, Key(options: Specialized(DoublesShorter)));
+        Assert.NotEqual(baseline, Key(options: Specialized(Floats)));
+        Assert.NotEqual(Key(options: Specialized(Ints)), Key(options: Specialized(Longs)));
+        Assert.NotEqual(Key(options: Specialized(CharsComma)), Key(options: Specialized(CharsLetter)));
+        Assert.NotEqual(Key(options: Specialized(One)), Key(options: Specialized(1)));
+    }
+
     [Fact]
     public void CollectionItemBoundariesAreKept()
     {
@@ -188,7 +214,7 @@ public sealed class TranspileCacheKeyTests
             Enum value => NextEnum(value),
             IReadOnlyCollection<string> items => (string[])[.. items, typeof(Assert).Assembly.Location],
             IReadOnlyDictionary<string, object> map =>
-                new Dictionary<string, object>(map, StringComparer.Ordinal) { ["Demo.Layout.Rows"] = 1 },
+                new Dictionary<string, object>(map, StringComparer.Ordinal) { ["Demo.Layout.Rows"] = 1, ["Demo.Layout.Weights"] = new[] { 1.5, 2.5 } },
             IReadOnlyDictionary<string, string> map =>
                 new Dictionary<string, string>(map, StringComparer.Ordinal) { ["Demo.Layout.Run()"] = "k" },
             _ => throw new NotSupportedException($"The test cannot vary {typeof(T).Name}.{propertyName} ({property.PropertyType})."),
