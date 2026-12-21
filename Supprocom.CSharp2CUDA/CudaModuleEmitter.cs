@@ -1165,7 +1165,10 @@ internal sealed class CudaModuleEmitter(
                 return 0;
             }
             if (left == (-2147483647 - 1) && right == -1)
+            {
+                __trap();
                 return 0;
+            }
             return left % right;
         }
 
@@ -1281,7 +1284,10 @@ internal sealed class CudaModuleEmitter(
                 return 0LL;
             }
             if (left == (-9223372036854775807LL - 1LL) && right == -1LL)
+            {
+                __trap();
                 return 0LL;
+            }
             return left % right;
         }
 

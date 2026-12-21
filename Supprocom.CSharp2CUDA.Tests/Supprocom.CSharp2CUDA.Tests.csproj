@@ -26,6 +26,23 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Supprocom.CSharp2CUDA.Tests.CudaChild\Supprocom.CSharp2CUDA.Tests.CudaChild.csproj" />
+  </ItemGroup>
+
+  <Target Name="CopyCudaChildHostFiles" AfterTargets="CopyFilesToOutputDirectory">
+    <ItemGroup>
+      <_ChildReference Include="@(ReferenceCopyLocalPaths)"
+                       Condition="'%(Filename)%(Extension)' == 'Supprocom.CSharp2CUDA.Tests.CudaChild.dll'" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ChildOutput>@(_ChildReference->'%(RootDir)%(Directory)')</_ChildOutput>
+    </PropertyGroup>
+    <Copy SourceFiles="$(_ChildOutput)Supprocom.CSharp2CUDA.Tests.CudaChild.runtimeconfig.json;$(_ChildOutput)Supprocom.CSharp2CUDA.Tests.CudaChild.deps.json"
+          DestinationFolder="$(OutDir)"
+          Condition="'$(_ChildOutput)' != ''" />
+  </Target>
+
+  <ItemGroup>
     <Compile Update="Golden\*Module.cs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Update="FileInputs\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Update="PortabilityCorpus\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
