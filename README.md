@@ -56,7 +56,7 @@ from ordinary managed code.
 </PropertyGroup>
 
 <ItemGroup>
-  <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.4" />
+  <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.5" />
 </ItemGroup>
 ```
 
@@ -82,3 +82,9 @@ toolchain, owns device memory, and launches kernels.
 CSharp2CUDA fails closed: when a construct cannot be translated with the
 required C# semantics, it reports a diagnostic and returns no partial CUDA
 source.
+
+## Commercial license
+
+You can already use and fork everything for free under the AGPL-3.0.
+The Supprocom Commercial License: use every Supprocom .NET library in closed-source products, while your subscription is ongoing.
+Tiers, prices and checkout: https://supprocom.mkn8rn.com/
