@@ -344,7 +344,13 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
     {
         _ = assembly;
         _ = searchPath;
-        return string.Equals(libraryName, "nvrtc64_120_0.dll", StringComparison.Ordinal) ? nvrtcHandle : 0;
+        if (string.Equals(libraryName, "nvrtc64_120_0.dll", StringComparison.Ordinal))
+            return nvrtcHandle;
+        return !OperatingSystem.IsWindows()
+            && string.Equals(libraryName, "nvcuda.dll", StringComparison.Ordinal)
+            && NativeLibrary.TryLoad("libcuda.so.1", out var driver)
+                ? driver
+                : 0;
     }
 
     private static byte[] CompilePtx(
