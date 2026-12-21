@@ -973,6 +973,16 @@ internal sealed class CudaModuleEmitter(
             return value > 0.0f ? 1 : value < 0.0f ? -1 : 0;
         }
 
+        static __device__ __forceinline__ int csharp2cuda_f64_ilogb(double value)
+        {
+            return isnan(value) ? 2147483647 : ilogb(value);
+        }
+
+        static __device__ __forceinline__ int csharp2cuda_f32_ilogb(float value)
+        {
+            return isnan(value) ? 2147483647 : ilogbf(value);
+        }
+
         static __device__ __forceinline__ signed char csharp2cuda_integral_abs(
             signed char value)
         {
