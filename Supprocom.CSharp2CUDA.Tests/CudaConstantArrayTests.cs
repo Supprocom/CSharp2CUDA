@@ -114,6 +114,40 @@ public sealed class CudaConstantArrayTests
         }
     }
 
+    // An array or span parameter passed by reference has no translation, whatever the argument is.
+    [Theory]
+    [InlineData("[CudaConstant] private static readonly int[] Table = [10, 20];", "in int[]", "Table")]
+    [InlineData("[CudaConstant] private static readonly int[] Table = [10, 20];", "in int[]", "in Table")]
+    [InlineData("[CudaParameter] public static int[] Table = [10, 20];", "in int[]", "Table")]
+    [InlineData("[CudaParameter] public static int[] Table = [10, 20];", "ref readonly int[]", "in Table")]
+    public void TranspileRefusesAnArrayParameterPassedByReference(string field, string parameter, string argument)
+    {
+        var result = CudaTestCompiler.Transpile($$"""
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            internal static unsafe class ArrayByReferenceModule
+            {
+                {{field}}
+
+                [CudaDevice]
+                private static int Read({{parameter}} values)
+                {
+                    return values.Length;
+                }
+
+                [CudaGlobal(Name = "k")]
+                private static void Run(int* result)
+                {
+                    result[0] = Read({{argument}});
+                }
+            }
+            """);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal));
+    }
+
     [CudaFact]
     public void CudaConstantArrayChecksDoNotFireWhereManagedCodeNeverReads()
     {
