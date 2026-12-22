@@ -163,6 +163,35 @@ public sealed class CudaSameMeaningTests
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id.StartsWith(id, StringComparison.Ordinal));
     }
 
+    private const string Held = "internal unsafe struct Held { [CudaInlineArray(4)] public int* Values; }";
+
+    [Theory]
+    [InlineData("x.Values == y.Values")]
+    [InlineData("x.Values != y.Values")]
+    [InlineData("(byte*)x.Values == (byte*)y.Values")]
+    [InlineData("(void*)x.Values != y.Values")]
+    public void TranspileRefusesAComparisonOfTwoInlineArrayMembers(string comparison)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            $"Held x = default; Held y = x; return {comparison} ? 1 : 0;",
+            Held));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA005");
+    }
+
+    // The device holds the elements in the structure, so a loop over them compares a member with another pointer.
+    [Fact]
+    public void TranspileAcceptsALoopOverAnInlineArrayMember()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            "Held x = default; int n = 0; for (int* p = x.Values; p != x.Values + 4; p++) { *p = a + n; n++; } " +
+            "int* first = x.Values; return first == x.Values ? n : 0;",
+            Held));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
     private static string ModuleSource(string body, string types = "", string members = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;

@@ -2491,6 +2491,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             return viewNullComparison;
         }
+        // C# compares the two pointers that are stored, the device the addresses of two separate arrays.
+        if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+            IsInlineArrayMember(binary.LeftOperand) && IsInlineArrayMember(binary.RightOperand))
+        {
+            return UnsupportedExpression(binary);
+        }
         if (binary.OperatorMethod is { } recordOperator &&
             CudaEmissionPlan.IsGeneratedPositionalRecordMember(recordOperator) &&
             binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
@@ -2550,6 +2556,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 effects,
                 false,
                 binary.Syntax.GetLocation()));
+    }
+
+    private bool IsInlineArrayMember(IOperation operation)
+    {
+        while (operation is IConversionOperation { Type: IPointerTypeSymbol } cast)
+            operation = cast.Operand;
+        return operation is IFieldReferenceOperation reference &&
+            plan.TryGetField(reference.Field, out var member) &&
+            member.InlineArrayLength > 0;
     }
 
     private bool TryLowerViewNullComparison(
