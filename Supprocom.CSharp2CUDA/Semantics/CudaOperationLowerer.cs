@@ -1522,7 +1522,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IInvocationOperation invocation,
         bool preserveReference = false)
     {
-        var reducedFrom = invocation.TargetMethod.ReducedFrom;
         var sourceTarget = TryGetDirectAnonymousFunction(invocation.Instance, out var anonymous)
             ? anonymous.Symbol
             : invocation.TargetMethod;
@@ -1608,7 +1607,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             invocation,
             targetMethod,
             call,
-            reducedFrom is not null,
             preserveReference);
     }
 
@@ -1616,7 +1614,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         CudaCallPlan call,
-        bool isReducedExtension,
         bool preserveReference)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
@@ -1636,22 +1633,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 ? LowerCopyAddress(invocation.Instance, prefix)
                 : MaterializeAddress(LowerPlace(invocation.Instance), prefix).Code;
         }
-        else if (isReducedExtension)
-        {
-            if (invocation.Instance is null)
-                return UnsupportedExpression(invocation);
-            arguments[0] = LowerCallArgument(
-                invocation.Instance,
-                targetMethod.Parameters[0],
-                prefix);
-        }
         var explicitArguments = invocation.Arguments
             .Where(static item => item.ArgumentKind != ArgumentKind.DefaultValue)
             .OrderBy(static item => item.Syntax.SpanStart);
         PopulateInvocationArguments(
             invocation,
             targetMethod,
-            isReducedExtension,
             argumentOffset,
             arguments,
             prefix,
@@ -1697,7 +1684,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private void PopulateInvocationArguments(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
-        bool isReducedExtension,
         int argumentOffset,
         string?[] arguments,
         ImmutableArray<CudaStatementIr>.Builder prefix,
@@ -1714,8 +1700,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 continue;
             }
             var ordinal = argument.Parameter.Ordinal;
-            if (isReducedExtension)
-                ordinal++;
             var targetParameter = targetMethod.Parameters[ordinal];
             if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
             {
@@ -1762,7 +1746,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         foreach (var argument in invocation.Arguments.Where(
             static item => item.ArgumentKind == ArgumentKind.DefaultValue))
         {
-            var ordinal = ParameterOf(argument).Ordinal + (isReducedExtension ? 1 : 0);
+            var ordinal = ParameterOf(argument).Ordinal;
             var targetParameter = targetMethod.Parameters[ordinal];
             arguments[argumentOffset + ordinal] = targetParameter.RefKind == RefKind.None
                 ? Materialize(LowerOperation(argument.Value), prefix).Code
@@ -2267,18 +2251,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaExpressionIr LowerAsSpanView(IInvocationOperation invocation)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        CudaValueIr? receiver = null;
-        if (invocation.TargetMethod.ReducedFrom is not null)
-        {
-            if (invocation.Instance is null)
-                return UnsupportedExpression(invocation);
-            receiver = Materialize(LowerOperation(invocation.Instance), prefix);
-        }
         var values = AddArgumentsByParameter(invocation.Arguments, prefix)
             .Select(static slot => slot.Value)
             .ToList();
-        if (receiver is not null)
-            values.Insert(0, receiver);
         var source = values[0];
         var code = $"({source.Code}).as_span()";
         for (var index = 1; index < values.Count; index++)
@@ -6225,7 +6200,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     // Roslyn declares Type nullable for statements and for expressions without a type of their own (null, default, a
     // method group, a lambda). Asked here only for a variable, a ref conditional, the result of an operator and the
-    // input of a pattern match.
+    // input of a pattern match, which the compiler requires to have a type (CS8117 for is and a switch expression,
+    // CS8119 for a switch statement).
     private static ITypeSymbol TypeOf(IOperation operation) => operation.Type!;
 
     private string FormatType(ITypeSymbol type, bool deepReadOnly, Location location) =>
