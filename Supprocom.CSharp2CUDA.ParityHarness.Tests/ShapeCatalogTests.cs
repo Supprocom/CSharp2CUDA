@@ -107,4 +107,52 @@ public sealed class ShapeCatalogTests(ITestOutputHelper output)
 
         Assert.DoesNotContain(inputs.Rows, static row => row[0].Length == 0);
     }
+
+    [Fact]
+    public void ALayoutThatDisagreesWithTheCpuIsReported()
+    {
+        var shapeCase = ShapeCatalog.ById("struct.mixed.checksum");
+        var transpiled = ShapeRunner.Transpile([shapeCase]);
+        using var cpu = ParityCpuModule.Compile(ShapeRunner.CpuSources([shapeCase]), out var error);
+        Assert.True(cpu is not null, error);
+        var shape = ShapeCatalog.MixedRecord;
+        var type = cpu.GetType(shape.Name);
+
+        var (honest, honestProblems) = ShapeLayout.Check(shape, transpiled.Manifest, type);
+        var declared = transpiled.Manifest.Structs.First(item => item.ManagedName.EndsWith(".MixedRecord", StringComparison.Ordinal));
+        var wrongOffset = transpiled.Manifest with
+        {
+            Structs = [declared with { Fields = [.. declared.Fields.Select(static field => string.Equals(field.Name, "Weight", StringComparison.Ordinal) ? field with { Offset = field.Offset + 4 } : field)] }],
+        };
+        var wrongSize = transpiled.Manifest with { Structs = [declared with { Size = declared.Size + 8 }] };
+        var (_, offsetProblems) = ShapeLayout.Check(shape, wrongOffset, type);
+        var (_, sizeProblems) = ShapeLayout.Check(shape, wrongSize, type);
+
+        output.WriteLine($"declared size {declared.Size}, offsets {string.Join(", ", declared.Fields.Select(static field => field.Name + "@" + field.Offset))}");
+        Assert.Empty(honestProblems);
+        Assert.NotNull(honest);
+        Assert.Contains(offsetProblems, static problem => problem.Contains("Weight", StringComparison.Ordinal));
+        Assert.Contains(sizeProblems, static problem => problem.Contains("size", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ACompareOfTwoOutputsReportsTheFieldThatDiffers()
+    {
+        var shapeCase = ShapeCatalog.ById("struct.mixed.make");
+        var inputs = ShapeInputs.Create(shapeCase, new ParityOptions { Count = 3 });
+        var cpuOutput = new[] { 1UL, 2UL, 3UL, 4UL, 5UL };
+        var run = new ShapeCpuRun
+        {
+            Outputs = [cpuOutput],
+            Called = [inputs.Rows[0]],
+        };
+        var baseline = ShapeRunner.RunCpuOnly(shapeCase) with { Compared = 0 };
+
+        var same = ShapeRunner.Compare(shapeCase, baseline, inputs, [0], run, [[1UL, 2UL, 3UL, 4UL, 5UL]]);
+        var different = ShapeRunner.Compare(shapeCase, baseline, inputs, [0], run, [[1UL, 2UL, 99UL, 4UL, 5UL]]);
+
+        Assert.Equal(0, same.Mismatches);
+        Assert.Equal(1, different.Mismatches);
+        Assert.Contains("first difference at 2", different.FirstMismatches[0].CpuText, StringComparison.Ordinal);
+    }
 }
