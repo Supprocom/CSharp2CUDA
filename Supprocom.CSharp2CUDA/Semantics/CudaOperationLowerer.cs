@@ -14,6 +14,13 @@ internal sealed class CudaOperationLowerer(
     CudaFunctionPlan function,
     ImmutableArray<Diagnostic>.Builder diagnostics)
 {
+    // NVIDIA CUDA Programming Guide, "C++ Language Extensions": the width of a warp shuffle is a power of two in
+    // [1, warpSize]. crt/sm_30_intrinsics.h of the CUDA toolkit defines warpSize as 32.
+    private const int CudaWarpSize = 32;
+
+    // .NET System.ValueTuple<T1..T7, TRest>: seven elements, the ones after them are nested in TRest.
+    private const int ValueTupleElements = 7;
+
     private readonly SemanticModel semanticModel = function.Model;
     private readonly Dictionary<ISymbol, CudaViewMutability> viewMutabilities =
         new(SymbolEqualityComparer.Default);
@@ -4828,7 +4835,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 NumberStyles.None,
                 CultureInfo.InvariantCulture,
                 out var index) ||
-            index is < 1 or > 7)
+            index is < 1 or > ValueTupleElements)
         {
             return false;
         }
@@ -5590,7 +5597,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         if (!operation.ConstantValue.HasValue ||
             operation.ConstantValue.Value is not int value ||
-            value is not (1 or 2 or 4 or 8 or 16 or 32))
+            !int.IsPow2(value) || value > CudaWarpSize)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidWarpWidth,
