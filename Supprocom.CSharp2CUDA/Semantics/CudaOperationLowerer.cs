@@ -2688,7 +2688,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             new CudaValueIr(
                 equality,
                 tuple.Type,
-                CudaEffectIr.None,
+                ComparisonEffects(tupleType),
                 false,
                 tuple.Syntax.GetLocation()));
     }
@@ -2716,6 +2716,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         return $"({string.Join(" && ", comparisons)})";
     }
+
+    private CudaEffectIr ComparisonEffects(ITypeSymbol? type) =>
+        CudaEmissionPlan.GetComparedEquals(type)
+            .All(method => plan.IsPureCall(plan.ResolveMethod(method, function)))
+                ? CudaEffectIr.None
+                : CudaEffectIr.Call;
 
     private CudaExpressionIr LowerRecordEquality(
         IOperation leftOperation,
@@ -2759,13 +2765,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             new CudaValueIr(
                 equality,
                 resultType,
-                CudaEffectIr.None,
+                ComparisonEffects(recordType),
                 false,
                 location));
     }
 
     private string? BuildRecordEquality(CudaStructPlan record, string left, string right)
     {
+        if (CudaEmissionPlan.GetDeclaredRecordEquals(record.Symbol) is { } declared)
+        {
+            return plan.GetCallPlan(plan.ResolveMethod(declared, function)) is
+                { Kind: CudaCallKind.PlannedFunction } call
+                    ? $"{call.Name}(&({left}), {right})"
+                    : null;
+        }
         var comparisons = new List<string>(record.Fields.Count + record.Properties.Count);
         foreach (var member in record.StorageMembers)
         {

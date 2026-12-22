@@ -4058,6 +4058,16 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IInvocationOperation invocation
                 when IsGeneratedPositionalRecordMember(invocation.TargetMethod):
+                if (invocation.Instance is not null &&
+                    string.Equals(invocation.TargetMethod.Name, nameof(object.Equals), StringComparison.Ordinal))
+                {
+                    foreach (var equals in GetComparedEquals(invocation.Instance.Type))
+                        yield return new CudaCallSite(equals, invocation.Syntax);
+                }
+                break;
+            case ITupleBinaryOperation tuple:
+                foreach (var equals in GetComparedEquals(tuple.LeftOperand.Type))
+                    yield return new CudaCallSite(equals, tuple.Syntax);
                 break;
             case IInvocationOperation invocation:
                 yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax);
@@ -4077,8 +4087,13 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case IBinaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType):
                 break;
-            case IBinaryOperation { OperatorMethod: { } method }
+            case IBinaryOperation { OperatorMethod: { } method } comparison
                 when IsGeneratedPositionalRecordMember(method):
+                if (comparison.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
+                {
+                    foreach (var equals in GetComparedEquals(comparison.LeftOperand.Type))
+                        yield return new CudaCallSite(equals, comparison.Syntax);
+                }
                 break;
             case IBinaryOperation { OperatorMethod: { } method } binary:
                 yield return new CudaCallSite(method, binary.Syntax);
@@ -4118,6 +4133,46 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 yield return new CudaCallSite(method, increment.Syntax);
                 break;
         }
+    }
+
+    // The Equals(T) that a record declares itself. Its ==, != and every member-wise comparison call it.
+    internal static IMethodSymbol? GetDeclaredRecordEquals(INamedTypeSymbol record) =>
+        record.GetMembers(nameof(Equals)).OfType<IMethodSymbol>().FirstOrDefault(method =>
+            !method.IsStatic &&
+            !method.IsImplicitlyDeclared &&
+            method.ReturnType.SpecialType == SpecialType.System_Boolean &&
+            method.Parameters is [{ RefKind: RefKind.None } parameter] &&
+            SymbolEqualityComparer.Default.Equals(parameter.Type, record));
+
+    // The declared Equals methods that comparing two values of the type calls, through tuples and records.
+    internal static IEnumerable<IMethodSymbol> GetComparedEquals(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol named)
+            yield break;
+        IEnumerable<ITypeSymbol> parts;
+        if (named.IsTupleType)
+        {
+            parts = named.TupleElements.Select(static element => element.Type);
+        }
+        else if (named is { IsRecord: true, IsValueType: true } &&
+            named.DeclaringSyntaxReferences.Any(static reference =>
+                reference.GetSyntax() is RecordDeclarationSyntax { ParameterList: not null }))
+        {
+            if (GetDeclaredRecordEquals(named) is { } declared)
+            {
+                yield return declared;
+                yield break;
+            }
+            parts = named.GetMembers().OfType<IFieldSymbol>()
+                .Where(static field => !field.IsStatic)
+                .Select(static field => field.Type);
+        }
+        else
+        {
+            yield break;
+        }
+        foreach (var method in parts.SelectMany(GetComparedEquals))
+            yield return method;
     }
 
     internal static bool IsGeneratedPositionalRecordMember(IMethodSymbol method) =>

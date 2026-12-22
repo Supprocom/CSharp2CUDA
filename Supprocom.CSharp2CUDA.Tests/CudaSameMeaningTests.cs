@@ -115,6 +115,20 @@ public sealed class CudaSameMeaningTests
             public int Total() => A * 1000 + B * 100 + C * 10 + c;
         }
 
+        internal readonly record struct Key(int X, int Y)
+        {
+            public bool Equals(Key other) => X == other.X;
+            public override int GetHashCode() => X;
+        }
+
+        internal readonly record struct Same(int X, int Y)
+        {
+            public bool Equals(Same other) => X == other.X && Y == other.Y;
+            public override int GetHashCode() => X;
+        }
+
+        internal readonly record struct Wrap(Key K, int Z);
+
         {{types}}
 
         [TranspileToCUDA]
@@ -222,6 +236,19 @@ public sealed class CudaSameMeaningTests
             int i = a;
             int* s = stackalloc int[] { i, b > -9 ? i++ : 0, i, b > -9 ? ++i : 0 };
             return s[0] * 1000 + s[1] * 100 + s[2] * 10 + s[3] + i * 7;
+            """),
+        ("record_with_its_own_equals", """
+            var x = new Key(a, 1);
+            var y = new Key(b, 2);
+            int r = x == y ? 1 : 0;
+            r = r * 3 + (x != y ? 1 : 0);
+            r = r * 3 + (x.Equals(y) ? 1 : 0);
+            r = r * 3 + ((x, 5) == (y, 5) ? 1 : 0);
+            r = r * 3 + (new Wrap(x, 7) == new Wrap(y, 7) ? 1 : 0);
+            r = r * 3 + (new Wrap(x, 7).Equals(new Wrap(y, 7)) ? 1 : 0);
+            r = r * 3 + ((new Wrap(x, b), 1) != (new Wrap(y, a), 1) ? 1 : 0);
+            r = r * 3 + (new Same(a, b) == new Same(b, a) ? 1 : 0);
+            return r;
             """),
         // CASES
     ];
