@@ -112,12 +112,27 @@ public sealed class CudaSameMeaningTests
     [InlineData("First() = 5; return 0; ref int First() => ref Table[0];", "")]
     [InlineData("Outer(1) += 5; return 0; ref int Outer(int n) { if (n > 0) return ref Outer(n - 1); return ref Table[0]; }", "")]
     [InlineData("ref int r = ref Pick(a); r = 5; return 0; ref int Pick(int n) => ref Inner(); ref int Inner() => ref Table[2];", "")]
+    [InlineData("return Table[0];", "static MeaningModule() { Table[0] = 7; }")]
+    [InlineData("return Table[0];", "static MeaningModule() { Table = [1, 2, 3, 4]; }")]
+    [InlineData("return Table[0];", "public static void Change(int i) => Table[i]++;")]
+    [InlineData("return Table[0];", "public static void Change() { var t = MeaningModule.Table; (t[0], t[1]) = (t[1], t[0]); }")]
+    [InlineData("return Table[0];", "public static void Change() => Array.Fill(Table, 1);")]
     public void TranspileRefusesAWriteToAConstantTable(string body, string members)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body, members: members));
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA020");
+    }
+
+    [Fact]
+    public void TranspileAcceptsManagedCodeThatOnlyReadsAConstantTable()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            "return Table[0];",
+            members: "public static int Sum() { var t = Table; ref readonly int first = ref Table[0]; return first + t[1] + Table.Length; }"));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
     private static string ModuleSource(string body, string types = "", string members = "") => $$"""

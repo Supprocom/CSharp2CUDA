@@ -767,6 +767,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
         AnalyzeTableReferences(functions);
+        ValidateTableUnchanged(functions);
         AnalyzeViewParameters(functions);
         QualifyCollidingLocalFunctions(functions, structures, constants);
 
@@ -2638,6 +2639,95 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                     capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation());
             }
         }
+    }
+
+    // The device holds the values of the initializer. A table that other C# code of its class changes is refused;
+    // writes in the functions that are translated are refused where they are lowered.
+    private void ValidateTableUnchanged(IReadOnlyCollection<CudaFunctionPlan> functions)
+    {
+        var translated = functions.Select(static function => function.Syntax.Node).ToHashSet();
+        foreach (var table in constantArrayPlans.Keys)
+        {
+            foreach (var declaration in table.ContainingType.DeclaringSyntaxReferences)
+            {
+                var type = declaration.GetSyntax();
+                var model = compilation.GetSemanticModel(type.SyntaxTree);
+                foreach (var name in type.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (string.Equals(name.Identifier.ValueText, table.Name, StringComparison.Ordinal) &&
+                        SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, table) &&
+                        !name.Ancestors().Any(translated.Contains) &&
+                        ChangesArray(name, model, isAlias: false, new HashSet<ISymbol>(SymbolEqualityComparer.Default)))
+                    {
+                        diagnostics.Add(Diagnostic.Create(
+                            CudaDiagnostics.ConstantWrite,
+                            name.GetLocation(),
+                            table.Name));
+                    }
+                }
+            }
+        }
+    }
+
+    // isAlias: the expression is a local that holds the array, so that assigning the local itself changes nothing.
+    private static bool ChangesArray(
+        ExpressionSyntax array,
+        SemanticModel model,
+        bool isAlias,
+        HashSet<ISymbol> visited)
+    {
+        while (array.Parent is ParenthesizedExpressionSyntax ||
+            array.Parent is MemberAccessExpressionSyntax qualified && qualified.Name == array)
+        {
+            array = (ExpressionSyntax)array.Parent;
+        }
+        switch (array.Parent)
+        {
+            case ElementAccessExpressionSyntax element when element.Expression == array:
+                return IsAssigned(element);
+            case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "SetValue" }:
+                return true;
+            case ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument
+                when model.GetSymbolInfo(call).Symbol is IMethodSymbol method &&
+                    method.ContainingType.SpecialType == SpecialType.System_Array:
+                return method.Name is "Fill" or "Sort" or "Reverse" or "Clear" ||
+                    method.Name == "Copy" && call.ArgumentList.Arguments.IndexOf(argument) is var index &&
+                    index == (method.Parameters.Length == 3 ? 1 : 2);
+            case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+                when model.GetDeclaredSymbol(declarator) is ILocalSymbol local && visited.Add(local):
+                var member = declarator.Ancestors().First(static node => node is MemberDeclarationSyntax);
+                return member.DescendantNodes()
+                    .OfType<IdentifierNameSyntax>()
+                    .Where(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))
+                    .Any(name => ChangesArray(name, model, isAlias: true, visited));
+            default:
+                return !isAlias && IsAssigned(array);
+        }
+    }
+
+    private static bool IsAssigned(ExpressionSyntax place)
+    {
+        while (place.Parent is ParenthesizedExpressionSyntax ||
+            place.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != place)
+        {
+            place = (ExpressionSyntax)place.Parent;
+        }
+        return place.Parent switch
+        {
+            AssignmentExpressionSyntax assignment => assignment.Left == place,
+            PrefixUnaryExpressionSyntax prefix => prefix.Kind() is SyntaxKind.PreIncrementExpression or
+                SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression,
+            PostfixUnaryExpressionSyntax postfix => postfix.Kind() is SyntaxKind.PostIncrementExpression or
+                SyntaxKind.PostDecrementExpression,
+            ArgumentSyntax { Parent: TupleExpressionSyntax tuple } => IsAssigned(tuple),
+            ArgumentSyntax argument => argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or
+                SyntaxKind.OutKeyword,
+            RefExpressionSyntax reference => reference.Parent is not EqualsValueClauseSyntax
+            {
+                Parent.Parent: VariableDeclarationSyntax { Type: RefTypeSyntax { ReadOnlyKeyword.RawKind: not 0 } }
+            },
+            _ => false
+        };
     }
 
     // Ref locals, array locals and functions that return a reference can point into a constant table. All of them
