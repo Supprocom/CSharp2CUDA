@@ -153,7 +153,7 @@ internal sealed class CudaFunctionSource
                 SyntaxFactory.SingletonSeparatedList(simple.Parameter)),
             AnonymousMethodExpressionSyntax anonymous => anonymous.ParameterList ??
                 SyntaxFactory.ParameterList(),
-            _ => SyntaxFactory.ParameterList()
+            _ => throw new InvalidOperationException($"Unsupported anonymous function '{syntax.Kind()}'.")
         };
         var identifier = parameters.Parameters.FirstOrDefault()?.Identifier ??
             syntax.GetFirstToken();

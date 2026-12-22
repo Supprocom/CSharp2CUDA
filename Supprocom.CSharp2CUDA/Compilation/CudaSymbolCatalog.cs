@@ -430,8 +430,7 @@ internal sealed class CudaSymbolCatalog
     private void AddRuntimeField(
         CSharpCompilation compilation,
         string metadataType,
-        string fieldName,
-        string? emittedCode = null)
+        string fieldName)
     {
 #pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
         var field = compilation.GetTypeByMetadataName(metadataType)?
@@ -439,8 +438,8 @@ internal sealed class CudaSymbolCatalog
             .OfType<IFieldSymbol>()
             .SingleOrDefault(static candidate => candidate.IsStatic);
 #pragma warning restore HLQ005
-        if (field is not null && (field.HasConstantValue || emittedCode is not null))
-            runtimeFields[field.OriginalDefinition] = emittedCode;
+        if (field is { HasConstantValue: true })
+            runtimeFields[field.OriginalDefinition] = null;
     }
 
     // A duplicate runtime overload is a catalog error; taking the first hides it.

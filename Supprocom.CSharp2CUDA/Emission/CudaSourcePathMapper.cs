@@ -10,7 +10,7 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
 
     public CudaMappedLocation? Map(Location location)
     {
-        if (location == Location.None || !location.IsInSource)
+        if (!location.IsInSource)
             return null;
 
         var span = location.GetMappedLineSpan();
@@ -19,12 +19,8 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         if (!span.IsValid || string.IsNullOrWhiteSpace(span.Path))
             return null;
 
-        var path = NormalizePath(span.Path);
-        if (path.Length == 0)
-            return null;
-
         return new CudaMappedLocation(
-            path,
+            NormalizePath(span.Path),
             span.StartLinePosition.Line + 1);
     }
 

@@ -469,9 +469,7 @@ internal sealed class CudaModuleEmitter(
         }
 
         var syntaxParameters = function.Syntax.ParameterList;
-        var parameterText = syntaxParameters.SyntaxTree is { } tree
-            ? tree.GetText().ToString(syntaxParameters.Span)
-            : syntaxParameters.ToString();
+        var parameterText = syntaxParameters.ToString();
         var multiline = parameterText.Contains('\n', StringComparison.Ordinal) ||
             parameterText.Contains('\r', StringComparison.Ordinal);
 

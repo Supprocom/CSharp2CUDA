@@ -10,7 +10,7 @@ namespace Supprocom.CSharp2CUDA;
 
 public static class CudaTranspiler
 {
-    private static readonly Lazy<ImmutableArray<MetadataReference>> DefaultReferences =
+    private static readonly Lazy<ImmutableArray<KeyValuePair<string, MetadataReference>>> DefaultReferences =
         new(CreateDefaultReferences, LazyThreadSafetyMode.ExecutionAndPublication);
 
     private const string TranspileAttributeName =
@@ -528,11 +528,8 @@ public static class CudaTranspiler
         var references = new Dictionary<string, MetadataReference>(comparer);
         if (options.UseDefaultReferences)
         {
-            foreach (var reference in DefaultReferences.Value)
-            {
-                if (reference.Display is not null)
-                    references[reference.Display] = reference;
-            }
+            foreach (var (path, reference) in DefaultReferences.Value)
+                references[path] = reference;
         }
 
         var productPath = typeof(TranspileToCUDAAttribute).Assembly.Location;
@@ -557,7 +554,7 @@ public static class CudaTranspiler
         return references.Values.ToImmutableArray();
     }
 
-    private static ImmutableArray<MetadataReference> CreateDefaultReferences()
+    private static ImmutableArray<KeyValuePair<string, MetadataReference>> CreateDefaultReferences()
     {
         var references = new Dictionary<string, MetadataReference>(StringComparer.OrdinalIgnoreCase);
         var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location) ??
@@ -582,7 +579,7 @@ public static class CudaTranspiler
 
         var assemblyPath = typeof(TranspileToCUDAAttribute).Assembly.Location;
         references[assemblyPath] = MetadataReference.CreateFromFile(assemblyPath);
-        return references.Values.ToImmutableArray();
+        return references.ToImmutableArray();
     }
 
     private sealed record TranslationUnitSelection(

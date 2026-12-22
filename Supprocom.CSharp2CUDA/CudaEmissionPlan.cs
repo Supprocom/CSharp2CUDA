@@ -515,7 +515,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             nameof(Cuda.AtomicCompareExchange) => "atomicCAS",
             nameof(Cuda.AtomicXor) => "atomicXor",
             nameof(Cuda.AtomicMin) => "atomicMin",
-            _ => string.Empty
+            _ => throw new InvalidOperationException($"'{method.Name}' is not an atomic intrinsic.")
         };
         var type = method.Parameters[0].Type;
         return type.SpecialType == SpecialType.System_Int64 &&
@@ -875,19 +875,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         FieldDeclarationSyntax syntax,
         List<CudaConstantArrayPlan> constants)
     {
-        var hasConstantAttribute = syntax.Declaration.Variables
-            .Select(variable => unit.Model.GetDeclaredSymbol(variable))
-            .OfType<IFieldSymbol>()
-            .Any(symbol => HasAttribute(symbol, ConstantAttributeName));
-        if (!hasConstantAttribute)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.UnsupportedMember,
-                syntax.GetLocation(),
-                syntax.Kind().ToString()));
-            return;
-        }
-
         if (syntax.Declaration.Variables.Count != 1 ||
             syntax.Modifiers.Any(modifier => !ConstantFieldModifiers.Contains(modifier.Kind())) ||
             !syntax.Modifiers.Any(SyntaxKind.StaticKeyword) ||
@@ -1016,8 +1003,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var clrType = arrayType is { Rank: 1 }
             ? GetParameterClrType(arrayType.ElementType.SpecialType)
             : GetParameterClrType(symbol.Type.SpecialType);
-        if (arrayType is not null && arrayType.Rank != 1)
-            clrType = null;
         if (!symbol.IsStatic || symbol.IsConst || symbol.IsReadOnly || clrType is null)
         {
             ReportInvalidStorage(syntax, "device parameter");
@@ -3656,7 +3641,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     {
         ILocalSymbol local => local.RefKind,
         IParameterSymbol parameter => parameter.RefKind,
-        _ => RefKind.None
+        _ => throw new InvalidOperationException($"Unsupported capture symbol '{symbol.Kind}'.")
     };
 
     // A captured variable that has a second name (a ref, or a ref parameter of a local function) can change
@@ -5290,8 +5275,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 !function.IsExternal &&
                 (function.HasDeviceAttribute || function.HasGlobalAttribute))
             .ToArray();
+        // Every function enters once: a root here, any other one when parents gets it. None of them is external.
         var queue = new Queue<CudaFunctionPlan>(roots);
-        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var parents = new Dictionary<IMethodSymbol, CudaCallParent?>(
             SymbolEqualityComparer.Default);
         var edges = new Dictionary<IMethodSymbol, List<CudaCallEdge>>(
@@ -5302,8 +5287,6 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         while (queue.Count > 0)
         {
             var function = queue.Dequeue();
-            if (!visited.Add(function.Symbol) || function.IsExternal)
-                continue;
 
             foreach (var invocation in EnumerateCallSites(function))
             {
@@ -5735,7 +5718,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     var cycleTarget = call.Target;
                     var cycleStart = stack.FindIndex(item =>
                         SymbolEqualityComparer.Default.Equals(item, cycleTarget));
-                    var cycle = stack.Skip(Math.Max(0, cycleStart))
+                    var cycle = stack.Skip(cycleStart)
                         .Append(call.Target)
                         .Select(FormatCallPathName)
                         .ToArray();
