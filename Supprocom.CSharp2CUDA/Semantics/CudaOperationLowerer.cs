@@ -4645,6 +4645,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     function.Symbol.ContainingType,
                     CudaEffectIr.Read,
                     instance.Syntax.GetLocation());
+            case IInvocationOperation { TargetMethod.ReturnsByRef: true } invocation:
+                return LowerReturnedPlace(invocation);
             case IFieldReferenceOperation field:
                 return LowerFieldPlace(field);
             case IArrayElementReferenceOperation element:
@@ -4703,6 +4705,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         ITypeSymbol compilationIntType() =>
             semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
+    }
+
+    // The variable that a call returns by ref; the call is made once.
+    private CudaPlaceIr LowerReturnedPlace(IInvocationOperation invocation)
+    {
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var address = Materialize(LowerInvocation(invocation, preserveReference: true), prefix).Code;
+        return new CudaPlaceIr(
+            prefix.ToImmutable(),
+            $"*({address})",
+            address,
+            invocation.Type!,
+            CudaEffectIr.Read,
+            invocation.Syntax.GetLocation());
     }
 
     private CudaPlaceIr LowerVariablePlace(IOperation reference, ISymbol symbol, RefKind refKind)
