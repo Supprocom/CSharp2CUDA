@@ -1040,7 +1040,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             {
                 value = clrType == typeof(char) || clrType == typeof(bool)
                     ? constant
-                    : Convert.ChangeType(constant, clrType, System.Globalization.CultureInfo.InvariantCulture);
+                    : Convert.ChangeType(
+                        constant is char character ? (int)character : constant,
+                        clrType,
+                        System.Globalization.CultureInfo.InvariantCulture);
             }
 
             if (value is null)
@@ -4798,7 +4801,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return false;
         try
         {
-            value = Convert.ChangeType(raw, clrType, System.Globalization.CultureInfo.InvariantCulture);
+            // .NET converts a char to float or double only by way of an integer.
+            value = Convert.ChangeType(
+                raw is char character ? (int)character : raw,
+                clrType,
+                System.Globalization.CultureInfo.InvariantCulture);
             return true;
         }
         catch (Exception exception) when (exception is InvalidCastException or OverflowException or FormatException)

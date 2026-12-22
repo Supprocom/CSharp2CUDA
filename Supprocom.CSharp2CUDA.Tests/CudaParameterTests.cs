@@ -135,6 +135,8 @@ public sealed class CudaParameterTests
         { "float", " = 1.5f", "return 1.5f;" },
         { "double", " = 2.25", "return 2.25;" },
         { "char", " = 'A'", "return 65;" },
+        { "float", " = 'a'", "return 97.0f;" },
+        { "double", " = 'a'", "return 97.0;" },
     };
 
     [Theory]
