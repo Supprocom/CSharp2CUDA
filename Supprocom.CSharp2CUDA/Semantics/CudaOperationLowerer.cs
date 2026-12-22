@@ -4513,8 +4513,17 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (IsAddressable(access.Instance))
         {
             var instance = LowerPlace(access.Instance);
-            prefix.AddRange(instance.Prefix);
-            instanceCode = instance.AccessCode;
+            // C# locates the array before it evaluates the index: an index that can change what the path to the
+            // array reads takes the array's address first.
+            if (OperandOrder.CanChange(OperandOrder.Analyze(access.Instance), OperandOrder.Analyze(access.Argument)))
+            {
+                instanceCode = $"*({MaterializeAddress(instance, prefix).Code})";
+            }
+            else
+            {
+                prefix.AddRange(instance.Prefix);
+                instanceCode = instance.AccessCode;
+            }
         }
         else
         {

@@ -168,6 +168,9 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                     when instance.Type is { IsValueType: true }:
                     operation = instance;
                     continue;
+                case IInlineArrayAccessOperation inlineArray:
+                    operation = inlineArray.Instance;
+                    continue;
                 case IConversionOperation conversion:
                     operation = conversion.Operand;
                     continue;

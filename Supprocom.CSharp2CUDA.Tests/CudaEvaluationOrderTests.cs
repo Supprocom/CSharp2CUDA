@@ -100,6 +100,17 @@ public sealed class CudaEvaluationOrderTests
         }
     }
 
+    [Theory]
+    [InlineData("inline_array_path_index_postinc", @"Box\w*\* csharp2cuda_temp_\w+ = &\(")]
+    [InlineData("inline_array_element_write_after_struct_argument", @"csharp2cuda_temp_\w+ = x;")]
+    public void TranspileSavesWhatALaterOperandChangesInInlineArrayCases(string name, string saved)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(name));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.Matches(saved, result.Source);
+    }
+
     private static MethodInfo LoadManaged(string source)
     {
         var compilation = CudaTestCompiler.CreateCompilation(source);
@@ -121,6 +132,7 @@ public sealed class CudaEvaluationOrderTests
         var body = Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
         return $$"""
             using System;
+            using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
             internal struct Pt
@@ -142,6 +154,14 @@ public sealed class CudaEvaluationOrderTests
 
             internal readonly record struct Rec(int X, int Y);
 
+            [InlineArray(4)]
+            internal struct Four { private int _e0; }
+
+            internal struct Box { public Four Items; }
+
+            [InlineArray(2)]
+            internal struct Boxes { private Box _e0; }
+
             [TranspileToCUDA]
             internal static unsafe class OrderModule
             {
@@ -154,6 +174,7 @@ public sealed class CudaEvaluationOrderTests
                 static int First(Span<int> s, int d) => s[0] * 10 + d;
                             static int UsePt(Pt p, int d) => p.A * 10 + d;
                 static int ChangePt(ref Pt p) { p.A += 5; return 1; }
+                static int UseBox(Box x, int d) => x.Items[0] * 100 + d;
 
                 public static int Case(int a, int b)
                 {
@@ -232,6 +253,8 @@ public sealed class CudaEvaluationOrderTests
         ("struct_argument_then_ref_change", "Pt p = new Pt(a, 1); return UsePt(p, ChangePt(ref p));"),
         ("long_local_assignment", "long y = a; return (int)(y + (y = 3));"),
         ("nested_calls", "int i = a; return Add3(i, Inc(ref i), i);"),
-        ("conditional_condition_then_branch", "int i = a; return (i > 0 ? i : -i) + i++;")
+        ("conditional_condition_then_branch", "int i = a; return (i > 0 ? i : -i) + i++;"),
+        ("inline_array_path_index_postinc", "Boxes s = default; for (int k = 0; k < 2; k++) for (int m = 0; m < 4; m++) s[k].Items[m] = k * 10 + m + (b & 7); int i = a & 1; return s[i].Items[i++] * 10 + i;"),
+        ("inline_array_element_write_after_struct_argument", "Box x = default; x.Items[0] = a; return UseBox(x, x.Items[0] = b);")
     ];
 }
