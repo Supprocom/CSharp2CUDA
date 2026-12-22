@@ -127,9 +127,9 @@ internal sealed class CudaLayoutEngine(
         maximumEnd = 0;
         structureAlignment = 1;
         fields = [];
-        foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+        foreach (var member in structure.StorageMembers)
         {
-            if (!TryGetFieldLayout(field, pack, explicitLayout, offset, out var fieldLayout, out reason))
+            if (!TryGetFieldLayout(member, pack, explicitLayout, offset, out var fieldLayout, out reason))
                 return false;
             builder.Add(fieldLayout);
             var fieldEnd = checked(fieldLayout.Offset + fieldLayout.Size);
@@ -144,14 +144,14 @@ internal sealed class CudaLayoutEngine(
     }
 
     private bool TryGetFieldLayout(
-        CudaFieldPlan field,
+        CudaStorageMember field,
         int pack,
         bool explicitLayout,
         int offset,
         out CudaFieldLayout layout,
         out string reason)
     {
-        var offsetAttribute = symbols.GetFieldOffsetAttribute(field.Symbol);
+        var offsetAttribute = field.Symbol is IFieldSymbol symbol ? symbols.GetFieldOffsetAttribute(symbol) : null;
         if (!explicitLayout && offsetAttribute is not null)
         {
             layout = null!;

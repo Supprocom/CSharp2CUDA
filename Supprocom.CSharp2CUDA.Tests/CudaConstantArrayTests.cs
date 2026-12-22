@@ -81,6 +81,39 @@ public sealed class CudaConstantArrayTests
             Assert.Equal(Table[^fromEnd], Run(runtime, "p_from_end", fromEnd));
     }
 
+    [Theory]
+    [InlineData(false, "(Table, 4)")]
+    [InlineData(true, "(Table, Table_length)")]
+    public void TranspileGivesAnArrayParameterUsedAsAValueItsLength(bool runtimeParameter, string view)
+    {
+        var result = CudaTestCompiler.Transpile(
+            ParameterValueSource,
+            runtimeParameter ? new CudaTranspilationOptions { RuntimeParameters = ["ParameterValueModule.Table"] } : null);
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.Contains("csharp2cuda_readonly_array_view<int>" + view, result.Source, StringComparison.Ordinal);
+    }
+
+    [CudaFact]
+    public void CudaArrayParameterUsedAsAValueMatchesManaged()
+    {
+        var result = CudaTestCompiler.Transpile(ParameterValueSource);
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+
+        foreach (var index in new[] { 0, Table.Length - 1 })
+        {
+            var expected = Table.Length;
+            foreach (var item in Table)
+                expected = expected * 31 + item;
+            expected = expected * 31 + Table[index];
+            foreach (var item in Table[1..3])
+                expected = expected * 31 + item;
+            expected = expected * 31 + Table.Aggregate(0, static (total, item) => total * 31 + item);
+            Assert.Equal(expected, Run(runtime, "p_value", index));
+        }
+    }
+
     [CudaFact]
     public void CudaConstantArrayChecksDoNotFireWhereManagedCodeNeverReads()
     {
@@ -293,6 +326,39 @@ public sealed class CudaConstantArrayTests
             private static void FromEnd(int* index, int* unused, int* result)
             {
                 result[0] = Table[^index[0]];
+            }
+        }
+        """;
+
+    private const string ParameterValueSource = """
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class ParameterValueModule
+        {
+            [CudaParameter]
+            public static int[] Table = [10, 20, 30, 40];
+
+            private static int Sum(ReadOnlySpan<int> values)
+            {
+                var total = 0;
+                foreach (var item in values)
+                    total = total * 31 + item;
+                return total;
+            }
+
+            [CudaGlobal(Name = "p_value")]
+            private static void Value(int* index, int* unused, int* result)
+            {
+                var total = Table.Length;
+                foreach (var item in Table)
+                    total = total * 31 + item;
+                ReadOnlySpan<int> all = Table;
+                total = total * 31 + all[index[0]];
+                foreach (var item in Table[1..3])
+                    total = total * 31 + item;
+                result[0] = total * 31 + Sum(Table);
             }
         }
         """;

@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -24,24 +23,6 @@ internal sealed class CudaModuleEmitter(
         var prototypes = plan.Functions.Where(static function =>
             !function.IsExternal || function.EmitsDeclaration).ToArray();
 
-        if (functions.Length > 0)
-        {
-            if (options.RequireExactMathOptions)
-                sections.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(GuardedIntegerSemantics)));
-        }
-        if (plan.UsesTupleTypes)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
-        if (plan.UsesArrayViews)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
-        if (plan.UsesInlineArrayIndex)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(InlineArrayIndex)));
-        if (structures.Any(EmitsOffsetAssertions))
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
-        if (plan.UsesVolatileMappedMemory)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
-        if (plan.UsesGlobalTimer)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
         foreach (var constant in plan.ConstantArrays)
         {
             sections.Add(CreateMappedSection(
@@ -65,6 +46,9 @@ internal sealed class CudaModuleEmitter(
         foreach (var function in functions)
             sections.Add(EmitFunction(function));
 
+        // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
+        sections.InsertRange(0, CreateHelperSections(structures, functions.Length > 0));
+
         var source = string.Join(
             options.NewLine + options.NewLine,
             sections.Select(static section => section.Source));
@@ -77,6 +61,30 @@ internal sealed class CudaModuleEmitter(
             .ToImmutableArray();
         var manifest = CreateManifest(structures, prototypes);
         return new CudaModuleEmission(source, entryPoints, sourceMap, manifest);
+    }
+
+    private List<CudaModuleSection> CreateHelperSections(CudaStructPlan[] structures, bool hasFunctions)
+    {
+        var helpers = new List<CudaModuleSection>();
+        if (hasFunctions)
+        {
+            if (options.RequireExactMathOptions)
+                helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(GuardedIntegerSemantics)));
+        }
+        if (plan.UsesTupleTypes)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
+        if (plan.UsesArrayViews)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
+        if (plan.UsesInlineArrayIndex)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(InlineArrayIndex)));
+        if (structures.Any(EmitsOffsetAssertions))
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
+        if (plan.UsesVolatileMappedMemory)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
+        if (plan.UsesGlobalTimer)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
+        return helpers;
     }
 
     private void AddRuntimeParameterSections(List<CudaModuleSection> sections)
@@ -168,31 +176,23 @@ internal sealed class CudaModuleEmitter(
                     layout.Alignment,
                     layout.Fields
                         .Select(field => new CudaManifestField(
-                            plan.GetIdentifier(field.Field.Symbol),
-                            FormatFieldType(field.Field),
+                            plan.GetIdentifier(field.Member.Symbol),
+                            FormatMemberType(field.Member),
                             field.Offset,
-                            field.Field.InlineArrayLength))
+                            field.Member.InlineArrayLength))
                         .ToImmutableArray()));
                 continue;
             }
 
             // No layout was computed for this structure, so no size, alignment or offsets exist.
             var members = ImmutableArray.CreateBuilder<CudaManifestField>();
-            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+            foreach (var member in structure.StorageMembers)
             {
                 members.Add(new CudaManifestField(
-                    plan.GetIdentifier(field.Symbol),
-                    FormatFieldType(field),
+                    plan.GetIdentifier(member.Symbol),
+                    FormatMemberType(member),
                     null,
-                    field.InlineArrayLength));
-            }
-            foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
-            {
-                members.Add(new CudaManifestField(
-                    plan.GetIdentifier(property.Symbol),
-                    FormatPropertyType(property),
-                    null,
-                    0));
+                    member.InlineArrayLength));
             }
             manifestStructs.Add(new CudaManifestStruct(
                 structure.EmittedName,
@@ -317,20 +317,11 @@ internal sealed class CudaModuleEmitter(
         return output.ToString();
     }
 
-    private string FormatPropertyType(CudaPropertyPlan property) =>
-        plan.FormatType(
-            property.Symbol.Type,
-            false,
-            property.TypeSyntax.GetLocation());
-
     private static string GetManagedName(CudaStructPlan structure) =>
         structure.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
 
-    private string FormatFieldType(CudaFieldPlan field) =>
-        plan.FormatType(
-            field.ElementType,
-            false,
-            field.Declaration.Declaration.Type.GetLocation());
+    private string FormatMemberType(CudaStorageMember member) =>
+        plan.FormatType(member.ElementType, false, member.TypeLocation);
 
     private void EmitStructMembers(TextWriter output, CudaStructPlan structure)
     {
@@ -342,28 +333,20 @@ internal sealed class CudaModuleEmitter(
         }
         else
         {
-            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+            foreach (var member in structure.StorageMembers)
             {
                 output.Write("    ");
-                output.Write(FormatFieldType(field));
+                output.Write(FormatMemberType(member));
                 output.Write(' ');
-                output.Write(plan.GetIdentifier(field.Symbol));
-                if (field.InlineArrayLength > 0)
+                output.Write(plan.GetIdentifier(member.Symbol));
+                if (member.InlineArrayLength > 0)
                 {
                     output.Write('[');
-                    output.Write(field.InlineArrayLength.ToString(CultureInfo.InvariantCulture));
+                    output.Write(member.InlineArrayLength.ToString(CultureInfo.InvariantCulture));
                     output.Write(']');
                 }
                 output.WriteLine(";");
             }
-        }
-        foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
-        {
-            output.Write("    ");
-            output.Write(FormatPropertyType(property));
-            output.Write(' ');
-            output.Write(plan.GetIdentifier(property.Symbol));
-            output.WriteLine(";");
         }
     }
 
@@ -394,7 +377,7 @@ internal sealed class CudaModuleEmitter(
                 output.Write("static_assert(CSHARP2CUDA_OFFSETOF(");
                 output.Write(structure.EmittedName);
                 output.Write(", ");
-                output.Write(plan.GetIdentifier(field.Field.Symbol));
+                output.Write(plan.GetIdentifier(field.Member.Symbol));
                 output.Write(") == ");
                 output.Write(field.Offset.ToString(CultureInfo.InvariantCulture));
                 output.WriteLine(", \"CUDA structure field offset mismatch\");");
@@ -723,6 +706,13 @@ internal sealed class CudaModuleEmitter(
             __device__ bool is_empty() const
             {
                 return get_length() == 0;
+            }
+
+            __device__ csharp2cuda_readonly_array_view<T> as_span() const
+            {
+                return is_null
+                    ? csharp2cuda_readonly_array_view<T>(nullptr, 0, false)
+                    : csharp2cuda_readonly_array_view<T>(data, length, false);
             }
 
             __device__ const T& operator[](int index) const

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -713,7 +714,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             layout = explicitLayout.Fields.First(item =>
                 SymbolEqualityComparer.Default.Equals(
-                    item.Field.Symbol,
+                    item.Member.Symbol,
                     fieldPlan.Symbol));
             return true;
         }
@@ -740,6 +741,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         symbols.GetAttribute(symbol, metadataName);
 
     public bool UsesArrayViews { get; private set; }
+
+    public void RequireArrayViews() => UsesArrayViews = true;
 
     public bool UsesTupleTypes { get; private set; }
 
@@ -791,6 +794,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
         AnalyzeViewParameters(functions);
+        QualifyCollidingLocalFunctions(functions, structures, constants);
 
         foreach (ref readonly var structure in CollectionsMarshal.AsSpan(structures))
             ValidateStruct(structure);
@@ -1586,7 +1590,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!external && syntax.Body is not null)
         {
-            foreach (var variable in syntax.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+            foreach (var variable in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<VariableDeclaratorSyntax>())
             {
                 if (model.GetDeclaredSymbol(variable) is ILocalSymbol local)
                 {
@@ -1597,7 +1601,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 }
             }
 
-            foreach (var loop in syntax.Body.DescendantNodes().OfType<ForEachStatementSyntax>())
+            foreach (var loop in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<ForEachStatementSyntax>())
             {
                 if (model.GetDeclaredSymbol(loop) is ILocalSymbol local)
                 {
@@ -1608,7 +1612,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 }
             }
 
-            foreach (var declaration in syntax.Body.DescendantNodes()
+            foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                          .OfType<LocalDeclarationStatementSyntax>())
             {
                 if (TryCreateFixedLocalArrayPlan(declaration, model, out var fixedArray))
@@ -1633,6 +1637,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
     }
+
+    // A nested local function is planned on its own; its locals are not registered a second time for the enclosing one.
+    private static bool IsOfSameFunction(SyntaxNode node) => node is not LocalFunctionStatementSyntax;
 
     private void RegisterStorageDeclaration(
         LocalDeclarationStatementSyntax declaration,
@@ -2159,13 +2166,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
         if (!structPlans.TryGetValue(named, out var plan))
             return false;
-        foreach (ref readonly var field in CollectionsMarshal.AsSpan(plan.Fields))
+        foreach (var member in plan.StorageMembers)
         {
-            var fieldType = field.InlineArrayLength > 0 &&
-                field.Symbol.Type is IPointerTypeSymbol inlinePointer
-                ? inlinePointer.PointedAtType
-                : field.Symbol.Type;
-            if (ContainsType(fieldType, expected, visited))
+            if (ContainsType(member.ElementType, expected, visited))
                 return true;
         }
         return false;
@@ -2215,10 +2218,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return false;
         if (structure.IsInlineArray)
             return true;
-        foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+        foreach (var member in structure.StorageMembers)
         {
-            if (field.Symbol.IsFixedSizeBuffer ||
-                field.ElementType is INamedTypeSymbol named &&
+            if (member.Symbol is IFieldSymbol { IsFixedSizeBuffer: true } ||
+                member.ElementType is INamedTypeSymbol named &&
                 structPlans.TryGetValue(named, out var nested) &&
                 ContainsInlineArray(nested, visited))
             {
@@ -2259,19 +2262,40 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             if (structure.IsInlineArray && structure.InlineArrayLength == 0)
                 continue;
-            if (structure.Properties.Count > 0 && !IsKernelAbiType(structure.Symbol))
-                continue;
+            // A structure with auto-properties that stays on the device needs its packing too. Where its layout cannot be
+            // computed, that matters only if something depends on it: the kernel ABI, or a declared layout, Pack or Size.
+            var optional = HasStoredProperties(structure) &&
+                !IsKernelAbiType(structure.Symbol) &&
+                !DeclaresLayout(structure);
             if (layoutEngine.TryGetLayout(structure, out var layout, out var reason))
             {
                 structure.Layout = layout;
                 continue;
             }
+            if (optional)
+                continue;
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidStructureLayout,
                 structure.Syntax.Identifier.GetLocation(),
                 structure.Symbol.ToDisplayString(),
                 reason));
         }
+    }
+
+    // An unmanaged structure cannot contain itself by value, so the walk ends.
+    private bool HasStoredProperties(CudaStructPlan structure) =>
+        structure.Properties.Count > 0 ||
+        structure.StorageMembers.Any(member =>
+            member.ElementType is INamedTypeSymbol named &&
+            structPlans.TryGetValue(named, out var nested) &&
+            HasStoredProperties(nested));
+
+    private bool DeclaresLayout(CudaStructPlan structure)
+    {
+        var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
+        return attribute is not null &&
+            (attribute.ConstructorArguments is [{ Value: 2 }] ||
+             attribute.NamedArguments.Any(static argument => argument.Key is "Pack" or "Size"));
     }
 
     private void ValidateFunction(CudaFunctionPlan function)
@@ -2407,7 +2431,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!function.IsExternal && syntax.Body is not null)
         {
-            foreach (var declaration in syntax.Body.DescendantNodes()
+            foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                          .OfType<LocalDeclarationStatementSyntax>())
             {
                 ValidateLocalDeclaration(declaration, function.Model);
@@ -3436,14 +3460,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return true;
         if (!TryGetStruct(named, out structure))
             return false;
-        return structure.Fields.Any(field => ContainsDeviceInternalAbiType(
-                field.InlineArrayLength > 0 && field.Symbol.Type is IPointerTypeSymbol inline
-                    ? inline.PointedAtType
-                    : field.Symbol.Type,
-                visited)) ||
-            structure.Properties.Any(property => ContainsDeviceInternalAbiType(
-                property.Symbol.Type,
-                visited));
+        return structure.StorageMembers.Any(member => ContainsDeviceInternalAbiType(member.ElementType, visited));
     }
 
     private void ValidateLocalDeclaration(
@@ -3511,6 +3528,57 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             names.Add(name, location);
         else
             ReportCollision(name, location, first);
+    }
+
+    // C# keeps local functions of different methods apart; CUDA C++ has one namespace for them. Only a local function
+    // that would collide gets the names of its containing members in front, so that all other names stay as they are.
+    private void QualifyCollidingLocalFunctions(
+        List<CudaFunctionPlan> functions,
+        IEnumerable<CudaStructPlan> structures,
+        IEnumerable<CudaConstantArrayPlan> constants)
+    {
+        var signatures = functions.Select(Signature).ToArray();
+        var declared = structures.Select(static structure => structure.EmittedName)
+            .Concat(constants.Select(static constant => constant.EmittedName))
+            .Concat(Parameters.Where(static parameter => parameter.Mode == CudaParameterMode.Runtime || parameter.IsArray)
+                .SelectMany(static parameter => new[] { parameter.CudaName, parameter.LengthName }))
+            .ToHashSet(StringComparer.Ordinal);
+        var colliding = Enumerable.Range(0, functions.Count)
+            .Where(index => functions[index].IsLocalFunction &&
+                !HasExplicitName(functions[index].Symbol) &&
+                (declared.Contains(functions[index].EmittedName) ||
+                 signatures.Count(signature => string.Equals(signature, signatures[index], StringComparison.Ordinal)) > 1))
+            .OrderBy(index => functions[index].Symbol.Locations[0].SourceTree?.FilePath, StringComparer.Ordinal)
+            .ThenBy(index => functions[index].Symbol.Locations[0].SourceSpan.Start)
+            .ToArray();
+        if (colliding.Length == 0)
+            return;
+
+        var taken = functions.Select(static function => function.EmittedName).Concat(declared)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var index in colliding)
+        {
+            var function = functions[index];
+            var qualified = function.EmittedName;
+            for (var owner = function.Symbol.ContainingSymbol; owner is IMethodSymbol method; owner = method.ContainingSymbol)
+                qualified = $"{NormalizeIdentifierPart(method.Name)}_{qualified}";
+            var name = qualified;
+            for (var number = 2; !taken.Add(name); number++)
+                name = $"{qualified}_{number.ToString(CultureInfo.InvariantCulture)}";
+            var renamed = function with
+            {
+                EmittedName = RegisterIdentifier(function.Symbol, name, function.Syntax.Identifier.GetLocation())
+            };
+            functions[index] = renamed;
+            functionPlans[function.Symbol] = renamed;
+        }
+
+        string Signature(CudaFunctionPlan function) =>
+            $"{function.EmittedName}({string.Join(",", Enumerable.Range(0, function.Symbol.Parameters.Length).Select(index => FormatParameterType(function, index)))})";
+
+        bool HasExplicitName(IMethodSymbol symbol) =>
+            GetAttribute(symbol, DeviceAttributeName) is { } attribute &&
+            GetNamedString(attribute, nameof(CudaDeviceAttribute.Name)) is not null;
     }
 
     private void ValidateGlobalCollisions()
@@ -3770,39 +3838,22 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     }
 
     // One entry per emitted member: "name=type/inlineLength" (fields) or "name=p:type" (properties).
-    private IEnumerable<string> GetStructMemberKeys(CudaStructPlan structure)
-    {
-        foreach (var field in structure.Fields.Where(static field => !field.Symbol.IsStatic))
-        {
-            yield return GetIdentifier(field.Symbol) + "=" +
-                FormatType(field.ElementType, false, field.Declaration.GetLocation()) + "/" +
-                field.InlineArrayLength.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        }
-        for (var index = 0; index < structure.Properties.Count; index++)
-        {
-            var property = structure.Properties[index];
-            yield return GetIdentifier(property.Symbol) + "=p:" +
-                FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation());
-        }
-    }
+    private IEnumerable<string> GetStructMemberKeys(CudaStructPlan structure) =>
+        structure.StorageMembers
+            .Where(static member => !member.Symbol.IsStatic)
+            .Select(member =>
+            {
+                var type = FormatType(member.ElementType, false, member.TypeLocation);
+                return member.Symbol is IPropertySymbol
+                    ? $"{GetIdentifier(member.Symbol)}=p:{type}"
+                    : $"{GetIdentifier(member.Symbol)}={type}/" +
+                      member.InlineArrayLength.ToString(CultureInfo.InvariantCulture);
+            });
 
-    private string CreateStructShapeKey(CudaStructPlan structure)
-    {
-        var builder = new StringBuilder();
-        builder.Append(structure.IsInlineArray).Append('/').Append(structure.InlineArrayLength);
-        foreach (var field in structure.Fields.Where(static field => !field.Symbol.IsStatic))
-        {
-            builder.Append('|').Append(GetIdentifier(field.Symbol)).Append(':')
-                .Append(FormatType(field.ElementType, false, field.Declaration.GetLocation()))
-                .Append(':').Append(field.InlineArrayLength);
-        }
-        foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
-        {
-            builder.Append("|p ").Append(GetIdentifier(property.Symbol)).Append(':')
-                .Append(FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation()));
-        }
-        return builder.ToString();
-    }
+    private string CreateStructShapeKey(CudaStructPlan structure) =>
+        (structure.IsInlineArray ? "inline/" : "plain/") +
+        structure.InlineArrayLength.ToString(CultureInfo.InvariantCulture) + "|" +
+        string.Join("|", GetStructMemberKeys(structure));
 
     private static string CreateStructLayoutKey(CudaStructPlan structure)
     {
@@ -4363,7 +4414,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             if (!visited.Add(structure.Symbol))
                 return;
             visiting.Add(structure.Symbol);
-            foreach (var field in structure.Fields.OrderBy(
+            foreach (var field in structure.StorageMembers.OrderBy(
                          static item => item.Symbol.Name,
                          StringComparer.Ordinal))
             {
@@ -4422,6 +4473,12 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return false;
         }
 
+        if (initializer is StackAllocArrayCreationExpressionSyntax { Initializer: null } &&
+            !IsSkipLocalsInit(local))
+        {
+            zeroInitialize = true;
+        }
+
         var initializerExpressions = expressions ?? [];
         int length;
         if (size is not null)
@@ -4460,6 +4517,26 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
         return true;
     }
+
+    private static bool IsSkipLocalsInit(ILocalSymbol local)
+    {
+        for (ISymbol? symbol = local.ContainingSymbol; symbol is not null; symbol = symbol.ContainingSymbol)
+        {
+            if (HasSkipLocalsInit(symbol))
+                return true;
+            if (symbol is IMethodSymbol { AssociatedSymbol: { } associated } && HasSkipLocalsInit(associated))
+                return true;
+        }
+        return HasSkipLocalsInit(local.ContainingModule);
+    }
+
+    private static bool HasSkipLocalsInit(ISymbol symbol) =>
+        symbol.GetAttributes().Any(static attribute =>
+            string.Equals(attribute.AttributeClass?.Name, "SkipLocalsInitAttribute", StringComparison.Ordinal) &&
+            string.Equals(
+                attribute.AttributeClass?.ContainingNamespace?.ToDisplayString(),
+                "System.Runtime.CompilerServices",
+                StringComparison.Ordinal));
 
     private static bool TryParseFixedLocalArrayInitializer(
         ExpressionSyntax initializer,
