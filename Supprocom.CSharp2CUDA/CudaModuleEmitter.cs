@@ -49,10 +49,9 @@ internal sealed class CudaModuleEmitter(
         // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
         sections.InsertRange(0, CreateHelperSections(structures, functions.Length > 0));
 
-        var source = string.Join(
-            options.NewLine + options.NewLine,
-            sections.Select(static section => section.Source));
-        var sourceMap = CombineSourceMaps(sections);
+        var separator = options.NewLine + options.NewLine;
+        var source = string.Join(separator, sections.Select(static section => section.Source));
+        var sourceMap = CombineSourceMaps(sections, separator);
         var entryPoints = plan.Functions
             .Where(static function => function.Kind == CudaFunctionKind.Global)
             .Select(function => new CudaEntryPoint(
@@ -286,7 +285,7 @@ internal sealed class CudaModuleEmitter(
     private string EmitStruct(CudaStructPlan structure)
     {
         using var output = CreateWriter();
-        if (structure.Layout is { Pack: not 8 } packedLayout)
+        if (structure.Layout is { Pack: not CudaLayoutEngine.DefaultPack } packedLayout)
         {
             output.Write("#pragma pack(push, ");
             output.Write(packedLayout.Pack.ToString(CultureInfo.InvariantCulture));
@@ -304,7 +303,7 @@ internal sealed class CudaModuleEmitter(
         output.WriteLine("{");
         EmitStructMembers(output, structure);
         output.Write("};");
-        if (structure.Layout is { Pack: not 8 })
+        if (structure.Layout is { Pack: not CudaLayoutEngine.DefaultPack })
         {
             output.WriteLine();
             output.Write("#pragma pack(pop)");
@@ -549,7 +548,8 @@ internal sealed class CudaModuleEmitter(
     }
 
     private static ImmutableArray<CudaSourceMapEntry> CombineSourceMaps(
-        List<CudaModuleSection> sections)
+        List<CudaModuleSection> sections,
+        string separator)
     {
         var result = ImmutableArray.CreateBuilder<CudaSourceMapEntry>();
         var sectionStartLine = 1;
@@ -564,7 +564,7 @@ internal sealed class CudaModuleEmitter(
                 });
             }
             if (index + 1 < sections.Count)
-                sectionStartLine += CountNewLines(section.Source) + 2;
+                sectionStartLine += CountNewLines(section.Source) + CountNewLines(separator);
         }
         return result.ToImmutable();
     }

@@ -11,6 +11,16 @@ internal sealed class CudaLayoutEngine(
     CudaSymbolCatalog symbols,
     IReadOnlyDictionary<INamedTypeSymbol, CudaStructPlan> structures)
 {
+    // The pack of a structure that sets none. The widest field a layout can hold has this many bytes, so it
+    // moves no field.
+    public const int DefaultPack = sizeof(ulong);
+
+    // CUDA Toolkit 12.0 release notes: 32-bit compilation is removed from CUDA 12.0 and later.
+    private const int PointerSize = sizeof(ulong);
+
+    // A C++ object occupies at least one byte.
+    private const int MinimumStructureSize = sizeof(byte);
+
     private readonly Dictionary<INamedTypeSymbol, CudaStructLayout> layouts =
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<INamedTypeSymbol> active = new(SymbolEqualityComparer.Default);
@@ -63,7 +73,7 @@ internal sealed class CudaLayoutEngine(
         }
 
         var declaredSize = GetNamedInt(attribute, "Size");
-        var computedSize = Math.Max(1, Align(maximumEnd, structureAlignment));
+        var computedSize = Math.Max(MinimumStructureSize, Align(maximumEnd, structureAlignment));
         if (declaredSize > 0)
         {
             if (declaredSize < computedSize)
@@ -103,7 +113,8 @@ internal sealed class CudaLayoutEngine(
         }
         pack = GetNamedInt(attribute, "Pack");
         if (pack == 0)
-            pack = 8;
+            pack = DefaultPack;
+        // The values Microsoft documents for StructLayoutAttribute.Pack; 0, the default, is replaced above.
         if (pack is not (1 or 2 or 4 or 8 or 16 or 32 or 64 or 128))
         {
             reason = $"pack value {pack} is invalid";
@@ -132,7 +143,7 @@ internal sealed class CudaLayoutEngine(
         var builder = ImmutableArray.CreateBuilder<CudaFieldLayout>();
         var offset = 0;
         maximumEnd = 0;
-        structureAlignment = 1;
+        structureAlignment = sizeof(byte);
         fields = [];
         foreach (var member in structure.StorageMembers)
         {
@@ -209,13 +220,13 @@ internal sealed class CudaLayoutEngine(
     {
         if (symbols.IsCudaInt32Type(type))
         {
-            size = alignment = 4;
+            size = alignment = sizeof(int);
             reason = string.Empty;
             return true;
         }
         if (type is IPointerTypeSymbol)
         {
-            size = alignment = 8;
+            size = alignment = PointerSize;
             reason = string.Empty;
             return true;
         }
@@ -229,16 +240,16 @@ internal sealed class CudaLayoutEngine(
         {
             SpecialType.System_Boolean or
             SpecialType.System_SByte or
-            SpecialType.System_Byte => (1, 1),
+            SpecialType.System_Byte => (sizeof(byte), sizeof(byte)),
             SpecialType.System_Int16 or
             SpecialType.System_UInt16 or
-            SpecialType.System_Char => (2, 2),
+            SpecialType.System_Char => (sizeof(char), sizeof(char)),
             SpecialType.System_Int32 or
             SpecialType.System_UInt32 or
-            SpecialType.System_Single => (4, 4),
+            SpecialType.System_Single => (sizeof(float), sizeof(float)),
             SpecialType.System_Int64 or
             SpecialType.System_UInt64 or
-            SpecialType.System_Double => (8, 8),
+            SpecialType.System_Double => (sizeof(double), sizeof(double)),
             _ => (0, 0)
         };
         if (size != 0)

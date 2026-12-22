@@ -216,6 +216,9 @@ public static class CudaSourceComparison
     /// </summary>
     private sealed class MyersDiff(int[] expected, int[] actual)
     {
+        // The furthest position of a diagonal that no path has reached. Every reached position is 0 or more.
+        private const int Unreached = -1;
+
         private readonly int[] forward = new int[(((expected.Length + actual.Length + 1) / 2) + 1) * 2 + 2];
         private readonly int[] backward = new int[(((expected.Length + actual.Length + 1) / 2) + 1) * 2 + 2];
 
@@ -294,8 +297,8 @@ public static class CudaSourceComparison
             var maxD = (n + m + 1) / 2;
             offset = maxD;
             length = (2 * maxD) + 2;
-            Array.Fill(forward, -1, 0, length);
-            Array.Fill(backward, -1, 0, length);
+            Array.Fill(forward, Unreached, 0, length);
+            Array.Fill(backward, Unreached, 0, length);
             forward[offset + 1] = 0;
             backward[offset + 1] = 0;
             delta = n - m;
@@ -342,7 +345,7 @@ public static class CudaSourceComparison
                 else if (odd)
                 {
                     var other = offset + delta - k;
-                    if (other >= 0 && other < length && backward[other] != -1 && x >= n - backward[other])
+                    if (other >= 0 && other < length && backward[other] != Unreached && x >= n - backward[other])
                     {
                         splitX = x;
                         splitY = y;
@@ -384,7 +387,7 @@ public static class CudaSourceComparison
                 else if (even)
                 {
                     var other = offset + delta - k;
-                    if (other >= 0 && other < length && forward[other] != -1 && forward[other] >= n - x)
+                    if (other >= 0 && other < length && forward[other] != Unreached && forward[other] >= n - x)
                     {
                         splitX = forward[other];
                         splitY = splitX - (other - offset);

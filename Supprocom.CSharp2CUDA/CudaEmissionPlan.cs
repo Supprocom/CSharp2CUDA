@@ -17,6 +17,22 @@ internal sealed class CudaEmissionPlan
 {
     public const int MaximumFixedLocalElementCount = 1024;
 
+    // System.ValueTuple<T1, ..., T7, TRest> holds seven elements itself and nests any further ones in TRest,
+    // for which there is no CUDA structure.
+    internal const int MaximumTupleElements = 7;
+
+    // A tuple type has at least two elements in C#.
+    private const int MinimumTupleElements = 2;
+
+    // C# reference, shift operators: an int is shifted by the low five bits of the count.
+    private const int Int32ShiftCountMask = 0x1F;
+
+    private enum VisitState
+    {
+        OnStack,
+        Finished
+    }
+
     internal const string ExternalAttributeName = "Supprocom.CSharp2CUDA.CudaExternalAttribute";
     internal const string ExternalDeviceAttributeName =
         "Supprocom.CSharp2CUDA.CudaExternalDeviceAttribute";
@@ -347,9 +363,9 @@ internal sealed class CudaEmissionPlan
 
     public static int GetNaturalAlignment(ITypeSymbol type) => type.SpecialType switch
     {
-        SpecialType.System_Int32 or SpecialType.System_UInt32 => 4,
+        SpecialType.System_Int32 or SpecialType.System_UInt32 => sizeof(int),
         SpecialType.System_Int64 or SpecialType.System_UInt64 or
-            SpecialType.System_Double => 8,
+            SpecialType.System_Double => sizeof(long),
         _ => 0
     };
 
@@ -661,7 +677,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         if (type is INamedTypeSymbol { IsTupleType: true } tuple &&
-            tuple.TupleElements.Length is >= 2 and <= 7)
+            tuple.TupleElements.Length is >= MinimumTupleElements and <= MaximumTupleElements)
         {
             UsesTupleTypes = true;
             var elements = tuple.TupleElements
@@ -764,7 +780,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         type is INamedTypeSymbol
         {
             IsTupleType: true,
-            TupleElements.Length: >= 2 and <= 7
+            TupleElements.Length: >= MinimumTupleElements and <= MaximumTupleElements
         };
 
     public bool HasAttribute(ISymbol symbol, string metadataName) =>
@@ -1395,10 +1411,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                     value = checked(left % right);
                     return true;
                 case SyntaxKind.LeftShiftExpression:
-                    value = left << (right & 31);
+                    value = left << (right & Int32ShiftCountMask);
                     return true;
                 case SyntaxKind.RightShiftExpression:
-                    value = left >> (right & 31);
+                    value = left >> (right & Int32ShiftCountMask);
                     return true;
                 case SyntaxKind.BitwiseAndExpression:
                     value = left & right;
@@ -5736,7 +5752,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         IReadOnlyList<CudaFunctionPlan> roots,
         Dictionary<IMethodSymbol, List<CudaCallEdge>> edges)
     {
-        var states = new Dictionary<IMethodSymbol, int>(SymbolEqualityComparer.Default);
+        var states = new Dictionary<IMethodSymbol, VisitState>(SymbolEqualityComparer.Default);
         var stack = new List<IMethodSymbol>();
         foreach (var root in roots)
         {
@@ -5746,7 +5762,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
         bool Visit(IMethodSymbol method)
         {
-            states[method] = 1;
+            states[method] = VisitState.OnStack;
             stack.Add(method);
             if (edges.TryGetValue(method, out var calls))
             {
@@ -5758,7 +5774,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                             return true;
                         continue;
                     }
-                    if (state != 1)
+                    if (state != VisitState.OnStack)
                         continue;
 
                     var cycleTarget = call.Target;
@@ -5785,7 +5801,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             }
 
             stack.RemoveAt(stack.Count - 1);
-            states[method] = 2;
+            states[method] = VisitState.Finished;
             return false;
         }
     }
