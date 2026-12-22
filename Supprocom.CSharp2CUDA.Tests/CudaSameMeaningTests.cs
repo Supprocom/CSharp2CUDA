@@ -152,6 +152,15 @@ public sealed class CudaSameMeaningTests
             public static implicit operator int(Small s) => s.V;
         }
 
+        internal record struct Tally(int X)
+        {
+            public int Seen;
+            public bool Equals(Tally other) { Seen++; return X == other.X; }
+            public override int GetHashCode() => X;
+        }
+
+        internal readonly record struct Holder(Tally T);
+
         {{types}}
 
         [TranspileToCUDA]
@@ -406,6 +415,40 @@ public sealed class CudaSameMeaningTests
                 }
                 return 7;
             }
+            """),
+        ("comparisons_hand_a_writing_equals_copies", """
+            Tally x = default;
+            x.X = a;
+            Tally y = default;
+            y.X = b;
+            int r = (x, 1) == (y, 1) ? 1 : 0;
+            r = r * 3 + (new Holder(x) == new Holder(y) ? 1 : 0);
+            return r * 100 + x.Seen * 10 + y.Seen;
+            """),
+        ("explicit_call_of_a_writing_equals_changes_the_receiver", """
+            Tally x = default;
+            x.X = a;
+            Tally y = default;
+            y.X = b;
+            int r = x.Equals(y) ? 1 : 0;
+            r = r * 3 + (x.Equals(y) ? 1 : 0);
+            return r * 100 + x.Seen * 10 + y.Seen;
+            """),
+        ("break_in_a_pattern_switch_before_a_case_that_needs_temporaries", """
+            int r = 0;
+            switch (b - a)
+            {
+                case > 0:
+                    r = 1;
+                    break;
+                case -(10 / 5):
+                    r = 2;
+                    break;
+                default:
+                    r = 3;
+                    break;
+            }
+            return r;
             """),
         // CASES
     ];
