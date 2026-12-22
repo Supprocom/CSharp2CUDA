@@ -14,4 +14,7 @@ internal sealed record CudaPlaceIr(
     public CudaViewMutability ViewMutability { get; init; }
 
     public bool IsReadOnly { get; init; }
+
+    // True when the place stores a pointer that is declared as a pointer to const.
+    public bool HoldsReadOnlyPointer { get; init; }
 }

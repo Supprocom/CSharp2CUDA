@@ -2673,7 +2673,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 assignment.Type,
                 CudaEffectIr.Write,
                 false,
-                assignment.Syntax.GetLocation()));
+                assignment.Syntax.GetLocation())
+            {
+                PointsToReadOnly = place.HoldsReadOnlyPointer
+            });
     }
 
     private CudaExpressionIr LowerTuple(ITupleOperation tuple)
@@ -4177,7 +4180,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     }
 
     private CudaPlaceIr LowerPlace(IOperation operation) =>
-        LowerPlaceCore(operation) with { IsReadOnly = IsReadOnlyPlace(operation) };
+        LowerPlaceCore(operation) with
+        {
+            IsReadOnly = IsReadOnlyPlace(operation),
+            HoldsReadOnlyPointer = IsReadOnlyPointerExpression(operation)
+        };
 
     private CudaPlaceIr LowerPlaceCore(IOperation operation)
     {
@@ -4772,7 +4779,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 return;
             if (!OperandOrder.CanChange(OperandOrder.Analyze(slot.Operation), later, directOnly))
                 continue;
-            slot.Value = PinValue(value, prefix);
+            slot.Value = PinValue(
+                value with { PointsToReadOnly = value.PointsToReadOnly || IsReadOnlyPointerExpression(slot.Operation) },
+                prefix);
         }
     }
 
@@ -4784,25 +4793,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (type is null)
             return value;
         value = value with { Type = type };
-        var name = NewTemporaryName();
-        prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(
-                type,
-                value.ViewMutability == CudaViewMutability.ReadOnly,
-                value.Location),
-            name,
-            value,
-            false,
-            value.Location));
-        return new CudaValueIr(
-            name,
+        var typeName = FormatType(
             type,
-            CudaEffectIr.None,
-            true,
-            value.Location)
-        {
-            ViewMutability = value.ViewMutability
-        };
+            value.ViewMutability == CudaViewMutability.ReadOnly ||
+            value.PointsToReadOnly && type is IPointerTypeSymbol,
+            value.Location);
+        return DeclareTemporary(typeName, value, prefix);
     }
 
     private CudaValueIr MaterializeForReuse(
@@ -4858,7 +4854,29 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             PointsToReadOnly = place.IsReadOnly
         };
+        // A variable declared as a pointer to const keeps that type behind its address: const T**, not T**.
+        if (place.HoldsReadOnlyPointer && !place.IsReadOnly)
+            return DeclareTemporary($"{FormatType(place.Type, true, place.Location)}*", value, prefix);
         return MaterializeValue(value, prefix);
+    }
+
+    private CudaValueIr DeclareTemporary(
+        string typeName,
+        CudaValueIr value,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var name = NewTemporaryName();
+        prefix.Add(new CudaVariableDeclarationStatementIr(typeName, name, value, false, value.Location));
+        return new CudaValueIr(
+            name,
+            value.Type,
+            CudaEffectIr.None,
+            true,
+            value.Location)
+        {
+            ViewMutability = value.ViewMutability,
+            PointsToReadOnly = value.PointsToReadOnly
+        };
     }
 
     private static CudaValueIr ApplyConversion(CudaValueIr value, string? typeName) =>
@@ -5635,7 +5653,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         if (operation.Type is not IPointerTypeSymbol)
             return false;
-        if (operation is IParameterReferenceOperation { Parameter: { RefKind: RefKind.None } parameter })
+        if (operation is IParameterReferenceOperation { Parameter: var parameter })
             return plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
         // A pointer local declared as a pointer to const, and an inline array field read through a
         // read-only place, both point into read-only storage.
