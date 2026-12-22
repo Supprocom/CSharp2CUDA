@@ -1382,6 +1382,284 @@ public sealed class CudaPortableProfileTests
         Assert.Contains("csharp2cuda_i16_post_increment", result.Source, StringComparison.Ordinal);
     }
 
+    private const string PointerMemberStructs = """
+        using System.Runtime.InteropServices;
+        using Supprocom.CSharp2CUDA;
+
+        [StructLayout(LayoutKind.Explicit, Size = 8)]
+        public struct ArrowInnerExplicit
+        {
+            [FieldOffset(0)] public int A;
+            [FieldOffset(4)] public int B;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ArrowInnerSequential
+        {
+            public int A;
+            public int B;
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 64)]
+        public unsafe struct ArrowExplicit
+        {
+            [FieldOffset(0)] public int A;
+            [FieldOffset(4)] public int B;
+            [FieldOffset(8)] public long C;
+            [FieldOffset(16)] public int D;
+            [FieldOffset(24)] public ArrowInnerExplicit In;
+            [FieldOffset(32)] public ArrowInnerSequential InS;
+            [FieldOffset(56)] public ArrowExplicit* Next;
+            // @MEMBERS@
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public unsafe struct ArrowSequential
+        {
+            public int A;
+            public int B;
+            public long C;
+            public int D;
+            public int Pad;
+            public ArrowInnerExplicit In;
+            public ArrowInnerSequential InS;
+            public long Pad2;
+            public long Pad3;
+            public ArrowSequential* Next;
+            // @MEMBERS@
+        }
+        """;
+
+    // Each body runs with p = the middle one of three records b[0..2] in global memory, x = the input and r = the result; guard locals g0, g1 sit next to p.
+    private static readonly (string Name, string Body)[] PointerMemberCases =
+    [
+        ("write_offset0", "p->A = x * 3 + 1;"),
+        ("write_offset4", "p->B = x - 7;"),
+        ("write_offset8", "p->C = x * 100003L + 5;"),
+        ("write_offset16", "p->D = x + 9;"),
+        ("read_all", "r = M(M(M(M(0, p->A), p->B), p->C), p->D);"),
+        ("compound", "p->A += x; p->C += 5; p->D -= 3; p->B <<= 1;"),
+        ("incdec", "p->A++; --p->B; p->C++; p->D--;"),
+        ("assignment_value", "r = M(r, p->A++); r = M(r, p->B = x); r = M(r, p->A += 2); r = M(r, ++p->C);"),
+        ("ref_local", "ref int a = ref p->A; a = x; ref long c = ref p->C; c = x + 5L; ref int d = ref p->D; d += 3;"),
+        ("ref_argument", "Set(ref p->A, x); SetLong(ref p->C, x + 5L); r = M(r, Get(ref p->B));"),
+        ("address_of", "int* q = &p->A; *q = x; long* qc = &p->C; *qc = x + 5L; r = M(r, p->D);"),
+        ("pointer_arithmetic", "(p + 1)->A = x; (p + 1)->C = x + 3L; (b + 0)->D = x + 4; r = M(r, (b + 0)->D); r = M(r, (p + 1)->A);"),
+        ("inner_explicit", "p->In.A = x; p->In.B = x + 1; r = M(r, p->In.B); p->In.A += 2;"),
+        ("inner_sequential", "p->InS.A = x; p->InS.B = x + 1; r = M(r, p->InS.B); p->InS.A += 2;"),
+                ("call_result", "At(b, 1)->C = x; r = M(r, At(b, 1)->C); At(b, 2)->D = x;"),
+        ("order_call", "r = M(r, p->A + Change(p)); r = M(r, p->C + ChangeLong(p));"),
+        ("order_postinc", "r = M(r, p->A + p->A++); r = M(r, p->C + p->C++); r = M(r, p->A - --p->A);"),
+        ("evaluate_pointer_once", "@T@* q = b; Advance(ref q)->A += x; r = M(r, q->D); r = M(r, Advance(ref q)->A++); r = M(r, q->D); Advance(ref q)->C = x;"),
+        ("pointer_field_chain", "p->Next = b + 2; p->Next->A = x; p->Next->C = x + 5L; r = M(r, p->Next->D); b[2].Next = b; p->Next->Next->B = x; r = M(r, p->Next->Next->B);"),
+        ("pointer_in_sequential_struct", "HolderS_@T@ held; held.Ptr = p; held.Ptr->A = x; held.Ptr->C = x + 5L; r = M(r, held.Ptr->D); held.Ptr->C += 2;"),
+        ("pointer_in_explicit_struct", "HolderX_@T@ held; held.Ptr = p; held.Ptr->A = x; held.Ptr->C = x + 5L; r = M(r, held.Ptr->D); held.Ptr->C += 2;"),
+        ("pointer_in_array_element", "HolderS_@T@* a = stackalloc HolderS_@T@[2]; a[1].Ptr = p; a[1].Ptr->A = x; a[1].Ptr->C = x + 5L; r = M(r, a[1].Ptr->D); HolderX_@T@* c = stackalloc HolderX_@T@[2]; c[1].Ptr = b; c[1].Ptr->B = x; r = M(r, c[1].Ptr->B);"),
+        ("star_control", "(*p).A = x; (*p).C = x + 5L; r = M(r, (*p).D);"),
+        ("index_control", "p[0].A = x; p[0].C = x + 5L; p[1].D = x + 6; r = M(r, p[-1].B);"),
+        ("ref_struct_control", "ref @T@ rr = ref *p; rr.A = x; rr.C = x + 5L;"),
+    ];
+
+    private static readonly (string Name, string Body)[] PointerMethodRefusedCases =
+    [
+        ("method_arrow", "p->Bump(x); r = M(r, p->Sum());"),
+        ("method_call_result", "At(b, 2)->Bump(x);"),
+    ];
+
+    private static string PointerMemberSource((string Name, string Body)[] cases)
+    {
+        var members = new System.Text.StringBuilder();
+        if (cases.Any(static item => item.Body.Contains("Prop", StringComparison.Ordinal) || item.Body.Contains("Renew", StringComparison.Ordinal) ||
+            item.Body.Contains("->Via", StringComparison.Ordinal)))
+            members.Append("public int Prop { get => A + 1; set => A = value * 2; }");
+        if (cases.Any(static item => item.Body.Contains("Renew", StringComparison.Ordinal)))
+            members.Append(" public void Renew(int d) { Prop = d; Prop += 1; B = d; this.D = d; }");
+        foreach (var (use, member) in new[]
+        {
+            ("->Via", " public int Via { get => Prop + this.Prop; set { Prop = value; this.Prop += 1; Prop++; } }"),
+            ("->ByMethod", " public int ByMethod { get => Total(); set => Store(value); } public int Total() => A + B + D; public void Store(int d) { A = d; this.B = d + 1; D += d; }"),
+            ("->Nested", " public int Nested { get => In.A + this.InS.B; set { In.A = value; this.InS.A = value + 1; In.B += 2; this.InS.B++; } }"),
+            ("->Deep", " public int Deep { get => In.P + this.InS.P; set { In.P = value; this.In.P += 3; InS.P++; } }"),
+        })
+        {
+            if (cases.Any(item => item.Body.Contains(use, StringComparison.Ordinal)))
+                members.Append(member);
+        }
+        var constructs = cases.Any(static item => item.Body.Contains("new @T@(", StringComparison.Ordinal));
+        if (cases.Any(static item => item.Body.Contains("Bump", StringComparison.Ordinal)))
+            members.Append(" public void Bump(int d) { A += d; B = d; C ^= d; In.A = d; } public int Sum() => A + B + (int)C;");
+        var structs = PointerMemberStructs;
+        if (cases.Any(static item => item.Body.Contains(".P ", StringComparison.Ordinal) || item.Body.Contains("->Deep", StringComparison.Ordinal)))
+        {
+            const string property = " public int P { get => A + B; set => A = value; }";
+            structs = structs
+                .Replace("[FieldOffset(4)] public int B;\n}", "[FieldOffset(4)] public int B;" + property + "\n}", StringComparison.Ordinal)
+                .Replace("public int B;\n}\n\n[StructLayout(LayoutKind.Explicit, Size = 64)]", "public int B;" + property + "\n}\n\n[StructLayout(LayoutKind.Explicit, Size = 64)]", StringComparison.Ordinal);
+        }
+        var parts = structs.Split("// @MEMBERS@");
+        var builder = new System.Text.StringBuilder(parts[0]);
+        string[] types = ["ArrowExplicit", "ArrowSequential"];
+        for (var index = 0; index < types.Length; index++)
+        {
+            builder.Append(members);
+            if (constructs)
+                builder.Append(" public ").Append(types[index]).Append("(int v) { A = v; B = v + 1; C = 2L * v; D = v + 2; }");
+            builder.Append(parts[index + 1]);
+        }
+        foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
+        {
+            if (!cases.Any(static item => item.Body.Contains("Holder", StringComparison.Ordinal)))
+                break;
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"\npublic unsafe struct HolderS_{type} {{ public {type}* Ptr; }}\n");
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"[StructLayout(LayoutKind.Explicit, Size = 8)] public unsafe struct HolderX_{type} {{ [FieldOffset(0)] public {type}* Ptr; }}\n");
+        }
+        builder.Append("\n[TranspileToCUDA]\npublic static unsafe class ArrowProbe\n{\n");
+        builder.Append("    static long M(long a, long v) => a * 1000003 + v;\n");
+        builder.Append("    static void Set(ref int d, int v) { d = v; }\n");
+        builder.Append("    static void SetLong(ref long d, long v) { d = v; }\n");
+        builder.Append("    static int Get(ref int d) => d;\n");
+        foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
+        {
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"    static {type}* At({type}* q, int i) => q + i;\n");
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"    static {type}* Advance(ref {type}* q) {{ {type}* old = q; q = q + 1; return old; }}\n");
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"    static int Change({type}* q) {{ q->A = q->A + 100; return 1; }}\n");
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"    static long ChangeLong({type}* q) {{ q->C = q->C + 100; return 1; }}\n");
+            foreach (var (name, body) in cases)
+            {
+                var text = body.Replace("@T@", type, StringComparison.Ordinal);
+                builder.Append(System.Globalization.CultureInfo.InvariantCulture, $$"""
+                        public static long Case_{{name}}_{{type}}({{type}}* b, int x)
+                        {
+                            byte* raw = (byte*)b;
+                            for (int k = 0; k < 192; k++) raw[k] = (byte)(k * 31 + x * 7 + 5);
+                            for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
+                            {{type}}* p = b + 1;
+                            long g0 = 0x1122334455667788L + x;
+                            long g1 = 0x0F0E0D0C0B0A0908L - x;
+                            long r = 0;
+                            {{text}}
+                            for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
+                            long h = r;
+                            for (int k = 0; k < 192; k++) h = M(h, raw[k]);
+                            return M(M(h, g0), g1);
+                        }
+
+                        [CudaGlobal(Name = "k_{{name}}_{{type}}")]
+                        static void K_{{name}}_{{type}}(int* input, long* output, byte* memory, int n)
+                        {
+                            int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                            if (i < n) output[i] = Case_{{name}}_{{type}}(({{type}}*)(memory + i * 192), input[i]);
+                        }
+
+                    """);
+            }
+        }
+        builder.Append("}\n");
+        return builder.ToString();
+    }
+
+    [Fact]
+    public void TranspileAcceptsEveryPointerMemberForm()
+    {
+        var result = CudaTestCompiler.Transpile(PointerMemberSource(PointerMemberCases));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
+    [Fact]
+    public void TranspileRefusesMethodCallsThroughPointersWithDiagnostic()
+    {
+        var result = CudaTestCompiler.Transpile(PointerMemberSource(PointerMethodRefusedCases));
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Source);
+        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("output[0] = p->Number;")]
+    [InlineData("output[0] = (long)p->Number;")]
+    [InlineData("output[0] = p->Frozen;")]
+    [InlineData("if (p->Bit) output[0] = 1;")]
+    public void TranspileRefusesRefReturningPropertiesThroughPointersWithDiagnostic(string statement)
+    {
+        var result = CudaTestCompiler.Transpile($$"""
+            using Supprocom.CSharp2CUDA;
+
+            public unsafe struct RefHolder
+            {
+                public int* Target;
+                public bool* Flag;
+                public ref int Number => ref *Target;
+                public ref readonly int Frozen => ref *Target;
+                public ref bool Bit => ref *Flag;
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class RefPropertyProbe
+            {
+                [CudaGlobal(Name = "k")]
+                static void K(RefHolder* p, long* output) { {{statement}} }
+            }
+            """);
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Source);
+        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+    }
+
+    [CudaFact]
+    public void CudaPointerMemberAccessMatchesCSharp() => AssertPointerMembersMatchCSharp(PointerMemberCases);
+
+    private static unsafe long InvokeOnRecords(System.Reflection.MethodInfo method, Type recordPointer, int x)
+    {
+        var records = new byte[192];
+        fixed (byte* memory = records)
+            return (long)method.Invoke(null, [System.Reflection.Pointer.Box(memory, recordPointer), x])!;
+    }
+
+    private static void AssertPointerMembersMatchCSharp((string Name, string Body)[] cases)
+    {
+        int[] inputs = [0, 1, 2, 3, -1, 100, 12345, -70000];
+        var source = PointerMemberSource(cases);
+        var compilation = CudaTestCompiler.CreateCompilation(source);
+        using var image = new MemoryStream();
+        var emit = compilation.Emit(image);
+        Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics));
+        var probe = System.Reflection.Assembly.Load(image.ToArray()).GetType("ArrowProbe")!;
+        var result = CudaTestCompiler.Transpile(compilation);
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var input = runtime.Allocate<int>(inputs);
+        var output = runtime.Allocate<long>(new long[inputs.Length]);
+        var memory = runtime.Allocate<byte>(new byte[inputs.Length * 192]);
+        var failures = new List<string>();
+        try
+        {
+            foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
+            {
+                foreach (var (name, _) in cases)
+                {
+                    var method = probe.GetMethod($"Case_{name}_{type}")!;
+                    var recordPointer = probe.Assembly.GetType(type)!.MakePointerType();
+                    var expected = inputs.Select(x => InvokeOnRecords(method, recordPointer, x)).ToArray();
+                    runtime.Launch($"k_{name}_{type}", 1, (uint)inputs.Length, 0, input, output, memory, (ulong)inputs.Length);
+                    var actual = runtime.Read<long>(output, inputs.Length);
+                    if (!expected.AsSpan().SequenceEqual(actual))
+                        failures.Add($"{name} {type}: C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
+                }
+            }
+        }
+        finally
+        {
+            runtime.Free(memory);
+            runtime.Free(output);
+            runtime.Free(input);
+        }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
             diagnostic.ToString()));
