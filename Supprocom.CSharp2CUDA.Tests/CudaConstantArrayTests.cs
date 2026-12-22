@@ -504,4 +504,74 @@ public sealed class CudaConstantArrayTests
             }
         }
         """;
+
+    private const string SpecialValuesSource = """
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class SpecialValuesModule
+        {
+            [CudaConstant]
+            private static readonly float[] Singles =
+                [float.PositiveInfinity, float.NegativeInfinity, float.NaN, -float.NaN, -0.0f, 1.5f];
+
+            [CudaParameter]
+            public static double[] Doubles =
+                [double.PositiveInfinity, double.NegativeInfinity, double.NaN, -double.NaN, -0.0, 1.5];
+
+            [CudaGlobal(Name = "special_values")]
+            private static void Run(float* singles, double* doubles)
+            {
+                for (int k = 0; k < 6; k++)
+                {
+                    singles[k] = Singles[k];
+                    doubles[k] = Doubles[k];
+                }
+            }
+        }
+        """;
+
+    [Fact]
+    public void TranspileInitializesTablesWithConstantExpressions()
+    {
+        var result = CudaTestCompiler.Transpile(SpecialValuesSource);
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains(
+            "{ __builtin_huge_valf(), -__builtin_huge_valf(), -__builtin_nanf(\"0x0\"), __builtin_nanf(\"0x0\"), -0.0f, 1.5f }",
+            result.Source,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "{ __builtin_huge_val(), -__builtin_huge_val(), -__builtin_nan(\"0x0\"), __builtin_nan(\"0x0\"), -0.0, 1.5 }",
+            result.Source,
+            StringComparison.Ordinal);
+    }
+
+    [CudaFact]
+    public void CudaTablesHoldTheBitsOfTheManagedValues()
+    {
+        var result = CudaTestCompiler.Transpile(SpecialValuesSource);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        float[] singles = [float.PositiveInfinity, float.NegativeInfinity, float.NaN, -float.NaN, -0.0f, 1.5f];
+        double[] doubles = [double.PositiveInfinity, double.NegativeInfinity, double.NaN, -double.NaN, -0.0, 1.5];
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var singleOutput = runtime.Allocate<float>(new float[6]);
+        var doubleOutput = runtime.Allocate<double>(new double[6]);
+        try
+        {
+            runtime.Launch("special_values", 1, 1, 0, singleOutput, doubleOutput);
+
+            Assert.Equal(
+                singles.Select(BitConverter.SingleToUInt32Bits),
+                runtime.Read<float>(singleOutput, 6).Select(BitConverter.SingleToUInt32Bits));
+            Assert.Equal(
+                doubles.Select(BitConverter.DoubleToUInt64Bits),
+                runtime.Read<double>(doubleOutput, 6).Select(BitConverter.DoubleToUInt64Bits));
+        }
+        finally
+        {
+            runtime.Free(doubleOutput);
+            runtime.Free(singleOutput);
+        }
+    }
 }

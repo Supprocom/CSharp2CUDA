@@ -5109,7 +5109,28 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     }
 
     internal static string FormatConstantList(IEnumerable<object> values, ITypeSymbol elementType) =>
-        "{ " + string.Join(", ", values.Select(value => CudaOperationLowerer.FormatConstant(value, elementType))) + " }";
+        "{ " + string.Join(", ", values.Select(value => FormatStaticConstant(value, elementType))) + " }";
+
+    // A static initializer must be a constant expression. The bit reinterpretations that FormatConstant uses for
+    // infinities, NaNs and -0.0 are calls of device functions, so the compiler's builtins stand here instead.
+    private static string FormatStaticConstant(object value, ITypeSymbol elementType) => value switch
+    {
+        float number when float.IsPositiveInfinity(number) => "__builtin_huge_valf()",
+        float number when float.IsNegativeInfinity(number) => "-__builtin_huge_valf()",
+        float number when float.IsNaN(number) && (BitConverter.SingleToUInt32Bits(number) & 0x00400000u) != 0 =>
+            (float.IsNegative(number) ? "-" : string.Empty) + string.Create(
+                CultureInfo.InvariantCulture,
+                $"__builtin_nanf(\"0x{BitConverter.SingleToUInt32Bits(number) & 0x003fffffu:x}\")"),
+        float number when BitConverter.SingleToUInt32Bits(number) == 0x80000000u => "-0.0f",
+        double number when double.IsPositiveInfinity(number) => "__builtin_huge_val()",
+        double number when double.IsNegativeInfinity(number) => "-__builtin_huge_val()",
+        double number when double.IsNaN(number) && (BitConverter.DoubleToUInt64Bits(number) & 0x0008000000000000ul) != 0 =>
+            (double.IsNegative(number) ? "-" : string.Empty) + string.Create(
+                CultureInfo.InvariantCulture,
+                $"__builtin_nan(\"0x{BitConverter.DoubleToUInt64Bits(number) & 0x0007fffffffffffful:x}\")"),
+        double number when BitConverter.DoubleToUInt64Bits(number) == 0x8000000000000000ul => "-0.0",
+        _ => CudaOperationLowerer.FormatConstant(value, elementType)
+    };
 
     private string RegisterIdentifier(ISymbol symbol, string name, Location location)
     {
