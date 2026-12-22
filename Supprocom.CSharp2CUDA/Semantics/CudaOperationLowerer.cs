@@ -859,10 +859,11 @@ internal sealed class CudaOperationLowerer(
             var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
             var instance = Materialize(LowerOperation(property.Instance), prefix);
             var name = plan.GetIdentifier(propertyPlan.Symbol);
+            var access = property.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression) ? "->" : ".";
             return new CudaExpressionIr(
                 prefix.ToImmutable(),
                 new CudaValueIr(
-                    $"({instance.Code}).{name}",
+                    $"({instance.Code}){access}{name}",
                     property.Type,
                     CudaEffectIr.Read,
                     false,
@@ -1369,8 +1370,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             if (invocation.Instance is null)
                 return UnsupportedExpression(invocation);
-            var instance = LowerPlace(invocation.Instance);
-            arguments[0] = MaterializeAddress(instance, prefix).Code;
+            arguments[0] = NeedsDefensiveCopy(invocation.Instance, invocation.TargetMethod)
+                ? LowerCopyAddress(invocation.Instance, prefix)
+                : MaterializeAddress(LowerPlace(invocation.Instance), prefix).Code;
         }
         else if (isReducedExtension)
         {
@@ -2944,7 +2946,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var target = plan.ResolveMethod(getter, function);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var arguments = new string?[target.Parameters.Length + 1];
-        arguments[0] = LowerInstanceAddress(property.Instance, prefix);
+        arguments[0] = LowerInstanceAddress(property.Instance, prefix, getter);
         foreach (var argument in property.Arguments.OrderBy(static item => item.Syntax.SpanStart))
         {
             if (argument.Parameter is null)
@@ -3004,8 +3006,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private string LowerInstanceAddress(
         IOperation instance,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        IMethodSymbol? member = null)
     {
+        if (member is not null && NeedsDefensiveCopy(instance, member))
+            return LowerCopyAddress(instance, prefix);
+
         // p->Member: Roslyn reports the instance as an implicit operation of the struct type whose only child is the pointer p.
         // The value of p is the address of the struct; the address of p (or of a copy of it) would reach the variable, not the struct.
         if (instance is { Kind: OperationKind.None, IsImplicit: true, ChildOperations.Count: 1 })
@@ -3019,7 +3025,34 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         // this is the struct being changed, not a value: a copy would lose every write made through it.
         if (instance is IInstanceReferenceOperation || IsAddressable(instance))
             return MaterializeAddress(LowerPlace(instance), prefix).Code;
+        // A method, property or conditional that returns a writable reference names a variable: the member works on it, not on a copy.
+        // A readonly reference stays a copy here, because C# copies it before a member that may write.
+        if (instance is IInvocationOperation { TargetMethod.ReturnsByRef: true } invocation &&
+            plan.TryGetFunction(plan.ResolveMethod(invocation.TargetMethod, function), out _))
+        {
+            return Materialize(LowerInvocation(invocation, preserveReference: true), prefix).Code;
+        }
+        if (instance is IPropertyReferenceOperation { Property: { ReturnsByRef: true, IsIndexer: false, GetMethod: { } getter } } property &&
+            property.Instance is not null &&
+            plan.GetCallPlan(plan.ResolveMethod(getter, function)) is { Kind: CudaCallKind.PlannedFunction } getterCall)
+        {
+            var call = LowerPropertyGetter(property, getter, getterCall);
+            var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(ResolveType(property.Type)!);
+            return Materialize(new CudaExpressionIr(call.Prefix, call.Value with { Type = pointerType }), prefix).Code;
+        }
+        if (instance is IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional &&
+            IsAddressable(conditional.WhenTrue) && IsAddressable(whenFalse))
+        {
+            return LowerConditionalAddress(conditional, whenFalse, prefix);
+        }
 
+        return LowerCopyAddress(instance, prefix);
+    }
+
+    private string LowerCopyAddress(
+        IOperation instance,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
         var value = Materialize(LowerOperation(instance), prefix);
         var name = NewTemporaryName();
         prefix.Add(new CudaVariableDeclarationStatementIr(
@@ -3029,6 +3062,67 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             false,
             instance.Syntax.GetLocation()));
         return $"&({name})";
+    }
+
+    private string LowerConditionalAddress(
+        IConditionalOperation conditional,
+        IOperation whenFalse,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var location = conditional.Syntax.GetLocation();
+        var condition = Materialize(LowerOperation(conditional.Condition), prefix);
+        var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(ResolveType(conditional.Type)!);
+        var typeName = FormatType(pointerType, false, location);
+        var name = NewTemporaryName();
+        prefix.Add(new CudaVariableDeclarationStatementIr(typeName, name, null, false, location));
+        prefix.Add(new CudaIfStatementIr(
+            ValueExpression(condition),
+            Branch(conditional.WhenTrue),
+            Branch(whenFalse),
+            location));
+        return name;
+
+        // Each branch evaluates its own reference, so the other one is not evaluated.
+        CudaStatementGroupIr Branch(IOperation operation)
+        {
+            var place = LowerPlace(operation);
+            var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
+            statements.AddRange(place.Prefix);
+            statements.Add(CreateAssignmentStatement(
+                name,
+                new CudaValueIr($"({typeName})({place.AddressCode})", pointerType, place.Effects, false, location),
+                location));
+            return new CudaStatementGroupIr(statements.ToImmutable(), location);
+        }
+    }
+
+    // C# runs a member that may write on a copy when the variable is readonly, so the original must not change.
+    private bool NeedsDefensiveCopy(IOperation instance, IMethodSymbol member) =>
+        member is { IsReadOnly: false, IsStatic: false, ContainingType: { IsValueType: true, IsReadOnly: false } } &&
+        IsReadOnlyVariable(instance);
+
+    private bool IsReadOnlyVariable(IOperation operation)
+    {
+        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+            operation = conversion.Operand;
+        return operation switch
+        {
+            IFieldReferenceOperation { Field.IsReadOnly: true } field =>
+                !(function.IsConstructor && !field.Field.IsStatic && field.Instance is IInstanceReferenceOperation),
+            IFieldReferenceOperation { Instance: { Type.IsValueType: true } owner } => IsReadOnlyVariable(owner),
+            IParameterReferenceOperation parameter =>
+                parameter.Parameter.RefKind is RefKind.In or RefKind.RefReadOnlyParameter,
+            ILocalReferenceOperation local => local.Local.RefKind == RefKind.In ||
+                (local.Local.RefKind == RefKind.None &&
+                 local.Local.DeclaringSyntaxReferences.Any(static item => item.GetSyntax() is ForEachStatementSyntax)),
+            IInstanceReferenceOperation => !function.IsConstructor && function.Symbol.IsReadOnly,
+            IInvocationOperation invocation => invocation.TargetMethod.ReturnsByRefReadonly,
+            IPropertyReferenceOperation property => property.Property.ReturnsByRefReadonly,
+            IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol indexer } => indexer.ReturnsByRefReadonly,
+            IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
+                IsReadOnlyVariable(conditional.WhenTrue) || IsReadOnlyVariable(whenFalse),
+            _ => false,
+        };
     }
 
     private CudaExpressionIr LowerCompoundAssignment(ICompoundAssignmentOperation assignment)
@@ -4130,9 +4224,23 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 property.Instance is not null:
                 {
                     var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-                    var instance = Materialize(LowerOperation(property.Instance), prefix);
                     var name = plan.GetIdentifier(propertyPlan.Symbol);
-                    var access = $"({instance.Code}).{name}";
+                    string access;
+                    if (property.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression))
+                    {
+                        access = $"({Materialize(LowerOperation(property.Instance), prefix).Code})->{name}";
+                    }
+                    else if (IsAddressable(property.Instance))
+                    {
+                        // A write must reach the variable, so its place is used and not a copy of its value.
+                        var owner = LowerPlace(property.Instance);
+                        prefix.AddRange(owner.Prefix);
+                        access = $"({owner.AccessCode}).{name}";
+                    }
+                    else
+                    {
+                        access = $"({Materialize(LowerOperation(property.Instance), prefix).Code}).{name}";
+                    }
                     return new CudaPlaceIr(
                         prefix.ToImmutable(),
                         access,

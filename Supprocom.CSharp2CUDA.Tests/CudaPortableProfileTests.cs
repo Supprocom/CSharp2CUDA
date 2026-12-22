@@ -1697,6 +1697,180 @@ public sealed class CudaPortableProfileTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    private const string ThisProp = "public int Prop { get => A + 1; set => A = value * 2; }";
+    private const string Counting = "public int Counting { get { A += 1; return A; } }";
+    private const string Bumping = "public void Bump(int d) { A += d; B = d; }";
+
+    // Each case is one module: Members go into both structs, Helpers into the class, Top beside it. @T@ is the struct type.
+    // Cases named copy_* are the ones where C# works on a copy, so the original must not change.
+    private static readonly (string Name, string Members, string Top, string Helpers, string Body)[] StructInstanceCases =
+    [
+        ("this_property", ThisProp + " public void W(int d) { Prop = d; this.Prop += 1; Prop++; ++this.Prop; }", "", "",
+            "(*p).W(x); b[2].W(x + 1);"),
+        ("this_calls_this", "public void One(int d) { A = d; B = d + 1; } public void Two(int d) { this.One(d); One(d + this.B); }", "", "",
+            "(*p).Two(x);"),
+        ("this_inner_field", "public void W(int d) { In.A = d; this.In.B = d + 1; In.A += 2; this.In.B++; A += d; B++; this.C += d; }", "", "",
+            "(*p).W(x);"),
+        ("this_inner_method", "public void W(int d) { In.Set(d); this.InS.A = d; this.In.Set(d + 1); }", "", "",
+            "(*p).W(x);"),
+        ("constructor_members", ThisProp + " public @T@(int v) { this = default; Prop = v; this.Prop += 1; In.A = v; C = v; D = 0; this.D++; }", "", "",
+            "@T@ n = new @T@(x); p->A = n.A; p->C = n.C; p->D = n.D; p->In.A = n.In.A;"),
+        ("ref_return_call", ThisProp, "", "static ref @T@ R(@T@* q) => ref *q;",
+            "R(p).Prop = x; R(p).Prop += 3; R(b + 2).Prop++;"),
+        ("ref_return_property", ThisProp + " public ref @T@ Following => ref *Next;", "", "",
+            "p->Next = b + 2; (*p).Following.Prop = x; p[0].Following.Prop += 3;"),
+        ("ref_conditional", ThisProp, "", "",
+            "(x > 0 ? ref b[0] : ref b[2]).Prop = x;"),
+        ("ref_parameter", ThisProp, "", "static void S(ref @T@ t, int d) { t.Prop = d; t.Prop += 1; }",
+            "S(ref *p, x);"),
+        ("span_element", ThisProp, "", "",
+            "Span<@T@> s = new Span<@T@>(b, 3); s[1].Prop = x; s[2].Prop += 2; s[0].Prop++;"),
+        ("auto_property", "// AUTO public void W(int d) { Auto = d; this.Auto += 1; }", "", "",
+            "p->Auto = x; r = M(r, p->Auto); (*p).Auto += 2; p->Auto++; (*p).W(x + 5); r = M(r, (*p).Auto);"),
+        ("copy_call_result", Counting, "", "static @T@ Read(@T@* q) => *q;",
+            "r = M(r, Read(p).Counting); r = M(r, p->A);"),
+        ("copy_property_value", Counting + " public @T@ Value => *Next;", "", "",
+            "p->Next = b + 2; r = M(r, (*p).Value.Counting); r = M(r, b[2].A);"),
+        ("copy_readonly_field_getter", Counting, "public struct Box_@T@ { public readonly @T@ R; public Box_@T@(@T@ r) { R = r; } }", "",
+            "Box_@T@ box = new Box_@T@(*p); r = M(r, box.R.Counting); r = M(r, box.R.A);"),
+        ("copy_readonly_field_method", Bumping, "public struct Box_@T@ { public readonly @T@ R; public Box_@T@(@T@ r) { R = r; } }", "",
+            "Box_@T@ box = new Box_@T@(*p); box.R.Bump(x); r = M(r, box.R.A);"),
+        ("copy_in_getter", Counting, "", "static int G(in @T@ t) => t.Counting;",
+            "r = M(r, G(in *p)); r = M(r, p->A);"),
+        ("copy_in_method", Bumping, "", "static void H(in @T@ t, int d) => t.Bump(d);",
+            "H(in *p, x);"),
+        ("copy_ref_readonly_getter", Counting, "", "",
+            "ref readonly @T@ rr = ref *p; r = M(r, rr.Counting); r = M(r, p->A);"),
+        ("copy_ref_readonly_method", Bumping, "", "",
+            "ref readonly @T@ rr = ref *p; rr.Bump(x);"),
+        ("copy_foreach_getter", Counting, "", "",
+            "foreach (@T@ item in new Span<@T@>(b, 3)) r = M(r, item.Counting); r = M(r, p->A);"),
+        ("copy_foreach_method", Bumping, "", "",
+            "foreach (@T@ item in new Span<@T@>(b, 3)) item.Bump(x);"),
+        // Shows what C# itself does with a method that writes, called on a foreach variable.
+        ("foreach_call_then_read", Bumping, "", "",
+            "foreach (@T@ item in new Span<@T@>(b, 3)) { item.Bump(x); r = M(r, item.A); }"),
+        ("copy_readonly_member", Counting + " public readonly int Peek() => Counting;", "", "",
+            "r = M(r, (*p).Peek()); r = M(r, p->A);"),
+    ];
+
+    private static string StructInstanceSource((string Name, string Members, string Top, string Helpers, string Body) item)
+    {
+        string[] types = ["ArrowExplicit", "ArrowSequential"];
+        var structs = PointerMemberStructs;
+        if (item.Members.Contains("In.Set", StringComparison.Ordinal))
+        {
+            const string innerField = "[FieldOffset(4)] public int B;";
+            var inner = structs.IndexOf(innerField, StringComparison.Ordinal) + innerField.Length;
+            structs = structs.Insert(inner, " public void Set(int v) { A = v; }");
+        }
+        var members = item.Members;
+        var parts = structs.Split("// @MEMBERS@");
+        var builder = new System.Text.StringBuilder(parts[0]);
+        for (var index = 0; index < types.Length; index++)
+        {
+            var own = members.Replace("@T@", types[index], StringComparison.Ordinal);
+            var rest = parts[index + 1];
+            if (own.StartsWith("// AUTO", StringComparison.Ordinal))
+            {
+                // Explicit layout gets an ordinary property over a field; the sequential struct gets a real auto-property.
+                own = own["// AUTO".Length..];
+                if (index == 0)
+                    own = "public long Auto { get => C; set => C = value; } " + own;
+            }
+            builder.Append(own).Append(rest);
+        }
+        // The auto-property is the last member of the sequential struct, so it takes the eight bytes freed here.
+        var source = "using System;\n" + builder.ToString();
+        if (members.StartsWith("// AUTO", StringComparison.Ordinal))
+            source = source.Replace("public long Pad3;", string.Empty, StringComparison.Ordinal);
+        builder = new System.Text.StringBuilder(source);
+        foreach (var type in types)
+            builder.Append('\n').Append(item.Top.Replace("@T@", type, StringComparison.Ordinal));
+        builder.Append("\n[TranspileToCUDA]\npublic static unsafe class ArrowProbe\n{\n");
+        builder.Append("    static long M(long a, long v) => a * 1000003 + v;\n");
+        foreach (var type in types)
+        {
+            builder.Append("    ").Append(item.Helpers.Replace("@T@", type, StringComparison.Ordinal)).Append('\n');
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $$"""
+                    public static long Case_{{type}}({{type}}* b, int x)
+                    {
+                        byte* raw = (byte*)b;
+                        for (int k = 0; k < 192; k++) raw[k] = (byte)(k * 31 + x * 7 + 5);
+                        for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
+                        {{type}}* p = b + 1;
+                        long r = 0;
+                        {{item.Body.Replace("@T@", type, StringComparison.Ordinal)}}
+                        for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
+                        long h = r;
+                        for (int k = 0; k < 192; k++) h = M(h, raw[k]);
+                        return h;
+                    }
+
+                    [CudaGlobal(Name = "k_{{type}}")]
+                    static void K_{{type}}(int* input, long* output, byte* memory, int n)
+                    {
+                        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                        if (i < n) output[i] = Case_{{type}}(({{type}}*)(memory + i * 192), input[i]);
+                    }
+
+                """);
+        }
+        builder.Append("}\n");
+        return builder.ToString();
+    }
+
+    [CudaFact]
+    public void CudaStructInstanceKindsMatchCSharp()
+    {
+        int[] inputs = [0, 1, 2, 3, -1, 100, 12345, -70000];
+        var failures = new List<string>();
+        foreach (var item in StructInstanceCases)
+        {
+            var compilation = CudaTestCompiler.CreateCompilation(StructInstanceSource(item));
+            using var image = new MemoryStream();
+            var emit = compilation.Emit(image);
+            if (!emit.Success)
+            {
+                failures.Add($"{item.Name} C#-ERROR {FormatDiagnostics(emit.Diagnostics)}");
+                continue;
+            }
+            var probe = System.Reflection.Assembly.Load(image.ToArray()).GetType("ArrowProbe")!;
+            var result = CudaTestCompiler.Transpile(compilation);
+            if (!result.Succeeded)
+            {
+                failures.Add($"{item.Name} REFUSED {result.Diagnostics.FirstOrDefault(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)}");
+                continue;
+            }
+            try
+            {
+                using var runtime = CudaTestRuntime.Create(result.Source);
+                var input = runtime.Allocate<int>(inputs);
+                var output = runtime.Allocate<long>(new long[inputs.Length]);
+                var memory = runtime.Allocate<byte>(new byte[inputs.Length * 192]);
+                foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
+                {
+                    var method = probe.GetMethod($"Case_{type}")!;
+                    var recordPointer = probe.Assembly.GetType(type)!.MakePointerType();
+                    var expected = inputs.Select(x => InvokeOnRecords(method, recordPointer, x)).ToArray();
+                    runtime.Launch($"k_{type}", 1, (uint)inputs.Length, 0, input, output, memory, (ulong)inputs.Length);
+                    var actual = runtime.Read<long>(output, inputs.Length);
+                    if (!expected.AsSpan().SequenceEqual(actual))
+                        failures.Add($"{item.Name} {type}: C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
+                }
+                runtime.Free(memory);
+                runtime.Free(output);
+                runtime.Free(input);
+            }
+            catch (InvalidOperationException exception)
+            {
+                failures.Add($"{item.Name} NVRTC {exception.Message.Split('\n')[0]}");
+            }
+        }
+
+        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+    }
+
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
             diagnostic.ToString()));
