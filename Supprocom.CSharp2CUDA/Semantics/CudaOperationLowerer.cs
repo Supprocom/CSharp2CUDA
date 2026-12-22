@@ -19,6 +19,8 @@ internal sealed class CudaOperationLowerer(
     private readonly Dictionary<SwitchStatementSyntax, string> patternSwitchBreakLabels = [];
     // Pointer locals declared as pointers to const.
     private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
+    // The variable that the members of the object initializer being lowered belong to.
+    private string? initializedObject;
     private int temporaryIndex;
     private int labelIndex;
 
@@ -1790,6 +1792,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         structure,
                         false,
                         creation.Syntax.GetLocation());
+                    if (creation.Initializer is { Initializers.IsEmpty: false } initializer)
+                        return LowerObjectInitializer(structure, typeName, initializer);
                     return ValueExpression(new CudaValueIr(
                         $"{typeName}{{}}",
                         structure,
@@ -1856,6 +1860,37 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     ? CudaViewMutability.ReadOnly
                     : CudaViewMutability.Writable
             });
+    }
+
+    // The members are assigned to a new value, one after the other, in the order written.
+    private CudaExpressionIr LowerObjectInitializer(
+        INamedTypeSymbol structure,
+        string typeName,
+        IObjectOrCollectionInitializerOperation initializer)
+    {
+        var location = initializer.Syntax.GetLocation();
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var name = NewTemporaryName();
+        prefix.Add(new CudaVariableDeclarationStatementIr(
+            typeName,
+            name,
+            new CudaValueIr("{}", structure, CudaEffectIr.None, true, location),
+            false,
+            location));
+        var enclosing = initializedObject;
+        initializedObject = name;
+        foreach (var member in initializer.Initializers)
+        {
+            var assigned = LowerOperation(member);
+            prefix.AddRange(assigned.Prefix);
+            prefix.Add(new CudaExpressionStatementIr(
+                ValueExpression(assigned.Value),
+                member.Syntax.GetLocation()));
+        }
+        initializedObject = enclosing;
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr(name, structure, CudaEffectIr.None, true, location));
     }
 
     private string?[] LowerConstructorArguments(
@@ -4122,6 +4157,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaExpressionIr LowerInstance(IInstanceReferenceOperation instance)
     {
+        if (instance.ReferenceKind == InstanceReferenceKind.ImplicitReceiver && initializedObject is not null)
+            return ReferenceExpression(initializedObject, instance.Type, instance.Syntax.GetLocation());
         if (function.IsConstructor)
         {
             return ReferenceExpression(
@@ -4205,6 +4242,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         CudaEffectIr.Read,
                         parameter.Syntax.GetLocation());
                 }
+            case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ImplicitReceiver } receiver
+                when initializedObject is not null:
+                return new CudaPlaceIr(
+                    [],
+                    initializedObject,
+                    $"&({initializedObject})",
+                    receiver.Type!,
+                    CudaEffectIr.Read,
+                    receiver.Syntax.GetLocation());
             case IInstanceReferenceOperation instance when function.HasInstance:
                 return new CudaPlaceIr(
                     [],
