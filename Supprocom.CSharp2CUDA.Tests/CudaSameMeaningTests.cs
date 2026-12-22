@@ -655,6 +655,10 @@ public sealed class CudaSameMeaningTests
             Replaced r = default;
             return r.X * 100 + r.Y + a;
             """),
+        ("delegate_without_a_parameter_list", """
+            int unused0 = b;
+            return ((Func<int, int, int>)delegate { return a * 3 + unused0; })(b, a);
+            """),
         // CASES
     ];
 }

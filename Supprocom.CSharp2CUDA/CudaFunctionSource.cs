@@ -152,11 +152,12 @@ internal sealed class CudaFunctionSource
             SimpleLambdaExpressionSyntax simple => SyntaxFactory.ParameterList(
                 SyntaxFactory.SingletonSeparatedList(simple.Parameter)),
             AnonymousMethodExpressionSyntax anonymous => anonymous.ParameterList ??
-                SyntaxFactory.ParameterList(),
+                UnnamedParameters(anonymous, method),
             _ => SyntaxFactory.ParameterList()
         };
-        var identifier = parameters.Parameters.FirstOrDefault()?.Identifier ??
-            syntax.GetFirstToken();
+        var identifier = syntax is AnonymousMethodExpressionSyntax { ParameterList: null }
+            ? syntax.GetFirstToken()
+            : parameters.Parameters.FirstOrDefault()?.Identifier ?? syntax.GetFirstToken();
         return new CudaFunctionSource(
             syntax,
             identifier,
@@ -173,6 +174,22 @@ internal sealed class CudaFunctionSource
             false,
             true,
             syntax.Body as ExpressionSyntax);
+    }
+
+    // delegate { } takes the parameters of its delegate type without naming them. The body cannot use them, so each
+    // gets a name that the body does not contain.
+    private static ParameterListSyntax UnnamedParameters(
+        AnonymousMethodExpressionSyntax syntax,
+        IMethodSymbol method)
+    {
+        var used = syntax.DescendantTokens().Select(static token => token.ValueText).ToHashSet(StringComparer.Ordinal);
+        return SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(method.Parameters.Select(parameter =>
+        {
+            var name = $"unused{parameter.Ordinal}";
+            while (used.Contains(name))
+                name += "x";
+            return SyntaxFactory.Parameter(SyntaxFactory.Identifier(name));
+        })));
     }
 
     public static CudaFunctionSource Create(
