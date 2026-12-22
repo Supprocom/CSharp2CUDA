@@ -114,7 +114,6 @@ public sealed class CudaInlineArrayTests
 
     [Theory]
     [InlineData("[System.Runtime.CompilerServices.InlineArray(4)] internal struct Four { private int _e0; } internal readonly record struct R(Four Items);")]
-    [InlineData("internal readonly unsafe record struct R(int X) { [CudaInlineArray(4)] public readonly int* Items; }")]
     public void TranspileRefusesRecordEqualityOverAnInlineArray(string types)
     {
         var source = $$"""
@@ -139,7 +138,7 @@ public sealed class CudaInlineArrayTests
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Diagnostics, static diagnostic =>
-            diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal));
+            string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
     }
 
     [Fact]

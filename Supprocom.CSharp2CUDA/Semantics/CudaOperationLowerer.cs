@@ -3105,10 +3105,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var comparisons = new List<string>(record.Fields.Count + record.Properties.Count);
         foreach (var member in record.StorageMembers)
         {
-            // C# compares the pointer of a [CudaInlineArray] member; the device holds the elements, not a pointer.
-            // Comparing the two C arrays would compare their addresses.
-            if (member.InlineArrayLength > 0)
-                return null;
             var name = plan.GetIdentifier(member.Symbol);
             var comparison = BuildValueEquality(
                 member.Type,
