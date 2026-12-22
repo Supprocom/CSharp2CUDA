@@ -694,6 +694,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public bool UsesArrayViews { get; private set; }
 
+    public void RequireArrayViews() => UsesArrayViews = true;
+
     public bool UsesTupleTypes { get; private set; }
 
     private void Build()

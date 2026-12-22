@@ -508,6 +508,13 @@ internal sealed class CudaModuleEmitter(
                 return get_length() == 0;
             }
 
+            __device__ csharp2cuda_readonly_array_view<T> as_span() const
+            {
+                return is_null
+                    ? csharp2cuda_readonly_array_view<T>(nullptr, 0, false)
+                    : csharp2cuda_readonly_array_view<T>(data, length, false);
+            }
+
             __device__ const T& operator[](int index) const
             {
                 if (is_null || (unsigned int)index >= (unsigned int)length)

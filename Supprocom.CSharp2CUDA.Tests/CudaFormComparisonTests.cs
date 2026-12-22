@@ -34,6 +34,30 @@ public sealed class CudaFormComparisonTests
     [InlineData("System.Span<Z> s = new Z[2]; s[1].X = p0; return s[1].X;")]
     public void CudaStructArrayFormsMatchCSharp(string body) => AssertMatches(Source(body, top: "public struct Z { public int X; }"));
 
+    [CudaTheory]
+    [InlineData("return T[p0 & 3];")]
+    [InlineData("return T.Length + p0;")]
+    [InlineData("int s = 0; foreach (int v in T) s += v; return s + p0;")]
+    [InlineData("int s = 0; for (int i = 0; i < T.Length; i++) s += T[i]; return s + p0;")]
+    [InlineData("ReadOnlySpan<int> s = T; return s[p0 & 3];")]
+    [InlineData("return At(T, p0 & 3);")]
+    [InlineData("return T[^1] + p0;")]
+    [InlineData("ReadOnlySpan<int> s = T.AsSpan(1, 2); return s[p0 & 1];")]
+    [InlineData("ReadOnlySpan<int> s = T[1..3]; return s[p0 & 1] + s.Length;")]
+    public void CudaConstantArrayFormsMatchCSharp(string body) =>
+        AssertMatches(Source(body, members: Table + " static int At(int[] a, int i) => a[i];"));
+
+    [Theory]
+    [InlineData("System.Span<int> s = T; s[0] = p0; return s[0];")]
+    [InlineData("Write(T); return p0;")]
+    public void TranspileRefusesWritesToAConstantArrayUsedAsAValue(string body)
+    {
+        var result = CudaTestCompiler.Transpile(Source(body, members: Table + " static void Write(int[] a) => a[0] = 1;"));
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Source);
+    }
+
     private static string Source(string body, string members = "", string top = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;

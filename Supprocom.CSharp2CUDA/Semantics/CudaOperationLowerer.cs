@@ -716,11 +716,17 @@ internal sealed class CudaOperationLowerer(
         }
         if (plan.TryGetConstantArray(field.Field, out var constant))
         {
-            return ReferenceExpression(
-                constant.EmittedName,
+            // As a value the table is a read-only array with its length; element access indexes the table itself.
+            plan.RequireArrayViews();
+            return ValueExpression(new CudaValueIr(
+                $"csharp2cuda_readonly_array_view<int>({constant.EmittedName}, {constant.Values.Length.ToString(CultureInfo.InvariantCulture)})",
                 field.Field.Type,
-                field.Syntax.GetLocation(),
-                CudaViewMutability.ReadOnly);
+                CudaEffectIr.None,
+                false,
+                field.Syntax.GetLocation())
+            {
+                ViewMutability = CudaViewMutability.ReadOnly
+            });
         }
         if (TryGetTupleFieldName(field.Field, out var tupleFieldName))
         {
@@ -906,7 +912,10 @@ internal sealed class CudaOperationLowerer(
             return InvalidExpression(element.Syntax.GetLocation());
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var targetExpression = LowerOperation(element.ArrayReference);
+        var targetExpression = element.Indices[0] is not IRangeOperation &&
+            TryGetConstantTable(element.ArrayReference, out var table)
+                ? table
+                : LowerOperation(element.ArrayReference);
         prefix.AddRange(targetExpression.Prefix);
         var target = targetExpression.Value;
         if (target.Type is IPointerTypeSymbol)
@@ -1980,7 +1989,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 invocation.Syntax.GetLocation())
             {
-                ViewMutability = CudaViewMutability.Writable
+                ViewMutability = source.ViewMutability == CudaViewMutability.ReadOnly
+                    ? CudaViewMutability.ReadOnly
+                    : CudaViewMutability.Writable
             });
     }
 
@@ -4300,6 +4311,18 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             field.Syntax.GetLocation());
     }
 
+    private bool TryGetConstantTable(IOperation array, out CudaExpressionIr table)
+    {
+        if (array is IFieldReferenceOperation { Field: var field } &&
+            plan.TryGetConstantArray(field, out var constant))
+        {
+            table = ReferenceExpression(constant.EmittedName, field.Type, array.Syntax.GetLocation(), CudaViewMutability.ReadOnly);
+            return true;
+        }
+        table = null!;
+        return false;
+    }
+
     private CudaPlaceIr LowerElementPlace(IArrayElementReferenceOperation element)
     {
         if (element.Indices.Length != 1)
@@ -4314,7 +4337,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 element.Syntax.GetLocation());
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var targetExpression = LowerOperation(element.ArrayReference);
+        var targetExpression = element.Indices[0] is not IRangeOperation &&
+            TryGetConstantTable(element.ArrayReference, out var table)
+                ? table
+                : LowerOperation(element.ArrayReference);
         prefix.AddRange(targetExpression.Prefix);
         var target = targetExpression.Value;
         if (target.Type is IPointerTypeSymbol)
