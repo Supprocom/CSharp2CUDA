@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -477,7 +479,24 @@ public sealed class CudaConversionParityTests
         var index = result.Source.IndexOf(normalized, StringComparison.Ordinal);
         Assert.True(index >= 0, "guard missing");
         Assert.Equal(index, result.Source.LastIndexOf(normalized, StringComparison.Ordinal));
-        Assert.True(index < result.Source.IndexOf("#ifndef CSHARP2CUDA_INTEGER_SEMANTICS_0_1", StringComparison.Ordinal));
+        Assert.True(index < result.Source.IndexOf("#ifndef CSHARP2CUDA_INTEGER_SEMANTICS_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void IntegerSemanticsIncludeGuardIsNamedByItsContents()
+    {
+        var source = Transpile(MinimalSource).Source;
+
+        const string Start = "#ifndef CSHARP2CUDA_INTEGER_SEMANTICS_";
+        var start = source.IndexOf(Start, StringComparison.Ordinal);
+        Assert.True(start >= 0, source);
+        var name = source[(start + "#ifndef ".Length)..source.IndexOf('\n', start)];
+        var header = $"#ifndef {name}\n#define {name}\n";
+        Assert.Equal(start, source.IndexOf(header, StringComparison.Ordinal));
+        var bodyStart = start + header.Length;
+        var body = source[bodyStart..source.IndexOf("\n#endif", bodyStart, StringComparison.Ordinal)];
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)), 0, 8);
+        Assert.Equal("CSHARP2CUDA_INTEGER_SEMANTICS_" + hash, name);
     }
 
     [Fact]

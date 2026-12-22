@@ -36,7 +36,6 @@ internal static class CudaIdentifier
     private static readonly HashSet<string> RuntimeIdentifiers = new(StringComparer.Ordinal)
     {
         "CSHARP2CUDA_GLOBAL_TIMER_0_1",
-        "CSHARP2CUDA_INTEGER_SEMANTICS_0_1",
         "CSHARP2CUDA_VOLATILE_MAPPED_MEMORY_0_1",
         "asin",
         "atomicAdd",
@@ -77,7 +76,8 @@ internal static class CudaIdentifier
             Keywords.Contains(name) ||
             RuntimeIdentifiers.Contains(name) ||
             name.Contains("__", StringComparison.Ordinal) ||
-            name.StartsWith("csharp2cuda_", StringComparison.Ordinal))
+            name.StartsWith("csharp2cuda_", StringComparison.Ordinal) ||
+            name.StartsWith(CudaModuleEmitter.IntegerSemanticsGuardPrefix, StringComparison.Ordinal))
         {
             return false;
         }

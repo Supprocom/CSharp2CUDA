@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Emission;
 
@@ -26,7 +28,7 @@ internal sealed class CudaModuleEmitter(
         {
             if (options.RequireExactMathOptions)
                 sections.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
+            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(GuardedIntegerSemantics)));
         }
         if (plan.UsesTupleTypes)
             sections.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
@@ -1005,9 +1007,9 @@ internal sealed class CudaModuleEmitter(
         #endif
         """;
 
+    internal const string IntegerSemanticsGuardPrefix = "CSHARP2CUDA_INTEGER_SEMANTICS_";
+
     private const string IntegerSemantics = """
-        #ifndef CSHARP2CUDA_INTEGER_SEMANTICS_0_1
-        #define CSHARP2CUDA_INTEGER_SEMANTICS_0_1
         static_assert(sizeof(unsigned short) == 2, "C# char requires 16 bits");
         static_assert(sizeof(int) == 4, "CSharp2CUDA requires a 32-bit CUDA int.");
         static_assert(sizeof(long long) == 8, "CSharp2CUDA requires a 64-bit CUDA long long.");
@@ -1660,6 +1662,16 @@ internal sealed class CudaModuleEmitter(
         static __device__ __forceinline__ short csharp2cuda_i16_post_increment(short& target) { short result = target; target = csharp2cuda_i16_from_bits((unsigned int)(int)target + 1u); return result; }
         static __device__ __forceinline__ short csharp2cuda_i16_pre_decrement(short& target) { return target = csharp2cuda_i16_from_bits((unsigned int)(int)target - 1u); }
         static __device__ __forceinline__ short csharp2cuda_i16_post_decrement(short& target) { short result = target; target = csharp2cuda_i16_from_bits((unsigned int)(int)target - 1u); return result; }
-        #endif
         """;
+
+    // The include guard carries a hash of the helpers: two modules whose helpers differ cannot share one
+    // definition silently, and concatenating them is a redefinition error instead.
+    private static readonly string GuardedIntegerSemantics = GuardByContents(IntegerSemanticsGuardPrefix, IntegerSemantics);
+
+    private static string GuardByContents(string prefix, string helpers)
+    {
+        var body = helpers.Replace("\r\n", "\n", StringComparison.Ordinal);
+        var name = prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body)), 0, 8);
+        return $"#ifndef {name}\n#define {name}\n{body}\n#endif";
+    }
 }
