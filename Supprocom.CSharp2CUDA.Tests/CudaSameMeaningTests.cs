@@ -192,6 +192,38 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
+    private const string Swapped =
+        "internal readonly record struct Swapped(int X, int Y) " +
+        "{ public void Deconstruct(out int x, out int y) { x = Y; y = X; } }";
+
+    // A declared Deconstruct is translated only when something calls it by name, so each body does.
+    private const string CallSwapped = "Swapped s = new(a, b); int p, q; s.Deconstruct(out p, out q); ";
+
+    // Two of the three parameters have storage of their own, and the extension gives them the other way round.
+    private const string Extended =
+        "internal readonly record struct Extended(int X, int Y, int Z) { public int Z => 0; } " +
+        "internal static class Extensions " +
+        "{ public static void Deconstruct(this Extended e, out int x, out int y) { x = e.Y; y = e.X; } }";
+
+    [Theory]
+    [InlineData(CallSwapped + "int x, y; (x, y) = s; return x - y + p - q;", Swapped)]
+    [InlineData(CallSwapped + "var (x, y) = s; return x - y + p - q;", Swapped)]
+    [InlineData(CallSwapped + "var ((x, y), z) = (s, 1); return x - y + z + p - q;", Swapped)]
+    [InlineData(
+        CallSwapped + "var ((x, y), z) = new Outer(s, 1); return x - y + z + p - q;",
+        Swapped + " internal readonly record struct Outer(Swapped S, int Z);")]
+    [InlineData(
+        CallSwapped + "int r = p - q; foreach (var (x, y) in new ReadOnlySpan<Swapped>(&s, 1)) r += x - y; return r;",
+        Swapped)]
+    [InlineData("Extended e = default; var (x, y) = e; return x - y + a;", Extended)]
+    public void TranspileRefusesADeconstructionThatCallsADeclaredDeconstruct(string body, string types)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(body, types));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA005");
+    }
+
     private static string ModuleSource(string body, string types = "", string members = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;

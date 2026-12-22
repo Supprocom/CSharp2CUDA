@@ -3057,6 +3057,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             record.IsPositionalRecord;
         if (!CudaEmissionPlan.IsTupleType(assignment.Value.Type) && !isRecord)
             return UnsupportedExpression(assignment);
+        // The components are copied here. That is what the generated Deconstruct does, and not what a declared or an
+        // extension Deconstruct does, so an assignment for which C# calls one of those is refused.
+        if (assignment.Syntax is AssignmentExpressionSyntax syntax &&
+            CallsDeclaredDeconstruct(semanticModel.GetDeconstructionInfo(syntax)))
+        {
+            return UnsupportedExpression(assignment);
+        }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var targets = new Dictionary<IOperation, string>();
         LocateDeconstructionTargets(assignment.Target, targets, prefix);
@@ -3090,6 +3097,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 true,
                 assignment.Syntax.GetLocation()));
     }
+
+    private static bool CallsDeclaredDeconstruct(DeconstructionInfo deconstruction) =>
+        deconstruction.Method is { } method && !CudaEmissionPlan.IsGeneratedPositionalRecordMember(method) ||
+        deconstruction.Nested.Any(CallsDeclaredDeconstruct);
 
     private static void CollectDeconstructionDeclarations(
         IOperation operation,
