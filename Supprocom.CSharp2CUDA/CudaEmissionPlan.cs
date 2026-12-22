@@ -4607,8 +4607,15 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             ReferenceEquals(invocation.Instance, current);
     }
 
+    // The getter of X => e is declared by the arrow clause; the property or indexer around it is what is translated.
+    private static SyntaxNode GetDeclaration(SyntaxReference reference)
+    {
+        var node = reference.GetSyntax();
+        return node is ArrowExpressionClauseSyntax { Parent: BasePropertyDeclarationSyntax property } ? property : node;
+    }
+
     private static bool HasSourceBody(IMethodSymbol method) =>
-        method.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() switch
+        method.DeclaringSyntaxReferences.Any(reference => GetDeclaration(reference) switch
         {
             AccessorDeclarationSyntax accessor =>
                 accessor.Body is not null || accessor.ExpressionBody is not null,
@@ -4639,7 +4646,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                      .OrderBy(static reference => reference.SyntaxTree.FilePath, StringComparer.Ordinal)
                      .ThenBy(static reference => reference.Span.Start))
         {
-            var node = syntaxReference.GetSyntax();
+            var node = GetDeclaration(syntaxReference);
             var candidate = node switch
             {
                 MethodDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),

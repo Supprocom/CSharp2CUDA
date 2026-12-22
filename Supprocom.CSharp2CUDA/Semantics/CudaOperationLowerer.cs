@@ -61,7 +61,8 @@ internal sealed class CudaOperationLowerer(
         if (function.Syntax.ExpressionBodyExpression is { } expression)
         {
             var contextualConversion = FindContextualConversionOperation(
-                semanticModel.GetOperation(function.Syntax.Node),
+                semanticModel.GetOperation(function.Syntax.Node) ??
+                    (function.Syntax.ExpressionBody is { } arrow ? semanticModel.GetOperation(arrow) : null),
                 expression);
             CudaStatementIr statement = function.Symbol.ReturnsVoid
                 ? new CudaExpressionStatementIr(

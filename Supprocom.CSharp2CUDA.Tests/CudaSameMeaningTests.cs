@@ -304,6 +304,15 @@ public sealed class CudaSameMeaningTests
 
         internal readonly record struct Holder(Counted T);
 
+        internal struct Arrowed
+        {
+            public int A;
+            public int B;
+            public long Doubled => A * 2;
+            public int this[int i] => i == 0 ? A : B;
+            public long Through() => this.Doubled * 3 + this[1];
+        }
+
         internal readonly unsafe record struct Bumping(Counter C)
         {
             public void Deconstruct(out int x, out int y) { (*C.Calls)++; x = 1; y = 2; }
@@ -717,6 +726,13 @@ public sealed class CudaSameMeaningTests
             var s = new Bumping(new Counter { Calls = &calls });
             int p, q;
             return calls * 1000 + ((p, q) = s).Item2 * 100 + calls;
+            """),
+        ("expression_bodied_property_and_indexer", """
+            Arrowed s = default;
+            s.A = a;
+            s.B = b;
+            Arrowed* p = &s;
+            return (int)(s.Doubled + s[1] * 3 + s.Through() * 5 + p->Doubled * 7 + (*p)[0] * 11);
             """),
         // CASES
     ];
