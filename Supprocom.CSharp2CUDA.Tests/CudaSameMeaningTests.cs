@@ -1,0 +1,501 @@
+using System.Globalization;
+using System.Reflection;
+using System.Runtime.Loader;
+using Microsoft.CodeAnalysis;
+using Xunit;
+
+namespace Supprocom.CSharp2CUDA.Tests;
+
+// Forms that were accepted and meant something else on the GPU.
+// The expected value of every case is produced by the C# method itself, compiled and run by the test.
+public sealed class CudaSameMeaningTests
+{
+    private static readonly (int A, int B)[] Inputs = [(0, 0), (1, 2), (2, -1), (3, 1), (-3, 3), (5, -2)];
+
+    public static TheoryData<string> CaseNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (var item in Cases)
+            data.Add(item.Name);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(CaseNames))]
+    public void TranspileAcceptsTheCase(string name)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(Body(name)));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
+    [CudaTheory]
+    [MemberData(nameof(CaseNames))]
+    public void CudaGivesTheValueManagedCodeGives(string name)
+    {
+        var source = ModuleSource(Body(name));
+        Compare(name, source, source);
+    }
+
+    // The atomics and views of Cuda have no managed code: C#'s value is that of the plain statements.
+    [CudaTheory]
+    [InlineData(
+        "int* s = stackalloc int[4]; s[0] = a; int v = b + 10; Cuda.AtomicAdd(value: v, location: ref s[0]); return s[0] * 100 + v;",
+        "int* s = stackalloc int[4]; s[0] = a; int v = b + 10; s[0] += v; return s[0] * 100 + v;")]
+    [InlineData(
+        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; Cuda.AtomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;",
+        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; s[i] += i++; int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;")]
+    [InlineData(
+        "int* s = stackalloc int[4]; s[0] = a; Cuda.AtomicCompareExchange(value: 7, compare: b, location: ref s[0]); return s[0];",
+        "int* s = stackalloc int[4]; s[0] = a; if (s[0] == b) s[0] = 7; return s[0];")]
+    [InlineData(
+        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; int[] v = Cuda.ReadOnlyArray<int>(length: 5, address: s + 2); return v.Length * 100 + v[0];",
+        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; var v = new ReadOnlySpan<int>(s + 2, 5); return v.Length * 100 + v[0];")]
+    public void CudaGivesTheValueOfThePlainStatements(string body, string plain) =>
+        Compare(body, ModuleSource(body), ModuleSource(plain));
+
+    private static void Compare(string name, string source, string managedSource)
+    {
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        var managed = LoadManaged(managedSource);
+        using var runtime = CudaTestRuntime.Create(result.Source);
+
+        foreach (var (a, b) in Inputs)
+        {
+            var expected = (int)managed.Invoke(null, [a, b])!;
+            var input = runtime.Allocate<int>([a, b]);
+            var output = runtime.Allocate<int>([int.MinValue]);
+            try
+            {
+                runtime.Launch("k", 1, 1, 0, input, output);
+                var actual = runtime.Read<int>(output, 1)[0];
+                Assert.True(
+                    expected == actual,
+                    string.Create(CultureInfo.InvariantCulture, $"{name}({a}, {b}): C# {expected}, CUDA {actual}"));
+            }
+            finally
+            {
+                runtime.Free(output);
+                runtime.Free(input);
+            }
+        }
+    }
+
+    private static string Body(string name) =>
+        Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
+
+    private static MethodInfo LoadManaged(string source)
+    {
+        var compilation = CudaTestCompiler.CreateCompilation(source);
+        using var stream = new MemoryStream();
+        var emit = compilation.Emit(stream);
+        Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error)));
+        stream.Position = 0;
+        var context = new AssemblyLoadContext(null, isCollectible: true);
+        var assembly = context.LoadFromStream(stream);
+        var type = assembly.GetType("MeaningModule", throwOnError: true)!;
+        return type.GetMethod("Case", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+    }
+
+    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
+        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.ToString()));
+
+    private static string ModuleSource(string body, string types = "") => $$"""
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        internal struct Item
+        {
+            public int A;
+            public int B;
+            private int c;
+            public int C { get; set; }
+            public int Wrapped { get => c; set => c = value * 10; }
+            public int Total() => A * 1000 + B * 100 + C * 10 + c;
+        }
+
+        internal readonly record struct Key(int X, int Y)
+        {
+            public bool Equals(Key other) => X == other.X;
+            public override int GetHashCode() => X;
+        }
+
+        internal readonly record struct Same(int X, int Y)
+        {
+            public bool Equals(Same other) => X == other.X && Y == other.Y;
+            public override int GetHashCode() => X;
+        }
+
+        internal readonly record struct Wrap(Key K, int Z);
+
+        internal unsafe struct Flag
+        {
+            public int V;
+            public int* Count;
+            public Flag(int v, int* count) { V = v; Count = count; }
+            public static bool operator true(Flag x) { (*x.Count)++; return x.V > 0; }
+            public static bool operator false(Flag x) { (*x.Count)++; return x.V <= 0; }
+            public static Flag operator &(Flag x, Flag y) => new Flag(x.V * 10 + y.V, x.Count);
+            public static Flag operator |(Flag x, Flag y) => new Flag(x.V * 20 + y.V, x.Count);
+        }
+
+        internal readonly record struct Num(int V)
+        {
+            public static Num operator ++(Num x) => new Num(x.V + 1);
+            public static Num operator +(Num x, Num y) => new Num(x.V + y.V);
+            public static implicit operator Num(int v) => new Num(v * 2);
+        }
+
+        internal readonly record struct Small(int V)
+        {
+            public static implicit operator int(Small s) => s.V;
+        }
+
+        internal record struct Tally(int X)
+        {
+            public int Seen;
+            public bool Equals(Tally other) { Seen++; return X == other.X; }
+            public override int GetHashCode() => X;
+        }
+
+        internal readonly record struct Holder(Tally T);
+
+        [System.Runtime.CompilerServices.InlineArray(4)]
+        internal struct Four
+        {
+            private int _e0;
+        }
+
+        internal struct Box
+        {
+            public Four Items;
+            public int N;
+        }
+
+        internal struct Spot
+        {
+            public int A;
+            public readonly Spot Moved(int by) => new Spot { A = A + by };
+        }
+
+        {{types}}
+
+        [TranspileToCUDA]
+        internal static unsafe class MeaningModule
+        {
+            public static int Case(int a, int b)
+            {
+        {{body}}
+            }
+
+            [CudaGlobal(Name = "k")]
+            private static void K(int* input, int* result)
+            {
+                result[0] = Case(input[0], input[1]);
+            }
+        }
+        """;
+
+    private static readonly (string Name, string Body)[] Cases =
+    [
+        ("object_initializer", """
+            var x = new Item { A = a, B = b + 1, C = 3, Wrapped = a + b };
+            return x.Total();
+            """),
+        ("object_initializer_values_in_order", """
+            int i = a;
+            var x = new Item { A = i++, B = i++, C = i };
+            return x.Total() + i * 7;
+            """),
+        ("constant_floating_to_integer_out_of_range", """
+            const double huge = 1e20;
+            int r = unchecked((int)huge);
+            r = r * 31 + unchecked((int)-1e20f);
+            r = r * 31 + (int)unchecked((uint)-5.5);
+            r = r * 31 + unchecked((byte)300.7);
+            r = r * 31 + unchecked((sbyte)-200.0);
+            r = r * 31 + unchecked((char)70000.0);
+            r = r * 31 + (int)unchecked((long)1e30);
+            r = r * 31 + unchecked((int)double.NaN);
+            r = r * 31 + unchecked((int)2.5);
+            return r + a;
+            """),
+        ("nan_constant_pattern", """
+            double d = a > 1 ? double.NaN : a;
+            float f = b > 0 ? float.NaN : b;
+            int r = d is double.NaN ? 1 : 0;
+            r = r * 3 + (d is not double.NaN ? 1 : 0);
+            r = r * 3 + (f is float.NaN or 0f ? 1 : 0);
+            r = r * 3 + (d switch { double.NaN when a > 0 => 1, > 0 => 2, _ => 0 });
+            switch (d)
+            {
+                case double.NaN: r = r * 3 + 1; break;
+                case < 0: r = r * 3 + 2; break;
+                default: r = r * 3; break;
+            }
+            return r;
+            """),
+        ("deconstruction_locates_targets_first", """
+            int* s = stackalloc int[8];
+            for (int k = 0; k < 8; k++) s[k] = k;
+            int i = a & 3;
+            (i, s[i]) = (i + 1, 50);
+            int r = i;
+            for (int k = 0; k < 8; k++) r = r * 31 + s[k];
+            (s[i++], s[i]) = (i, i + 20);
+            for (int k = 0; k < 8; k++) r = r * 31 + s[k];
+            int* p = s;
+            (p, *p) = (s + 3, 70);
+            (s[i], s[i - 1]) = (s[i - 1], s[i]);
+            for (int k = 0; k < 8; k++) r = r * 31 + s[k];
+            return r * 31 + *p + i;
+            """),
+        ("local_function_writes_by_deconstruction", """
+            int x = a, y = b;
+            void Swap() { (x, y) = (y, x); }
+            Swap();
+            return x * 100 + y;
+            """),
+        ("local_function_binds_a_captured_variable_by_ref", """
+            int x = a, y = b;
+            void Add() { ref int r = ref x; r += 10; }
+            ref int Pick() => ref y;
+            Add();
+            Pick() += 20;
+            return x * 100 + y;
+            """),
+        ("local_function_reads_a_variable_passed_to_it_by_ref", """
+            int x = a, z = b;
+            int Change(ref int other) { other += 3; return z * 100 + x; }
+            ref int r = ref x;
+            return Change(ref z) * 1000 + Change(ref r);
+            """),
+        ("named_arguments_of_slices_and_spans", """
+            int* p = stackalloc int[16];
+            for (int k = 0; k < 16; k++) p[k] = k * 3 + 1;
+            Span<int> s = new Span<int>(length: 12, pointer: p);
+            int i = a & 3;
+            Span<int> t = s.Slice(length: 4, start: i);
+            int r = t.Length * 1000 + t[0];
+            Span<int> u = s.Slice(length: i + 2, start: i++);
+            r = r * 31 + u.Length * 1000 + u[0];
+            return r * 31 + i;
+            """),
+        ("array_initializer_elements_in_order", """
+            int i = a;
+            int* s = stackalloc int[] { i, b > -9 ? i++ : 0, i, b > -9 ? ++i : 0 };
+            return s[0] * 1000 + s[1] * 100 + s[2] * 10 + s[3] + i * 7;
+            """),
+        ("record_with_its_own_equals", """
+            var x = new Key(a, 1);
+            var y = new Key(b, 2);
+            int r = x == y ? 1 : 0;
+            r = r * 3 + (x != y ? 1 : 0);
+            r = r * 3 + (x.Equals(y) ? 1 : 0);
+            r = r * 3 + ((x, 5) == (y, 5) ? 1 : 0);
+            r = r * 3 + (new Wrap(x, 7) == new Wrap(y, 7) ? 1 : 0);
+            r = r * 3 + (new Wrap(x, 7).Equals(new Wrap(y, 7)) ? 1 : 0);
+            r = r * 3 + ((new Wrap(x, b), 1) != (new Wrap(y, a), 1) ? 1 : 0);
+            r = r * 3 + (new Same(a, b) == new Same(b, a) ? 1 : 0);
+            return r;
+            """),
+        ("continue_in_foreach", """
+            System.Span<int> s = stackalloc int[] { a, b, a + b, 4 };
+            int r = 0;
+            foreach (int x in s)
+            {
+                if (x == 0)
+                    continue;
+                int y = x * 3;
+                r = r * 5 + y;
+            }
+            return r;
+            """),
+        ("continue_before_declarations_in_for_while_and_do", """
+            int r = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                if (i == b)
+                    continue;
+                int y = i + a;
+                r = r * 5 + y;
+            }
+            int j = 0;
+            while (j < 4)
+            {
+                j++;
+                if (j == b)
+                    continue;
+                int y = j + a;
+                r = r * 5 + y;
+            }
+            int k = 0;
+            do
+            {
+                k++;
+                if (k == b)
+                    continue;
+                int y = k + a;
+                r = r * 5 + y;
+            }
+            while (k < 4);
+            int m = 0;
+            for (int i = 0; i < 3; i++)
+                if (m++ == b) continue; else r = r * 3 + m;
+            return r;
+            """),
+        ("break_out_of_a_switch_with_declarations_in_a_loop", """
+            int r = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                switch (i + b)
+                {
+                    case 0:
+                        int x = i + a;
+                        r = r * 5 + x;
+                        break;
+                    case 1:
+                        int y = i * 2;
+                        r = r * 5 + y;
+                        break;
+                    case 2:
+                        continue;
+                    default:
+                        r++;
+                        break;
+                }
+                r = r * 3 + 1;
+            }
+            return r;
+            """),
+        ("user_operators_true_false_and_short_circuit", """
+            int calls = 0;
+            int* count = &calls;
+            var x = new Flag(a, count);
+            var y = new Flag(b, count);
+            var p = x && y;
+            var q = x || y;
+            int r = p.V * 100 + q.V;
+            if (x)
+                r += 1000;
+            if (x && y)
+                r += 2000;
+            r += x ? 3000 : 4000;
+            int n = 0;
+            while (new Flag(3 - n, count))
+                n++;
+            return r * 100 + n * 10 + calls;
+            """),
+        ("user_operators_compound_increment_and_conversion", """
+            var x = new Num(a);
+            var old = x++;
+            var next = ++x;
+            x += new Num(b);
+            x += 3;
+            int r = old.V * 1000 + next.V * 100 + x.V;
+            r += Twice(b);
+            switch (new Small(a))
+            {
+                case 1:
+                    r += 5;
+                    break;
+                default:
+                    r += 7;
+                    break;
+            }
+            return r;
+
+            static int Twice(Num value) => value.V * 2;
+            """),
+        ("locals_read_through_a_pointer_before_assignment", """
+            int x;
+            int* p = &x;
+            int r = *p;
+            Item item;
+            Item* q = &item;
+            q->A = a;
+            r = r * 100 + q->A;
+            return r * 100 + q->B + b;
+            """),
+        ("operand_read_before_a_function_whose_operator_writes", """
+            int calls = 0;
+            int* count = &calls;
+            int r = calls + Test(a, count);
+            return r * 100 + calls;
+
+            static int Test(int v, int* count)
+            {
+                var x = new Flag(v, count);
+                if (x)
+                {
+                    return 5;
+                }
+                return 7;
+            }
+            """),
+        ("comparisons_hand_a_writing_equals_copies", """
+            Tally x = default;
+            x.X = a;
+            Tally y = default;
+            y.X = b;
+            int r = (x, 1) == (y, 1) ? 1 : 0;
+            r = r * 3 + (new Holder(x) == new Holder(y) ? 1 : 0);
+            return r * 100 + x.Seen * 10 + y.Seen;
+            """),
+        ("explicit_call_of_a_writing_equals_changes_the_receiver", """
+            Tally x = default;
+            x.X = a;
+            Tally y = default;
+            y.X = b;
+            int r = x.Equals(y) ? 1 : 0;
+            r = r * 3 + (x.Equals(y) ? 1 : 0);
+            return r * 100 + x.Seen * 10 + y.Seen;
+            """),
+        ("break_in_a_pattern_switch_before_a_case_that_needs_temporaries", """
+            int r = 0;
+            switch (b - a)
+            {
+                case > 0:
+                    r = 1;
+                    break;
+                case -(10 / 5):
+                    r = 2;
+                    break;
+                default:
+                    r = 3;
+                    break;
+            }
+            return r;
+            """),
+        ("deconstruction_locates_inline_array_elements_first", """
+            Box x = default;
+            int i = a & 1;
+            (i, x.Items[i]) = (i + 1, 50);
+            (x.Items[i++], x.Items[i]) = (i, i + 20);
+            int r = i;
+            for (int k = 0; k < 4; k++) r = r * 31 + x.Items[k];
+            return r;
+            """),
+        ("local_function_sees_a_write_through_a_ref_to_an_inline_array_element", """
+            Box x = default;
+            x.Items[0] = a;
+            x.Items[1] = b;
+            int r = Bump(ref x.Items[0]);
+            ref int second = ref x.Items[1];
+            r = r * 100 + Bump(ref second);
+            return r * 100 + x.Items[0] + x.Items[1];
+
+            int Bump(ref int slot)
+            {
+                slot += 5;
+                return x.Items[0] * 10 + x.Items[1];
+            }
+            """),
+        ("object_initializer_in_a_readonly_member", """
+            var s = new Spot { A = a };
+            return s.Moved(b).A;
+            """),
+        // CASES
+    ];
+}

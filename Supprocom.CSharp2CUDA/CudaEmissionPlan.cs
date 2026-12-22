@@ -3257,7 +3257,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 {
                     continue;
                 }
-                var byReference = RequiresReferenceCapture(operation);
+                var byReference = RequiresReferenceCapture(operation) ||
+                    IsAliasedInMember(symbol, localFunction);
                 if (GetCaptureRefKind(symbol) != RefKind.None)
                 {
                     byReference = true;
@@ -3356,6 +3357,62 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         _ => RefKind.None
     };
 
+    // A captured variable that has a second name (a ref, or a ref parameter of a local function) can change
+    // while the local function runs, or be changed through it, so a copy taken at the call would not do.
+    // C# does not allow a pointer to a captured variable (CS1686).
+    private static bool IsAliasedInMember(ISymbol symbol, CudaFunctionPlan localFunction)
+    {
+        var member = localFunction.Syntax.Node.Ancestors().FirstOrDefault(static node =>
+            node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax);
+        var root = member is null ? null : localFunction.Model.GetOperation(member);
+        return root is not null && root.DescendantsAndSelf().Any(operation =>
+            SymbolEqualityComparer.Default.Equals(
+                operation switch
+                {
+                    ILocalReferenceOperation local => local.Local,
+                    IParameterReferenceOperation parameter => parameter.Parameter,
+                    _ => null
+                },
+                symbol) &&
+            IsAliasingUse(operation));
+    }
+
+    private static bool IsAliasingUse(IOperation reference)
+    {
+        if (IsBoundByRef(reference.Syntax))
+            return true;
+        for (var current = reference; current.Parent is { } parent; current = parent)
+        {
+            if (parent is IArgumentOperation
+                {
+                    Parameter.RefKind: RefKind.Ref or RefKind.Out,
+                    Parent: IInvocationOperation { TargetMethod.MethodKind: MethodKind.LocalFunction }
+                })
+            {
+                return true;
+            }
+            if (parent is not (IFieldReferenceOperation { Instance.Type.IsValueType: true } or
+                IInlineArrayAccessOperation or IConversionOperation or IParenthesizedOperation))
+            {
+                break;
+            }
+        }
+        return false;
+    }
+
+    // ref x, ref x.F, ref x[i] of an inline array and ref (c ? x : y): a ref local, a ref assignment, a ref return or a ref branch.
+    private static bool IsBoundByRef(SyntaxNode syntax)
+    {
+        while (syntax.Parent is ParenthesizedExpressionSyntax ||
+            syntax.Parent is MemberAccessExpressionSyntax member && member.Expression == syntax ||
+            syntax.Parent is ElementAccessExpressionSyntax element && element.Expression == syntax ||
+            syntax.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != syntax)
+        {
+            syntax = syntax.Parent;
+        }
+        return syntax.Parent is RefExpressionSyntax;
+    }
+
     private static bool RequiresReferenceCapture(IOperation reference)
     {
         for (var current = reference; current.Parent is { } parent; current = parent)
@@ -3369,9 +3426,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 parent is IArgumentOperation argument &&
                 argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out ||
                 parent is IAddressOfOperation ||
+                parent is IDeconstructionAssignmentOperation deconstruction &&
+                ContainsOperation(deconstruction.Target, current) ||
                 parent is IInvocationOperation invocation &&
                 ReferenceEquals(invocation.Instance, current) &&
-                !invocation.TargetMethod.IsReadOnly)
+                !invocation.TargetMethod.IsReadOnly ||
+                parent is IPropertyReferenceOperation
+                {
+                    Property: { GetMethod.IsReadOnly: false, ContainingType: { IsValueType: true, IsReadOnly: false } }
+                } property &&
+                ReferenceEquals(property.Instance, current))
             {
                 return true;
             }
@@ -4342,6 +4406,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             return false;
         }
+        // Operators, conversions and record comparisons call methods without an invocation in the syntax.
+        var body = function.Model.GetOperation(function.Syntax.Body);
+        if (body is not null && EnumerateOperations(body).Any(CallsImpureMethodImplicitly))
+            return false;
         foreach (var node in function.Syntax.Body.DescendantNodes())
         {
             if (node is InvocationExpressionSyntax invocation)
@@ -4372,6 +4440,25 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             }
         }
         return true;
+    }
+
+    private bool CallsImpureMethodImplicitly(IOperation operation)
+    {
+        var called = operation switch
+        {
+            ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
+            IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedPositionalRecordMember(method) =>
+                GetComparedEquals(binary.LeftOperand.Type),
+            IBinaryOperation { OperatorMethod: { } method } binary => GetShortCircuitTest(binary) is { } test
+                ? [method, test]
+                : [method],
+            IUnaryOperation { OperatorMethod: { } method } => [method],
+            IConversionOperation { OperatorMethod: { } method } => [method],
+            ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
+            IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
+            _ => []
+        };
+        return called.Any(method => !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
     }
 
     private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model, IMethodSymbol owner)
@@ -5057,6 +5144,16 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IInvocationOperation invocation
                 when IsGeneratedPositionalRecordMember(invocation.TargetMethod):
+                if (invocation.Instance is not null &&
+                    string.Equals(invocation.TargetMethod.Name, nameof(object.Equals), StringComparison.Ordinal))
+                {
+                    foreach (var equals in GetComparedEquals(invocation.Instance.Type))
+                        yield return new CudaCallSite(equals, invocation.Syntax);
+                }
+                break;
+            case ITupleBinaryOperation tuple:
+                foreach (var equals in GetComparedEquals(tuple.LeftOperand.Type))
+                    yield return new CudaCallSite(equals, tuple.Syntax);
                 break;
             case IInvocationOperation invocation:
                 yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax);
@@ -5076,11 +5173,18 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case IBinaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType):
                 break;
-            case IBinaryOperation { OperatorMethod: { } method }
+            case IBinaryOperation { OperatorMethod: { } method } comparison
                 when IsGeneratedPositionalRecordMember(method):
+                if (comparison.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
+                {
+                    foreach (var equals in GetComparedEquals(comparison.LeftOperand.Type))
+                        yield return new CudaCallSite(equals, comparison.Syntax);
+                }
                 break;
             case IBinaryOperation { OperatorMethod: { } method } binary:
                 yield return new CudaCallSite(method, binary.Syntax);
+                if (GetShortCircuitTest(binary) is { } test)
+                    yield return new CudaCallSite(test, binary.Syntax);
                 break;
             case IUnaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType):
@@ -5117,6 +5221,58 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 yield return new CudaCallSite(method, increment.Syntax);
                 break;
         }
+    }
+
+    // x && y of a type with its own & is "false(x) ? x : x & y", and x || y is "true(x) ? x : x | y".
+    internal static IMethodSymbol? GetShortCircuitTest(IBinaryOperation binary)
+    {
+        if (binary.OperatorKind is not (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) ||
+            binary.OperatorMethod is not { } combine)
+        {
+            return null;
+        }
+        var name = binary.OperatorKind == BinaryOperatorKind.ConditionalAnd ? "op_False" : "op_True";
+        return combine.ContainingType.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault();
+    }
+
+    // The Equals(T) that a record declares itself. Its ==, != and every member-wise comparison call it.
+    internal static IMethodSymbol? GetDeclaredRecordEquals(INamedTypeSymbol record) =>
+        record.GetMembers(nameof(Equals)).OfType<IMethodSymbol>().FirstOrDefault(method =>
+            !method.IsStatic &&
+            !method.IsImplicitlyDeclared &&
+            method.ReturnType.SpecialType == SpecialType.System_Boolean &&
+            method.Parameters is [{ RefKind: RefKind.None } parameter] &&
+            SymbolEqualityComparer.Default.Equals(parameter.Type, record));
+
+    // The declared Equals methods that comparing two values of the type calls, through tuples and records.
+    internal static IEnumerable<IMethodSymbol> GetComparedEquals(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol named)
+            yield break;
+        IEnumerable<ITypeSymbol> parts;
+        if (named.IsTupleType)
+        {
+            parts = named.TupleElements.Select(static element => element.Type);
+        }
+        else if (named is { IsRecord: true, IsValueType: true } &&
+            named.DeclaringSyntaxReferences.Any(static reference =>
+                reference.GetSyntax() is RecordDeclarationSyntax { ParameterList: not null }))
+        {
+            if (GetDeclaredRecordEquals(named) is { } declared)
+            {
+                yield return declared;
+                yield break;
+            }
+            parts = named.GetMembers().OfType<IFieldSymbol>()
+                .Where(static field => !field.IsStatic)
+                .Select(static field => field.Type);
+        }
+        else
+        {
+            yield break;
+        }
+        foreach (var method in parts.SelectMany(GetComparedEquals))
+            yield return method;
     }
 
     internal static bool IsGeneratedPositionalRecordMember(IMethodSymbol method) =>

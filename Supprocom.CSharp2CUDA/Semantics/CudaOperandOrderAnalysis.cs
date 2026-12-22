@@ -43,6 +43,24 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
     {
         if (GetAssignedTarget(operation) is { } assigned)
             NoteWrite(assigned, access);
+        var userOperator = operation switch
+        {
+            IBinaryOperation binary => binary.OperatorMethod,
+            IUnaryOperation unary => unary.OperatorMethod,
+            IConversionOperation conversion => conversion.OperatorMethod,
+            ICompoundAssignmentOperation compound => compound.OperatorMethod,
+            IIncrementOrDecrementOperation increment => increment.OperatorMethod,
+            _ => null
+        };
+        if (userOperator is not null && !plan.IsCudaInt32Type(userOperator.ContainingType))
+        {
+            // A record's generated == calls only the Equals methods that records declare.
+            var called = CudaEmissionPlan.IsGeneratedPositionalRecordMember(userOperator)
+                ? CudaEmissionPlan.GetComparedEquals(userOperator.Parameters[0].Type)
+                : [userOperator];
+            foreach (var method in called)
+                NoteCall(method, [], access);
+        }
         switch (operation)
         {
             case ILocalReferenceOperation local:
