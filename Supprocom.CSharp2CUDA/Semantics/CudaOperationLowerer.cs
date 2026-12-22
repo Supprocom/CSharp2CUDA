@@ -828,6 +828,16 @@ internal sealed class CudaOperationLowerer(
         return UnsupportedExpression(operation);
     }
 
+    // C++ types a small literal as int. Where an overload is chosen by the type, the literal keeps its C# type.
+    private string TypedBakedLiteral(IFieldReferenceOperation field, CudaParameterPlan parameter) =>
+        field.Parent is IArgumentOperation or
+            IBinaryOperation { OperatorMethod: not null } or
+            IUnaryOperation { OperatorMethod: not null } &&
+        field.Field.Type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
+            SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char
+            ? $"(({FormatType(field.Field.Type, false, field.Syntax.GetLocation())}){parameter.BakedLiteral})"
+            : parameter.BakedLiteral!;
+
     private CudaExpressionIr LowerField(IFieldReferenceOperation field)
     {
         if (plan.TryGetParameter(field.Field, out var parameter))
@@ -845,7 +855,7 @@ internal sealed class CudaOperationLowerer(
             }
             return parameter.Mode == CudaParameterMode.Baked
                 ? ValueExpression(new CudaValueIr(
-                    parameter.BakedLiteral!,
+                    TypedBakedLiteral(field, parameter),
                     field.Field.Type,
                     CudaEffectIr.None,
                     true,

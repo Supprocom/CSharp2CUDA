@@ -534,6 +534,56 @@ public sealed class CudaParameterTests
         Assert.True(result.Succeeded, Describe(result));
     }
 
+    private const string Overloads = """
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class Layout
+        {
+            [CudaParameter] public static byte B = 200;
+            [CudaParameter] public static short S = -3;
+            [CudaParameter] public static char C = 'A';
+
+            private static int Pick(int value) => 1;
+            private static int Pick(byte value) => 2;
+            private static int Pick(short value) => 3;
+            private static int Pick(char value) => 4;
+
+            [CudaGlobal(Name = "k")]
+            private static void Run(int* output) { output[0] = Pick(B) * 100 + Pick(S) * 10 + Pick(C); }
+        }
+        """;
+
+    [Fact]
+    public void ASmallBakedParameterKeepsItsTypeAsAnArgument()
+    {
+        var result = CudaTestCompiler.Transpile(Overloads);
+
+        Assert.True(result.Succeeded, Describe(result));
+        Assert.Contains("Pick(((unsigned char)200))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Pick(((short)-3))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Pick(((unsigned short)65))", result.Source, StringComparison.Ordinal);
+    }
+
+    [CudaFact]
+    public void CudaPicksTheOverloadManagedCodePicksForASmallBakedParameter()
+    {
+        var result = CudaTestCompiler.Transpile(Overloads);
+        Assert.True(result.Succeeded, Describe(result));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var output = runtime.Allocate<int>([0]);
+        try
+        {
+            runtime.Launch("k", 1, 1, 0, output);
+
+            Assert.Equal(234, runtime.Read<int>(output, 1)[0]);
+        }
+        finally
+        {
+            runtime.Free(output);
+        }
+    }
+
     [Fact]
     public void FoldedExpressionsOfBakedParametersAreShapes()
     {
