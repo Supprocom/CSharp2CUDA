@@ -48,7 +48,8 @@ internal sealed class CudaModuleEmitter(
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
         if (plan.UsesTupleTypes)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
-        if (plan.UsesArrayViews)
+        // A local array names its view type without formatting an array or span type.
+        if (plan.UsesArrayViews || sections.Exists(static section => section.Source.Contains("array_view<", StringComparison.Ordinal)))
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
         if (structures.Any(EmitsOffsetAssertions))
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
