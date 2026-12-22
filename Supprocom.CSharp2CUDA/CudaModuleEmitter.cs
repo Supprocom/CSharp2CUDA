@@ -997,10 +997,14 @@ internal sealed class CudaModuleEmitter(
 
     // The generated code assumes IEEE-exact floating point. NVRTC always defines these macros
     // with the value 0 or 1, reflecting --use_fast_math, --prec-div, --prec-sqrt and --ftz.
+    // nvcc defines none of them in the code it compiles, so there the check cannot be made:
+    // __CUDA_FTZ would never fire, and the undefined __CUDA_PREC_* would always fire.
     // --fmad has no macro, so a contracting fused multiply-add cannot be detected here; the
     // caller must pass --fmad=false.
     private const string FloatingPointConfigurationGuard = """
-        #if defined(__CUDACC_RTC__) || defined(__CUDACC__)
+        // Required compiler options: --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false.
+        // NVRTC is checked below. nvcc defines no macro for these options: pass them yourself.
+        #if defined(__CUDACC_RTC__)
         #if __USE_FAST_MATH__ || !__CUDA_PREC_DIV || !__CUDA_PREC_SQRT || __CUDA_FTZ
         #error "CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false"
         #endif

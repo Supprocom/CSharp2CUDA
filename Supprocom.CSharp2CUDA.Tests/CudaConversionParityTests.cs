@@ -469,7 +469,7 @@ public sealed class CudaConversionParityTests
         var result = Transpile(MinimalSource);
 
         const string guard = """
-            #if defined(__CUDACC_RTC__) || defined(__CUDACC__)
+            #if defined(__CUDACC_RTC__)
             #if __USE_FAST_MATH__ || !__CUDA_PREC_DIV || !__CUDA_PREC_SQRT || __CUDA_FTZ
             #error "CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false"
             #endif
@@ -508,7 +508,10 @@ public sealed class CudaConversionParityTests
             new CudaTranspilationOptions { RequireExactMathOptions = false });
         Assert.True(withoutGuard.Succeeded, string.Join(Environment.NewLine, withoutGuard.Diagnostics));
 
-        const string Guard = "#if defined(__CUDACC_RTC__) || defined(__CUDACC__)\n" +
+        const string Guard =
+            "// Required compiler options: --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false.\n" +
+            "// NVRTC is checked below. nvcc defines no macro for these options: pass them yourself.\n" +
+            "#if defined(__CUDACC_RTC__)\n" +
             "#if __USE_FAST_MATH__ || !__CUDA_PREC_DIV || !__CUDA_PREC_SQRT || __CUDA_FTZ\n" +
             "#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"\n" +
             "#endif\n" +

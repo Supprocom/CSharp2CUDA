@@ -24,7 +24,8 @@ public sealed class CudaTranspilationOptions
     /// Gets a value indicating whether the emitted module refuses to compile unless the compiler uses exact
     /// floating-point options (<c>--use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false</c>).
     /// The default is <see langword="true"/>. Set it to <see langword="false"/> only for code that tolerates
-    /// fast math; no other output changes.
+    /// fast math; no other output changes. Only NVRTC reports these options to the source, so only NVRTC
+    /// refuses. nvcc defines no macro for them: whoever compiles the module with nvcc passes these options.
     /// </summary>
     public bool RequireExactMathOptions { get; init; } = true;
 
