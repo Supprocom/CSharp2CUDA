@@ -105,6 +105,13 @@ public sealed class CudaSameMeaningTests
     [InlineData("Table[0] = 1; return 0;", "")]
     [InlineData("Table[a & 3] += 1; return 0;", "")]
     [InlineData("int x = 0; (a > 0 ? ref Table[0] : ref x) = 1; return x;", "")]
+    [InlineData("ref int r = ref Table[0]; r = 5; return 0;", "")]
+    [InlineData("int x = 0; ref int r = ref x; for (int k = 0; k < 2; k++) { r = 5; r = ref Table[1]; } return x;", "")]
+    [InlineData("ref int r = ref Table[0]; Set(ref r); return 0; static void Set(ref int v) => v = 5;", "")]
+    [InlineData("int[] t = Table; ref int r = ref t[0]; r++; return 0;", "")]
+    [InlineData("First() = 5; return 0; ref int First() => ref Table[0];", "")]
+    [InlineData("Outer(1) += 5; return 0; ref int Outer(int n) { if (n > 0) return ref Outer(n - 1); return ref Table[0]; }", "")]
+    [InlineData("ref int r = ref Pick(a); r = 5; return 0; ref int Pick(int n) => ref Inner(); ref int Inner() => ref Table[2];", "")]
     public void TranspileRefusesAWriteToAConstantTable(string body, string members)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body, members: members));
@@ -510,6 +517,15 @@ public sealed class CudaSameMeaningTests
             s[Table[b & 3]] += 5;
             s[Table[1]]++;
             return s[0] + s[1] * 100 + s[2] * 10000 + s[3] * 1000000;
+            """),
+        ("constant_table_read_through_references", """
+            ref int r = ref Table[a & 3];
+            int v = r + First() * 10;
+            ref int s = ref First();
+            v = v * 100 + s + r;
+            return v;
+
+            ref int First() => ref Table[0];
             """),
         // CASES
     ];

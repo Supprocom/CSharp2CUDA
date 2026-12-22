@@ -106,6 +106,9 @@ internal sealed class CudaEmissionPlan
         storageDeclarations = [];
     private readonly Dictionary<ILocalSymbol, CudaStoragePlan> dynamicSharedStorage =
         new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableReferences = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableArrays = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, IFieldSymbol> tableReturns = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, CudaConstantArrayPlan> constantArrayPlans =
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<IMethodSymbol> pureFunctions =
@@ -763,6 +766,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
+        AnalyzeTableReferences(functions);
         AnalyzeViewParameters(functions);
         QualifyCollidingLocalFunctions(functions, structures, constants);
 
@@ -2635,6 +2639,85 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
     }
+
+    // Ref locals, array locals and functions that return a reference can point into a constant table. All of them
+    // are found before any write is lowered, because a write can stand in front of the assignment that makes a ref
+    // local point there, and a function can be called in front of its declaration or call itself.
+    private void AnalyzeTableReferences(IReadOnlyCollection<CudaFunctionPlan> functions)
+    {
+        if (constantArrayPlans.Count == 0)
+            return;
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var function in functions.Where(static function => !function.IsExternal))
+            {
+                if (function.Syntax.ExpressionBodyExpression is { } expression && function.Symbol.ReturnsByRef)
+                {
+                    var returned = expression is RefExpressionSyntax reference ? reference.Expression : expression;
+                    if (function.Model.GetOperation(returned) is { } value)
+                        changed |= Note(tableReturns, function.Symbol, FindReferencedTable(value, function));
+                }
+                if (GetFunctionOperation(function) is not { } root)
+                    continue;
+                foreach (var operation in EnumerateOperations(root))
+                {
+                    switch (operation)
+                    {
+                        case IVariableDeclaratorOperation declarator
+                            when declarator.GetVariableInitializer()?.Value is { } initializer:
+                            changed |= declarator.Symbol.RefKind == RefKind.None
+                                ? Note(tableArrays, declarator.Symbol, FindTableArray(initializer))
+                                : Note(tableReferences, declarator.Symbol, FindReferencedTable(initializer, function));
+                            break;
+                        case ISimpleAssignmentOperation { Target: ILocalReferenceOperation local } assignment:
+                            if (assignment.IsRef)
+                                changed |= Note(tableReferences, local.Local, FindReferencedTable(assignment.Value, function));
+                            else if (local.Local.RefKind == RefKind.None)
+                                changed |= Note(tableArrays, local.Local, FindTableArray(assignment.Value));
+                            break;
+                        case IReturnOperation { ReturnedValue: { } returnedValue } when function.Symbol.ReturnsByRef:
+                            changed |= Note(tableReturns, function.Symbol, FindReferencedTable(returnedValue, function));
+                            break;
+                    }
+                }
+            }
+        }
+        while (changed);
+
+        static bool Note<TKey>(Dictionary<TKey, IFieldSymbol> found, TKey key, IFieldSymbol? table)
+            where TKey : class, ISymbol =>
+            table is not null && found.TryAdd(key, table);
+    }
+
+    // The constant table that an array or span value is.
+    private IFieldSymbol? FindTableArray(IOperation array) => array switch
+    {
+        IFieldReferenceOperation field when constantArrayPlans.ContainsKey(field.Field) => field.Field,
+        ILocalReferenceOperation local => tableArrays.GetValueOrDefault(local.Local),
+        IConversionOperation conversion => FindTableArray(conversion.Operand),
+        IConditionalOperation { WhenFalse: { } whenFalse } conditional =>
+            FindTableArray(conditional.WhenTrue) ?? FindTableArray(whenFalse),
+        _ => null
+    };
+
+    // The constant table that a reference to this place points into.
+    public IFieldSymbol? FindReferencedTable(IOperation place, CudaFunctionPlan function) => place switch
+    {
+        IArrayElementReferenceOperation element => FindTableArray(element.ArrayReference),
+        IImplicitIndexerReferenceOperation indexer => FindTableArray(indexer.Instance),
+        ILocalReferenceOperation local => tableReferences.GetValueOrDefault(local.Local),
+        IInvocationOperation { TargetMethod.ReturnsByRef: true } invocation =>
+            tableReturns.GetValueOrDefault(ResolveMethod(invocation.TargetMethod, function)),
+        IPropertyReferenceOperation { Property: { ReturnsByRef: true, GetMethod: { } getter } } property =>
+            tableReturns.GetValueOrDefault(ResolveMethod(getter, function)) ??
+            (property.Instance is { } instance ? FindTableArray(instance) : null),
+        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
+            FindReferencedTable(conditional.WhenTrue, function) ?? FindReferencedTable(whenFalse, function),
+        IConversionOperation conversion => FindReferencedTable(conversion.Operand, function),
+        _ => null
+    };
 
     private static IOperation? GetFunctionOperation(CudaFunctionPlan function) =>
         function.Syntax.Body is not null
