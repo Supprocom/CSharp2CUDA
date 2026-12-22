@@ -1687,21 +1687,43 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaExpressionIr LowerAtomic(IInvocationOperation invocation, CudaCallPlan call)
     {
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        // Named arguments may be written in another order: they are evaluated as written and passed by parameter.
+        var written = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var location = LowerPlace(ordered[0].Value);
-        RejectWrite(location, ordered[0].Value);
-        prefix.AddRange(location.Prefix);
-        var address = location.AddressCode;
+        var slots = new List<OperandSlot>();
+        var values = new OperandSlot?[written.Length];
+        var address = "nullptr";
+        for (var index = 0; index < written.Length; index++)
+        {
+            var argument = written[index];
+            var ordinal = argument.Parameter?.Ordinal ?? index;
+            if (ordinal != 0)
+            {
+                values[ordinal] = AddOperand(slots, argument.Value, prefix);
+                continue;
+            }
+            PinEarlierOperands(slots, argument.Value, prefix);
+            var location = LowerPlace(argument.Value);
+            RejectWrite(location, argument.Value);
+            // The address is that of this point, also when a later argument changes what it is computed from.
+            if (written.Skip(index + 1).Any(later => OperandOrder.Analyze(later.Value).Writes))
+            {
+                address = MaterializeAddress(location, prefix).Code;
+            }
+            else
+            {
+                prefix.AddRange(location.Prefix);
+                address = location.AddressCode;
+            }
+        }
         if (call.Kind == CudaCallKind.SignedInt64Atomic)
             address = $"(unsigned long long*)({address})";
         var arguments = new List<string> { address };
-        foreach (ref readonly var orderedArgument in ordered.AsSpan()[1..])
+        foreach (var value in values.Skip(1))
         {
-            var value = Materialize(LowerOperation(orderedArgument.Value), prefix);
             arguments.Add(call.Kind == CudaCallKind.SignedInt64Atomic
-                ? $"(unsigned long long)({value.Code})"
-                : value.Code);
+                ? $"(unsigned long long)({value!.Code})"
+                : value!.Code);
         }
         var code = $"{call.Name}({string.Join(", ", arguments)})";
         if (call.Kind == CudaCallKind.SignedInt64Atomic)
@@ -1719,9 +1741,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaExpressionIr LowerDynamicSharedView(IInvocationOperation invocation)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var arguments = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
-        var storage = Materialize(LowerOperation(arguments[0].Value), prefix);
-        var offset = Materialize(LowerOperation(arguments[1].Value), prefix);
+        var arguments = AddArgumentsByParameter(invocation.Arguments, prefix);
+        var storage = arguments[0].Value;
+        var offset = arguments[1].Value;
         var elementType = plan.ResolveMethod(invocation.TargetMethod, function).TypeArguments[0];
         var pointerType = FormatType(elementType, false, invocation.Syntax.GetLocation()) + "*";
         return new CudaExpressionIr(
@@ -1739,11 +1761,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         bool readOnly)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var arguments = invocation.Arguments
-            .OrderBy(static item => item.Parameter?.Ordinal ?? int.MaxValue)
-            .ToArray();
-        var address = Materialize(LowerOperation(arguments[0].Value), prefix);
-        var length = Materialize(LowerOperation(arguments[1].Value), prefix);
+        var arguments = AddArgumentsByParameter(invocation.Arguments, prefix);
+        var address = arguments[0].Value;
+        var length = arguments[1].Value;
         var elementType = plan.ResolveMethod(invocation.TargetMethod, function).TypeArguments[0];
         var elementName = FormatType(
             elementType,
@@ -1832,14 +1852,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
 
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var ordered = creation.Arguments
-            .OrderBy(static argument => argument.Syntax.SpanStart)
-            .ToArray();
-        var spanSlots = new List<OperandSlot>();
-        var addressSlot = AddOperand(spanSlots, ordered[0].Value, prefix);
-        var lengthSlot = AddOperand(spanSlots, ordered[1].Value, prefix);
-        var address = addressSlot.Value;
-        var length = lengthSlot.Value;
+        var spanArguments = AddArgumentsByParameter(creation.Arguments, prefix);
+        var address = spanArguments[0].Value;
+        var length = spanArguments[1].Value;
         var elementName = FormatType(
             named.TypeArguments[0],
             false,
@@ -1986,9 +2001,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var instance = Materialize(LowerOperation(invocation.Instance), prefix);
-        var arguments = invocation.Arguments
-            .OrderBy(static argument => argument.Syntax.SpanStart)
-            .Select(argument => Materialize(LowerOperation(argument.Value), prefix).Code)
+        var arguments = AddArgumentsByParameter(invocation.Arguments, prefix)
+            .Select(static slot => slot.Value.Code)
             .ToArray();
         return new CudaExpressionIr(
             prefix.ToImmutable(),
@@ -2006,25 +2020,28 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaExpressionIr LowerAsSpanView(IInvocationOperation invocation)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var values = new List<IOperation>();
+        CudaValueIr? receiver = null;
         if (invocation.TargetMethod.ReducedFrom is not null)
         {
             if (invocation.Instance is null)
                 return UnsupportedExpression(invocation);
-            values.Add(invocation.Instance);
+            receiver = Materialize(LowerOperation(invocation.Instance), prefix);
         }
-        values.AddRange(invocation.Arguments
-            .Where(static argument => argument.ArgumentKind != ArgumentKind.DefaultValue)
-            .OrderBy(static argument => argument.Syntax.SpanStart)
-            .Select(static argument => argument.Value));
+        var values = AddArgumentsByParameter(
+                invocation.Arguments.Where(static argument => argument.ArgumentKind != ArgumentKind.DefaultValue),
+                prefix)
+            .Select(static slot => slot.Value)
+            .ToList();
+        if (receiver is not null)
+            values.Insert(0, receiver);
         if (values.Count is < 1 or > 3)
             return UnsupportedExpression(invocation);
 
-        var source = Materialize(LowerOperation(values[0]), prefix);
+        var source = values[0];
         var code = $"({source.Code}).as_span()";
         for (var index = 1; index < values.Count; index++)
         {
-            var argument = Materialize(LowerOperation(values[index]), prefix);
+            var argument = values[index];
             code += index == 1 ? $".slice({argument.Code}" : $", {argument.Code}";
         }
         if (values.Count > 1)
@@ -4804,6 +4821,21 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var slot = new OperandSlot(operation, Materialize(LowerOperation(operation), prefix));
         earlier.Add(slot);
         return slot;
+    }
+
+    // Evaluates the arguments in the order written, as C# does, and returns them in the order of the parameters.
+    private OperandSlot[] AddArgumentsByParameter(
+        IEnumerable<IArgumentOperation> arguments,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var earlier = new List<OperandSlot>();
+        return arguments
+            .OrderBy(static argument => argument.Syntax.SpanStart)
+            .Select(argument => (argument.Parameter, Slot: AddOperand(earlier, argument.Value, prefix)))
+            .ToArray()
+            .OrderBy(static item => item.Parameter?.Ordinal ?? int.MaxValue)
+            .Select(static item => item.Slot)
+            .ToArray();
     }
 
     private OperandSlot AddArgumentOperand(
