@@ -974,10 +974,7 @@ internal sealed class CudaOperationLowerer(
         target = targetSlot.Value;
         if (element.Indices[0] is IRangeOperation range)
             return LowerRangeAccess(target, range, element.Type!, prefix, element.Syntax.GetLocation());
-        var index = element.ArrayReference is IFieldReferenceOperation { Field: var constantField } &&
-            plan.TryGetConstantArray(constantField, out var constant)
-            ? LowerConstantArrayIndex(element.Indices[0], constant, target, prefix)
-            : LowerIndexArgument(element.Indices[0], target, prefix);
+        var index = LowerArrayElementIndex(element, target, prefix);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -988,13 +985,36 @@ internal sealed class CudaOperationLowerer(
                 element.Syntax.GetLocation()));
     }
 
-    private CudaValueIr LowerConstantArrayIndex(
-        IOperation argument,
-        CudaConstantArrayPlan constant,
+    // A [CudaConstant] array and an array [CudaParameter] are raw CUDA arrays, so the generated code checks
+    // their indexes. A runtime parameter's length is a variable, so no index is known to be within it.
+    private CudaValueIr LowerArrayElementIndex(
+        IArrayElementReferenceOperation element,
         CudaValueIr target,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
-        var length = constant.Values.Length;
+        var argument = element.Indices[0];
+        if (TryGetConstantArrayField(element.ArrayReference) is { } constant)
+            return LowerConstantArrayIndex(argument, constant.Values.Length, null, target, prefix);
+        return TryGetParameterField(element.ArrayReference) switch
+        {
+            { IsArray: true, Mode: CudaParameterMode.Baked } baked =>
+                LowerConstantArrayIndex(argument, baked.ArrayLength, null, target, prefix),
+            { IsArray: true } runtime =>
+                LowerConstantArrayIndex(argument, null, runtime.LengthName, target, prefix),
+            _ => LowerIndexArgument(argument, target, prefix)
+        };
+    }
+
+    // The length is either known here or held in the CUDA variable lengthName.
+    private CudaValueIr LowerConstantArrayIndex(
+        IOperation argument,
+        int? knownLength,
+        string? lengthName,
+        CudaValueIr target,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var length = knownLength?.ToString(CultureInfo.InvariantCulture) ?? lengthName;
+        var limit = knownLength is null ? $"(unsigned long long)({length})" : $"{length}ULL";
         var location = argument.Syntax.GetLocation();
         CudaValueIr index;
         if (argument is IUnaryOperation { OperatorKind: UnaryOperatorKind.Hat } fromEnd)
@@ -1002,7 +1022,7 @@ internal sealed class CudaOperationLowerer(
             var value = Materialize(LowerOperation(fromEnd.Operand), prefix);
             index = MaterializeValue(
                 new CudaValueIr(
-                    $"csharp2cuda_index_from_end({length.ToString(CultureInfo.InvariantCulture)}, {value.Code})",
+                    $"csharp2cuda_index_from_end({length}, {value.Code})",
                     semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32),
                     CudaEffectIr.Trap,
                     false,
@@ -1014,14 +1034,14 @@ internal sealed class CudaOperationLowerer(
             index = LowerIndexArgument(argument, target, prefix);
             if (argument.ConstantValue is { HasValue: true, Value: int constantIndex } &&
                 constantIndex >= 0 &&
-                constantIndex < length)
+                constantIndex < knownLength)
             {
                 return index;
             }
         }
         prefix.Add(new CudaIfStatementIr(
             ValueExpression(new CudaValueIr(
-                $"(unsigned long long)({index.Code}) >= {length.ToString(CultureInfo.InvariantCulture)}ULL",
+                $"(unsigned long long)({index.Code}) >= {limit}",
                 semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean),
                 CudaEffectIr.Read,
                 false,
@@ -4454,10 +4474,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var target = targetExpression.Value;
         if (target.Type is IPointerTypeSymbol)
             target = MaterializeValue(target, prefix);
-        var index = element.ArrayReference is IFieldReferenceOperation { Field: var constantField } &&
-            plan.TryGetConstantArray(constantField, out var constant)
-            ? LowerConstantArrayIndex(element.Indices[0], constant, target, prefix)
-            : LowerIndexArgument(element.Indices[0], target, prefix);
+        var index = LowerArrayElementIndex(element, target, prefix);
         var access = $"({target.Code})[{index.Code}]";
         return new CudaPlaceIr(
             prefix.ToImmutable(),

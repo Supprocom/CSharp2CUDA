@@ -58,6 +58,29 @@ public sealed class CudaConstantArrayTests
             Assert.Equal(Table[^fromEnd], Run(runtime, "c_from_end", fromEnd));
     }
 
+    [Fact]
+    public void TranspileChecksRuntimeArrayParameterIndexesAgainstTheLengthSymbol()
+    {
+        var result = CudaTestCompiler.Transpile(
+            ParameterSource,
+            new CudaTranspilationOptions { RuntimeParameters = ["ParameterArrayModule.Table"] });
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.Contains(">= (unsigned long long)(Table_length)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_index_from_end(Table_length, ", result.Source, StringComparison.Ordinal);
+    }
+
+    [CudaFact]
+    public void CudaArrayParameterFromEndReadsMatchManagedForIndexesInRange()
+    {
+        var result = CudaTestCompiler.Transpile(ParameterSource);
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+
+        foreach (var fromEnd in new[] { 1, Table.Length })
+            Assert.Equal(Table[^fromEnd], Run(runtime, "p_from_end", fromEnd));
+    }
+
     [CudaFact]
     public void CudaConstantArrayChecksDoNotFireWhereManagedCodeNeverReads()
     {
@@ -91,6 +114,7 @@ public sealed class CudaConstantArrayTests
     [InlineData("c_loop", 5)]
     [InlineData("c_ref_readonly", 4)]
     [InlineData("c_ref_readonly", int.MinValue)]
+    [InlineData("p_read", 4)]
     public async Task CudaConstantArrayReadOutOfRangeTrapsTheLaunch(string kernel, int argument)
     {
         Assert.ThrowsAny<Exception>(() => ManagedRun(kernel, argument));
@@ -117,7 +141,12 @@ public sealed class CudaConstantArrayTests
         Assert.StartsWith("error ", line, StringComparison.Ordinal);
     }
 
-    private static string SourceFor(string kernel) => string.Equals(kernel, "c_from_end", StringComparison.Ordinal) ? FromEndSource : KernelSource;
+    private static string SourceFor(string kernel) => kernel switch
+    {
+        "c_from_end" => FromEndSource,
+        "p_read" => ParameterSource,
+        _ => KernelSource
+    };
 
     private static int ManagedRun(string kernel, int argument)
     {
@@ -125,6 +154,7 @@ public sealed class CudaConstantArrayTests
         {
             case "c_read":
             case "c_ref_readonly":
+            case "p_read":
                 return Table[argument];
             case "c_from_end":
                 return Table[^argument];
@@ -236,6 +266,30 @@ public sealed class CudaConstantArrayTests
             private static readonly int[] Table = [10, 20, 30, 40];
 
             [CudaGlobal(Name = "c_from_end")]
+            private static void FromEnd(int* index, int* unused, int* result)
+            {
+                result[0] = Table[^index[0]];
+            }
+        }
+        """;
+
+    private const string ParameterSource = """
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class ParameterArrayModule
+        {
+            [CudaParameter]
+            public static int[] Table = [10, 20, 30, 40];
+
+            [CudaGlobal(Name = "p_read")]
+            private static void Read(int* index, int* unused, int* result)
+            {
+                result[0] = Table[index[0]];
+            }
+
+            [CudaGlobal(Name = "p_from_end")]
             private static void FromEnd(int* index, int* unused, int* result)
             {
                 result[0] = Table[^index[0]];
