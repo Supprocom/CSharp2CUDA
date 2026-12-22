@@ -55,6 +55,9 @@ internal sealed class CudaFunctionSource
     public ExpressionSyntax? DirectExpressionBody { get; }
     public ExpressionSyntax? ExpressionBodyExpression =>
         DirectExpressionBody ?? ExpressionBody?.Expression;
+    // What has an operation of the expression body: a ref expression has none of its own.
+    public ExpressionSyntax? OperationBodyExpression =>
+        ExpressionBodyExpression is RefExpressionSyntax reference ? reference.Expression : ExpressionBodyExpression;
     public TypeSyntax? ReturnType { get; }
     public SyntaxTokenList Modifiers { get; }
     public SyntaxList<AttributeListSyntax> AttributeLists { get; }

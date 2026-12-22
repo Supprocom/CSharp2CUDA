@@ -936,8 +936,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
             var root = function.Syntax.Body is not null
                 ? function.Model.GetOperation(function.Syntax.Body)
-                : function.Syntax.ExpressionBodyExpression is not null
-                    ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
+                : function.Syntax.OperationBodyExpression is not null
+                    ? function.Model.GetOperation(function.Syntax.OperationBodyExpression)
                     : null;
             if (root is null)
                 continue;
@@ -2776,9 +2776,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             foreach (var function in functions.Where(static function => !function.IsExternal))
             {
                 var root = GetFunctionOperation(function);
-                // A ref expression has no operation of its own.
-                if (function.Syntax.ExpressionBodyExpression is RefExpressionSyntax reference)
-                    root = function.Model.GetOperation(reference.Expression);
                 if (root is null)
                     continue;
                 if (function.Syntax.ExpressionBodyExpression is not null && function.Symbol.ReturnsByRef)
@@ -2879,8 +2876,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     private static IOperation? GetFunctionOperation(CudaFunctionPlan function) =>
         function.Syntax.Body is not null
             ? function.Model.GetOperation(function.Syntax.Body)
-            : function.Syntax.ExpressionBodyExpression is not null
-                ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
+            : function.Syntax.OperationBodyExpression is not null
+                ? function.Model.GetOperation(function.Syntax.OperationBodyExpression)
                 : null;
 
     private static ITypeSymbol GetCaptureType(ISymbol symbol) => symbol switch
@@ -4391,8 +4388,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     {
         IOperation? operation = function.Syntax.Body is not null
             ? function.Model.GetOperation(function.Syntax.Body)
-            : function.Syntax.ExpressionBodyExpression is not null
-                ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
+            : function.Syntax.OperationBodyExpression is not null
+                ? function.Model.GetOperation(function.Syntax.OperationBodyExpression)
                 : null;
         if (operation is null)
             return [];
