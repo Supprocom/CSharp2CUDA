@@ -391,6 +391,22 @@ public sealed class CudaSameMeaningTests
             r = r * 100 + q->A;
             return r * 100 + q->B + b;
             """),
+        ("operand_read_before_a_function_whose_operator_writes", """
+            int calls = 0;
+            int* count = &calls;
+            int r = calls + Test(a, count);
+            return r * 100 + calls;
+
+            static int Test(int v, int* count)
+            {
+                var x = new Flag(v, count);
+                if (x)
+                {
+                    return 5;
+                }
+                return 7;
+            }
+            """),
         // CASES
     ];
 }

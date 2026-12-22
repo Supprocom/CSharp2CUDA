@@ -3414,6 +3414,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             return false;
         }
+        // Operators, conversions and record comparisons call methods without an invocation in the syntax.
+        var body = function.Model.GetOperation(function.Syntax.Body);
+        if (body is not null && EnumerateOperations(body).Any(CallsImpureMethodImplicitly))
+            return false;
         foreach (var node in function.Syntax.Body.DescendantNodes())
         {
             if (node is InvocationExpressionSyntax invocation)
@@ -3444,6 +3448,25 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             }
         }
         return true;
+    }
+
+    private bool CallsImpureMethodImplicitly(IOperation operation)
+    {
+        var called = operation switch
+        {
+            ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
+            IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedPositionalRecordMember(method) =>
+                GetComparedEquals(binary.LeftOperand.Type),
+            IBinaryOperation { OperatorMethod: { } method } binary => GetShortCircuitTest(binary) is { } test
+                ? [method, test]
+                : [method],
+            IUnaryOperation { OperatorMethod: { } method } => [method],
+            IConversionOperation { OperatorMethod: { } method } => [method],
+            ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
+            IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
+            _ => []
+        };
+        return called.Any(method => !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
     }
 
     private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model, IMethodSymbol owner)
