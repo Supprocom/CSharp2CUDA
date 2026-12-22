@@ -4003,12 +4003,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             }:
                 if (!SymbolEqualityComparer.Default.Equals(
                         model.GetTypeInfo(stackElement).Type,
-                        elementType) ||
-                    stackSize is OmittedArraySizeExpressionSyntax)
+                        elementType))
                 {
                     return false;
                 }
-                size = stackSize;
+                size = stackSize is OmittedArraySizeExpressionSyntax ? null : stackSize;
                 expressions = stackInitializer?.Expressions.ToImmutableArray();
                 if (readOnly && stackInitializer is null)
                     return false;
