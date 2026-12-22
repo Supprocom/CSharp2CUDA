@@ -155,8 +155,8 @@ public sealed class CudaTranspileCache
     private static string FormatElement(object element) =>
         element switch
         {
-            double number => number.ToString("R", CultureInfo.InvariantCulture),
-            float number => number.ToString("R", CultureInfo.InvariantCulture),
+            double number => FormatBits(number),
+            float number => FormatBits(number),
             char character => ((int)character).ToString(CultureInfo.InvariantCulture),
             _ => Convert.ToString(element, CultureInfo.InvariantCulture)!,
         };
@@ -164,10 +164,17 @@ public sealed class CudaTranspileCache
     private static string FormatScalar(object value) =>
         value switch
         {
-            double number => nameof(Double) + ":" + number.ToString("R", CultureInfo.InvariantCulture),
-            float number => nameof(Single) + ":" + number.ToString("R", CultureInfo.InvariantCulture),
+            double number => nameof(Double) + ":" + FormatBits(number),
+            float number => nameof(Single) + ":" + FormatBits(number),
             _ => value.GetType().FullName + ":" + Convert.ToString(value, CultureInfo.InvariantCulture),
         };
+
+    // The emitted literal carries the bits, and text such as "NaN" does not tell them apart.
+    private static string FormatBits(double number) =>
+        BitConverter.DoubleToUInt64Bits(number).ToString("x16", CultureInfo.InvariantCulture);
+
+    private static string FormatBits(float number) =>
+        BitConverter.SingleToUInt32Bits(number).ToString("x8", CultureInfo.InvariantCulture);
 
     private static void AddProperties(CudaCacheKeyBuilder builder, string prefix, object instance)
     {

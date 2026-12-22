@@ -185,6 +185,19 @@ public sealed class TranspileCacheKeyTests
         Assert.NotEqual(Key(options: first), Key(options: second));
     }
 
+    [Fact]
+    public void NaNsOfDifferentBitsGiveDifferentKeys()
+    {
+        double[] positive = [BitConverter.UInt64BitsToDouble(0x7ff8000000000000)];
+        double[] negative = [BitConverter.UInt64BitsToDouble(0xfff8000000000000)];
+
+        Assert.NotEqual(Key(options: Specialized(positive[0])), Key(options: Specialized(negative[0])));
+        Assert.NotEqual(Key(options: Specialized(positive)), Key(options: Specialized(negative)));
+        Assert.NotEqual(
+            Key(options: Specialized(BitConverter.UInt32BitsToSingle(0x7fc00000))),
+            Key(options: Specialized(BitConverter.UInt32BitsToSingle(0xffc00000))));
+    }
+
     private static CudaCacheKey Key(
         IReadOnlyList<CudaSourceText>? sources = null,
         CudaFileCompilationOptions? compilation = null,
