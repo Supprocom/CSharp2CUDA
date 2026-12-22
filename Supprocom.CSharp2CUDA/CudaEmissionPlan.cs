@@ -2684,7 +2684,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         switch (array.Parent)
         {
             case ElementAccessExpressionSyntax element when element.Expression == array:
-                return IsAssigned(element);
+                return ChangesElement(element, model, visited);
             case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "SetValue" }:
                 return true;
             case ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument
@@ -2705,6 +2705,35 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
     }
 
+    // The element, or a ref local that points to it, is written. A reference or an address alone changes nothing.
+    private static bool ChangesElement(ExpressionSyntax place, SemanticModel model, HashSet<ISymbol> visited)
+    {
+        while (place.Parent is ParenthesizedExpressionSyntax or RefExpressionSyntax ||
+            place.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != place)
+        {
+            place = (ExpressionSyntax)place.Parent;
+        }
+        if (IsAssigned(place))
+            return true;
+        if (place is not RefExpressionSyntax and not ConditionalExpressionSyntax)
+            return false;
+        var bound = place.Parent switch
+        {
+            EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator } =>
+                model.GetDeclaredSymbol(declarator),
+            AssignmentExpressionSyntax assignment when assignment.Right == place =>
+                model.GetSymbolInfo(assignment.Left).Symbol,
+            _ => null
+        };
+        if (bound is not ILocalSymbol { RefKind: RefKind.Ref } local || !visited.Add(local))
+            return false;
+        return place.Ancestors().First(static node => node is MemberDeclarationSyntax)
+            .DescendantNodes()
+            .OfType<IdentifierNameSyntax>()
+            .Where(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))
+            .Any(name => ChangesElement(name, model, visited));
+    }
+
     private static bool IsAssigned(ExpressionSyntax place)
     {
         while (place.Parent is ParenthesizedExpressionSyntax ||
@@ -2714,18 +2743,15 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
         return place.Parent switch
         {
-            AssignmentExpressionSyntax assignment => assignment.Left == place,
+            // r = ref x moves the reference and writes nothing.
+            AssignmentExpressionSyntax assignment => assignment.Left == place &&
+                assignment.Right is not RefExpressionSyntax,
             PrefixUnaryExpressionSyntax prefix => prefix.Kind() is SyntaxKind.PreIncrementExpression or
-                SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression,
+                SyntaxKind.PreDecrementExpression,
             PostfixUnaryExpressionSyntax postfix => postfix.Kind() is SyntaxKind.PostIncrementExpression or
                 SyntaxKind.PostDecrementExpression,
             ArgumentSyntax { Parent: TupleExpressionSyntax tuple } => IsAssigned(tuple),
-            ArgumentSyntax argument => argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or
-                SyntaxKind.OutKeyword,
-            RefExpressionSyntax reference => reference.Parent is not EqualsValueClauseSyntax
-            {
-                Parent.Parent: VariableDeclarationSyntax { Type: RefTypeSyntax { ReadOnlyKeyword.RawKind: not 0 } }
-            },
+            ArgumentSyntax argument => argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword),
             _ => false
         };
     }

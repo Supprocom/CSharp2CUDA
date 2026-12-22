@@ -117,6 +117,7 @@ public sealed class CudaSameMeaningTests
     [InlineData("return Table[0];", "public static void Change(int i) => Table[i]++;")]
     [InlineData("return Table[0];", "public static void Change() { var t = MeaningModule.Table; (t[0], t[1]) = (t[1], t[0]); }")]
     [InlineData("return Table[0];", "public static void Change() => Array.Fill(Table, 1);")]
+    [InlineData("return Table[0];", "public static void Change() { ref int r = ref Table[0]; r = 5; }")]
     public void TranspileRefusesAWriteToAConstantTable(string body, string members)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body, members: members));
@@ -130,7 +131,17 @@ public sealed class CudaSameMeaningTests
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(
             "return Table[0];",
-            members: "public static int Sum() { var t = Table; ref readonly int first = ref Table[0]; return first + t[1] + Table.Length; }"));
+            members: """
+                public static int Sum()
+                {
+                    var t = Table;
+                    ref readonly int first = ref Table[0];
+                    ref int second = ref Table[1];
+                    var span = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref Table[0], 4);
+                    fixed (int* p = &Table[0])
+                        return first + second + span[2] + p[3] + t[1] + Table.Length;
+                }
+                """));
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
