@@ -1339,10 +1339,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             IsSupportedInlineArrayElement(pointer.PointedAtType) &&
             inlineArray.ConstructorArguments is
             [
-            {
-                Kind: TypedConstantKind.Primitive,
-                Value: int length
-            }
+                {
+                    Kind: TypedConstantKind.Primitive,
+                    Value: int length
+                }
             ] &&
             length > 0)
         {
@@ -3281,7 +3281,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 }
             }
             else if (node is AssignmentExpressionSyntax assignment &&
-                !IsLocalMutationTarget(assignment.Left, function.Model))
+                !IsLocalMutationTarget(assignment.Left, function.Model, function.Symbol))
             {
                 return false;
             }
@@ -3290,11 +3290,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                  prefix.IsKind(SyntaxKind.PreDecrementExpression)))
             {
                 var prefixNode = (PrefixUnaryExpressionSyntax)node;
-                if (!IsLocalMutationTarget(prefixNode.Operand, function.Model))
+                if (!IsLocalMutationTarget(prefixNode.Operand, function.Model, function.Symbol))
                     return false;
             }
             else if (node is PostfixUnaryExpressionSyntax postfix &&
-                !IsLocalMutationTarget(postfix.Operand, function.Model))
+                !IsLocalMutationTarget(postfix.Operand, function.Model, function.Symbol))
             {
                 return false;
             }
@@ -3302,19 +3302,21 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return true;
     }
 
-    private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model)
+    private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model, IMethodSymbol owner)
     {
         while (expression is ParenthesizedExpressionSyntax parenthesized)
             expression = parenthesized.Expression;
         if (expression is IdentifierNameSyntax)
         {
-            return model.GetSymbolInfo(expression).Symbol is ILocalSymbol or
-                IParameterSymbol { RefKind: RefKind.None };
+            // A local or parameter of an enclosing function (captured by a local function) is not local to this one.
+            return model.GetSymbolInfo(expression).Symbol is { } symbol &&
+                SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, owner) &&
+                symbol is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None };
         }
         if (expression is MemberAccessExpressionSyntax member &&
             member.IsKind(SyntaxKind.SimpleMemberAccessExpression))
         {
-            return IsLocalMutationTarget(member.Expression, model);
+            return IsLocalMutationTarget(member.Expression, model, owner);
         }
         if (expression is ElementAccessExpressionSyntax element &&
             model.GetSymbolInfo(element.Expression).Symbol is ILocalSymbol local &&
