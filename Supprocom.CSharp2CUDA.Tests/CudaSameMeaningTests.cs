@@ -161,6 +161,28 @@ public sealed class CudaSameMeaningTests
 
         internal readonly record struct Holder(Tally T);
 
+        internal enum Color : byte { Red = 1 }
+
+        internal static class Picks
+        {
+            public static int Pick(int v) => v + 1000;
+            public static int Pick(byte v) => v + 2000;
+            public static int Pick(sbyte v) => v + 3000;
+            public static int Pick(short v) => v + 4000;
+            public static int Pick(ushort v) => v + 5000;
+            public static int Pick(bool v) => v ? 6000 : 6001;
+            public static int Pick(Color v) => (int)v + 7000;
+            public static int Pick(uint v) => (int)v + 8000;
+            public static int Pick(long v) => (int)v + 9000;
+            public static int Pick(ulong v) => (int)v + 10000;
+        }
+
+        internal readonly record struct Sum(int V)
+        {
+            public static Sum operator +(Sum x, int y) => new Sum(x.V + y + 1000);
+            public static Sum operator +(Sum x, byte y) => new Sum(x.V + y + 2000);
+        }
+
         {{types}}
 
         [TranspileToCUDA]
@@ -449,6 +471,21 @@ public sealed class CudaSameMeaningTests
                     break;
             }
             return r;
+            """),
+        ("overloads_of_small_number_types", """
+            const byte b8 = 5;
+            const sbyte s8 = -5;
+            const short s16 = 7;
+            const ushort u16 = 9;
+            const uint u32 = 11;
+            const long i64 = 13;
+            const ulong u64 = 15;
+            int r = Picks.Pick(b8) + Picks.Pick(s8) * 3 + Picks.Pick(s16) * 5 + Picks.Pick(u16) * 7;
+            r += Picks.Pick(true) * 11 + Picks.Pick(Color.Red) * 13 + Picks.Pick(u32) * 17 + Picks.Pick(i64) * 19;
+            r += Picks.Pick(u64) * 23 + Picks.Pick(a) * 29 + Picks.Pick((byte)b) * 31;
+            var x = new Sum(a) + b8;
+            x += b8;
+            return r + x.V;
             """),
         // CASES
     ];

@@ -298,11 +298,34 @@ internal sealed class CudaEmissionPlan
         _ => 0
     };
 
+    private ImmutableArray<string?> GetOverloadCasts(CudaFunctionPlan function)
+    {
+        if (Functions.Count(other => string.Equals(other.EmittedName, function.EmittedName, StringComparison.Ordinal)) < 2)
+            return default;
+        var casts = ImmutableArray.CreateBuilder<string?>();
+        if (function.HasInstance)
+            casts.Add(null);
+        foreach (var parameter in function.Symbol.Parameters)
+        {
+            var type = parameter.Type;
+            var scalar = type.TypeKind == TypeKind.Enum ||
+                type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_UInt64 or
+                    SpecialType.System_Single or SpecialType.System_Double;
+            casts.Add(parameter.RefKind == RefKind.None && scalar
+                ? FormatType(type, false, function.Syntax.Identifier.GetLocation())
+                : null);
+        }
+        return casts.ToImmutable();
+    }
+
     public CudaCallPlan? GetCallPlan(IMethodSymbol method)
     {
         method = NormalizeMethod(method);
         if (functionPlans.TryGetValue(method, out var function))
-            return new CudaCallPlan(CudaCallKind.PlannedFunction, function.EmittedName);
+            return new CudaCallPlan(CudaCallKind.PlannedFunction, function.EmittedName)
+            {
+                Casts = GetOverloadCasts(function)
+            };
 
         if (symbols.CudaLogMethod is not null && SymbolEqualityComparer.Default.Equals(
                 method.OriginalDefinition,

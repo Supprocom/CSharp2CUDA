@@ -1516,7 +1516,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var effects = plan.IsPureCall(targetMethod)
             ? CudaEffectIr.None
             : CudaEffectIr.Call;
-        var callCode = $"{call.Name}({string.Join(", ", arguments)})";
+        var callCode = call.Format(arguments);
         var resultType = ResolveType(invocation.Type);
         if (targetMethod.ReturnsByRef || targetMethod.ReturnsByRefReadonly)
         {
@@ -1828,7 +1828,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 ? $"(unsigned long long)({value!.Code})"
                 : value!.Code);
         }
-        var code = $"{call.Name}({string.Join(", ", arguments)})";
+        var code = call.Format(arguments);
         if (call.Kind == CudaCallKind.SignedInt64Atomic)
             code = $"csharp2cuda_i64_from_bits({code})";
         return new CudaExpressionIr(
@@ -1938,7 +1938,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 return new CudaExpressionIr(
                     constructorPrefix.ToImmutable(),
                     new CudaValueIr(
-                        $"{call.Name}({string.Join(", ", arguments)})",
+                        call.Format(arguments),
                         structure,
                         CudaEffectIr.Call,
                         false,
@@ -2457,7 +2457,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             TryGetUserDefinedCall(method, out _, out var call))
         {
             return new CudaValueIr(
-                $"{call.Name}({value.Code})",
+                call.Format([value.Code]),
                 targetType,
                 CudaEffectIr.Call,
                 false,
@@ -2618,7 +2618,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         rest.Add(CreateAssignmentStatement(
             resultName,
             new CudaValueIr(
-                $"{combine.Name}({resultName}, {right.Value.Code})",
+                combine.Format([resultName, right.Value.Code]),
                 binary.Type,
                 CudaEffectIr.Call,
                 false,
@@ -2626,7 +2626,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             location));
         prefix.Add(new CudaIfStatementIr(
             ValueExpression(new CudaValueIr(
-                $"!({decide.Name}({resultName}))",
+                $"!({decide.Format([resultName])})",
                 semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean),
                 CudaEffectIr.Call,
                 false,
@@ -3258,7 +3258,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 property.Type,
                 CudaEffectIr.Call,
                 false,
@@ -3292,7 +3292,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             argument ??= "csharp2cuda_invalid";
         prefix.Add(new CudaExpressionStatementIr(
             ValueExpression(new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 semanticModel.Compilation.GetSpecialType(SpecialType.System_Void),
                 CudaEffectIr.Call | CudaEffectIr.Write,
                 false,
@@ -3461,7 +3461,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 out var compoundCall))
         {
             var operatorResult = MaterializeValue(new CudaValueIr(
-                $"{compoundCall.Name}({current.Code}, {value.Code})",
+                compoundCall.Format([current.Code, value.Code]),
                 compoundTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3536,7 +3536,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 increment.Target.Syntax.GetLocation()), prefix);
             var updated = MaterializeValue(new CudaValueIr(
-                $"{incrementCall.Name}({current.Code})",
+                incrementCall.Format([current.Code]),
                 incrementTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3589,7 +3589,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         var current = Materialize(
             ValueExpression(new CudaValueIr(
-                $"{getterCall.Name}({string.Join(", ", getterArguments)})",
+                getterCall.Format(getterArguments),
                 property.Type,
                 CudaEffectIr.Call | CudaEffectIr.Read,
                 false,
@@ -3607,7 +3607,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 out var compoundCall))
         {
             var updated = MaterializeValue(new CudaValueIr(
-                $"{compoundCall.Name}({current.Code}, {value.Code})",
+                compoundCall.Format([current.Code, value.Code]),
                 compoundTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3668,7 +3668,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             FormatType(property.Type!, false, property.Syntax.GetLocation()),
             currentName,
             new CudaValueIr(
-                $"{getterCall.Name}({string.Join(", ", getterArguments)})",
+                getterCall.Format(getterArguments),
                 property.Type,
                 CudaEffectIr.Call | CudaEffectIr.Read,
                 false,
@@ -3681,7 +3681,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 out var incrementCall))
         {
             var updated = MaterializeValue(new CudaValueIr(
-                $"{incrementCall.Name}({currentName})",
+                incrementCall.Format([currentName]),
                 incrementTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3755,7 +3755,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return value;
         }
         return MaterializeValue(new CudaValueIr(
-            $"{conversionCall.Name}({value.Code})",
+            conversionCall.Format([value.Code]),
             conversionTarget.ReturnType,
             CudaEffectIr.Call,
             false,
@@ -3784,7 +3784,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 ResolveType(resultType),
                 plan.IsPureCall(target) ? CudaEffectIr.None : CudaEffectIr.Call,
                 false,
@@ -3850,7 +3850,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IEnumerable<string> arguments,
         Location location) => new(
             ValueExpression(new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 null,
                 CudaEffectIr.Call | CudaEffectIr.Write,
                 false,
