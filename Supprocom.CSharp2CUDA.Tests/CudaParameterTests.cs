@@ -525,6 +525,73 @@ public sealed class CudaParameterTests
         AssertFailsWith(result, "CS2CUDA020");
     }
 
+    [Theory]
+    [InlineData("First() = 5;")]
+    [InlineData("Bump(ref First());")]
+    [InlineData("ref int r = ref First(); r++;")]
+    public void AWriteThroughAReturnedRefToAParameterTableIsAnError(string statement)
+    {
+        var members = Tables + "[CudaDevice] private static ref int First() => ref Table[0]; " +
+            $"[CudaGlobal] private static void Run(int* output) {{ {statement} output[0] = 1; }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members));
+
+        AssertFailsWith(result, "CS2CUDA020");
+    }
+
+    [Theory]
+    [InlineData("output[Table[0]] = 1;", false)]
+    [InlineData("*(output + Rows) = 1;", false)]
+    [InlineData("*(output + Rows) = 1;", true)]
+    [InlineData("*(Rows + output) += 1;", false)]
+    [InlineData("Bump(ref output[Rows]);", true)]
+    public void AParameterReadOnTheWayToAWriteIsNotAWrite(string statement, bool runtime)
+    {
+        var members = Tables + $"[CudaGlobal] private static void Run(int* output) {{ {statement} }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members), runtime ? Options(runtime: [Rows]) : null);
+
+        Assert.True(result.Succeeded, Describe(result));
+    }
+
+    [Theory]
+    [InlineData("Rows = 7;")]
+    [InlineData("Layout.Rows++;")]
+    [InlineData("ref int r = ref Rows; r = 7;")]
+    [InlineData("Table[0] = 7;")]
+    [InlineData("Table = [7];")]
+    [InlineData("Init();")]
+    public void AStaticConstructorThatAssignsABakedParameterIsAnError(string statement)
+    {
+        var members = Tables + $"static Layout() {{ {statement} }} " +
+            "private static void Init() { Rows = 7; } " +
+            "[CudaGlobal] private static void Run(int* output) { output[0] = Rows + Table[0]; }";
+
+        var result = CudaTestCompiler.Transpile(Module(members));
+
+        AssertFailsWith(result, "CS2CUDA020");
+    }
+
+    [Fact]
+    public void HostCodeAssigningAParameterAndAStaticConstructorReadingItStayAllowed()
+    {
+        var members = "static Layout() { int x = Rows; x++; _ = x; } " +
+            "public static void Specialize(int rows) { Rows = rows; } " +
+            "[CudaGlobal] private static void Run(int* output) { output[0] = Rows; }";
+
+        var baked = CudaTestCompiler.Transpile(Module(members));
+        var runtime = CudaTestCompiler.Transpile(
+            Module("static Layout() { Rows = 7; } " + ReadKernel),
+            Options(runtime: [Rows]));
+        var specialized = CudaTestCompiler.Transpile(
+            Module("static Layout() { Rows = 7; } " + ReadKernel),
+            Options(Spec(Rows, 7)));
+
+        Assert.True(baked.Succeeded, Describe(baked));
+        Assert.True(runtime.Succeeded, Describe(runtime));
+        Assert.True(specialized.Succeeded, Describe(specialized));
+    }
+
     [Fact]
     public void ReadingThroughARefToATableIsNotAWrite()
     {
@@ -562,9 +629,9 @@ public sealed class CudaParameterTests
         var result = CudaTestCompiler.Transpile(Overloads);
 
         Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("Pick(((unsigned char)200))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Pick(((short)-3))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Pick(((unsigned short)65))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Pick(((unsigned char)(200)))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Pick(((short)(-3)))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Pick(((unsigned short)(65)))", result.Source, StringComparison.Ordinal);
     }
 
     [CudaFact]

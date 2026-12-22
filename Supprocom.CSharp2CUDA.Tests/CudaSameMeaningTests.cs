@@ -101,7 +101,52 @@ public sealed class CudaSameMeaningTests
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.ToString()));
 
-    private static string ModuleSource(string body, string types = "") => $$"""
+    [Theory]
+    [InlineData("Table[0] = 1; return 0;", "")]
+    [InlineData("Table[a & 3] += 1; return 0;", "")]
+    [InlineData("int x = 0; (a > 0 ? ref Table[0] : ref x) = 1; return x;", "")]
+    [InlineData("ref int r = ref Table[0]; r = 5; return 0;", "")]
+    [InlineData("int x = 0; ref int r = ref x; for (int k = 0; k < 2; k++) { r = 5; r = ref Table[1]; } return x;", "")]
+    [InlineData("ref int r = ref Table[0]; Set(ref r); return 0; static void Set(ref int v) => v = 5;", "")]
+    [InlineData("int[] t = Table; ref int r = ref t[0]; r++; return 0;", "")]
+    [InlineData("First() = 5; return 0; ref int First() => ref Table[0];", "")]
+    [InlineData("Outer(1) += 5; return 0; ref int Outer(int n) { if (n > 0) return ref Outer(n - 1); return ref Table[0]; }", "")]
+    [InlineData("ref int r = ref Pick(a); r = 5; return 0; ref int Pick(int n) => ref Inner(); ref int Inner() => ref Table[2];", "")]
+    [InlineData("return Table[0];", "static MeaningModule() { Table[0] = 7; }")]
+    [InlineData("return Table[0];", "static MeaningModule() { Table = [1, 2, 3, 4]; }")]
+    [InlineData("return Table[0];", "public static void Change(int i) => Table[i]++;")]
+    [InlineData("return Table[0];", "public static void Change() { var t = MeaningModule.Table; (t[0], t[1]) = (t[1], t[0]); }")]
+    [InlineData("return Table[0];", "public static void Change() => Array.Fill(Table, 1);")]
+    [InlineData("return Table[0];", "public static void Change() { ref int r = ref Table[0]; r = 5; }")]
+    public void TranspileRefusesAWriteToAConstantTable(string body, string members)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(body, members: members));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA020");
+    }
+
+    [Fact]
+    public void TranspileAcceptsManagedCodeThatOnlyReadsAConstantTable()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            "return Table[0];",
+            members: """
+                public static int Sum()
+                {
+                    var t = Table;
+                    ref readonly int first = ref Table[0];
+                    ref int second = ref Table[1];
+                    var span = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref Table[0], 4);
+                    fixed (int* p = &Table[0])
+                        return first + second + span[2] + p[3] + t[1] + Table.Length;
+                }
+                """));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
+    private static string ModuleSource(string body, string types = "", string members = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;
 
@@ -179,11 +224,37 @@ public sealed class CudaSameMeaningTests
             public readonly Spot Moved(int by) => new Spot { A = A + by };
         }
 
+        internal enum Color : byte { Red = 1 }
+
+        internal static class Picks
+        {
+            public static int Pick(int v) => v + 1000;
+            public static int Pick(byte v) => v + 2000;
+            public static int Pick(sbyte v) => v + 3000;
+            public static int Pick(short v) => v + 4000;
+            public static int Pick(ushort v) => v + 5000;
+            public static int Pick(bool v) => v ? 6000 : 6001;
+            public static int Pick(Color v) => (int)v + 7000;
+            public static int Pick(uint v) => (int)v + 8000;
+            public static int Pick(long v) => (int)v + 9000;
+            public static int Pick(ulong v) => (int)v + 10000;
+        }
+
+        internal readonly record struct Sum(int V)
+        {
+            public static Sum operator +(Sum x, int y) => new Sum(x.V + y + 1000);
+            public static Sum operator +(Sum x, byte y) => new Sum(x.V + y + 2000);
+        }
+
         {{types}}
 
         [TranspileToCUDA]
         internal static unsafe class MeaningModule
         {
+            [CudaConstant]
+            private static readonly int[] Table = [2, 0, 3, 1];
+
+        {{members}}
             public static int Case(int a, int b)
             {
         {{body}}
@@ -495,6 +566,38 @@ public sealed class CudaSameMeaningTests
         ("object_initializer_in_a_readonly_member", """
             var s = new Spot { A = a };
             return s.Moved(b).A;
+            """),
+        ("overloads_of_small_number_types", """
+            const byte b8 = 5;
+            const sbyte s8 = -5;
+            const short s16 = 7;
+            const ushort u16 = 9;
+            const uint u32 = 11;
+            const long i64 = 13;
+            const ulong u64 = 15;
+            int r = Picks.Pick(b8) + Picks.Pick(s8) * 3 + Picks.Pick(s16) * 5 + Picks.Pick(u16) * 7;
+            r += Picks.Pick(true) * 11 + Picks.Pick(Color.Red) * 13 + Picks.Pick(u32) * 17 + Picks.Pick(i64) * 19;
+            r += Picks.Pick(u64) * 23 + Picks.Pick(a) * 29 + Picks.Pick((byte)b) * 31;
+            var x = new Sum(a) + b8;
+            x += b8;
+            return r + x.V;
+            """),
+        ("constant_table_read_in_the_index_of_a_write", """
+            int* s = stackalloc int[4];
+            for (int k = 0; k < 4; k++) s[k] = k;
+            s[Table[a & 3]] = 10;
+            s[Table[b & 3]] += 5;
+            s[Table[1]]++;
+            return s[0] + s[1] * 100 + s[2] * 10000 + s[3] * 1000000;
+            """),
+        ("constant_table_read_through_references", """
+            ref int r = ref Table[a & 3];
+            int v = r + First() * 10;
+            ref int s = ref First();
+            v = v * 100 + s + r;
+            return v;
+
+            ref int First() => ref Table[0];
             """),
         // CASES
     ];

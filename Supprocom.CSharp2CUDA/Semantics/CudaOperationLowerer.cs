@@ -19,8 +19,6 @@ internal sealed class CudaOperationLowerer(
     private readonly Dictionary<SwitchStatementSyntax, string> patternSwitchBreakLabels = [];
     // Pointer locals declared as pointers to const.
     private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
-    // Ref locals that point into a constant or parameter table, or at a parameter.
-    private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableReferences = new(SymbolEqualityComparer.Default);
     // The variable that the members of the object initializer being lowered belong to.
     private string? initializedObject;
     private int temporaryIndex;
@@ -207,13 +205,6 @@ internal sealed class CudaOperationLowerer(
                 }
                 var reference = LowerReferenceExpression(variable.Initializer.Value);
                 statements.AddRange(reference.Prefix);
-                if (local.RefKind == RefKind.Ref &&
-                    variable.Initializer.Value is RefExpressionSyntax { Expression: var target } &&
-                    semanticModel.GetOperation(target) is { } targetOperation &&
-                    FindReferencedTable(targetOperation) is { } table)
-                {
-                    tableReferences[local] = table;
-                }
                 // A reference to a pointer variable keeps the variable's type: const T**, not T**.
                 var refersToReadOnlyPointer = local.Type is IPointerTypeSymbol &&
                     variable.Initializer.Value is RefExpressionSyntax { Expression: var referenced } &&
@@ -828,16 +819,6 @@ internal sealed class CudaOperationLowerer(
         return UnsupportedExpression(operation);
     }
 
-    // C++ types a small literal as int. Where an overload is chosen by the type, the literal keeps its C# type.
-    private string TypedBakedLiteral(IFieldReferenceOperation field, CudaParameterPlan parameter) =>
-        field.Parent is IArgumentOperation or
-            IBinaryOperation { OperatorMethod: not null } or
-            IUnaryOperation { OperatorMethod: not null } &&
-        field.Field.Type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
-            SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char
-            ? $"(({FormatType(field.Field.Type, false, field.Syntax.GetLocation())}){parameter.BakedLiteral})"
-            : parameter.BakedLiteral!;
-
     private CudaExpressionIr LowerField(IFieldReferenceOperation field)
     {
         if (plan.TryGetParameter(field.Field, out var parameter))
@@ -855,7 +836,7 @@ internal sealed class CudaOperationLowerer(
             }
             return parameter.Mode == CudaParameterMode.Baked
                 ? ValueExpression(new CudaValueIr(
-                    TypedBakedLiteral(field, parameter),
+                    parameter.BakedLiteral!,
                     field.Field.Type,
                     CudaEffectIr.None,
                     true,
@@ -1678,7 +1659,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var effects = plan.IsPureCall(targetMethod)
             ? CudaEffectIr.None
             : CudaEffectIr.Call;
-        var callCode = $"{call.Name}({string.Join(", ", arguments)})";
+        var callCode = call.Format(arguments);
         var resultType = ResolveType(invocation.Type);
         if (targetMethod.ReturnsByRef || targetMethod.ReturnsByRefReadonly)
         {
@@ -1934,19 +1915,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return Materialize(LowerOperation(operation), prefix).Code;
 
         var parameterField = TryGetParameterField(operation);
-        if (parameterField is not null && parameter.RefKind is RefKind.Ref or RefKind.Out)
-        {
-            ReportParameterWrite(operation);
-            return "nullptr";
-        }
-
-        if (parameter.RefKind is RefKind.Ref or RefKind.Out &&
-            (FindConstantArrayField(operation) ?? FindTableAlias(operation)) is { } arrayField)
+        if (parameter.RefKind is RefKind.Ref or RefKind.Out && FindWrittenTable(operation) is { } table)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ConstantWrite,
                 operation.Syntax.GetLocation(),
-                arrayField.Name));
+                table.Name));
             return "nullptr";
         }
 
@@ -2011,7 +1985,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 ? $"(unsigned long long)({value!.Code})"
                 : value!.Code);
         }
-        var code = $"{call.Name}({string.Join(", ", arguments)})";
+        var code = call.Format(arguments);
         if (call.Kind == CudaCallKind.SignedInt64Atomic)
             code = $"csharp2cuda_i64_from_bits({code})";
         return new CudaExpressionIr(
@@ -2121,7 +2095,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 return new CudaExpressionIr(
                     constructorPrefix.ToImmutable(),
                     new CudaValueIr(
-                        $"{call.Name}({string.Join(", ", arguments)})",
+                        call.Format(arguments),
                         structure,
                         CudaEffectIr.Call,
                         false,
@@ -2648,7 +2622,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             TryGetUserDefinedCall(method, out _, out var call))
         {
             return new CudaValueIr(
-                $"{call.Name}({value.Code})",
+                call.Format([value.Code]),
                 targetType,
                 CudaEffectIr.Call,
                 false,
@@ -2812,7 +2786,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         rest.Add(CreateAssignmentStatement(
             resultName,
             new CudaValueIr(
-                $"{combine.Name}({resultName}, {right.Value.Code})",
+                combine.Format([resultName, right.Value.Code]),
                 binary.Type,
                 CudaEffectIr.Call,
                 false,
@@ -2820,7 +2794,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             location));
         prefix.Add(new CudaIfStatementIr(
             ValueExpression(new CudaValueIr(
-                $"!({decide.Name}({resultName}))",
+                $"!({decide.Format([resultName])})",
                 semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean),
                 CudaEffectIr.Call,
                 false,
@@ -2922,8 +2896,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             assignment.Target is ILocalReferenceOperation { Local.RefKind: not RefKind.None } local)
         {
             var reference = LowerReferenceOperation(assignment.Value);
-            if (FindReferencedTable(assignment.Value) is { } table)
-                tableReferences[local.Local] = table;
             var name = plan.GetIdentifier(local.Local);
             return new CudaExpressionIr(
                 reference.Prefix,
@@ -3454,7 +3426,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 property.Type,
                 CudaEffectIr.Call,
                 false,
@@ -3488,7 +3460,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             argument ??= "csharp2cuda_invalid";
         prefix.Add(new CudaExpressionStatementIr(
             ValueExpression(new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 semanticModel.Compilation.GetSpecialType(SpecialType.System_Void),
                 CudaEffectIr.Call | CudaEffectIr.Write,
                 false,
@@ -3663,7 +3635,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 out var compoundCall))
         {
             var operatorResult = MaterializeValue(new CudaValueIr(
-                $"{compoundCall.Name}({current.Code}, {value.Code})",
+                compoundCall.Format([current.Code, value.Code]),
                 compoundTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3738,7 +3710,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 increment.Target.Syntax.GetLocation()), prefix);
             var updated = MaterializeValue(new CudaValueIr(
-                $"{incrementCall.Name}({current.Code})",
+                incrementCall.Format([current.Code]),
                 incrementTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3791,7 +3763,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         var current = Materialize(
             ValueExpression(new CudaValueIr(
-                $"{getterCall.Name}({string.Join(", ", getterArguments)})",
+                getterCall.Format(getterArguments),
                 property.Type,
                 CudaEffectIr.Call | CudaEffectIr.Read,
                 false,
@@ -3809,7 +3781,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 out var compoundCall))
         {
             var updated = MaterializeValue(new CudaValueIr(
-                $"{compoundCall.Name}({current.Code}, {value.Code})",
+                compoundCall.Format([current.Code, value.Code]),
                 compoundTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3870,7 +3842,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             FormatType(property.Type!, false, property.Syntax.GetLocation()),
             currentName,
             new CudaValueIr(
-                $"{getterCall.Name}({string.Join(", ", getterArguments)})",
+                getterCall.Format(getterArguments),
                 property.Type,
                 CudaEffectIr.Call | CudaEffectIr.Read,
                 false,
@@ -3883,7 +3855,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 out var incrementCall))
         {
             var updated = MaterializeValue(new CudaValueIr(
-                $"{incrementCall.Name}({currentName})",
+                incrementCall.Format([currentName]),
                 incrementTarget.ReturnType,
                 CudaEffectIr.Call,
                 false,
@@ -3957,7 +3929,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return value;
         }
         return MaterializeValue(new CudaValueIr(
-            $"{conversionCall.Name}({value.Code})",
+            conversionCall.Format([value.Code]),
             conversionTarget.ReturnType,
             CudaEffectIr.Call,
             false,
@@ -3986,7 +3958,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 ResolveType(resultType),
                 plan.IsPureCall(target) ? CudaEffectIr.None : CudaEffectIr.Call,
                 false,
@@ -4052,7 +4024,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IEnumerable<string> arguments,
         Location location) => new(
             ValueExpression(new CudaValueIr(
-                $"{call.Name}({string.Join(", ", arguments)})",
+                call.Format(arguments),
                 null,
                 CudaEffectIr.Call | CudaEffectIr.Write,
                 false,
@@ -5447,37 +5419,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             : CudaViewMutability.Writable;
     }
 
-    // The [CudaConstant] array or array [CudaParameter] a place is stored in, if any.
-    private IFieldSymbol? FindConstantArrayField(IOperation target) =>
-        EnumerateOperationTree(target)
-            .OfType<IFieldReferenceOperation>()
-            .Select(reference => plan.TryGetConstantArray(reference.Field, out var value)
-                ? value.Symbol
-                : plan.TryGetParameter(reference.Field, out var arrayParameter) && arrayParameter.IsArray
-                    ? arrayParameter.Symbol
-                    : null)
-            .FirstOrDefault(static value => value is not null);
-
-    // The table or parameter a ref local points into, if any.
-    private IFieldSymbol? FindTableAlias(IOperation operation) =>
-        UnwrapIdentity(operation) is ILocalReferenceOperation local
-            ? tableReferences.GetValueOrDefault(local.Local)
-            : null;
-
-    // The table or parameter that a reference to this place points into. A write through the reference would change
-    // the C# field, which the device cannot do.
-    private IFieldSymbol? FindReferencedTable(IOperation operation) => UnwrapIdentity(operation) switch
-    {
-        IArrayElementReferenceOperation element =>
-            TryGetConstantArrayField(element.ArrayReference)?.Symbol ??
-            TryGetParameterField(element.ArrayReference)?.Symbol,
-        IFieldReferenceOperation field => TryGetParameterField(field)?.Symbol,
-        ILocalReferenceOperation local => tableReferences.GetValueOrDefault(local.Local),
-        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
-            FindReferencedTable(conditional.WhenTrue) ?? FindReferencedTable(whenFalse),
-        _ => null
-    };
-
     private void RejectWrite(CudaPlaceIr place, IOperation target)
     {
         if (target is ILocalReferenceOperation local &&
@@ -5495,23 +5436,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 target.Syntax.ToString()));
             return;
         }
-        var constant = FindConstantArrayField(target) ?? FindTableAlias(target);
-        if (constant is not null)
+        if (FindWrittenTable(target) is { } table)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ConstantWrite,
                 target.Syntax.GetLocation(),
-                constant.Name));
-            return;
-        }
-
-        if (target is IFieldReferenceOperation parameterTarget &&
-            plan.TryGetParameter(parameterTarget.Field, out _))
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.ConstantWrite,
-                target.Syntax.GetLocation(),
-                parameterTarget.Field.Name));
+                table.Name));
             return;
         }
 
@@ -5529,6 +5459,42 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             CudaDiagnostics.ViewEscape,
             place.Location,
             place.AccessCode));
+    }
+
+    // The constant table or parameter that holds the place being written. Only the path to the place is followed: one
+    // that is read in an index, an argument or a condition is not written.
+    private IFieldSymbol? FindWrittenTable(IOperation target)
+    {
+        if (IsPointerIndirection(target) || IsPointerElement(target))
+            return FindWrittenTable(target.ChildOperations.First());
+        // A ref local, or a call that returns a reference, that can point into a table.
+        if (target is ILocalReferenceOperation or IInvocationOperation or IPropertyReferenceOperation &&
+            plan.FindReferencedTable(target, function) is { } referenced)
+        {
+            return referenced;
+        }
+        return target switch
+        {
+            IFieldReferenceOperation field when plan.TryGetConstantArray(field.Field, out _) ||
+                plan.TryGetParameter(field.Field, out _) => field.Field,
+            IFieldReferenceOperation { Instance: { } instance } => FindWrittenTable(instance),
+            IArrayElementReferenceOperation element => FindWrittenTable(element.ArrayReference),
+            IImplicitIndexerReferenceOperation indexer => FindWrittenTable(indexer.Instance),
+            IPropertyReferenceOperation { Instance: { } instance } => FindWrittenTable(instance),
+            IInvocationOperation { Instance: { } instance } => FindWrittenTable(instance),
+            IInvocationOperation invocation => invocation.Arguments
+                .Where(argument => argument.Parameter?.Ordinal == 0 && plan.IsArrayViewType(argument.Value.Type))
+                .Select(argument => FindWrittenTable(argument.Value))
+                .FirstOrDefault(static found => found is not null),
+            IConditionalOperation { WhenFalse: { } whenFalse } conditional =>
+                FindWrittenTable(conditional.WhenTrue) ?? FindWrittenTable(whenFalse),
+            IConversionOperation conversion => FindWrittenTable(conversion.Operand),
+            IParenthesizedOperation parenthesized => FindWrittenTable(parenthesized.Operand),
+            IAddressOfOperation address => FindWrittenTable(address.Reference),
+            IBinaryOperation { Type: IPointerTypeSymbol } offset => FindWrittenTable(
+                offset.LeftOperand.Type is IPointerTypeSymbol ? offset.LeftOperand : offset.RightOperand),
+            _ => null
+        };
     }
 
     private static IEnumerable<IOperation> EnumerateOperationTree(IOperation operation)

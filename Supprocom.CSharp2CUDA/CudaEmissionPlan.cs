@@ -113,6 +113,9 @@ internal sealed class CudaEmissionPlan
         storageDeclarations = [];
     private readonly Dictionary<ILocalSymbol, CudaStoragePlan> dynamicSharedStorage =
         new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableReferences = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableArrays = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, IFieldSymbol> tableReturns = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, CudaConstantArrayPlan> constantArrayPlans =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, CudaParameterPlan> parameterPlans =
@@ -343,11 +346,34 @@ internal sealed class CudaEmissionPlan
         _ => 0
     };
 
+    private ImmutableArray<string?> GetOverloadCasts(CudaFunctionPlan function)
+    {
+        if (Functions.Count(other => string.Equals(other.EmittedName, function.EmittedName, StringComparison.Ordinal)) < 2)
+            return default;
+        var casts = ImmutableArray.CreateBuilder<string?>();
+        if (function.HasInstance)
+            casts.Add(null);
+        foreach (var parameter in function.Symbol.Parameters)
+        {
+            var type = parameter.Type;
+            var scalar = type.TypeKind == TypeKind.Enum ||
+                type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_UInt64 or
+                    SpecialType.System_Single or SpecialType.System_Double;
+            casts.Add(parameter.RefKind == RefKind.None && scalar
+                ? FormatType(type, false, function.Syntax.Identifier.GetLocation())
+                : null);
+        }
+        return casts.ToImmutable();
+    }
+
     public CudaCallPlan? GetCallPlan(IMethodSymbol method)
     {
         method = NormalizeMethod(method);
         if (functionPlans.TryGetValue(method, out var function))
-            return new CudaCallPlan(CudaCallKind.PlannedFunction, function.EmittedName);
+            return new CudaCallPlan(CudaCallKind.PlannedFunction, function.EmittedName)
+            {
+                Casts = GetOverloadCasts(function)
+            };
 
         if (symbols.CudaLogMethod is not null && SymbolEqualityComparer.Default.Equals(
                 method.OriginalDefinition,
@@ -793,6 +819,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
+        AnalyzeTableReferences(functions);
+        ValidateTableUnchanged(functions);
+        ValidateBakedParametersUnchanged();
         AnalyzeViewParameters(functions);
         QualifyCollidingLocalFunctions(functions, structures, constants);
 
@@ -3338,6 +3367,271 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
     }
+
+    // The device holds the values of the initializer. A table that other C# code of its class changes is refused;
+    // writes in the functions that are translated are refused where they are lowered.
+    private void ValidateTableUnchanged(IReadOnlyCollection<CudaFunctionPlan> functions)
+    {
+        var translated = functions.Select(static function => function.Syntax.Node).ToHashSet();
+        foreach (var table in constantArrayPlans.Keys)
+        {
+            foreach (var declaration in table.ContainingType.DeclaringSyntaxReferences)
+            {
+                var type = declaration.GetSyntax();
+                var model = compilation.GetSemanticModel(type.SyntaxTree);
+                foreach (var name in type.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (string.Equals(name.Identifier.ValueText, table.Name, StringComparison.Ordinal) &&
+                        SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, table) &&
+                        !name.Ancestors().Any(translated.Contains) &&
+                        ChangesArray(name, model, isAlias: false, new HashSet<ISymbol>(SymbolEqualityComparer.Default)))
+                    {
+                        diagnostics.Add(Diagnostic.Create(
+                            CudaDiagnostics.ConstantWrite,
+                            name.GetLocation(),
+                            table.Name));
+                    }
+                }
+            }
+        }
+    }
+
+    // Host code assigns a parameter to specialize it. A static constructor assigns before any use, so the value of
+    // the initializer, which is what is baked, is never the one C# sees.
+    private void ValidateBakedParametersUnchanged()
+    {
+        foreach (var parameter in parameterPlans.Values)
+        {
+            if (parameter.Mode != CudaParameterMode.Baked ||
+                options.Specializations.ContainsKey(parameter.ManagedName))
+            {
+                continue;
+            }
+            foreach (var code in GetStaticConstructorCode(parameter.Symbol.ContainingType))
+            {
+                var model = compilation.GetSemanticModel(code.SyntaxTree);
+                foreach (var name in code.DescendantNodes().OfType<IdentifierNameSyntax>())
+                {
+                    if (SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, parameter.Symbol) &&
+                        ChangesParameter(name, model, parameter.IsArray))
+                    {
+                        diagnostics.Add(Diagnostic.Create(
+                            CudaDiagnostics.ConstantWrite,
+                            name.GetLocation(),
+                            parameter.Symbol.Name));
+                    }
+                }
+            }
+        }
+    }
+
+    // The static constructors of the type and the methods of the type that they call.
+    private IEnumerable<SyntaxNode> GetStaticConstructorCode(INamedTypeSymbol type)
+    {
+        var pending = new Queue<IMethodSymbol>(type.StaticConstructors);
+        var seen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        while (pending.TryDequeue(out var method))
+        {
+            if (!seen.Add(method))
+                continue;
+            foreach (var reference in method.DeclaringSyntaxReferences)
+            {
+                var code = reference.GetSyntax();
+                yield return code;
+                var model = compilation.GetSemanticModel(code.SyntaxTree);
+                foreach (var call in code.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    if (model.GetSymbolInfo(call).Symbol is IMethodSymbol { MethodKind: MethodKind.Ordinary } called &&
+                        SymbolEqualityComparer.Default.Equals(called.ContainingType, type))
+                    {
+                        pending.Enqueue(called.OriginalDefinition);
+                    }
+                }
+            }
+        }
+    }
+
+    private static bool ChangesParameter(ExpressionSyntax name, SemanticModel model, bool isArray)
+    {
+        var visited = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        if (isArray)
+            return ChangesArray(name, model, isAlias: false, visited);
+        while (name.Parent is ParenthesizedExpressionSyntax ||
+            name.Parent is MemberAccessExpressionSyntax qualified && qualified.Name == name)
+        {
+            name = (ExpressionSyntax)name.Parent;
+        }
+        return ChangesElement(name, model, visited);
+    }
+
+    // isAlias: the expression is a local that holds the array, so that assigning the local itself changes nothing.
+    private static bool ChangesArray(
+        ExpressionSyntax array,
+        SemanticModel model,
+        bool isAlias,
+        HashSet<ISymbol> visited)
+    {
+        while (array.Parent is ParenthesizedExpressionSyntax ||
+            array.Parent is MemberAccessExpressionSyntax qualified && qualified.Name == array)
+        {
+            array = (ExpressionSyntax)array.Parent;
+        }
+        switch (array.Parent)
+        {
+            case ElementAccessExpressionSyntax element when element.Expression == array:
+                return ChangesElement(element, model, visited);
+            case MemberAccessExpressionSyntax { Name.Identifier.ValueText: "SetValue" }:
+                return true;
+            case ArgumentSyntax { Parent.Parent: InvocationExpressionSyntax call } argument
+                when model.GetSymbolInfo(call).Symbol is IMethodSymbol method &&
+                    method.ContainingType.SpecialType == SpecialType.System_Array:
+                return method.Name is "Fill" or "Sort" or "Reverse" or "Clear" ||
+                    method.Name == "Copy" && call.ArgumentList.Arguments.IndexOf(argument) is var index &&
+                    index == (method.Parameters.Length == 3 ? 1 : 2);
+            case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
+                when model.GetDeclaredSymbol(declarator) is ILocalSymbol local && visited.Add(local):
+                var member = declarator.Ancestors().First(static node => node is MemberDeclarationSyntax);
+                return member.DescendantNodes()
+                    .OfType<IdentifierNameSyntax>()
+                    .Where(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))
+                    .Any(name => ChangesArray(name, model, isAlias: true, visited));
+            default:
+                return !isAlias && IsAssigned(array);
+        }
+    }
+
+    // The element, or a ref local that points to it, is written. A reference or an address alone changes nothing.
+    private static bool ChangesElement(ExpressionSyntax place, SemanticModel model, HashSet<ISymbol> visited)
+    {
+        while (place.Parent is ParenthesizedExpressionSyntax or RefExpressionSyntax ||
+            place.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != place)
+        {
+            place = (ExpressionSyntax)place.Parent;
+        }
+        if (IsAssigned(place))
+            return true;
+        if (place is not RefExpressionSyntax and not ConditionalExpressionSyntax)
+            return false;
+        var bound = place.Parent switch
+        {
+            EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator } =>
+                model.GetDeclaredSymbol(declarator),
+            AssignmentExpressionSyntax assignment when assignment.Right == place =>
+                model.GetSymbolInfo(assignment.Left).Symbol,
+            _ => null
+        };
+        if (bound is not ILocalSymbol { RefKind: RefKind.Ref } local || !visited.Add(local))
+            return false;
+        return place.Ancestors().First(static node => node is MemberDeclarationSyntax)
+            .DescendantNodes()
+            .OfType<IdentifierNameSyntax>()
+            .Where(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local))
+            .Any(name => ChangesElement(name, model, visited));
+    }
+
+    private static bool IsAssigned(ExpressionSyntax place)
+    {
+        while (place.Parent is ParenthesizedExpressionSyntax ||
+            place.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != place)
+        {
+            place = (ExpressionSyntax)place.Parent;
+        }
+        return place.Parent switch
+        {
+            // r = ref x moves the reference and writes nothing.
+            AssignmentExpressionSyntax assignment => assignment.Left == place &&
+                assignment.Right is not RefExpressionSyntax,
+            PrefixUnaryExpressionSyntax prefix => prefix.Kind() is SyntaxKind.PreIncrementExpression or
+                SyntaxKind.PreDecrementExpression,
+            PostfixUnaryExpressionSyntax postfix => postfix.Kind() is SyntaxKind.PostIncrementExpression or
+                SyntaxKind.PostDecrementExpression,
+            ArgumentSyntax { Parent: TupleExpressionSyntax tuple } => IsAssigned(tuple),
+            ArgumentSyntax argument => argument.RefKindKeyword.IsKind(SyntaxKind.OutKeyword),
+            _ => false
+        };
+    }
+
+    // Ref locals, array locals and functions that return a reference can point into a table or at a parameter. All of them
+    // are found before any write is lowered, because a write can stand in front of the assignment that makes a ref
+    // local point there, and a function can be called in front of its declaration or call itself.
+    private void AnalyzeTableReferences(IReadOnlyCollection<CudaFunctionPlan> functions)
+    {
+        if (constantArrayPlans.Count == 0 && parameterPlans.Count == 0)
+            return;
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var function in functions.Where(static function => !function.IsExternal))
+            {
+                if (function.Syntax.ExpressionBodyExpression is { } expression && function.Symbol.ReturnsByRef)
+                {
+                    var returned = expression is RefExpressionSyntax reference ? reference.Expression : expression;
+                    if (function.Model.GetOperation(returned) is { } value)
+                        changed |= Note(tableReturns, function.Symbol, FindReferencedTable(value, function));
+                }
+                if (GetFunctionOperation(function) is not { } root)
+                    continue;
+                foreach (var operation in EnumerateOperations(root))
+                {
+                    switch (operation)
+                    {
+                        case IVariableDeclaratorOperation declarator
+                            when declarator.GetVariableInitializer()?.Value is { } initializer:
+                            changed |= declarator.Symbol.RefKind == RefKind.None
+                                ? Note(tableArrays, declarator.Symbol, FindTableArray(initializer))
+                                : Note(tableReferences, declarator.Symbol, FindReferencedTable(initializer, function));
+                            break;
+                        case ISimpleAssignmentOperation { Target: ILocalReferenceOperation local } assignment:
+                            if (assignment.IsRef)
+                                changed |= Note(tableReferences, local.Local, FindReferencedTable(assignment.Value, function));
+                            else if (local.Local.RefKind == RefKind.None)
+                                changed |= Note(tableArrays, local.Local, FindTableArray(assignment.Value));
+                            break;
+                        case IReturnOperation { ReturnedValue: { } returnedValue } when function.Symbol.ReturnsByRef:
+                            changed |= Note(tableReturns, function.Symbol, FindReferencedTable(returnedValue, function));
+                            break;
+                    }
+                }
+            }
+        }
+        while (changed);
+
+        static bool Note<TKey>(Dictionary<TKey, IFieldSymbol> found, TKey key, IFieldSymbol? table)
+            where TKey : class, ISymbol =>
+            table is not null && found.TryAdd(key, table);
+    }
+
+    // The constant or parameter table that an array or span value is.
+    private IFieldSymbol? FindTableArray(IOperation array) => array switch
+    {
+        IFieldReferenceOperation field when constantArrayPlans.ContainsKey(field.Field) ||
+            parameterPlans.TryGetValue(field.Field, out var parameter) && parameter.IsArray => field.Field,
+        ILocalReferenceOperation local => tableArrays.GetValueOrDefault(local.Local),
+        IConversionOperation conversion => FindTableArray(conversion.Operand),
+        IConditionalOperation { WhenFalse: { } whenFalse } conditional =>
+            FindTableArray(conditional.WhenTrue) ?? FindTableArray(whenFalse),
+        _ => null
+    };
+
+    // The constant table or parameter that a reference to this place points into.
+    public IFieldSymbol? FindReferencedTable(IOperation place, CudaFunctionPlan function) => place switch
+    {
+        IFieldReferenceOperation field when parameterPlans.TryGetValue(field.Field, out var parameter) &&
+            !parameter.IsArray => field.Field,
+        IArrayElementReferenceOperation element => FindTableArray(element.ArrayReference),
+        IImplicitIndexerReferenceOperation indexer => FindTableArray(indexer.Instance),
+        ILocalReferenceOperation local => tableReferences.GetValueOrDefault(local.Local),
+        IInvocationOperation { TargetMethod.ReturnsByRef: true } invocation =>
+            tableReturns.GetValueOrDefault(ResolveMethod(invocation.TargetMethod, function)),
+        IPropertyReferenceOperation { Property: { ReturnsByRef: true, GetMethod: { } getter } } property =>
+            tableReturns.GetValueOrDefault(ResolveMethod(getter, function)) ??
+            (property.Instance is { } instance ? FindTableArray(instance) : null),
+        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
+            FindReferencedTable(conditional.WhenTrue, function) ?? FindReferencedTable(whenFalse, function),
+        IConversionOperation conversion => FindReferencedTable(conversion.Operand, function),
+        _ => null
+    };
 
     private static IOperation? GetFunctionOperation(CudaFunctionPlan function) =>
         function.Syntax.Body is not null
