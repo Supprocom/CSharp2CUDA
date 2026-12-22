@@ -643,6 +643,14 @@ internal sealed class CudaOperationLowerer(
 
     private CudaExpressionIr LowerNoneOperation(IOperation operation)
     {
+        // A stackalloc that declares a local is planned as that local's array and never gets here. Anywhere else its only
+        // child is the element count, which must not stand for the memory.
+        if (operation.Syntax is StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax)
+        {
+            ReportUnsupported(operation.Syntax);
+            return InvalidExpression(operation.Syntax.GetLocation());
+        }
+
         var children = operation.ChildOperations.ToArray();
         if (children.Length == 1)
             return LowerOperation(children[0]);

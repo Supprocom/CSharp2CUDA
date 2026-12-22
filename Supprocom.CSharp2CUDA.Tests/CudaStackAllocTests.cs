@@ -65,6 +65,10 @@ public sealed class CudaStackAllocTests
     [Theory]
     [InlineData("assigned_later", "int* p; p = stackalloc int[4]; r[0] = p[0];")]
     [InlineData("conditional", "int* p = p0 > 0 ? stackalloc int[4] : stackalloc int[8]; r[0] = p[0];")]
+    [InlineData("argument", "r[0] = Use(stackalloc int[4]);")]
+    [InlineData("implicit_argument", "r[0] = Use(stackalloc[] { 7 });")]
+    [InlineData("conditional_span", "System.Span<int> s = p0 > 0 ? stackalloc int[4] : stackalloc int[8]; r[0] = s[0];")]
+    [InlineData("variable_length", "int* p = stackalloc int[p0]; r[0] = p[0];")]
     public void TranspileRefusesStackAllocWhereItIsNotADeclarationInitializer(string name, string statement)
     {
         var source = $$"""
