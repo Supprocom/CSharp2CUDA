@@ -771,7 +771,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         AnalyzeTableReferences(functions);
         ValidateTableUnchanged(functions);
         AnalyzeViewParameters(functions);
-        QualifyCollidingLocalFunctions(functions, structures, constants);
+        QualifyCollidingFunctions(functions, structures, constants);
 
         foreach (ref readonly var structure in CollectionsMarshal.AsSpan(structures))
             ValidateStruct(structure);
@@ -3124,7 +3124,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     // C# keeps local functions of different methods apart; CUDA C++ has one namespace for them. Only a local function
     // that would collide gets the names of its containing members in front, so that all other names stay as they are.
-    private void QualifyCollidingLocalFunctions(
+    private void QualifyCollidingFunctions(
         List<CudaFunctionPlan> functions,
         IEnumerable<CudaStructPlan> structures,
         IEnumerable<CudaConstantArrayPlan> constants)
@@ -3134,7 +3134,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             .Concat(constants.Select(static constant => constant.EmittedName))
             .ToHashSet(StringComparer.Ordinal);
         var colliding = Enumerable.Range(0, functions.Count)
-            .Where(index => functions[index].IsLocalFunction &&
+            .Where(index => (functions[index].IsLocalFunction || functions[index].IsInferred) &&
                 !HasExplicitName(functions[index].Symbol) &&
                 (declared.Contains(functions[index].EmittedName) ||
                  signatures.Count(signature => string.Equals(signature, signatures[index], StringComparison.Ordinal)) > 1))
