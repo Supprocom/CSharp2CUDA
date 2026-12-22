@@ -146,6 +146,23 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
+    // A record cannot declare a pointer field (CS8908), so a [CudaInlineArray] member reaches a record's equality
+    // only inside another struct, and that comparison is refused.
+    [Theory]
+    [InlineData(
+        "internal unsafe struct Held { [CudaInlineArray(4)] public int* Values; } internal readonly record struct R(Held Item);",
+        "CS2CUDA")]
+    [InlineData(
+        "internal readonly unsafe record struct R(int X) { [CudaInlineArray(4)] public readonly int* Items; }",
+        "CS8908")]
+    public void TranspileRefusesRecordEqualityOverAnInlineArray(string types, string id)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource("R x = default; R y = x; return x == y ? 1 : 0;", types));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id.StartsWith(id, StringComparison.Ordinal));
+    }
+
     private static string ModuleSource(string body, string types = "", string members = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;
