@@ -1460,6 +1460,29 @@ public sealed class CudaPortableProfileTests
         ("ref_struct_control", "ref @T@ rr = ref *p; rr.A = x; rr.C = x + 5L;"),
     ];
 
+    private static readonly (string Name, string Body)[] PointerPropertyCases =
+    [
+        ("property_arrow", "p->Prop = x; r = M(r, p->Prop); p->Prop += 3; p->Prop++; r = M(r, p->Prop);"),
+        ("property_call_result", "At(b, 2)->Prop = x; r = M(r, At(b, 2)->Prop);"),
+        ("property_star_control", "(*p).Prop = x; r = M(r, (*p).Prop); (*p).Prop += 3; (*p).Prop++;"),
+        ("property_index_control", "p[1].Prop = x; r = M(r, p[1].Prop); p[1].Prop += 3; b[0].Prop++;"),
+        ("property_evaluate_pointer_once", "@T@* q = b; Advance(ref q)->Prop += 3; r = M(r, q->D); r = M(r, Advance(ref q)->Prop++); r = M(r, q->D);"),
+        ("property_ref_control", "ref @T@ rr = ref *p; rr.Prop = x; rr.Prop += 2; r = M(r, rr.Prop);"),
+        ("property_uses_properties", "p->Via = x; r = M(r, p->Via); p->Via += 3; r = M(r, p->Via); p->Via++; ++p->Via; r = M(r, p->Via++); r = M(r, p->Via += 2); r = M(r, p->Via = x + 7); r = M(r, p->Via);"),
+        ("property_uses_methods", "p->ByMethod = x; r = M(r, p->ByMethod); p->ByMethod += 3; r = M(r, p->ByMethod); p->ByMethod++; ++p->ByMethod; r = M(r, p->ByMethod++); r = M(r, p->ByMethod += 2); r = M(r, p->ByMethod = x + 7); r = M(r, p->ByMethod);"),
+        ("property_nested_fields", "p->Nested = x; r = M(r, p->Nested); p->Nested += 3; r = M(r, p->Nested); p->Nested++; ++p->Nested; r = M(r, p->Nested++); r = M(r, p->Nested += 2); r = M(r, p->Nested = x + 7); r = M(r, p->Nested);"),
+        ("property_nested_properties", "p->Deep = x; r = M(r, p->Deep); p->Deep += 3; r = M(r, p->Deep); p->Deep++; ++p->Deep; r = M(r, p->Deep++); r = M(r, p->Deep += 2); r = M(r, p->Deep = x + 7); r = M(r, p->Deep);"),
+        ("property_of_nested_struct", "p->In.P = x; r = M(r, p->In.P); p->In.P += 3; p->In.P++; p->InS.P = x + 1; r = M(r, p->InS.P); p->InS.P += 5; p->InS.P++;"),
+        ("property_uses_methods_once", "@T@* q = b; Advance(ref q)->ByMethod += 3; r = M(r, q->D); r = M(r, Advance(ref q)->Via++); r = M(r, q->D);"),
+    ];
+
+    private static readonly (string Name, string Body)[] PointerMethodCases =
+    [
+        ("method_star_control", "(*p).Bump(x); r = M(r, (*p).Sum()); b[2].Bump(x); r = M(r, b[0].Sum());"),
+        ("method_sets_own_members", "(*p).Renew(x); b[2].Renew(x + 3);"),
+        ("constructor", "@T@ v = new @T@(x); p->A = v.A; p->B = v.B; p->C = v.C; p->D = v.D;"),
+    ];
+
     private static readonly (string Name, string Body)[] PointerMethodRefusedCases =
     [
         ("method_arrow", "p->Bump(x); r = M(r, p->Sum());"),
@@ -1567,6 +1590,14 @@ public sealed class CudaPortableProfileTests
     }
 
     [Fact]
+    public void TranspileAcceptsPropertiesThroughPointers()
+    {
+        var result = CudaTestCompiler.Transpile(PointerMemberSource(PointerPropertyCases));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
+    [Fact]
     public void TranspileRefusesMethodCallsThroughPointersWithDiagnostic()
     {
         var result = CudaTestCompiler.Transpile(PointerMemberSource(PointerMethodRefusedCases));
@@ -1610,6 +1641,12 @@ public sealed class CudaPortableProfileTests
 
     [CudaFact]
     public void CudaPointerMemberAccessMatchesCSharp() => AssertPointerMembersMatchCSharp(PointerMemberCases);
+
+    [CudaFact]
+    public void CudaPropertiesThroughPointersMatchCSharp() => AssertPointerMembersMatchCSharp(PointerPropertyCases);
+
+    [CudaFact]
+    public void CudaMethodCallsOnDereferencedPointersMatchCSharp() => AssertPointerMembersMatchCSharp(PointerMethodCases);
 
     private static unsafe long InvokeOnRecords(System.Reflection.MethodInfo method, Type recordPointer, int x)
     {
