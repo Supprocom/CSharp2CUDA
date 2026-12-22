@@ -112,6 +112,10 @@ public sealed class CudaSameMeaningTests
     [InlineData("First() = 5; return 0; ref int First() => ref Table[0];", "")]
     [InlineData("Outer(1) += 5; return 0; ref int Outer(int n) { if (n > 0) return ref Outer(n - 1); return ref Table[0]; }", "")]
     [InlineData("ref int r = ref Pick(a); r = 5; return 0; ref int Pick(int n) => ref Inner(); ref int Inner() => ref Table[2];", "")]
+    [InlineData("Set(ref Table[0]); return 0; static void Set(ref int v) => v = 5;", "")]
+    [InlineData("Outer(ref Table[0]); return 0; static void Outer(ref int v) => Inner(ref v); static void Inner(ref int w) => w = 5;", "")]
+    [InlineData("Set(out Table[0]); return 0; static void Set(out int v) => v = 5;", "")]
+    [InlineData("Set(ref Table[0]); return 0; static void Set(ref int v) { ref int q = ref v; q = 5; }", "")]
     [InlineData("return Table[0];", "static MeaningModule() { Table[0] = 7; }")]
     [InlineData("return Table[0];", "static MeaningModule() { Table = [1, 2, 3, 4]; }")]
     [InlineData("return Table[0];", "public static void Change(int i) => Table[i]++;")]
@@ -660,6 +664,15 @@ public sealed class CudaSameMeaningTests
         ("delegate_without_a_parameter_list", """
             int unused0 = b;
             return ((Func<int, int, int>)delegate { return a * 3 + unused0; })(b, a);
+            """),
+        ("constant_table_passed_by_ref_to_methods_that_only_read", """
+            int x = a;
+            int r = Read(ref Table[1]);
+            r = r * 100 + Twice(ref Table[a & 3]);
+            return r * 100 + Twice(ref x);
+
+            static int Read(ref int v) => v * 2;
+            static int Twice(ref int v) => v * 2;
             """),
         // CASES
     ];

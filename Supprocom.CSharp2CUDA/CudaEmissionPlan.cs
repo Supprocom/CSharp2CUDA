@@ -106,7 +106,7 @@ internal sealed class CudaEmissionPlan
         storageDeclarations = [];
     private readonly Dictionary<ILocalSymbol, CudaStoragePlan> dynamicSharedStorage =
         new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableReferences = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, IFieldSymbol> tableReferences = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableArrays = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IMethodSymbol, IFieldSymbol> tableReturns = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, CudaConstantArrayPlan> constantArrayPlans =
@@ -2760,9 +2760,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         };
     }
 
-    // Ref locals, array locals and functions that return a reference can point into a constant table. All of them
-    // are found before any write is lowered, because a write can stand in front of the assignment that makes a ref
-    // local point there, and a function can be called in front of its declaration or call itself.
+    // Ref locals, ref, out and in parameters, array locals and functions that return a reference can point into a
+    // constant table. All of them are found before any write is lowered, because a write can stand in front of the
+    // assignment that makes a ref local point there, and a function can be called in front of its declaration.
     private void AnalyzeTableReferences(IReadOnlyCollection<CudaFunctionPlan> functions)
     {
         if (constantArrayPlans.Count == 0)
@@ -2773,14 +2773,14 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             changed = false;
             foreach (var function in functions.Where(static function => !function.IsExternal))
             {
-                if (function.Syntax.ExpressionBodyExpression is { } expression && function.Symbol.ReturnsByRef)
-                {
-                    var returned = expression is RefExpressionSyntax reference ? reference.Expression : expression;
-                    if (function.Model.GetOperation(returned) is { } value)
-                        changed |= Note(tableReturns, function.Symbol, FindReferencedTable(value, function));
-                }
-                if (GetFunctionOperation(function) is not { } root)
+                var root = GetFunctionOperation(function);
+                // A ref expression has no operation of its own.
+                if (function.Syntax.ExpressionBodyExpression is RefExpressionSyntax reference)
+                    root = function.Model.GetOperation(reference.Expression);
+                if (root is null)
                     continue;
+                if (function.Syntax.ExpressionBodyExpression is not null && function.Symbol.ReturnsByRef)
+                    changed |= Note(tableReturns, function.Symbol, FindReferencedTable(root, function));
                 foreach (var operation in EnumerateOperations(root))
                 {
                     switch (operation)
@@ -2797,8 +2797,22 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                             else if (local.Local.RefKind == RefKind.None)
                                 changed |= Note(tableArrays, local.Local, FindTableArray(assignment.Value));
                             break;
+                        case ISimpleAssignmentOperation { IsRef: true, Target: IParameterReferenceOperation parameter } assignment:
+                            changed |= Note(tableReferences, parameter.Parameter, FindReferencedTable(assignment.Value, function));
+                            break;
                         case IReturnOperation { ReturnedValue: { } returnedValue } when function.Symbol.ReturnsByRef:
                             changed |= Note(tableReturns, function.Symbol, FindReferencedTable(returnedValue, function));
+                            break;
+                        case IInvocationOperation invocation:
+                            changed |= NoteArguments(
+                                TryGetDirectAnonymousFunction(invocation.Instance, out var anonymous)
+                                    ? anonymous.Symbol
+                                    : invocation.TargetMethod,
+                                invocation.Arguments,
+                                function);
+                            break;
+                        case IObjectCreationOperation { Constructor: { } constructor } creation:
+                            changed |= NoteArguments(constructor, creation.Arguments, function);
                             break;
                     }
                 }
@@ -2809,6 +2823,26 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         static bool Note<TKey>(Dictionary<TKey, IFieldSymbol> found, TKey key, IFieldSymbol? table)
             where TKey : class, ISymbol =>
             table is not null && found.TryAdd(key, table);
+    }
+
+    // A ref, out or in parameter points where its argument does. The body reports the parameters of the definition.
+    private bool NoteArguments(
+        IMethodSymbol method,
+        ImmutableArray<IArgumentOperation> arguments,
+        CudaFunctionPlan caller)
+    {
+        if (!TryGetFunction(ResolveMethod(method, caller), out var target))
+            return false;
+        var changed = false;
+        foreach (var argument in arguments)
+        {
+            if (argument.Parameter is { RefKind: not RefKind.None } parameter &&
+                FindReferencedTable(argument.Value, caller) is { } table)
+            {
+                changed |= tableReferences.TryAdd(target.DefinitionSymbol.Parameters[parameter.Ordinal], table);
+            }
+        }
+        return changed;
     }
 
     // The constant table that an array or span value is.
@@ -2828,6 +2862,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         IArrayElementReferenceOperation element => FindTableArray(element.ArrayReference),
         IImplicitIndexerReferenceOperation indexer => FindTableArray(indexer.Instance),
         ILocalReferenceOperation local => tableReferences.GetValueOrDefault(local.Local),
+        IParameterReferenceOperation parameter => tableReferences.GetValueOrDefault(parameter.Parameter),
         IInvocationOperation { TargetMethod.ReturnsByRef: true } invocation =>
             tableReturns.GetValueOrDefault(ResolveMethod(invocation.TargetMethod, function)),
         IPropertyReferenceOperation { Property: { ReturnsByRef: true, GetMethod: { } getter } } property =>

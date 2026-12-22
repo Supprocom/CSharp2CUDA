@@ -5176,8 +5176,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         if (IsPointerIndirection(target) || IsPointerElement(target))
             return FindWrittenTable(target.ChildOperations.First());
-        // A ref local, or a call that returns a reference, that can point into a table.
-        if (target is ILocalReferenceOperation or IInvocationOperation or IPropertyReferenceOperation &&
+        // A ref local or parameter, or a call that returns a reference, that can point into a table.
+        if (target is ILocalReferenceOperation or IParameterReferenceOperation or IInvocationOperation or
+                IPropertyReferenceOperation &&
             plan.FindReferencedTable(target, function) is { } referenced)
         {
             return referenced;
