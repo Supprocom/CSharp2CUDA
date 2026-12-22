@@ -99,17 +99,17 @@ internal sealed class CudaOperationLowerer(
             LowerExpression(expression.Expression),
             expression.GetLocation()),
         IfStatementSyntax conditional => new CudaIfStatementIr(
-            LowerExpression(conditional.Condition),
+            LowerCondition(conditional, conditional.Condition),
             LowerStatement(conditional.Statement),
             conditional.Else is null ? null : LowerStatement(conditional.Else.Statement),
             conditional.GetLocation()),
         WhileStatementSyntax loop => new CudaWhileStatementIr(
-            LowerExpression(loop.Condition),
+            LowerCondition(loop, loop.Condition),
             LowerStatement(loop.Statement),
             loop.GetLocation()),
         DoStatementSyntax loop => new CudaDoWhileStatementIr(
             ScopeForContinue(LowerStatement(loop.Statement), loop, loop.Statement),
-            LowerExpression(loop.Condition),
+            LowerCondition(loop, loop.Condition),
             $"csharp2cuda_do_continue_{labelIndex++}",
             loop.GetLocation()),
         ForStatementSyntax loop => LowerFor(loop),
@@ -331,7 +331,7 @@ internal sealed class CudaOperationLowerer(
             .ToImmutableArray();
         return new CudaForStatementIr(
             initializers.ToImmutable(),
-            syntax.Condition is null ? null : LowerExpression(syntax.Condition),
+            syntax.Condition is null ? null : LowerCondition(syntax, syntax.Condition),
             incrementors,
             ScopeForContinue(LowerStatement(syntax.Statement), syntax, syntax.Statement),
             $"csharp2cuda_for_continue_{labelIndex++}",
@@ -518,9 +518,26 @@ internal sealed class CudaOperationLowerer(
                 section.GetLocation()));
         }
         return new CudaSwitchStatementIr(
-            LowerExpression(syntax.Expression),
+            LowerCondition(syntax, syntax.Expression),
             sections.ToImmutable(),
             syntax.GetLocation());
+    }
+
+    // GetOperation of the expression alone leaves out a user operator true or conversion applied to its value.
+    private CudaExpressionIr LowerCondition(StatementSyntax statement, ExpressionSyntax expression)
+    {
+        var condition = semanticModel.GetOperation(statement) switch
+        {
+            IConditionalOperation conditional => conditional.Condition,
+            IWhileLoopOperation loop => loop.Condition,
+            IForLoopOperation loop => loop.Condition,
+            ISwitchOperation selection => selection.Value,
+            _ => null
+        };
+        return condition is IUnaryOperation { OperatorMethod: not null } or
+            IConversionOperation { OperatorMethod: not null }
+                ? LowerOperation(condition)
+                : LowerExpression(expression);
     }
 
     private CudaExpressionIr LowerExpression(ExpressionSyntax syntax)
@@ -2454,6 +2471,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 binary.Type,
                 binary.Syntax.GetLocation());
         }
+        if (CudaEmissionPlan.GetShortCircuitTest(binary) is { } test)
+            return LowerUserDefinedShortCircuit(binary, test);
         if (TryGetUserDefinedCall(binary.OperatorMethod, out var binaryTarget, out var binaryCall))
         {
             return LowerUserDefinedCall(
@@ -2542,6 +2561,51 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             operation = conversion.Operand;
         }
         return operation;
+    }
+
+    private CudaExpressionIr LowerUserDefinedShortCircuit(IBinaryOperation binary, IMethodSymbol test)
+    {
+        if (!TryGetUserDefinedCall(binary.OperatorMethod, out _, out var combine) ||
+            !TryGetUserDefinedCall(test, out _, out var decide))
+        {
+            return UnsupportedExpression(binary);
+        }
+        var location = binary.Syntax.GetLocation();
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var left = LowerOperation(binary.LeftOperand);
+        prefix.AddRange(left.Prefix);
+        var resultName = NewTemporaryName();
+        prefix.Add(new CudaVariableDeclarationStatementIr(
+            FormatType(binary.Type!, false, location),
+            resultName,
+            left.Value,
+            false,
+            location));
+        var right = LowerOperation(binary.RightOperand);
+        var rest = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        rest.AddRange(right.Prefix);
+        rest.Add(CreateAssignmentStatement(
+            resultName,
+            new CudaValueIr(
+                $"{combine.Name}({resultName}, {right.Value.Code})",
+                binary.Type,
+                CudaEffectIr.Call,
+                false,
+                location),
+            location));
+        prefix.Add(new CudaIfStatementIr(
+            ValueExpression(new CudaValueIr(
+                $"!({decide.Name}({resultName}))",
+                semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean),
+                CudaEffectIr.Call,
+                false,
+                location)),
+            new CudaStatementGroupIr(rest.ToImmutable(), location),
+            null,
+            location));
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr(resultName, binary.Type, CudaEffectIr.None, true, location));
     }
 
     private CudaExpressionIr LowerShortCircuit(IBinaryOperation binary)
@@ -3327,7 +3391,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaExpressionIr LowerCompoundAssignment(ICompoundAssignmentOperation assignment)
     {
-        if (assignment.IsChecked)
+        if (assignment.IsChecked || assignment.OperatorMethod is { IsStatic: false })
         {
             ReportUnsupported(assignment.Syntax);
             return InvalidExpression(assignment.Syntax.GetLocation());
@@ -3413,7 +3477,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaExpressionIr LowerIncrement(IIncrementOrDecrementOperation increment)
     {
-        if (increment.IsChecked)
+        if (increment.IsChecked || increment.OperatorMethod is { IsStatic: false })
         {
             ReportUnsupported(increment.Syntax);
             return InvalidExpression(increment.Syntax.GetLocation());

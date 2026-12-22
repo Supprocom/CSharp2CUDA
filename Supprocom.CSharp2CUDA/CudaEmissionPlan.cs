@@ -4097,6 +4097,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IBinaryOperation { OperatorMethod: { } method } binary:
                 yield return new CudaCallSite(method, binary.Syntax);
+                if (GetShortCircuitTest(binary) is { } test)
+                    yield return new CudaCallSite(test, binary.Syntax);
                 break;
             case IUnaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType):
@@ -4133,6 +4135,18 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 yield return new CudaCallSite(method, increment.Syntax);
                 break;
         }
+    }
+
+    // x && y of a type with its own & is "false(x) ? x : x & y", and x || y is "true(x) ? x : x | y".
+    internal static IMethodSymbol? GetShortCircuitTest(IBinaryOperation binary)
+    {
+        if (binary.OperatorKind is not (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) ||
+            binary.OperatorMethod is not { } combine)
+        {
+            return null;
+        }
+        var name = binary.OperatorKind == BinaryOperatorKind.ConditionalAnd ? "op_False" : "op_True";
+        return combine.ContainingType.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault();
     }
 
     // The Equals(T) that a record declares itself. Its ==, != and every member-wise comparison call it.

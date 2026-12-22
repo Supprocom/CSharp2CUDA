@@ -129,6 +129,29 @@ public sealed class CudaSameMeaningTests
 
         internal readonly record struct Wrap(Key K, int Z);
 
+        internal unsafe struct Flag
+        {
+            public int V;
+            public int* Count;
+            public Flag(int v, int* count) { V = v; Count = count; }
+            public static bool operator true(Flag x) { (*x.Count)++; return x.V > 0; }
+            public static bool operator false(Flag x) { (*x.Count)++; return x.V <= 0; }
+            public static Flag operator &(Flag x, Flag y) => new Flag(x.V * 10 + y.V, x.Count);
+            public static Flag operator |(Flag x, Flag y) => new Flag(x.V * 20 + y.V, x.Count);
+        }
+
+        internal readonly record struct Num(int V)
+        {
+            public static Num operator ++(Num x) => new Num(x.V + 1);
+            public static Num operator +(Num x, Num y) => new Num(x.V + y.V);
+            public static implicit operator Num(int v) => new Num(v * 2);
+        }
+
+        internal readonly record struct Small(int V)
+        {
+            public static implicit operator int(Small s) => s.V;
+        }
+
         {{types}}
 
         [TranspileToCUDA]
@@ -318,6 +341,45 @@ public sealed class CudaSameMeaningTests
                 r = r * 3 + 1;
             }
             return r;
+            """),
+        ("user_operators_true_false_and_short_circuit", """
+            int calls = 0;
+            int* count = &calls;
+            var x = new Flag(a, count);
+            var y = new Flag(b, count);
+            var p = x && y;
+            var q = x || y;
+            int r = p.V * 100 + q.V;
+            if (x)
+                r += 1000;
+            if (x && y)
+                r += 2000;
+            r += x ? 3000 : 4000;
+            int n = 0;
+            while (new Flag(3 - n, count))
+                n++;
+            return r * 100 + n * 10 + calls;
+            """),
+        ("user_operators_compound_increment_and_conversion", """
+            var x = new Num(a);
+            var old = x++;
+            var next = ++x;
+            x += new Num(b);
+            x += 3;
+            int r = old.V * 1000 + next.V * 100 + x.V;
+            r += Twice(b);
+            switch (new Small(a))
+            {
+                case 1:
+                    r += 5;
+                    break;
+                default:
+                    r += 7;
+                    break;
+            }
+            return r;
+
+            static int Twice(Num value) => value.V * 2;
             """),
         // CASES
     ];
