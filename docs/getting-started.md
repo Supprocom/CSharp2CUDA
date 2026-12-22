@@ -31,7 +31,7 @@ Set `TranspileToCUDA` to select the complete project for CUDA emission.
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.4" />
+    <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.5" />
   </ItemGroup>
 </Project>
 ```
