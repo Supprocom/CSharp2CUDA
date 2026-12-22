@@ -2914,6 +2914,14 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         if (property.Instance is null)
             return UnsupportedExpression(property);
+        // Through -> a getter that returns a reference never compiled. With p passed correctly it would give the pointer
+        // where C# gives the value, so it is refused.
+        if ((getter.ReturnsByRef || getter.ReturnsByRefReadonly) &&
+            property.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression))
+        {
+            ReportUnsupported(property.Syntax);
+            return InvalidExpression(property.Syntax.GetLocation());
+        }
         var target = plan.ResolveMethod(getter, function);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var arguments = new string?[target.Parameters.Length + 1];
@@ -2979,6 +2987,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IOperation instance,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
+        // p->Member: Roslyn reports the instance as an implicit operation of the struct type whose only child is the pointer p.
+        // The value of p is the address of the struct; the address of p (or of a copy of it) would reach the variable, not the struct.
+        if (instance is { Kind: OperationKind.None, IsImplicit: true, ChildOperations.Count: 1 })
+        {
+#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
+            var pointer = instance.ChildOperations.Single();
+#pragma warning restore HLQ005
+            if (pointer.Type is IPointerTypeSymbol)
+                return Materialize(LowerOperation(pointer), prefix).Code;
+        }
         if (IsAddressable(instance))
             return MaterializeAddress(LowerPlace(instance), prefix).Code;
 
