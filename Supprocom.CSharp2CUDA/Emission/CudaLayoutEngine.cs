@@ -130,12 +130,7 @@ internal sealed class CudaLayoutEngine(
         foreach (var member in structure.StorageMembers)
         {
             if (!TryGetFieldLayout(member, pack, explicitLayout, offset, out var fieldLayout, out reason))
-            {
-                // An auto-property of a type without a layout was never counted; refusing it now would refuse working code.
-                if (member.Symbol is IPropertySymbol && !explicitLayout)
-                    continue;
                 return false;
-            }
             builder.Add(fieldLayout);
             var fieldEnd = checked(fieldLayout.Offset + fieldLayout.Size);
             maximumEnd = Math.Max(maximumEnd, fieldEnd);

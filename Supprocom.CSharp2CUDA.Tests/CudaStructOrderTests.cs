@@ -94,6 +94,46 @@ public sealed unsafe class CudaStructOrderTests
         }
     }
 
+    // A tuple has no layout: that is reported where a layout is needed, and nowhere else.
+    [Theory]
+    [InlineData("", "S* p, int* o", "o[0] = p->A;", true)]
+    [InlineData("", "int* o", "S s = default; s.A = 3; o[0] = s.A;", false)]
+    [InlineData("", "int* o", "Outer s = default; s.In.A = 3; o[0] = s.In.A;", false)]
+    [InlineData("[StructLayout(LayoutKind.Sequential, Pack = 1)]", "int* o", "S s = default; s.A = 3; o[0] = s.A;", true)]
+    [InlineData("[StructLayout(LayoutKind.Sequential, Size = 64)]", "int* o", "S s = default; s.A = 3; o[0] = s.A;", true)]
+    public void TranspileReportsAMissingLayoutOnlyWhereItIsNeeded(string attribute, string parameters, string body, bool reported)
+    {
+        var result = CudaTestCompiler.Transpile($$"""
+            using System.Runtime.InteropServices;
+            using Supprocom.CSharp2CUDA;
+
+            {{attribute}}
+            public struct S { public int A; public (int, int) Pair { get; set; } }
+
+            public struct Outer { public S In; }
+
+            [TranspileToCUDA]
+            public static unsafe class Module
+            {
+                [CudaGlobal(Name = "k")]
+                static void K({{parameters}}) { {{body}} }
+            }
+            """);
+
+        var missing = result.Diagnostics.Where(static diagnostic =>
+            diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+                .Contains("uses an unsupported field type", StringComparison.Ordinal));
+        if (reported)
+        {
+            Assert.False(result.Succeeded);
+            Assert.NotEmpty(missing);
+        }
+        else
+        {
+            Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        }
+    }
+
     private static Assembly Load(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation)
     {
         using var image = new MemoryStream();

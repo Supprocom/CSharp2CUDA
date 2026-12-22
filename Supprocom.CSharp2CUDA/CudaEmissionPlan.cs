@@ -1546,9 +1546,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var layoutEngine = new CudaLayoutEngine(symbols, structPlans);
         foreach (var structure in structures.Where(static item => !item.IsExternal))
         {
-            // A structure with auto-properties that stays on the device needs its packing too; a layout that cannot be
-            // computed is reported only where the layout is part of the kernel ABI.
-            var optional = structure.Properties.Count > 0 && !IsKernelAbiType(structure.Symbol);
+            // A structure with auto-properties that stays on the device needs its packing too. Where its layout cannot be
+            // computed, that matters only if something depends on it: the kernel ABI, or a declared layout, Pack or Size.
+            var optional = HasStoredProperties(structure) &&
+                !IsKernelAbiType(structure.Symbol) &&
+                !DeclaresLayout(structure);
             if (layoutEngine.TryGetLayout(structure, out var layout, out var reason))
             {
                 structure.Layout = layout;
@@ -1562,6 +1564,22 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 structure.Symbol.ToDisplayString(),
                 reason));
         }
+    }
+
+    // An unmanaged structure cannot contain itself by value, so the walk ends.
+    private bool HasStoredProperties(CudaStructPlan structure) =>
+        structure.Properties.Count > 0 ||
+        structure.StorageMembers.Any(member =>
+            member.ElementType is INamedTypeSymbol named &&
+            structPlans.TryGetValue(named, out var nested) &&
+            HasStoredProperties(nested));
+
+    private bool DeclaresLayout(CudaStructPlan structure)
+    {
+        var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
+        return attribute is not null &&
+            (attribute.ConstructorArguments is [{ Value: 2 }] ||
+             attribute.NamedArguments.Any(static argument => argument.Key is "Pack" or "Size"));
     }
 
     private void ValidateFunction(CudaFunctionPlan function)
