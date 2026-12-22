@@ -3958,7 +3958,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             condition = new CudaExpressionIr(
                 constant.Prefix,
                 new CudaValueIr(
-                    $"(({input.Code}) == ({constant.Value.Code}))",
+                    ConstantMatch(input.Code, single.Value, constant.Value.Code),
                     semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean),
                     CudaEffectIr.None,
                     false,
@@ -4046,7 +4046,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     condition = new CudaExpressionIr(
                         value.Prefix,
                         new CudaValueIr(
-                            $"(({input.Code}) == ({value.Value.Code}))",
+                            ConstantMatch(input.Code, constant.Value, value.Value.Code),
                             boolType,
                             CudaEffectIr.None,
                             false,
@@ -4131,6 +4131,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         bindings = [];
         return false;
     }
+
+    // A constant pattern matches NaN with NaN, which == does not.
+    private static string ConstantMatch(string input, IOperation constant, string code) =>
+        constant.ConstantValue.Value is float.NaN or double.NaN
+            ? $"isnan({input})"
+            : $"(({input}) == ({code}))";
 
     private bool TryLowerRelationalPattern(
         IRelationalPatternOperation relational,

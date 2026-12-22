@@ -135,6 +135,21 @@ public sealed class CudaSameMeaningTests
             r = r * 31 + unchecked((int)2.5);
             return r + a;
             """),
+        ("nan_constant_pattern", """
+            double d = a > 1 ? double.NaN : a;
+            float f = b > 0 ? float.NaN : b;
+            int r = d is double.NaN ? 1 : 0;
+            r = r * 3 + (d is not double.NaN ? 1 : 0);
+            r = r * 3 + (f is float.NaN or 0f ? 1 : 0);
+            r = r * 3 + (d switch { double.NaN when a > 0 => 1, > 0 => 2, _ => 0 });
+            switch (d)
+            {
+                case double.NaN: r = r * 3 + 1; break;
+                case < 0: r = r * 3 + 2; break;
+                default: r = r * 3; break;
+            }
+            return r;
+            """),
         // CASES
     ];
 }
