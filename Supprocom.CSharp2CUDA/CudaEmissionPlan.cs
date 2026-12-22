@@ -4443,7 +4443,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax);
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
-                when IsGeneratedPositionalRecordMember(constructor):
+                when IsGeneratedPositionalRecordMember(constructor) ||
+                    constructor.IsImplicitlyDeclared && constructor.ContainingType.IsValueType:
                 break;
             case IObjectCreationOperation { Constructor: { } constructor } creation:
                 yield return new CudaCallSite(constructor, creation.Syntax);
