@@ -124,6 +124,44 @@ public sealed class CudaReadOnlyAddressTests
     public void CudaCallsAMemberOfAReadOnlyInlineArrayElementOnACopy() =>
         Assert.Equal(708, RunOnce(ReadOnlyElementSource, "element"));
 
+    // The emitted cast gives a plain T*, so the value saved before Step changes p is one too.
+    [CudaFact]
+    public void CudaPassesACastOfAReadOnlyPointerToAPlainPointerParameter() =>
+        Assert.Equal(304, RunOnce(PointerCastSource, "cast"));
+
+    [Theory]
+    [InlineData("*(uint*)p = 1u;")]
+    [InlineData("((uint*)p)[1] = 1u;")]
+    [InlineData("*((uint*)p + 1) += 1u;")]
+    [InlineData("uint* w = (uint*)p; *w = 1u;")]
+    [InlineData("uint* w = (uint*)p + 1; w[0]++;")]
+    [InlineData("Set(ref *(uint*)p);")]
+    public void TranspileRefusesAWriteThroughACastOfAReadOnlyPointer(string statement)
+    {
+        var result = CudaTestCompiler.Transpile($$"""
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            internal static unsafe class ReadOnlyCastWriteModule
+            {
+                [CudaDevice]
+                private static void Set(ref uint value)
+                {
+                    value = 1u;
+                }
+
+                [CudaGlobal(Name = "write")]
+                private static void Run([CudaReadOnly] int* p)
+                {
+                    {{statement}}
+                }
+            }
+            """);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA031", StringComparison.Ordinal));
+    }
+
     private static int RunOnce(string source, string kernel)
     {
         var result = CudaTestCompiler.Transpile(source);
@@ -209,6 +247,33 @@ public sealed class CudaReadOnlyAddressTests
                 int copied = Read(in holder);
                 holder.Items[0].Bump();
                 output[0] = copied * 100 + holder.Items[0].V;
+            }
+        }
+        """;
+
+    private const string PointerCastSource = """
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class ReadOnlyPointerCastModule
+        {
+            [CudaDevice]
+            private static int Step([CudaReadOnly] ref int* p)
+            {
+                p = p + 1;
+                return 0;
+            }
+
+            [CudaDevice]
+            private static int First(uint* x, int d) => (int)*x * 10 + d;
+
+            [CudaDevice]
+            private static int Cast([CudaReadOnly] int* p) => First((uint*)p, Step(ref p)) * 10 + *p;
+
+            [CudaGlobal(Name = "cast")]
+            private static void Run([CudaReadOnly] int* input, int* output)
+            {
+                output[0] = Cast(input + 3);
             }
         }
         """;
