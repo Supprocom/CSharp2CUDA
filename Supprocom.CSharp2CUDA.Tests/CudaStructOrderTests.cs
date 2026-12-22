@@ -27,7 +27,7 @@ public sealed unsafe class CudaStructOrderTests
             .ToArray();
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
 
-        var plan = CudaEmissionPlan.Create(compilation, units, diagnostics);
+        var plan = CudaEmissionPlan.Create(compilation, units, [], new CudaTranspilationOptions(), diagnostics);
 
         var layout = plan.Structs.Single(static item => string.Equals(item.Symbol.Name, "S", StringComparison.Ordinal)).Layout;
         Assert.NotNull(layout);
