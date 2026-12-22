@@ -309,7 +309,8 @@ public sealed class CudaPortableProfileTests
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         Assert.Contains(")\n    {\n", result.Source, StringComparison.Ordinal);
-        Assert.Contains("    else\n    {\n", result.Source, StringComparison.Ordinal);
+        // Each statement has its own #line, so one can stand between else and its brace.
+        Assert.Matches("    else\n(#line [^\n]*\n)?    \\{\n", result.Source);
     }
 
     [Fact]
