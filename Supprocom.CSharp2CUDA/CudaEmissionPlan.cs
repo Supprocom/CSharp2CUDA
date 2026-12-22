@@ -1048,7 +1048,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!external && syntax.Body is not null)
         {
-            foreach (var variable in syntax.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+            foreach (var variable in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<VariableDeclaratorSyntax>())
             {
                 if (model.GetDeclaredSymbol(variable) is ILocalSymbol local)
                 {
@@ -1059,7 +1059,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 }
             }
 
-            foreach (var loop in syntax.Body.DescendantNodes().OfType<ForEachStatementSyntax>())
+            foreach (var loop in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<ForEachStatementSyntax>())
             {
                 if (model.GetDeclaredSymbol(loop) is ILocalSymbol local)
                 {
@@ -1070,7 +1070,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 }
             }
 
-            foreach (var declaration in syntax.Body.DescendantNodes()
+            foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                          .OfType<LocalDeclarationStatementSyntax>())
             {
                 if (TryCreateFixedLocalArrayPlan(declaration, model, out var fixedArray))
@@ -1095,6 +1095,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
     }
+
+    // A nested local function is planned on its own; its locals are not registered a second time for the enclosing one.
+    private static bool IsOfSameFunction(SyntaxNode node) => node is not LocalFunctionStatementSyntax;
 
     private void RegisterStorageDeclaration(
         LocalDeclarationStatementSyntax declaration,
@@ -1682,7 +1685,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!function.IsExternal && syntax.Body is not null)
         {
-            foreach (var declaration in syntax.Body.DescendantNodes()
+            foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                          .OfType<LocalDeclarationStatementSyntax>())
             {
                 ValidateLocalDeclaration(declaration, function.Model);

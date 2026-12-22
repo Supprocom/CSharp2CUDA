@@ -58,6 +58,11 @@ public sealed class CudaFormComparisonTests
         Assert.Empty(result.Source);
     }
 
+    [CudaTheory]
+    [InlineData("int L(int x) { int* v = stackalloc int[4]; v[1] = x; return v[0] + v[1]; } return L(p0) + L(p0 + 1);")]
+    [InlineData("int* w = stackalloc int[2]; w[0] = p0; int L(int x) { int* v = stackalloc int[2]; v[1] = x; return v[0] + v[1]; } return L(w[0]) + w[1];")]
+    public void CudaStackAllocInLocalFunctionsMatchesCSharp(string body) => AssertMatches(Source(body));
+
     private static string Source(string body, string members = "", string top = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;
