@@ -56,7 +56,7 @@ from ordinary managed code.
 </PropertyGroup>
 
 <ItemGroup>
-  <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.4" />
+  <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.6" />
 </ItemGroup>
 ```
 

@@ -16,7 +16,21 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>cuda;csharp;roslyn;transpiler;source-translation;gpu</PackageTags>
-    <PackageReleaseNotes>Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.0 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
+    <PackageReleaseNotes>Correctness fixes: these cases gave another result on the GPU than in C#, without an error. Updating is recommended.
+- Reading or writing a field through -&gt; on a struct with explicit layout reaches the struct itself. Before, the write was lost.
+- A struct with explicit layout can change its own fields in its methods and constructors. Before, those writes were lost.
+- An expression that reads a variable and changes it later, such as i + i++ or x + Next(ref x), uses the value from before the change, as in C#.
+- Memory from stackalloc starts at zero, as in C#. To keep it uncleared, put [SkipLocalsInit] on the class.
+- Reading a [CudaConstant] array outside its range stops the kernel. Before, it returned 0 or another value.
+- int.MinValue % -1 and long.MinValue % -1 stop the kernel. Before, they returned 0.
+- Math.ILogB and MathF.ILogB of NaN return int.MaxValue, as in .NET.
+Also fixed: properties through -&gt;, such as p-&gt;Total, and reading a [CudaConstant] array from the end, such as T[^1], compile.
+The csharp2cuda tool creates projects that use the package version of the tool. Before, version 0.3.5 of the tool still used 0.3.4.
+
+If you compare generated .cu files with saved copies, expect differences.
+
+This version comes with version 4.0 of the Supprocom Commercial License.
+Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.0 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
     <IncludeSymbols>true</IncludeSymbols>
