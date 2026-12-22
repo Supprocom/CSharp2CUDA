@@ -3715,7 +3715,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     // What C# calls without naming it for a deconstruction or a conversion of a tuple: a declared Deconstruct, and
     // the conversion operators of the elements.
-    private IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation) => operation switch
+    public IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation) => operation switch
     {
         IDeconstructionAssignmentOperation
         {

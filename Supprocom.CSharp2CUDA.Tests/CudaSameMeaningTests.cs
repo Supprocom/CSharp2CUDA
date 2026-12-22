@@ -299,6 +299,11 @@ public sealed class CudaSameMeaningTests
 
         internal readonly record struct Holder(Counted T);
 
+        internal readonly unsafe record struct Bumping(Counter C)
+        {
+            public void Deconstruct(out int x, out int y) { (*C.Calls)++; x = 1; y = 2; }
+        }
+
         internal struct Tally
         {
             public int X;
@@ -701,6 +706,12 @@ public sealed class CudaSameMeaningTests
             (long k, Shifted h) = s;
             var (c, d) = new Triple(a, b, 3);
             return x + y * 3 + p * 5 + q * 7 + m * 11 + n * 13 + z + (int)k * 17 + h.V * 19 + c * 23 + d * 29;
+            """),
+        ("deconstruct_writes_what_a_left_operand_reads", """
+            int calls = a;
+            var s = new Bumping(new Counter { Calls = &calls });
+            int p, q;
+            return calls * 1000 + ((p, q) = s).Item2 * 100 + calls;
             """),
         // CASES
     ];

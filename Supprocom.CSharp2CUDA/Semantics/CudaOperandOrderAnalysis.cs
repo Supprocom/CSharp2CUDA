@@ -61,6 +61,9 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
             foreach (var method in called)
                 NoteCall(method, [], access);
         }
+        // A declared Deconstruct and the conversion operators of elements are called without a node of their own.
+        foreach (var method in plan.GetImplicitCalls(operation))
+            NoteCall(method, [], access);
         switch (operation)
         {
             case ILocalReferenceOperation local:
