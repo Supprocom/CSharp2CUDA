@@ -3101,9 +3101,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             IFieldReferenceOperation { Instance: { Type.IsValueType: true } owner } => IsReadOnlyVariable(owner),
             IParameterReferenceOperation parameter =>
                 parameter.Parameter.RefKind is RefKind.In or RefKind.RefReadOnlyParameter,
-            ILocalReferenceOperation local => local.Local.RefKind == RefKind.In ||
-                (local.Local.RefKind == RefKind.None &&
-                 local.Local.DeclaringSyntaxReferences.Any(static item => item.GetSyntax() is ForEachStatementSyntax)),
+            ILocalReferenceOperation local => local.Local.RefKind == RefKind.In,
             IInstanceReferenceOperation => !function.IsConstructor && function.Symbol.IsReadOnly,
             IInvocationOperation invocation => invocation.TargetMethod.ReturnsByRefReadonly,
             IPropertyReferenceOperation property => property.Property.ReturnsByRefReadonly,
