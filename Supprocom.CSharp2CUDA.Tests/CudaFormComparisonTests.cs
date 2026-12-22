@@ -63,6 +63,23 @@ public sealed class CudaFormComparisonTests
     [InlineData("int* w = stackalloc int[2]; w[0] = p0; int L(int x) { int* v = stackalloc int[2]; v[1] = x; return v[0] + v[1]; } return L(w[0]) + w[1];")]
     public void CudaStackAllocInLocalFunctionsMatchesCSharp(string body) => AssertMatches(Source(body));
 
+    [CudaTheory]
+    [InlineData("static int A(int x) { int L(int v) => v + 1; return L(x); } static int B(int x) { int L(int v) => v * 3; return L(x); }")]
+    [InlineData("static int A(int x) { int L(int v) => v + x; int M(int w) => w * x; return L(x) + M(x); } static int B(int x) { int L(int v) { int M(int w) => w + 2; return M(v); } int Q(int w) => w - 7; return L(x) + Q(x); }")]
+    [InlineData("static int A(int x) { int L(int v) => v + 1; return L(x); } static int B(int x) => A_L(x) + Other(x); static int A_L(int x) => x; static int Other(int x) { int L(int v) => v * 5; return L(x); }")]
+    public void CudaLocalFunctionsWithTheSameNameMatchCSharp(string members) =>
+        AssertMatches(Source("return A(p0) * 1000 + B(p0);", members: members));
+
+    [Fact]
+    public void TranspileKeepsTheNameOfALocalFunctionThatCollidesWithNothing()
+    {
+        var result = CudaTestCompiler.Transpile(Source("int L(int v) => v + 1; return L(p0);"));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.DoesNotContain("F_L", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("F_cs2cuda", result.Source, StringComparison.Ordinal);
+    }
+
     private static string Source(string body, string members = "", string top = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -740,6 +741,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
         AnalyzeViewParameters(functions);
+        QualifyCollidingLocalFunctions(functions, structures, constants);
 
         foreach (ref readonly var structure in CollectionsMarshal.AsSpan(structures))
             ValidateStruct(structure);
@@ -2770,6 +2772,55 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return;
         }
         FormatType(type, false, declaration.Declaration.Type.GetLocation());
+    }
+
+    // C# keeps local functions of different methods apart; CUDA C++ has one namespace for them. Only a local function
+    // that would collide gets the names of its containing members in front, so that all other names stay as they are.
+    private void QualifyCollidingLocalFunctions(
+        List<CudaFunctionPlan> functions,
+        IEnumerable<CudaStructPlan> structures,
+        IEnumerable<CudaConstantArrayPlan> constants)
+    {
+        var signatures = functions.Select(Signature).ToArray();
+        var declared = structures.Select(static structure => structure.EmittedName)
+            .Concat(constants.Select(static constant => constant.EmittedName))
+            .ToHashSet(StringComparer.Ordinal);
+        var colliding = Enumerable.Range(0, functions.Count)
+            .Where(index => functions[index].IsLocalFunction &&
+                !HasExplicitName(functions[index].Symbol) &&
+                (declared.Contains(functions[index].EmittedName) ||
+                 signatures.Count(signature => string.Equals(signature, signatures[index], StringComparison.Ordinal)) > 1))
+            .OrderBy(index => functions[index].Symbol.Locations[0].SourceTree?.FilePath, StringComparer.Ordinal)
+            .ThenBy(index => functions[index].Symbol.Locations[0].SourceSpan.Start)
+            .ToArray();
+        if (colliding.Length == 0)
+            return;
+
+        var taken = functions.Select(static function => function.EmittedName).Concat(declared)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var index in colliding)
+        {
+            var function = functions[index];
+            var qualified = function.EmittedName;
+            for (var owner = function.Symbol.ContainingSymbol; owner is IMethodSymbol method; owner = method.ContainingSymbol)
+                qualified = $"{NormalizeIdentifierPart(method.Name)}_{qualified}";
+            var name = qualified;
+            for (var number = 2; !taken.Add(name); number++)
+                name = $"{qualified}_{number.ToString(CultureInfo.InvariantCulture)}";
+            var renamed = function with
+            {
+                EmittedName = RegisterIdentifier(function.Symbol, name, function.Syntax.Identifier.GetLocation())
+            };
+            functions[index] = renamed;
+            functionPlans[function.Symbol] = renamed;
+        }
+
+        string Signature(CudaFunctionPlan function) =>
+            $"{function.EmittedName}({string.Join(",", Enumerable.Range(0, function.Symbol.Parameters.Length).Select(index => FormatParameterType(function, index)))})";
+
+        bool HasExplicitName(IMethodSymbol symbol) =>
+            GetAttribute(symbol, DeviceAttributeName) is { } attribute &&
+            GetNamedString(attribute, nameof(CudaDeviceAttribute.Name)) is not null;
     }
 
     private void ValidateGlobalCollisions()
