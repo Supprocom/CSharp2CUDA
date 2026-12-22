@@ -150,6 +150,21 @@ public sealed class CudaSameMeaningTests
             }
             return r;
             """),
+        ("deconstruction_locates_targets_first", """
+            int* s = stackalloc int[8];
+            for (int k = 0; k < 8; k++) s[k] = k;
+            int i = a & 3;
+            (i, s[i]) = (i + 1, 50);
+            int r = i;
+            for (int k = 0; k < 8; k++) r = r * 31 + s[k];
+            (s[i++], s[i]) = (i, i + 20);
+            for (int k = 0; k < 8; k++) r = r * 31 + s[k];
+            int* p = s;
+            (p, *p) = (s + 3, 70);
+            (s[i], s[i - 1]) = (s[i - 1], s[i]);
+            for (int k = 0; k < 8; k++) r = r * 31 + s[k];
+            return r * 31 + *p + i;
+            """),
         // CASES
     ];
 }

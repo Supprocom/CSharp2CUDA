@@ -2819,16 +2819,24 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             instance.Value,
             false,
             invocation.Instance.Syntax.GetLocation()));
-        foreach (var argument in invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart))
+        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var targets = new Dictionary<IOperation, string>();
+        foreach (var argument in ordered)
+            LocateDeconstructionTargets(argument.Value, targets, prefix);
+        foreach (var argument in ordered)
         {
             if (argument.Parameter is null)
                 continue;
-            var place = LowerPlace(argument.Value);
-            RejectWrite(place, argument.Value);
-            prefix.AddRange(place.Prefix);
+            if (!targets.TryGetValue(argument.Value, out var access))
+            {
+                var place = LowerPlace(argument.Value);
+                RejectWrite(place, argument.Value);
+                prefix.AddRange(place.Prefix);
+                access = place.AccessCode;
+            }
             var component = components[argument.Parameter.Ordinal];
             prefix.Add(CreateAssignmentStatement(
-                place.AccessCode,
+                access,
                 new CudaValueIr(
                     $"({instanceName}).{plan.GetIdentifier(component.Symbol)}",
                     component.Symbol.Type,
@@ -2855,6 +2863,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (!CudaEmissionPlan.IsTupleType(assignment.Value.Type) && !isRecord)
             return UnsupportedExpression(assignment);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var targets = new Dictionary<IOperation, string>();
+        LocateDeconstructionTargets(assignment.Target, targets, prefix);
         var value = LowerOperation(assignment.Value);
         prefix.AddRange(value.Prefix);
         var valueName = NewTemporaryName();
@@ -2871,6 +2881,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 valueName,
                 assignment.Value.Type!,
                 declarations,
+                targets,
                 prefix))
         {
             return InvalidExpression(assignment.Syntax.GetLocation());
@@ -2897,11 +2908,47 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             CollectDeconstructionDeclarations(child, declarations, insideDeclaration);
     }
 
+    // C# evaluates the receivers and indexes of all targets, left to right, before the value and before any
+    // of the assignments. A target whose address they decide is therefore located first.
+    private void LocateDeconstructionTargets(
+        IOperation target,
+        Dictionary<IOperation, string> targets,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        if (target is ITupleOperation tuple)
+        {
+            foreach (var element in tuple.Elements)
+                LocateDeconstructionTargets(element, targets, prefix);
+            return;
+        }
+        if (target is IDeclarationExpressionOperation or IDiscardOperation ||
+            !IsAddressable(target) ||
+            HasFixedAddress(target))
+        {
+            return;
+        }
+        var place = LowerPlace(target);
+        RejectWrite(place, target);
+        targets.Add(target, $"*({MaterializeAddress(place, prefix).Code})");
+    }
+
+    // A variable, and a field of one held by value, stay where they are whatever is evaluated or assigned.
+    private static bool HasFixedAddress(IOperation target) => target switch
+    {
+        ILocalReferenceOperation or IParameterReferenceOperation => true,
+        IFieldReferenceOperation { Instance: null } => true,
+        IFieldReferenceOperation field => !IsPointerMemberAccess(field) &&
+            (field.Instance is IInstanceReferenceOperation ||
+                field.Instance.Type is { IsValueType: true } && HasFixedAddress(field.Instance)),
+        _ => false
+    };
+
     private bool LowerDeconstructionTarget(
         IOperation target,
         string source,
         ITypeSymbol sourceType,
         ISet<ILocalSymbol> declarations,
+        Dictionary<IOperation, string> targets,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         if (target is IDeclarationExpressionOperation declaration)
@@ -2911,6 +2958,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 source,
                 sourceType,
                 declarations,
+                targets,
                 prefix);
 #pragma warning restore HLQ005
         if (target is IDiscardOperation)
@@ -2926,6 +2974,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         $"({source}).item{index + 1}",
                         tupleType.TupleElements[index].Type,
                         declarations,
+                        targets,
                         prefix))
                 {
                     return false;
@@ -2954,6 +3003,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         $"({source}).{plan.GetIdentifier(component.Symbol)}",
                         component.Symbol.Type,
                         declarations,
+                        targets,
                         prefix))
                 {
                     return false;
@@ -2976,6 +3026,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 value,
                 false,
                 local.Syntax.GetLocation()));
+            return true;
+        }
+        if (targets.TryGetValue(target, out var located))
+        {
+            prefix.Add(CreateAssignmentStatement(located, value, target.Syntax.GetLocation()));
             return true;
         }
         if (!IsAddressable(target))
