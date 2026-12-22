@@ -1307,6 +1307,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 structure.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
         }
 
+        // Checked here and not at registration: a type this names can be registered after the record.
+        foreach (var property in structure.Properties.Where(static property => property.Declaration is ParameterSyntax))
+            FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation());
+
         foreach (var member in syntax.Members)
             ValidateStructMember(structure, member);
     }
@@ -1496,7 +1500,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 parameter.Identifier.ValueText,
                 parameter.Identifier.GetLocation());
             identifierNames[definitionProperty] = name;
-            FormatType(symbol.Type, false, parameter.Type.GetLocation());
             var propertyPlan = new CudaPropertyPlan(parameter, parameter.Type, symbol);
             structure.Properties.Add(propertyPlan);
             propertyPlans[symbol] = propertyPlan;
