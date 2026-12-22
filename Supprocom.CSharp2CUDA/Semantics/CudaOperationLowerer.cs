@@ -19,8 +19,6 @@ internal sealed class CudaOperationLowerer(
     private readonly Dictionary<SwitchStatementSyntax, string> patternSwitchBreakLabels = [];
     // Pointer locals declared as pointers to const.
     private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
-    // Pointer locals declared plain that point into read-only storage through a cast.
-    private readonly HashSet<ILocalSymbol> castReadOnlyPointerLocals = new(SymbolEqualityComparer.Default);
     private int temporaryIndex;
     private int labelIndex;
 
@@ -186,7 +184,7 @@ internal sealed class CudaOperationLowerer(
                 var refersToReadOnlyPointer = local.Type is IPointerTypeSymbol &&
                     variable.Initializer.Value is RefExpressionSyntax { Expression: var referenced } &&
                     semanticModel.GetOperation(referenced) is { } referencedOperation &&
-                    IsReadOnlyPointerExpression(referencedOperation, throughCasts: false);
+                    IsReadOnlyPointerExpression(referencedOperation);
                 if (refersToReadOnlyPointer)
                     readOnlyPointerLocals.Add(local);
                 var typeName = FormatType(
@@ -226,12 +224,6 @@ internal sealed class CudaOperationLowerer(
                 initializer?.Value.PointsToReadOnly == true && local.Type is IPointerTypeSymbol;
             if (declaredReadOnly && local.Type is IPointerTypeSymbol)
                 readOnlyPointerLocals.Add(local);
-            else if (local.Type is IPointerTypeSymbol && variable.Initializer is not null &&
-                semanticModel.GetOperation(variable.Initializer.Value) is { } source &&
-                IsReadOnlyPointerExpression(source, throughCasts: true))
-            {
-                castReadOnlyPointerLocals.Add(local);
-            }
             statements.Add(new CudaVariableDeclarationStatementIr(
                 FormatType(
                     local.Type,
@@ -862,7 +854,7 @@ internal sealed class CudaOperationLowerer(
                 false,
                 field.Syntax.GetLocation())
             {
-                PointsToReadOnly = IsInlineArrayBufferField(field.Field) && IsReadOnlyPlace(field, throughCasts: false)
+                PointsToReadOnly = IsInlineArrayBufferField(field.Field) && IsReadOnlyPlace(field)
             });
     }
 
@@ -1307,7 +1299,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 element.Syntax.GetLocation())
             {
-                PointsToReadOnly = IsReadOnlyPointerExpression(element, throughCasts: false)
+                PointsToReadOnly = IsReadOnlyPointerExpression(element)
             });
     }
 
@@ -1351,7 +1343,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 indirection.Syntax.GetLocation())
             {
-                PointsToReadOnly = IsReadOnlyPointerExpression(indirection, throughCasts: false)
+                PointsToReadOnly = IsReadOnlyPointerExpression(indirection)
             });
     }
 
@@ -1831,9 +1823,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 arrayField.Name));
             return "nullptr";
         }
-
-        if (parameter.RefKind is RefKind.Ref or RefKind.Out && ReportWriteThroughCast(operation))
-            return "nullptr";
 
         // A baked parameter has no storage: an in argument takes a temporary, as any other value does.
         if (IsAddressable(operation) && parameterField?.Mode != CudaParameterMode.Baked)
@@ -2544,7 +2533,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 binary.Syntax.GetLocation())
             {
-                PointsToReadOnly = IsReadOnlyPointerExpression(binary, throughCasts: false)
+                PointsToReadOnly = IsReadOnlyPointerExpression(binary)
             });
     }
 
@@ -3283,9 +3272,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         member is { IsReadOnly: false, IsStatic: false, ContainingType: { IsValueType: true, IsReadOnly: false } } &&
         IsReadOnlyVariable(instance);
 
-    // Whether C# holds the variable readonly, which is not the question IsReadOnlyPlace answers (may the device write
-    // the storage). C# knows nothing of [CudaReadOnly], so no copy is made of storage reached through such a pointer;
-    // it does copy static readonly fields and ref readonly returns. Parameters, locals and this are the same in both.
+    // Whether C# holds the variable readonly, which is not the question IsReadOnlyPlace answers (is the storage
+    // emitted as const). C# knows nothing of [CudaReadOnly], so no copy is made of storage reached through such a
+    // pointer; it does copy static readonly fields and ref readonly returns. Parameters, locals and this are the same
+    // in both.
     private bool IsReadOnlyVariable(IOperation operation)
     {
         while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
@@ -3298,7 +3288,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             IInlineArrayAccessOperation inlineArray => IsReadOnlyVariable(inlineArray.Instance),
             IParameterReferenceOperation { Parameter.RefKind: RefKind.RefReadOnlyParameter } => true,
             IParameterReferenceOperation or ILocalReferenceOperation or IInstanceReferenceOperation =>
-                IsReadOnlyPlace(operation, throughCasts: true),
+                IsReadOnlyPlace(operation),
             IInvocationOperation invocation => invocation.TargetMethod.ReturnsByRefReadonly,
             IPropertyReferenceOperation property => property.Property.ReturnsByRefReadonly,
             IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol indexer } => indexer.ReturnsByRefReadonly,
@@ -4334,8 +4324,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaPlaceIr LowerPlace(IOperation operation) =>
         LowerPlaceCore(operation) with
         {
-            IsReadOnly = IsReadOnlyPlace(operation, throughCasts: false),
-            HoldsReadOnlyPointer = IsReadOnlyPointerExpression(operation, throughCasts: false)
+            IsReadOnly = IsReadOnlyPlace(operation),
+            HoldsReadOnlyPointer = IsReadOnlyPointerExpression(operation)
         };
 
     private CudaPlaceIr LowerPlaceCore(IOperation operation)
@@ -4989,8 +4979,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             slot.Value = PinValue(
                 value with
                 {
-                    PointsToReadOnly = value.PointsToReadOnly ||
-                        IsReadOnlyPointerExpression(slot.Operation, throughCasts: false)
+                    PointsToReadOnly = value.PointsToReadOnly || IsReadOnlyPointerExpression(slot.Operation)
                 },
                 prefix);
         }
@@ -5152,7 +5141,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
-        if (ReportWriteThroughCast(target) || place.ViewMutability != CudaViewMutability.ReadOnly)
+        if (place.ViewMutability != CudaViewMutability.ReadOnly)
             return;
         diagnostics.Add(Diagnostic.Create(
             CudaDiagnostics.ViewEscape,
@@ -5794,22 +5783,21 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private static bool IsPointerIndirection(IOperation operation) =>
         operation.Syntax.IsKind(SyntaxKind.PointerIndirectionExpression);
 
-    // Two questions share these two functions. throughCasts: may this storage be written? A pointer cast does not change
-    // the answer. Otherwise: is the emitted C++ expression a pointer to const, or a place in one? The emitted cast
+    // Both functions answer for the emitted C++: is the expression a pointer to const, or a place in one? A pointer cast
     // produces a plain T*, so the answer ends at a cast.
     // A place is read-only when it is an in parameter, a ref readonly local, a readonly field
     // outside constructors, a member of a read-only place, or storage reached through a
     // [CudaReadOnly] pointer.
-    private bool IsReadOnlyPlace(IOperation operation, bool throughCasts)
+    private bool IsReadOnlyPlace(IOperation operation)
     {
         while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
             operation = conversion.Operand;
         if (IsPointerIndirection(operation))
-            return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
+            return IsReadOnlyPointerExpression(operation.ChildOperations.First());
         if (IsPointerElement(operation))
         {
             var children = operation.ChildOperations.ToArray();
-            return children.Length == 2 && IsReadOnlyPointerExpression(children[0], throughCasts);
+            return children.Length == 2 && IsReadOnlyPointerExpression(children[0]);
         }
         switch (operation)
         {
@@ -5824,17 +5812,17 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             case IInstanceReferenceOperation:
                 return function.HasInstance && function.IsReadOnlyInstance;
             case IInlineArrayAccessOperation inlineArray:
-                return IsReadOnlyPlace(inlineArray.Instance, throughCasts);
+                return IsReadOnlyPlace(inlineArray.Instance);
             case IFieldReferenceOperation field:
                 if (field.Field.IsReadOnly && !field.Field.IsStatic && !function.IsConstructor)
                     return true;
                 if (field.Instance is null)
                     return false;
                 if (IsPointerMemberAccess(field))
-                    return IsReadOnlyPointerExpression(UnwrapImplicitDereference(field.Instance), throughCasts);
+                    return IsReadOnlyPointerExpression(UnwrapImplicitDereference(field.Instance));
                 if (IsPointerIndirection(field.Instance))
-                    return IsReadOnlyPointerExpression(field.Instance.ChildOperations.First(), throughCasts);
-                return IsReadOnlyPlace(field.Instance, throughCasts);
+                    return IsReadOnlyPointerExpression(field.Instance.ChildOperations.First());
+                return IsReadOnlyPlace(field.Instance);
             default:
                 return false;
         }
@@ -5842,60 +5830,39 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     // A pointer expression is read-only when it is a [CudaReadOnly] pointer parameter, an
     // offset of one, or a pointer loaded through one (read-only storage is deep).
-    private bool IsReadOnlyPointerExpression(IOperation operation, bool throughCasts)
+    private bool IsReadOnlyPointerExpression(IOperation operation)
     {
-        while (operation is IParenthesizedOperation or
-            IConversionOperation { Conversion.IsIdentity: true } ||
-            throughCasts && operation is IConversionOperation { Type: IPointerTypeSymbol })
-        {
+        while (operation is IParenthesizedOperation or IConversionOperation { Conversion.IsIdentity: true })
             operation = operation.ChildOperations.First();
-        }
         // An implicit conversion has the syntax of its operand, so it is excluded before the syntax is looked at.
         if (operation.Type is not IPointerTypeSymbol || operation is IConversionOperation)
             return false;
-        if (throughCasts && operation is IAddressOfOperation address)
-            return IsReadOnlyPlace(address.Reference, throughCasts);
         if (operation is IParameterReferenceOperation { Parameter: var parameter })
             return plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
         // A pointer local declared as a pointer to const, and an inline array field read through a
         // read-only place, both point into read-only storage.
         if (operation is ILocalReferenceOperation { Local: var pointerLocal })
-        {
-            return readOnlyPointerLocals.Contains(pointerLocal) ||
-                throughCasts && castReadOnlyPointerLocals.Contains(pointerLocal);
-        }
+            return readOnlyPointerLocals.Contains(pointerLocal);
         if (operation is IFieldReferenceOperation inlineField && IsInlineArrayBufferField(inlineField.Field))
-            return IsReadOnlyPlace(inlineField, throughCasts);
+            return IsReadOnlyPlace(inlineField);
         // Arithmetic on a pointer keeps its type; so do ++, -- and the value of an assignment to one.
         if (operation is IIncrementOrDecrementOperation increment)
-            return IsReadOnlyPointerExpression(increment.Target, throughCasts);
+            return IsReadOnlyPointerExpression(increment.Target);
         if (operation is IAssignmentOperation assignment)
-            return IsReadOnlyPointerExpression(assignment.Target, throughCasts);
+            return IsReadOnlyPointerExpression(assignment.Target);
         if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary)
         {
-            return IsReadOnlyPointerExpression(binary.LeftOperand, throughCasts) ||
-                IsReadOnlyPointerExpression(binary.RightOperand, throughCasts);
+            return IsReadOnlyPointerExpression(binary.LeftOperand) ||
+                IsReadOnlyPointerExpression(binary.RightOperand);
         }
         if (IsPointerIndirection(operation))
-            return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
+            return IsReadOnlyPointerExpression(operation.ChildOperations.First());
         if (IsPointerElement(operation))
         {
             var children = operation.ChildOperations.ToArray();
-            return children.Length == 2 && IsReadOnlyPointerExpression(children[0], throughCasts);
+            return children.Length == 2 && IsReadOnlyPointerExpression(children[0]);
         }
         return false;
-    }
-
-    // NVRTC refuses a write to storage emitted as const. A cast drops the const, so that write is refused here.
-    private bool ReportWriteThroughCast(IOperation target)
-    {
-        if (!IsReadOnlyPlace(target, throughCasts: true) || IsReadOnlyPlace(target, throughCasts: false))
-            return false;
-        diagnostics.Add(Diagnostic.Create(
-            CudaDiagnostics.ViewEscape,
-            target.Syntax.GetLocation(),
-            target.Syntax.ToString()));
-        return true;
     }
 
     // A fixed buffer or [CudaInlineArray] field is a pointer-typed value that decays from an array

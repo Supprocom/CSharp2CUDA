@@ -129,38 +129,10 @@ public sealed class CudaReadOnlyAddressTests
     public void CudaPassesACastOfAReadOnlyPointerToAPlainPointerParameter() =>
         Assert.Equal(304, RunOnce(PointerCastSource, "cast"));
 
-    [Theory]
-    [InlineData("*(uint*)p = 1u;")]
-    [InlineData("((uint*)p)[1] = 1u;")]
-    [InlineData("*((uint*)p + 1) += 1u;")]
-    [InlineData("uint* w = (uint*)p; *w = 1u;")]
-    [InlineData("uint* w = (uint*)p + 1; w[0]++;")]
-    [InlineData("Set(ref *(uint*)p);")]
-    public void TranspileRefusesAWriteThroughACastOfAReadOnlyPointer(string statement)
-    {
-        var result = CudaTestCompiler.Transpile($$"""
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class ReadOnlyCastWriteModule
-            {
-                [CudaDevice]
-                private static void Set(ref uint value)
-                {
-                    value = 1u;
-                }
-
-                [CudaGlobal(Name = "write")]
-                private static void Run([CudaReadOnly] int* p)
-                {
-                    {{statement}}
-                }
-            }
-            """);
-
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA031", StringComparison.Ordinal));
-    }
+    // A cast takes the const away, so the write is translated and changes the value, as in C#.
+    [CudaFact]
+    public void CudaWritesThroughACastOfAReadOnlyPointer() =>
+        Assert.Equal(1, RunOnce(PointerCastWriteSource, "write"));
 
     private static int RunOnce(string source, string kernel)
     {
@@ -274,6 +246,21 @@ public sealed class CudaReadOnlyAddressTests
             private static void Run([CudaReadOnly] int* input, int* output)
             {
                 output[0] = Cast(input + 3);
+            }
+        }
+        """;
+
+    private const string PointerCastWriteSource = """
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class ReadOnlyCastWriteModule
+        {
+            [CudaGlobal(Name = "write")]
+            private static void Run([CudaReadOnly] int* p, int* output)
+            {
+                *(uint*)p = 1u;
+                output[0] = p[0];
             }
         }
         """;
