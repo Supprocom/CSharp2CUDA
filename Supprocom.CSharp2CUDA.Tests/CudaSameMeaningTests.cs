@@ -381,6 +381,16 @@ public sealed class CudaSameMeaningTests
 
             static int Twice(Num value) => value.V * 2;
             """),
+        ("locals_read_through_a_pointer_before_assignment", """
+            int x;
+            int* p = &x;
+            int r = *p;
+            Item item;
+            Item* q = &item;
+            q->A = a;
+            r = r * 100 + q->A;
+            return r * 100 + q->B + b;
+            """),
         // CASES
     ];
 }

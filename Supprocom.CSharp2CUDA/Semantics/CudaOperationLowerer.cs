@@ -163,6 +163,28 @@ internal sealed class CudaOperationLowerer(
             syntax.GetLocation());
     }
 
+    // .NET zeroes locals. A pointer to one, or the elements of a buffer in it, can be read before every part is
+    // assigned, so those start as zero here too.
+    private bool IsReadableWithoutAssignment(ILocalSymbol local, VariableDeclaratorSyntax variable)
+    {
+        if (HasBuffer(local.Type))
+            return true;
+        var member = variable.Ancestors().First(static node =>
+            node is MemberDeclarationSyntax or LocalFunctionStatementSyntax);
+        return member.DescendantNodes()
+            .OfType<PrefixUnaryExpressionSyntax>()
+            .Where(static address => address.IsKind(SyntaxKind.AddressOfExpression))
+            .Any(address => address.Operand.DescendantNodesAndSelf()
+                .OfType<IdentifierNameSyntax>()
+                .Any(name => SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(name).Symbol, local)));
+
+        static bool HasBuffer(ITypeSymbol type) =>
+            type is INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure &&
+            (structure.GetAttributes().Any(static attribute => attribute.AttributeClass?.Name == "InlineArrayAttribute") ||
+                structure.GetMembers().OfType<IFieldSymbol>().Any(field =>
+                    !field.IsStatic && (field.IsFixedSizeBuffer || HasBuffer(field.Type))));
+    }
+
     private CudaStatementGroupIr LowerVariableDeclaration(
         VariableDeclarationSyntax declaration,
         SyntaxTokenList modifiers,
@@ -205,6 +227,15 @@ internal sealed class CudaOperationLowerer(
                 initializer = contextualConversion is null
                     ? LowerExpression(variable.Initializer.Value)
                     : LowerOperation(contextualConversion);
+            }
+            else if (IsReadableWithoutAssignment(local, variable))
+            {
+                initializer = ValueExpression(new CudaValueIr(
+                    "{}",
+                    local.Type,
+                    CudaEffectIr.None,
+                    true,
+                    variable.GetLocation()));
             }
             if (initializer is not null)
                 statements.AddRange(initializer.Prefix);
