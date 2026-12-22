@@ -575,6 +575,10 @@ internal sealed class CudaOperationLowerer(
         if (syntax is ParenthesizedExpressionSyntax parenthesized)
             return LowerExpression(parenthesized.Expression);
 
+        // unchecked(x) has no operation of its own; its conversions and operators carry the context.
+        if (syntax is CheckedExpressionSyntax { RawKind: (int)SyntaxKind.UncheckedExpression } unchecking)
+            return LowerExpression(unchecking.Expression);
+
         if (syntax is StackAllocArrayCreationExpressionSyntax)
         {
             ReportUnsupported(syntax);
