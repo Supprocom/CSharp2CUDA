@@ -3120,6 +3120,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return symbols.Contains(local.Local);
         if (operation is IParameterReferenceOperation parameter)
             return symbols.Contains(parameter.Parameter);
+        if (operation is IIncrementOrDecrementOperation { Type: IPointerTypeSymbol } increment)
+            return IsDerivedStorageValue(increment.Target, function, symbols);
+        if (operation is ICompoundAssignmentOperation { Type: IPointerTypeSymbol } compound)
+            return IsDerivedStorageValue(compound.Target, function, symbols);
         if (operation is IBinaryOperation binary && operation.Type is IPointerTypeSymbol)
         {
             return IsDerivedStorageValue(binary.LeftOperand, function, symbols) ||

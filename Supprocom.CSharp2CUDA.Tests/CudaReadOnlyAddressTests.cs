@@ -92,8 +92,7 @@ public sealed class CudaReadOnlyAddressTests
     }
 
     // A pointer variable declared as a pointer to const is reassigned, passed by ref, and saved before a later
-    // operand changes it: every temporary has the variable's own type. NVRTC rejects the module otherwise.
-    // Pointer increment is not translated, so it has no case here.
+    // operand changes it, and is incremented: every temporary has the variable's own type. NVRTC rejects the module otherwise.
     [CudaFact]
     public void CudaCompilesAndRunsChangesOfReadOnlyPointerVariables()
     {
@@ -106,7 +105,7 @@ public sealed class CudaReadOnlyAddressTests
         try
         {
             runtime.Launch("walk", 1, 1, 0, input, output);
-            Assert.Equal(30203, runtime.Read<int>(output, 1)[0]);
+            Assert.Equal(40304, runtime.Read<int>(output, 1)[0]);
         }
         finally
         {
@@ -137,8 +136,10 @@ public sealed class CudaReadOnlyAddressTests
                 int* q = p + 1;
                 q = q + 1;
                 Step(ref q);
+                q++;
                 p = p + 1;
                 Step(ref p);
+                p += 1;
                 return *q * 10000 + First(p, Step(ref p)) * 10 + *p;
             }
 
