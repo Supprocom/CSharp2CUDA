@@ -268,7 +268,8 @@ public sealed class CudaConversionParityTests
         };
         foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
-        using var process = Process.Start(startInfo)!;
+        using var process = Process.Start(startInfo) ??
+            throw new InvalidOperationException($"{startInfo.FileName} did not start.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var error = process.StandardError.ReadToEndAsync(timeout.Token);
@@ -576,7 +577,7 @@ public sealed class CudaConversionParityTests
         // A device trap poisons the process that hits it, so the launch runs in a child.
         var childAssembly = Path.Combine(AppContext.BaseDirectory, "Supprocom.CSharp2CUDA.Tests.CudaChild.dll");
         var processPath = Environment.ProcessPath;
-        var host = Path.GetFileNameWithoutExtension(processPath) is "dotnet" ? processPath! : "dotnet";
+        var host = processPath is not null && Path.GetFileNameWithoutExtension(processPath) is "dotnet" ? processPath : "dotnet";
         var startInfo = new ProcessStartInfo(host)
         {
             RedirectStandardInput = true,
@@ -592,7 +593,8 @@ public sealed class CudaConversionParityTests
         startInfo.ArgumentList.Add(ulong.MaxValue.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add(readIndex.ToString(CultureInfo.InvariantCulture));
 
-        using var child = Process.Start(startInfo)!;
+        using var child = Process.Start(startInfo) ??
+            throw new InvalidOperationException($"{startInfo.FileName} did not start.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         await child.StandardInput.WriteAsync(result.Source.AsMemory(), timeout.Token).ConfigureAwait(false);
         child.StandardInput.Close();

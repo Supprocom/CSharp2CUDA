@@ -1653,7 +1653,7 @@ public sealed class CudaPortableProfileTests
     {
         var records = new byte[192];
         fixed (byte* memory = records)
-            return (long)method.Invoke(null, [System.Reflection.Pointer.Box(memory, recordPointer), x])!;
+            return Assert.IsType<long>(method.Invoke(null, [System.Reflection.Pointer.Box(memory, recordPointer), x]));
     }
 
     private static void AssertPointerMembersMatchCSharp((string Name, string Body)[] cases)
@@ -1664,7 +1664,7 @@ public sealed class CudaPortableProfileTests
         using var image = new MemoryStream();
         var emit = compilation.Emit(image);
         Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics));
-        var probe = System.Reflection.Assembly.Load(image.ToArray()).GetType("ArrowProbe")!;
+        var probe = System.Reflection.Assembly.Load(image.ToArray()).RequireType("ArrowProbe");
         var result = CudaTestCompiler.Transpile(compilation);
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         using var runtime = CudaTestRuntime.Create(result.Source);
@@ -1678,8 +1678,8 @@ public sealed class CudaPortableProfileTests
             {
                 foreach (var (name, _) in cases)
                 {
-                    var method = probe.GetMethod($"Case_{name}_{type}")!;
-                    var recordPointer = probe.Assembly.GetType(type)!.MakePointerType();
+                    var method = probe.RequireMethod($"Case_{name}_{type}");
+                    var recordPointer = probe.Assembly.RequireType(type).MakePointerType();
                     var expected = inputs.Select(x => InvokeOnRecords(method, recordPointer, x)).ToArray();
                     runtime.Launch($"k_{name}_{type}", 1, (uint)inputs.Length, 0, input, output, memory, (ulong)inputs.Length);
                     var actual = runtime.Read<long>(output, inputs.Length);
@@ -1836,7 +1836,7 @@ public sealed class CudaPortableProfileTests
                 failures.Add($"{item.Name} C#-ERROR {FormatDiagnostics(emit.Diagnostics)}");
                 continue;
             }
-            var probe = System.Reflection.Assembly.Load(image.ToArray()).GetType("ArrowProbe")!;
+            var probe = System.Reflection.Assembly.Load(image.ToArray()).RequireType("ArrowProbe");
             var result = CudaTestCompiler.Transpile(compilation);
             if (!result.Succeeded)
             {
@@ -1851,8 +1851,8 @@ public sealed class CudaPortableProfileTests
                 var memory = runtime.Allocate<byte>(new byte[inputs.Length * 192]);
                 foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
                 {
-                    var method = probe.GetMethod($"Case_{type}")!;
-                    var recordPointer = probe.Assembly.GetType(type)!.MakePointerType();
+                    var method = probe.RequireMethod($"Case_{type}");
+                    var recordPointer = probe.Assembly.RequireType(type).MakePointerType();
                     var expected = inputs.Select(x => InvokeOnRecords(method, recordPointer, x)).ToArray();
                     runtime.Launch($"k_{type}", 1, (uint)inputs.Length, 0, input, output, memory, (ulong)inputs.Length);
                     var actual = runtime.Read<long>(output, inputs.Length);

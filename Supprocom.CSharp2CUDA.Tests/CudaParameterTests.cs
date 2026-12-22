@@ -433,6 +433,7 @@ public sealed class CudaParameterTests
     {
         var compilation = CudaTestCompiler.CreateCompilation(Module(ReadKernel));
 
+        // null! on purpose: the argument checks are under test.
         Assert.Throws<ArgumentException>(() => CudaTranspiler.Transpile(compilation, new CudaTranspilationOptions { Specializations = null! }));
         Assert.Throws<ArgumentException>(() => CudaTranspiler.Transpile(compilation, new CudaTranspilationOptions { RuntimeParameters = null! }));
         Assert.Throws<ArgumentException>(() => CudaTranspiler.Transpile(compilation, new CudaTranspilationOptions { EntryPointNames = null! }));

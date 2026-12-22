@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -15,6 +16,6 @@ internal sealed class TestAnalyzerConfigOptions(
     public static TestAnalyzerConfigOptions Empty { get; } = new(
         new Dictionary<string, string>(StringComparer.Ordinal));
 
-    public override bool TryGetValue(string key, out string value) =>
-        values.TryGetValue(key, out value!);
+    public override bool TryGetValue(string key, [NotNullWhen(true)] out string? value) =>
+        values.TryGetValue(key, out value);
 }

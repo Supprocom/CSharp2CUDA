@@ -380,7 +380,8 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
                              pattern,
                              SearchOption.AllDirectories))
                 {
-                    directories.Add(Path.GetDirectoryName(file)!);
+                    directories.Add(Path.GetDirectoryName(file) ??
+                        throw new InvalidOperationException($"'{file}' has no directory."));
                 }
             }
             catch (UnauthorizedAccessException)

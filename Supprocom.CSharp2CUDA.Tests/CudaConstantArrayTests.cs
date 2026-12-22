@@ -253,8 +253,8 @@ public sealed class CudaConstantArrayTests
         // A device trap poisons every later context of the process that hit it.
         var childAssembly = Path.Combine(AppContext.BaseDirectory, "Supprocom.CSharp2CUDA.Tests.CudaChild.dll");
         var processPath = Environment.ProcessPath;
-        var host = Path.GetFileNameWithoutExtension(processPath) is "dotnet"
-            ? processPath!
+        var host = processPath is not null && Path.GetFileNameWithoutExtension(processPath) is "dotnet"
+            ? processPath
             : "dotnet";
         var startInfo = new ProcessStartInfo(host)
         {
@@ -270,7 +270,8 @@ public sealed class CudaConstantArrayTests
         startInfo.ArgumentList.Add(argument.ToString(CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("0");
 
-        using var child = Process.Start(startInfo)!;
+        using var child = Process.Start(startInfo) ??
+            throw new InvalidOperationException($"{startInfo.FileName} did not start.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(300));
         await child.StandardInput.WriteAsync(source.AsMemory(), timeout.Token).ConfigureAwait(false);
         child.StandardInput.Close();

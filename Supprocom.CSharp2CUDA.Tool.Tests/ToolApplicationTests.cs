@@ -16,10 +16,11 @@ public sealed class ToolApplicationTests : IDisposable
     {
         get
         {
-            var informational = System.Reflection.CustomAttributeExtensions
+            var attribute = System.Reflection.CustomAttributeExtensions
                 .GetCustomAttribute<System.Reflection.AssemblyInformationalVersionAttribute>(
-                    typeof(CudaScaffoldBuilder).Assembly)!
-                .InformationalVersion;
+                    typeof(CudaScaffoldBuilder).Assembly) ??
+                throw new InvalidOperationException("The tool assembly has no informational version.");
+            var informational = attribute.InformationalVersion;
             var separator = informational.IndexOf('+', StringComparison.Ordinal);
             return separator < 0 ? informational : informational[..separator];
         }
@@ -68,7 +69,7 @@ public sealed class ToolApplicationTests : IDisposable
                 public static int Twice(int value) => value * 2;
             }
             """);
-        var sourcePath = Path.Combine(Path.GetDirectoryName(project)!, "Algorithm.cs");
+        var sourcePath = Path.Combine(DirectoryOf(project), "Algorithm.cs");
         var sourceHash = ComputeHash(sourcePath);
         var output = Path.Combine(testRoot, "scaffold");
 
@@ -115,7 +116,7 @@ public sealed class ToolApplicationTests : IDisposable
         var create = await ScaffoldAsync(project, output);
         Assert.Equal(0, create.ExitCode);
         await File.WriteAllTextAsync(
-            Path.Combine(Path.GetDirectoryName(project)!, "Helper.cs"),
+            Path.Combine(DirectoryOf(project), "Helper.cs"),
             "namespace Algorithms; internal static class Helper { public static int One => 1; }\n",
             new UTF8Encoding(false)).ConfigureAwait(true);
 
@@ -302,6 +303,9 @@ public sealed class ToolApplicationTests : IDisposable
             new UTF8Encoding(false));
         return projectPath;
     }
+
+    private static string DirectoryOf(string path) =>
+        Path.GetDirectoryName(path) ?? throw new InvalidOperationException($"'{path}' has no directory.");
 
     private static Task<ToolRunResult> ScaffoldAsync(string project, string output) => RunAsync(
         "scaffold",

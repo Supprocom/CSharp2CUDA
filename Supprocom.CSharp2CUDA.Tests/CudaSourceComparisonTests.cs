@@ -207,6 +207,7 @@ public sealed class CudaSourceComparisonTests(ITestOutputHelper output)
     [Fact]
     public void NullTextsAreArgumentErrors()
     {
+        // "!" on purpose: the argument check is under test.
         Assert.Throws<ArgumentNullException>(() => CudaSourceComparison.Compare(null!, "a"));
         Assert.Throws<ArgumentNullException>(() => CudaSourceComparison.Compare("a", null!));
     }

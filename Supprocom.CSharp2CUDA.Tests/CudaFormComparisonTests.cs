@@ -108,8 +108,8 @@ public sealed class CudaFormComparisonTests
         using var image = new MemoryStream();
         var emit = compilation.Emit(image);
         Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics));
-        var method = System.Reflection.Assembly.Load(image.ToArray()).GetType("FormModule")!.GetMethod("F")!;
-        var expected = Inputs.Select(value => (int)method.Invoke(null, [value])!).ToArray();
+        var method = System.Reflection.Assembly.Load(image.ToArray()).RequireType("FormModule").RequireMethod("F");
+        var expected = Inputs.Select(value => Assert.IsType<int>(method.Invoke(null, [value]))).ToArray();
         var result = CudaTestCompiler.Transpile(compilation);
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         using var runtime = CudaTestRuntime.Create(result.Source);

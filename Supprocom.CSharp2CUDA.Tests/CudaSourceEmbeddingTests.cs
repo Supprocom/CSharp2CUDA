@@ -176,7 +176,7 @@ public sealed class CudaSourceEmbeddingTests
 
         Assert.Equal(expected, actual);
         var assembly = Compile(actual, "PublicClass");
-        Assert.True(assembly.GetType(OracleNamespace + "." + OracleClass)!.IsPublic);
+        Assert.True(assembly.RequireType(OracleNamespace + "." + OracleClass).IsPublic);
     }
 
     [Fact]
@@ -260,10 +260,12 @@ public sealed class CudaSourceEmbeddingTests
     [InlineData("N", "")]
     [InlineData("N", " \t")]
     public void NullOrBlankNamespaceOrClassNameIsAnArgumentError(string? namespaceName, string? className) =>
+        // "!" on purpose: the argument check is under test.
         Assert.ThrowsAny<ArgumentException>(() => CudaSourceEmbedding.CreateCSharpClass("x", namespaceName!, className!));
 
     [Fact]
     public void NullSourceIsAnArgumentError() =>
+        // "!" on purpose: the argument check is under test.
         Assert.Throws<ArgumentNullException>(() => CudaSourceEmbedding.CreateCSharpClass(null!, "N", "C"));
 
     private static string Normalize(string text) =>

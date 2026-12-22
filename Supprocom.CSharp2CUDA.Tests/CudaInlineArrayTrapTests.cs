@@ -17,8 +17,8 @@ public sealed class CudaInlineArrayTrapTests
         // a DType; num[3] is the 32-bit value at index 6.
         var childAssembly = Path.Combine(AppContext.BaseDirectory, "Supprocom.CSharp2CUDA.Tests.CudaChild.dll");
         var processPath = Environment.ProcessPath;
-        var host = Path.GetFileNameWithoutExtension(processPath) is "dotnet"
-            ? processPath!
+        var host = processPath is not null && Path.GetFileNameWithoutExtension(processPath) is "dotnet"
+            ? processPath
             : "dotnet";
         var startInfo = new ProcessStartInfo(host)
         {
@@ -35,7 +35,8 @@ public sealed class CudaInlineArrayTrapTests
         startInfo.ArgumentList.Add("4");
         startInfo.ArgumentList.Add("6");
 
-        using var child = Process.Start(startInfo)!;
+        using var child = Process.Start(startInfo) ??
+            throw new InvalidOperationException($"{startInfo.FileName} did not start.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         await child.StandardInput.WriteAsync(result.Source.AsMemory(), timeout.Token).ConfigureAwait(false);
         child.StandardInput.Close();

@@ -84,18 +84,21 @@ public sealed class CudaTranspileSourcesTests
     [Fact]
     public void TranspileSourcesRejectsNullSources()
     {
+        // "!" on purpose: the argument check is under test.
         Assert.Throws<ArgumentNullException>(() => CudaTranspiler.TranspileSources(null!));
     }
 
     [Fact]
     public void TranspileSourcesRejectsANullSource()
     {
+        // "!" on purpose: the argument check is under test.
         Assert.Throws<ArgumentNullException>(() => CudaTranspiler.TranspileSources([null!]));
     }
 
     [Fact]
     public void TranspileSourcesRejectsANullPath()
     {
+        // "!" on purpose: the argument check is under test.
         Assert.Throws<ArgumentNullException>(() =>
             CudaTranspiler.TranspileSources([new CudaSourceText(null!, TrivialSource)]));
     }
@@ -103,6 +106,7 @@ public sealed class CudaTranspileSourcesTests
     [Fact]
     public void TranspileSourcesRejectsNullText()
     {
+        // "!" on purpose: the argument check is under test.
         Assert.Throws<ArgumentNullException>(() =>
             CudaTranspiler.TranspileSources([new CudaSourceText("/memory/Trivial.cs", null!)]));
     }

@@ -14,7 +14,8 @@ public sealed class CudaBuildPropertiesTests
             CudaBuildProperties.TryCreateOptions(Properties(values), null, false, out var options, out var error),
             error);
         Assert.Null(error);
-        return options!;
+        Assert.NotNull(options);
+        return options;
     }
 
     private static string Fail(string name, string value)
@@ -317,6 +318,7 @@ public sealed class CudaBuildPropertiesTests
     {
         Assert.True(CudaBuildProperties.TryCreateOptions(Properties(), "/root", true, out var options, out _));
 
-        Assert.Equal("/root", options!.SourceRoot);
+        Assert.NotNull(options);
+        Assert.Equal("/root", options.SourceRoot);
     }
 }

@@ -42,7 +42,7 @@ public sealed class CudaPointerArithmeticTests
 
         foreach (var (a, b) in Inputs)
         {
-            var expected = (int)managed.Invoke(null, [a, b])!;
+            var expected = Assert.IsType<int>(managed.Invoke(null, [a, b]));
             var input = runtime.Allocate<int>([a, b]);
             var output = runtime.Allocate<int>([int.MinValue]);
             try
@@ -70,8 +70,8 @@ public sealed class CudaPointerArithmeticTests
         stream.Position = 0;
         var context = new AssemblyLoadContext(null, isCollectible: true);
         var assembly = context.LoadFromStream(stream);
-        var type = assembly.GetType("PointerModule", throwOnError: true)!;
-        return type.GetMethod("Case", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+        var type = assembly.RequireType("PointerModule");
+        return type.RequireMethod("Case", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
     }
 
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>

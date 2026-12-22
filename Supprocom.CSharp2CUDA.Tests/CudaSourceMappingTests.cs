@@ -171,7 +171,8 @@ public sealed class CudaSourceMappingTests
 
         var method = CSharpSyntaxTree.ParseText(StatementKernel).GetRoot()
             .DescendantNodes().OfType<MethodDeclarationSyntax>().Single();
-        var statements = method.Body!.DescendantNodesAndSelf()
+        Assert.NotNull(method.Body);
+        var statements = method.Body.DescendantNodesAndSelf()
             .Where(static node => node is StatementSyntax or SwitchSectionSyntax)
             .Select(static node => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1)
             .ToHashSet();

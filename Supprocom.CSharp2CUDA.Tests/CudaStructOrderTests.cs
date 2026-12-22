@@ -21,7 +21,7 @@ public sealed unsafe class CudaStructOrderTests
     {
         var compilation = CudaTestCompiler.CreateCompilation(Source(shape));
         var assembly = Load(compilation);
-        var type = assembly.GetType("S")!;
+        var type = assembly.RequireType("S");
         var units = compilation.SyntaxTrees.Single().GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
             .Where(static unit => string.Equals(unit.Identifier.ValueText, "Module", StringComparison.Ordinal))
             .ToArray();
@@ -31,16 +31,17 @@ public sealed unsafe class CudaStructOrderTests
 
         var layout = plan.Structs.Single(static item => string.Equals(item.Symbol.Name, "S", StringComparison.Ordinal)).Layout;
         Assert.NotNull(layout);
-        var size = (int)typeof(Unsafe).GetMethod(nameof(Unsafe.SizeOf))!.MakeGenericMethod(type).Invoke(null, null)!;
+        var size = Assert.IsType<int>(
+            typeof(Unsafe).RequireMethod(nameof(Unsafe.SizeOf)).MakeGenericMethod(type).Invoke(null, null));
         Assert.Equal(size, layout.Size);
         var expected = new List<string>();
-        foreach (var method in assembly.GetType("Cpu")!.GetMethods(BindingFlags.Public | BindingFlags.Static)
+        foreach (var method in assembly.RequireType("Cpu").GetMethods(BindingFlags.Public | BindingFlags.Static)
                      .Where(static method => method.Name.StartsWith("Offset_", StringComparison.Ordinal)))
         {
             var memory = new byte[Bytes];
             fixed (byte* bytes = memory)
             {
-                var offset = (int)method.Invoke(null, [Pointer.Box(bytes, type.MakePointerType())])!;
+                var offset = Assert.IsType<int>(method.Invoke(null, [Pointer.Box(bytes, type.MakePointerType())]));
                 expected.Add($"{method.Name["Offset_".Length..]}={offset}");
             }
         }
@@ -54,9 +55,9 @@ public sealed unsafe class CudaStructOrderTests
     {
         var compilation = CudaTestCompiler.CreateCompilation(Source(shape));
         var assembly = Load(compilation);
-        var type = assembly.GetType("S")!.MakePointerType();
-        var fill = assembly.GetType("Module")!.GetMethod("Fill")!;
-        var read = assembly.GetType("Module")!.GetMethod("Read")!;
+        var type = assembly.RequireType("S").MakePointerType();
+        var fill = assembly.RequireType("Module").RequireMethod("Fill");
+        var read = assembly.RequireType("Module").RequireMethod("Read");
         var written = new byte[Bytes];
         var expected = new long[Count];
         fixed (byte* bytes = written)
@@ -64,7 +65,7 @@ public sealed unsafe class CudaStructOrderTests
             for (var index = 0; index < Count; index++)
             {
                 fill.Invoke(null, [Pointer.Box(bytes, type), index]);
-                expected[index] = (long)read.Invoke(null, [Pointer.Box(bytes, type), index])!;
+                expected[index] = Assert.IsType<long>(read.Invoke(null, [Pointer.Box(bytes, type), index]));
             }
         }
         var result = CudaTestCompiler.Transpile(compilation);
@@ -83,7 +84,7 @@ public sealed unsafe class CudaStructOrderTests
             fixed (byte* bytes = device)
             {
                 for (var index = 0; index < Count; index++)
-                    Assert.Equal(expected[index], (long)read.Invoke(null, [Pointer.Box(bytes, type), index])!);
+                    Assert.Equal(expected[index], Assert.IsType<long>(read.Invoke(null, [Pointer.Box(bytes, type), index])));
             }
         }
         finally

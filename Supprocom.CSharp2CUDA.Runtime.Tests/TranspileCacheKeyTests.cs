@@ -216,7 +216,8 @@ public sealed class TranspileCacheKeyTests
     private static T Vary<T>(T defaults, string propertyName)
         where T : new()
     {
-        var property = typeof(T).GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance)!;
+        var property = typeof(T).GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance) ??
+            throw new InvalidOperationException($"{typeof(T).Name} has no public property '{propertyName}'.");
         var current = property.GetValue(defaults);
         object changed = current switch
         {
