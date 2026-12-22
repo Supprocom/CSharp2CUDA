@@ -112,6 +112,36 @@ public sealed class CudaInlineArrayTests
         Assert.DoesNotContain("stddef.h", result.Source, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("[System.Runtime.CompilerServices.InlineArray(4)] internal struct Four { private int _e0; } internal readonly record struct R(Four Items);")]
+    [InlineData("internal readonly unsafe record struct R(int X) { [CudaInlineArray(4)] public readonly int* Items; }")]
+    public void TranspileRefusesRecordEqualityOverAnInlineArray(string types)
+    {
+        var source = $$"""
+            using Supprocom.CSharp2CUDA;
+
+            {{types}}
+
+            [TranspileToCUDA]
+            internal static unsafe class EqualityModule
+            {
+                [CudaGlobal]
+                private static void Run(int* output)
+                {
+                    R a = default;
+                    R b = a;
+                    output[0] = a == b ? 1 : 0;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic =>
+            diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void TranspileAcceptsEnumStructureAndFromEndInlineArrayAccess()
     {
