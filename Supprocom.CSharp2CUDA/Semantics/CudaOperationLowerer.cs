@@ -275,6 +275,16 @@ internal sealed class CudaOperationLowerer(
             var lowered = contextualConversion is null
                 ? LowerExpression(expression)
                 : LowerOperation(contextualConversion);
+            // Statements of this element run before the braces that hold the elements in front of it, so those
+            // that are not constants are saved first: C# has evaluated them by then.
+            if (!lowered.Prefix.IsEmpty)
+            {
+                for (var index = 0; index < initializers.Count; index++)
+                {
+                    if (!semanticModel.GetConstantValue(fixedArray.Initializers[index]).HasValue)
+                        initializers[index] = PinValue(initializers[index], statements);
+                }
+            }
             statements.AddRange(lowered.Prefix);
             initializers.Add(lowered.Value);
         }

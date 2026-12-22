@@ -218,6 +218,11 @@ public sealed class CudaSameMeaningTests
             r = r * 31 + u.Length * 1000 + u[0];
             return r * 31 + i;
             """),
+        ("array_initializer_elements_in_order", """
+            int i = a;
+            int* s = stackalloc int[] { i, b > -9 ? i++ : 0, i, b > -9 ? ++i : 0 };
+            return s[0] * 1000 + s[1] * 100 + s[2] * 10 + s[3] + i * 7;
+            """),
         // CASES
     ];
 }
