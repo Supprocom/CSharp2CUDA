@@ -108,7 +108,7 @@ internal sealed class CudaOperationLowerer(
             LowerStatement(loop.Statement),
             loop.GetLocation()),
         DoStatementSyntax loop => new CudaDoWhileStatementIr(
-            LowerStatement(loop.Statement),
+            ScopeForContinue(LowerStatement(loop.Statement), loop, loop.Statement),
             LowerExpression(loop.Condition),
             $"csharp2cuda_do_continue_{labelIndex++}",
             loop.GetLocation()),
@@ -333,9 +333,54 @@ internal sealed class CudaOperationLowerer(
             initializers.ToImmutable(),
             syntax.Condition is null ? null : LowerExpression(syntax.Condition),
             incrementors,
-            LowerStatement(syntax.Statement),
+            ScopeForContinue(LowerStatement(syntax.Statement), syntax, syntax.Statement),
             $"csharp2cuda_for_continue_{labelIndex++}",
             syntax.GetLocation());
+    }
+
+    // continue is a goto to a label after the body, which C++ does not allow past a declaration of the same block.
+    private static CudaStatementIr ScopeForContinue(CudaStatementIr body, StatementSyntax loop, StatementSyntax statement)
+    {
+        var continues = loop.DescendantNodes(node => node == loop || node is not
+                (ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax or
+                    LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax))
+            .OfType<ContinueStatementSyntax>()
+            .Any();
+        return continues && body is not CudaBlockStatementIr
+            ? new CudaBlockStatementIr([body], statement.GetLocation())
+            : body;
+    }
+
+    // A jump over these statements would cross a declaration.
+    private static bool DeclaresInItsScope(CudaStatementIr statement) => statement switch
+    {
+        CudaStatementGroupIr group => group.Statements.Any(DeclaresInItsScope),
+        CudaVariableDeclarationStatementIr or CudaFixedArrayDeclarationStatementIr => true,
+        CudaExpressionStatementIr expression => !expression.Expression.Prefix.IsEmpty,
+        CudaIfStatementIr conditional => !conditional.Condition.Prefix.IsEmpty,
+        CudaReturnStatementIr returned => returned.Expression is { Prefix.IsEmpty: false },
+        CudaSwitchStatementIr selection => !selection.Value.Prefix.IsEmpty,
+        _ => false
+    };
+
+    // C# gives all sections of a switch one scope, C++ does not allow a case label after a declaration in it.
+    private ImmutableArray<CudaStatementIr> LowerSwitchSection(SwitchStatementSyntax selection, SwitchSectionSyntax section)
+    {
+        var statements = section.Statements.Select(LowerStatement).ToImmutableArray();
+        if (section == selection.Sections[^1] || !statements.Any(DeclaresInItsScope))
+            return statements;
+        var locals = section.DescendantNodes()
+            .OfType<VariableDeclaratorSyntax>()
+            .Select(declarator => semanticModel.GetDeclaredSymbol(declarator))
+            .OfType<ILocalSymbol>()
+            .ToHashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var usedElsewhere = selection.Sections
+            .Where(other => other != section)
+            .SelectMany(static other => other.DescendantNodes().OfType<IdentifierNameSyntax>())
+            .Any(name => semanticModel.GetSymbolInfo(name).Symbol is { } symbol && locals.Contains(symbol));
+        return usedElsewhere
+            ? statements
+            : [new CudaBlockStatementIr(statements, section.GetLocation())];
     }
 
     private CudaForStatementIr LowerForEach(ForEachStatementSyntax syntax)
@@ -432,7 +477,7 @@ internal sealed class CudaOperationLowerer(
             initializers.ToImmutable(),
             condition,
             [increment],
-            body,
+            ScopeForContinue(body, syntax, syntax.Statement),
             $"csharp2cuda_for_continue_{labelIndex++}",
             syntax.GetLocation());
     }
@@ -469,7 +514,7 @@ internal sealed class CudaOperationLowerer(
             }
             sections.Add(new CudaSwitchSectionIr(
                 labels.ToImmutable(),
-                section.Statements.Select(LowerStatement).ToImmutableArray(),
+                LowerSwitchSection(syntax, section),
                 section.GetLocation()));
         }
         return new CudaSwitchStatementIr(
@@ -3933,6 +3978,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         statements.AddRange(deferredDefaultArms);
         patternSwitchBreakLabels.Remove(syntax);
+        if (statements.Any(static arm => arm is CudaIfStatementIr { Condition.Prefix.IsEmpty: false }))
+        {
+            var arms = new CudaBlockStatementIr(statements.ToImmutable(), syntax.GetLocation());
+            statements.Clear();
+            statements.Add(arms);
+        }
         statements.Add(new CudaLabelStatementIr(breakLabel, syntax.GetLocation()));
         return new CudaStatementGroupIr(statements.ToImmutable(), syntax.GetLocation());
     }

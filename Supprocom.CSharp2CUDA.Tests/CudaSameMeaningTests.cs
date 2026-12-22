@@ -250,6 +250,75 @@ public sealed class CudaSameMeaningTests
             r = r * 3 + (new Same(a, b) == new Same(b, a) ? 1 : 0);
             return r;
             """),
+        ("continue_in_foreach", """
+            System.Span<int> s = stackalloc int[] { a, b, a + b, 4 };
+            int r = 0;
+            foreach (int x in s)
+            {
+                if (x == 0)
+                    continue;
+                int y = x * 3;
+                r = r * 5 + y;
+            }
+            return r;
+            """),
+        ("continue_before_declarations_in_for_while_and_do", """
+            int r = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                if (i == b)
+                    continue;
+                int y = i + a;
+                r = r * 5 + y;
+            }
+            int j = 0;
+            while (j < 4)
+            {
+                j++;
+                if (j == b)
+                    continue;
+                int y = j + a;
+                r = r * 5 + y;
+            }
+            int k = 0;
+            do
+            {
+                k++;
+                if (k == b)
+                    continue;
+                int y = k + a;
+                r = r * 5 + y;
+            }
+            while (k < 4);
+            int m = 0;
+            for (int i = 0; i < 3; i++)
+                if (m++ == b) continue; else r = r * 3 + m;
+            return r;
+            """),
+        ("break_out_of_a_switch_with_declarations_in_a_loop", """
+            int r = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                switch (i + b)
+                {
+                    case 0:
+                        int x = i + a;
+                        r = r * 5 + x;
+                        break;
+                    case 1:
+                        int y = i * 2;
+                        r = r * 5 + y;
+                        break;
+                    case 2:
+                        continue;
+                    default:
+                        r++;
+                        break;
+                }
+                r = r * 3 + 1;
+            }
+            return r;
+            """),
         // CASES
     ];
 }
