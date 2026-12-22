@@ -12,7 +12,7 @@ public sealed class CudaFactAttribute : FactAttribute
 #pragma warning restore CA1515
     public CudaFactAttribute()
     {
-        if (!CudaTestRuntime.IsAvailable(out var reason))
+        if (CudaTestRuntime.IsAbsent(out var reason))
             Skip = reason;
     }
 }

@@ -12,7 +12,7 @@ public sealed class ExactPackageCudaFactAttribute : FactAttribute
 #pragma warning restore CA1515
     public ExactPackageCudaFactAttribute()
     {
-        if (!CudaTestRuntime.IsAvailable(out var reason))
+        if (CudaTestRuntime.IsAbsent(out var reason))
             Skip = reason;
         else if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(
                      "CSHARP2CUDA_EXACT_PACKAGE_CUDA")))

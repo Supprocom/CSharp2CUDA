@@ -182,7 +182,7 @@ public sealed class CudaConversionParityTests
 
     // ---- The same emitted kernels, run on the host C++ compiler (red/green without a GPU) ----
 
-    [HostCompilerFact]
+    [Fact]
     public async Task EmittedConversionKernelsRunOnTheHostMatchTheCpuBitForBit()
     {
         var result = CudaTestCompiler.Transpile(ConversionKernelSource);
@@ -278,7 +278,7 @@ public sealed class CudaConversionParityTests
     }
 
     // Runs the emitted division helpers on the host; __trap() becomes abort().
-    [HostCompilerTheory]
+    [Theory]
     [InlineData("csharp2cuda_i32_rem", "-2147483648", "-1", true)]
     [InlineData("csharp2cuda_i32_rem", "-2147483648", "1", false)]
     [InlineData("csharp2cuda_i32_rem", "7", "-1", false)]

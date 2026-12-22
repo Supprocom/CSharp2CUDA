@@ -318,13 +318,20 @@ public sealed class CudaOutputIdentityTests
             Assert.Equal(
                 ReadNumber(source, $"static_assert(alignof({structure.CudaName}) == "),
                 structure.Alignment);
+            // An explicit layout is emitted as raw storage, which has no members whose offsets could be asserted.
+            if (source.Contains(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"struct alignas({structure.Alignment}) {structure.CudaName}\n"),
+                    StringComparison.Ordinal))
+            {
+                continue;
+            }
             foreach (var field in structure.Fields)
             {
-                var offset = ReadNumber(
-                    source,
-                    $"static_assert(__builtin_offsetof({structure.CudaName}, {field.Name}) == ");
-                if (offset is not null)
-                    Assert.Equal(offset, field.Offset);
+                Assert.Equal(
+                    ReadNumber(source, $"static_assert(CSHARP2CUDA_OFFSETOF({structure.CudaName}, {field.Name}) == "),
+                    field.Offset);
             }
         }
     }

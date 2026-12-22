@@ -14,6 +14,7 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
     private const uint HostAllocateDeviceMap = 2;
     private static readonly Lock InitializationLock = new();
     private static bool initialized;
+    private static bool cudaAbsent;
     private static nint nvrtcHandle;
     private static nint driverHandle;
     private static string nvrtcLibraryName = string.Empty;
@@ -44,6 +45,16 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
         EnsureInitialized();
         reason = unavailableReason;
         return nvrtcHandle != 0 && string.IsNullOrEmpty(unavailableReason);
+    }
+
+    // True only where there is nothing of CUDA to test with: neither NVRTC nor a driver library was found, and
+    // none was configured. Only then are the tests skipped. A part of CUDA that is there and does not work, or a
+    // part that is missing beside one that is there, fails them with the reason.
+    public static bool IsAbsent(out string reason)
+    {
+        EnsureInitialized();
+        reason = unavailableReason;
+        return cudaAbsent;
     }
 
     public static CudaTestRuntime Create(string cudaSource)
@@ -219,7 +230,10 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
             try
             {
                 if (!TryLoadNvrtc(out nvrtcHandle, out unavailableReason))
+                {
+                    cudaAbsent = !IsCudaConfigured() && !HasDriverLibrary();
                     return;
+                }
                 if (!OperatingSystem.IsWindows()
                     && !TryLoadDriver(out driverHandle, out unavailableReason))
                 {
@@ -270,6 +284,21 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
             && cuDriverGetVersion(out driverVersion) == 0
             && nvrtcVersion(out nvrtcMajor, out nvrtcMinor) == 0;
     }
+
+    private static bool IsCudaConfigured()
+    {
+        string[] variables =
+        [
+            "CSHARP2CUDA_NVRTC_LIBRARY",
+            "CSHARP2CUDA_CUDA_NATIVE_DIRECTORY",
+            "CSHARP2CUDA_CUDA_DRIVER_LIBRARY"
+        ];
+        return variables.Any(static name => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name)));
+    }
+
+    private static bool HasDriverLibrary() => OperatingSystem.IsWindows()
+        ? NativeLibrary.TryLoad("nvcuda.dll", out _)
+        : TryLoadDriver(out _, out _);
 
     private static bool TryLoadDriver(out nint handle, out string reason)
     {
@@ -351,18 +380,12 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
     {
         if (!Directory.Exists(packageRoot))
             return;
-        try
+        foreach (var file in Directory.EnumerateFiles(
+                     packageRoot,
+                     fileName,
+                     SearchOption.AllDirectories))
         {
-            foreach (var file in Directory.EnumerateFiles(
-                         packageRoot,
-                         fileName,
-                         SearchOption.AllDirectories))
-            {
-                candidates.Add(file);
-            }
-        }
-        catch (UnauthorizedAccessException)
-        {
+            candidates.Add(file);
         }
     }
 
@@ -373,19 +396,13 @@ internal sealed unsafe class CudaTestRuntime : IDisposable
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pattern in new[] { "nvrtc-builtins*.dll", "nvJitLink*.dll" })
         {
-            try
+            foreach (var file in Directory.EnumerateFiles(
+                         packageRoot,
+                         pattern,
+                         SearchOption.AllDirectories))
             {
-                foreach (var file in Directory.EnumerateFiles(
-                             packageRoot,
-                             pattern,
-                             SearchOption.AllDirectories))
-                {
-                    directories.Add(Path.GetDirectoryName(file) ??
-                        throw new InvalidOperationException($"'{file}' has no directory."));
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
+                directories.Add(Path.GetDirectoryName(file) ??
+                    throw new InvalidOperationException($"'{file}' has no directory."));
             }
         }
         if (directories.Count == 0)

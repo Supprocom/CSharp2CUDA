@@ -7,7 +7,7 @@ internal sealed class CudaTheoryAttribute : TheoryAttribute
 {
     public CudaTheoryAttribute()
     {
-        if (!CudaTestRuntime.IsAvailable(out var reason))
+        if (CudaTestRuntime.IsAbsent(out var reason))
             Skip = reason;
     }
 }
