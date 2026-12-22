@@ -1,0 +1,86 @@
+using Microsoft.CodeAnalysis;
+using Xunit;
+
+namespace Supprocom.CSharp2CUDA.Tests;
+
+// One module per form, so that one form cannot hide another: F is run as C# and on the GPU and the values are compared.
+public sealed class CudaFormComparisonTests
+{
+    private static readonly int[] Inputs = [0, 1, 2, 3, 5];
+
+    private const string Table = "[CudaConstant] static readonly int[] T = [10, 20, 30, 40];";
+
+    [CudaTheory]
+    [InlineData("int[] a = [1, 2, 3]; return a[p0 & 1];")]
+    [InlineData("int[] a = new int[4]; a[1] = p0; return a[1];")]
+    [InlineData("int[] a = new int[] { 1, 2, 3 }; return a[p0 & 1];")]
+    [InlineData("int[] a = new[] { 1, 2, 3 }; return a[p0 & 1];")]
+    [InlineData("int[] a = new int[4]; return a.Length + p0;")]
+    [InlineData("int[] a = [1, 2, 3]; int s = 0; for (int i = 0; i < a.Length; i++) s += a[i]; return s + p0;")]
+    [InlineData("double[] a = [1.5, 2.5]; return (int)a[p0 & 1];")]
+    [InlineData("float[] a = [1.5f, 2.5f]; return (int)a[p0 & 1];")]
+    [InlineData("byte[] a = [1, 2, 3]; return a[p0 & 1];")]
+    [InlineData("long[] a = [1, 2, 3]; return (int)a[p0 & 1];")]
+    [InlineData("bool[] a = [true, false]; return a[p0 & 1] ? 1 : 0;")]
+    [InlineData("char[] a = [(char)65, (char)66]; return a[p0 & 1];")]
+    [InlineData("int[] a = [1, 2, 3]; return a[^1] + p0;")]
+    [InlineData("int s = 0; for (int k = 0; k < 3; k++) { int[] a = new int[2]; a[0] = k; s += a[0]; } return s + p0;")]
+    [InlineData("int[] a = [1, 2]; int[] b = [3, 4]; return a[p0 & 1] + b[p0 & 1];")]
+    [InlineData("int[] a = new int[3]; return (a[0] = p0) + a[0];")]
+    public void CudaArrayFormsMatchCSharp(string body) => AssertMatches(Source(body));
+
+    [CudaTheory]
+    [InlineData("Z[] a = new Z[2]; a[1].X = p0; return a[1].X;")]
+    [InlineData("System.Span<Z> s = new Z[2]; s[1].X = p0; return s[1].X;")]
+    public void CudaStructArrayFormsMatchCSharp(string body) => AssertMatches(Source(body, top: "public struct Z { public int X; }"));
+
+    private static string Source(string body, string members = "", string top = "") => $$"""
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        {{top}}
+
+        [TranspileToCUDA]
+        public static unsafe class FormModule
+        {
+            {{members}}
+
+            public static int F(int p0) { {{body}} }
+
+            [CudaGlobal(Name = "k")]
+            private static void K(int* input, int* output, int n)
+            {
+                int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                if (i < n) output[i] = F(input[i]);
+            }
+        }
+        """;
+
+    private static void AssertMatches(string source)
+    {
+        var compilation = CudaTestCompiler.CreateCompilation(source);
+        using var image = new MemoryStream();
+        var emit = compilation.Emit(image);
+        Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics));
+        var method = System.Reflection.Assembly.Load(image.ToArray()).GetType("FormModule")!.GetMethod("F")!;
+        var expected = Inputs.Select(value => (int)method.Invoke(null, [value])!).ToArray();
+        var result = CudaTestCompiler.Transpile(compilation);
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var input = runtime.Allocate<int>(Inputs);
+        var output = runtime.Allocate<int>(new int[Inputs.Length]);
+        try
+        {
+            runtime.Launch("k", 1, (uint)Inputs.Length, 0, input, output, (ulong)Inputs.Length);
+            Assert.Equal(expected, runtime.Read<int>(output, Inputs.Length));
+        }
+        finally
+        {
+            runtime.Free(output);
+            runtime.Free(input);
+        }
+    }
+
+    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
+        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.ToString()));
+}

@@ -20,18 +20,6 @@ internal sealed class CudaModuleEmitter(
         var prototypes = plan.Functions.Where(static function =>
             !function.IsExternal || function.EmitsDeclaration).ToArray();
 
-        if (functions.Length > 0)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
-        if (plan.UsesTupleTypes)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
-        if (plan.UsesArrayViews)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
-        if (plan.UsesVolatileMappedMemory)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
-        if (plan.UsesGlobalTimer)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
-        if (structures.Any(plan.RequiresAbiLayout))
-            sections.Add(CudaModuleSection.Raw("#include <stddef.h>"));
         foreach (var constant in plan.ConstantArrays)
         {
             sections.Add(CreateMappedSection(
@@ -53,6 +41,22 @@ internal sealed class CudaModuleEmitter(
             sections.Add(EmitFunctionPrototype(function));
         foreach (var function in functions)
             sections.Add(EmitFunction(function));
+
+        // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
+        var helpers = new List<CudaModuleSection>();
+        if (functions.Length > 0)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
+        if (plan.UsesTupleTypes)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
+        if (plan.UsesArrayViews)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
+        if (plan.UsesVolatileMappedMemory)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
+        if (plan.UsesGlobalTimer)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
+        if (structures.Any(plan.RequiresAbiLayout))
+            helpers.Add(CudaModuleSection.Raw("#include <stddef.h>"));
+        sections.InsertRange(0, helpers);
 
         var source = string.Join(
             options.NewLine + options.NewLine,
