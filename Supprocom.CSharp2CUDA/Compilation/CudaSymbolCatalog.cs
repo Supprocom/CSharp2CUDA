@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -374,8 +375,8 @@ internal sealed class CudaSymbolCatalog
 
     public bool IsIndexType(ITypeSymbol? type) => IsType(type, IndexType);
 
-    public bool TryGetRuntimeMethod(IMethodSymbol method, out string name) =>
-        runtimeMethods.TryGetValue(method.OriginalDefinition, out name!);
+    public bool TryGetRuntimeMethod(IMethodSymbol method, [NotNullWhen(true)] out string? name) =>
+        runtimeMethods.TryGetValue(method.OriginalDefinition, out name);
 
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
         runtimeFields.TryGetValue(field.OriginalDefinition, out code);

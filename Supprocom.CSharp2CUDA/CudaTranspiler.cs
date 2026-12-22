@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -288,9 +289,6 @@ public static class CudaTranspiler
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         var declaredSymbol = model.GetDeclaredSymbol(member);
-        var nonClassMarker = declaredSymbol is null
-            ? null
-            : GetMarker(declaredSymbol, attribute);
         if (!attributedClassesOnly)
         {
             diagnostics.Add(Diagnostic.Create(
@@ -298,12 +296,12 @@ public static class CudaTranspiler
                 member.GetLocation(),
                 member.Kind().ToString()));
         }
-        else if (nonClassMarker is not null)
+        else if (declaredSymbol is not null && GetMarker(declaredSymbol, attribute) is not null)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidTranslationUnit,
                 member.GetLocation(),
-                declaredSymbol!.Name));
+                declaredSymbol.Name));
         }
     }
 
@@ -363,7 +361,7 @@ public static class CudaTranspiler
 
     private static bool TryGetStructDeclaration(
         MemberDeclarationSyntax member,
-        out TypeDeclarationSyntax structure)
+        [NotNullWhen(true)] out TypeDeclarationSyntax? structure)
     {
         if (member is TypeDeclarationSyntax
             {
@@ -373,7 +371,7 @@ public static class CudaTranspiler
             structure = declaration;
             return true;
         }
-        structure = null!;
+        structure = null;
         return false;
     }
 
@@ -562,7 +560,10 @@ public static class CudaTranspiler
     private static ImmutableArray<MetadataReference> CreateDefaultReferences()
     {
         var references = new Dictionary<string, MetadataReference>(StringComparer.OrdinalIgnoreCase);
-        var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location) ??
+            throw new InvalidOperationException(
+                "The .NET runtime assembly has no file location, so the default references cannot be found. " +
+                "Set UseDefaultReferences to false and pass MetadataReferencePaths.");
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedAssemblies)
         {
             foreach (var path in trustedAssemblies.Split(Path.PathSeparator))

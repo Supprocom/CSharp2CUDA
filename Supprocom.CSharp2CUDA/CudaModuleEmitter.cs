@@ -94,12 +94,12 @@ internal sealed class CudaModuleEmitter(
             if (parameter.IsArray)
             {
                 sections.Add(CreateMappedSection(
-                    parameter.Mode == CudaParameterMode.Baked
+                    parameter.IsBaked
                         ? EmitConstantArrayText(
-                            parameter.ElementCType!,
+                            parameter.ElementCType,
                             parameter.CudaName,
                             parameter.ArrayLength,
-                            parameter.BakedLiteral!,
+                            parameter.BakedLiteral,
                             parameter.Memory)
                         : $"__device__ __constant__ const {parameter.ElementCType}* {parameter.CudaName};" +
                           options.NewLine +

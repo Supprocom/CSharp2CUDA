@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -9,7 +10,6 @@ internal sealed record CudaParameterPlan(
     IFieldSymbol Symbol,
     string CudaName,
     string ManagedName,
-    CudaParameterMode Mode,
     string CudaType,
     object? BakedValue,
     string? BakedLiteral,
@@ -18,7 +18,14 @@ internal sealed record CudaParameterPlan(
     int ArrayLength = 0,
     CudaMemory Memory = CudaMemory.Constant)
 {
-    public bool IsArray => ElementType is not null;
+    // A baked parameter is one whose value is written into the module.
+    public CudaParameterMode Mode => IsBaked ? CudaParameterMode.Baked : CudaParameterMode.Runtime;
+
+    [MemberNotNullWhen(true, nameof(BakedLiteral))]
+    public bool IsBaked => BakedLiteral is not null;
+
+    [MemberNotNullWhen(true, nameof(ElementCType))]
+    public bool IsArray => ElementCType is not null;
 
     public string LengthName => CudaName + "_length";
 }

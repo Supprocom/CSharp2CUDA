@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -155,8 +156,8 @@ internal sealed class CudaEmissionPlan
 
     public ImmutableArray<CudaParameterPlan> Parameters { get; private set; } = [];
 
-    public bool TryGetParameter(IFieldSymbol field, out CudaParameterPlan parameter) =>
-        parameterPlans.TryGetValue(field, out parameter!);
+    public bool TryGetParameter(IFieldSymbol field, [NotNullWhen(true)] out CudaParameterPlan? parameter) =>
+        parameterPlans.TryGetValue(field, out parameter);
 
     public bool UsesVolatileMappedMemory { get; private set; }
 
@@ -182,12 +183,17 @@ internal sealed class CudaEmissionPlan
 
     public bool TryGetIdentifier(ISymbol? symbol, out string name)
     {
-        if (symbol is not null && identifierNames.TryGetValue(symbol, out name!))
+        if (symbol is not null && identifierNames.TryGetValue(symbol, out var found))
+        {
+            name = found;
             return true;
+        }
         name = string.Empty;
         return false;
     }
 
+    // The "!": TryGetValue gives null only where this returns false. No attribute states that here, because the
+    // lowerer keeps the result in a local, through which the compiler does not follow it.
     public bool TryGetFunction(IMethodSymbol method, out CudaFunctionPlan function) =>
         functionPlans.TryGetValue(NormalizeMethod(method), out function!);
 
@@ -262,14 +268,14 @@ internal sealed class CudaEmissionPlan
         return type;
     }
 
-    public bool TryGetStruct(INamedTypeSymbol type, out CudaStructPlan structure)
+    public bool TryGetStruct(INamedTypeSymbol type, [NotNullWhen(true)] out CudaStructPlan? structure)
     {
-        if (structPlans.TryGetValue(type, out structure!))
+        if (structPlans.TryGetValue(type, out structure))
             return true;
         structure = structPlans.Values.FirstOrDefault(item =>
             SymbolEqualityComparer.Default.Equals(
                 item.DefinitionSymbol,
-                type.OriginalDefinition))!;
+                type.OriginalDefinition));
         return structure is not null;
     }
 
@@ -297,23 +303,24 @@ internal sealed class CudaEmissionPlan
             candidate.Symbol.Type is IPointerTypeSymbol);
     }
 
-    public bool TryGetField(IFieldSymbol field, out CudaFieldPlan fieldPlan) =>
-        fieldPlans.TryGetValue(field, out fieldPlan!);
+    public bool TryGetField(IFieldSymbol field, [NotNullWhen(true)] out CudaFieldPlan? fieldPlan) =>
+        fieldPlans.TryGetValue(field, out fieldPlan);
 
-    public bool TryGetProperty(IPropertySymbol property, out CudaPropertyPlan propertyPlan) =>
-        propertyPlans.TryGetValue(property, out propertyPlan!);
+    public bool TryGetProperty(IPropertySymbol property, [NotNullWhen(true)] out CudaPropertyPlan? propertyPlan) =>
+        propertyPlans.TryGetValue(property, out propertyPlan);
 
     public bool TryGetFixedLocalArray(
         LocalDeclarationStatementSyntax declaration,
-        out CudaFixedLocalArrayPlan fixedArray) =>
-        fixedLocalArrays.TryGetValue(declaration, out fixedArray!);
+        [NotNullWhen(true)] out CudaFixedLocalArrayPlan? fixedArray) =>
+        fixedLocalArrays.TryGetValue(declaration, out fixedArray);
 
     public bool IsRecognizedStorageDeclaration(LocalDeclarationStatementSyntax declaration) =>
         recognizedStorageDeclarations.Contains(declaration);
 
     public bool TryGetStorageDeclaration(
         LocalDeclarationStatementSyntax declaration,
-        out CudaStoragePlan storage) => storageDeclarations.TryGetValue(declaration, out storage!);
+        [NotNullWhen(true)] out CudaStoragePlan? storage) =>
+        storageDeclarations.TryGetValue(declaration, out storage);
 
     public bool IsStorageInvocation(InvocationExpressionSyntax invocation) =>
         invocation.Ancestors().OfType<LocalDeclarationStatementSyntax>().FirstOrDefault() is
@@ -324,16 +331,16 @@ internal sealed class CudaEmissionPlan
         initializer.SyntaxTree == invocation.SyntaxTree &&
         initializer.Span == invocation.Span;
 
-    public bool TryGetDynamicSharedStorage(ISymbol? symbol, out CudaStoragePlan storage)
+    public bool TryGetDynamicSharedStorage(ISymbol? symbol, [NotNullWhen(true)] out CudaStoragePlan? storage)
     {
-        if (symbol is ILocalSymbol local && dynamicSharedStorage.TryGetValue(local, out storage!))
+        if (symbol is ILocalSymbol local && dynamicSharedStorage.TryGetValue(local, out storage))
             return true;
-        storage = null!;
+        storage = null;
         return false;
     }
 
-    public bool TryGetConstantArray(IFieldSymbol field, out CudaConstantArrayPlan constant) =>
-        constantArrayPlans.TryGetValue(field, out constant!);
+    public bool TryGetConstantArray(IFieldSymbol field, [NotNullWhen(true)] out CudaConstantArrayPlan? constant) =>
+        constantArrayPlans.TryGetValue(field, out constant);
 
     public static bool IsStorageElementType(ITypeSymbol type) =>
         StorageElementTypes.Contains(type.SpecialType);
@@ -731,11 +738,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public bool TryGetExplicitFieldLayout(
         IFieldSymbol field,
-        out CudaStructPlan structure,
-        out CudaFieldLayout layout)
+        [NotNullWhen(true)] out CudaStructPlan? structure,
+        [NotNullWhen(true)] out CudaFieldLayout? layout)
     {
         if (fieldPlans.TryGetValue(field, out var fieldPlan) &&
-            structPlans.TryGetValue(field.ContainingType, out structure!) &&
+            structPlans.TryGetValue(field.ContainingType, out structure) &&
             structure.Layout is { IsExplicit: true } explicitLayout)
         {
             layout = explicitLayout.Fields.First(item =>
@@ -744,8 +751,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                     fieldPlan.Symbol));
             return true;
         }
-        structure = null!;
-        layout = null!;
+        structure = null;
+        layout = null;
         return false;
     }
 
@@ -900,7 +907,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             variable.Identifier.GetLocation());
 
         if (symbol.Type is not IArrayTypeSymbol { Rank: 1 } constantArray ||
-            GetParameterClrType(constantArray.ElementType.SpecialType) is null)
+            GetParameterClrType(constantArray.ElementType.SpecialType) is not { } clrType)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidStorageType,
@@ -910,8 +917,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return;
         }
 
-        var constantElementType = ((IArrayTypeSymbol)symbol.Type).ElementType;
-        if (!TryGetConstantValues(variable.Initializer?.Value, unit.Model, constantElementType, out var values) ||
+        var constantElementType = constantArray.ElementType;
+        if (!TryGetConstantValues(variable.Initializer?.Value, unit.Model, clrType, out var values) ||
             values.Length == 0)
         {
             diagnostics.Add(Diagnostic.Create(
@@ -1036,7 +1043,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 variable,
                 symbol,
                 arrayType,
-                clrType!,
+                clrType,
                 name,
                 managedName,
                 runtime,
@@ -1092,7 +1099,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             symbol,
             name,
             managedName,
-            runtime ? CudaParameterMode.Runtime : CudaParameterMode.Baked,
             cudaType,
             value,
             literal);
@@ -1133,7 +1139,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 values = ((System.Collections.IEnumerable)specialized).Cast<object>().ToImmutableArray();
             }
             else if (variable.Initializer is null ||
-                     !TryGetConstantValues(variable.Initializer.Value, unit.Model, elementType, out values))
+                     !TryGetConstantValues(variable.Initializer.Value, unit.Model, clrType, out values))
             {
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.BakedParameterWithoutValue,
@@ -1159,7 +1165,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             symbol,
             name,
             managedName,
-            runtime ? CudaParameterMode.Runtime : CudaParameterMode.Baked,
             elementCType + "[]",
             runtime ? null : values,
             literal,
@@ -2265,7 +2270,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public bool TryGetInlineArray(
         ITypeSymbol? type,
-        out CudaFieldPlan element,
+        [NotNullWhen(true)] out CudaFieldPlan? element,
         out int length)
     {
         if (type is INamedTypeSymbol named &&
@@ -2282,7 +2287,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 }
             }
         }
-        element = null!;
+        element = null;
         length = 0;
         return false;
     }
@@ -4831,9 +4836,9 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     private bool TryCreateFixedLocalArrayPlan(
         LocalDeclarationStatementSyntax declaration,
         SemanticModel model,
-        out CudaFixedLocalArrayPlan plan)
+        [NotNullWhen(true)] out CudaFixedLocalArrayPlan? plan)
     {
-        plan = null!;
+        plan = null;
         if (declaration.Declaration.Variables.Count != 1 ||
             declaration.Declaration.Type is IdentifierNameSyntax { Identifier.ValueText: "var" })
         {
@@ -5004,7 +5009,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private bool TryGetFixedArrayElementType(
         ITypeSymbol localType,
-        out ITypeSymbol elementType,
+        [NotNullWhen(true)] out ITypeSymbol? elementType,
         out bool readOnly)
     {
         if (localType is IPointerTypeSymbol pointer)
@@ -5029,7 +5034,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return true;
         }
 
-        elementType = null!;
+        elementType = null;
         readOnly = false;
         return false;
     }
@@ -5037,7 +5042,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     private static bool TryGetConstantValues(
         ExpressionSyntax? initializer,
         SemanticModel model,
-        ITypeSymbol elementType,
+        Type clrType,
         out ImmutableArray<object> values)
     {
         IEnumerable<ExpressionSyntax>? expressions;
@@ -5068,7 +5073,6 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return false;
         }
 
-        var clrType = GetParameterClrType(elementType.SpecialType)!;
         var builder = ImmutableArray.CreateBuilder<object>();
         foreach (var expression in expressions)
         {
@@ -5358,9 +5362,9 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         CudaFunctionPlan caller,
         List<CudaFunctionPlan> functions,
         Dictionary<IMethodSymbol, CudaCallParent?> parents,
-        out CudaFunctionPlan targetFunction)
+        [NotNullWhen(true)] out CudaFunctionPlan? targetFunction)
     {
-        if (functionPlans.TryGetValue(target, out targetFunction!))
+        if (functionPlans.TryGetValue(target, out targetFunction))
             return true;
 
         if (!TryGetSourceFunction(target, out var syntax, out var model))
@@ -5426,7 +5430,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             functions,
             isInferred: !hasContract,
             constructedSymbol: target);
-        return functionPlans.TryGetValue(target, out targetFunction!);
+        return functionPlans.TryGetValue(target, out targetFunction);
     }
 
     private CudaCallSite[] EnumerateCallSites(
@@ -5608,7 +5612,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private static bool TryGetDirectAnonymousFunction(
         IOperation? operation,
-        out IAnonymousFunctionOperation anonymous)
+        [NotNullWhen(true)] out IAnonymousFunctionOperation? anonymous)
     {
         while (operation is IConversionOperation conversion)
             operation = conversion.Operand;
@@ -5617,7 +5621,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             anonymous = value;
             return true;
         }
-        anonymous = null!;
+        anonymous = null;
         return false;
     }
 
@@ -5657,8 +5661,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private bool TryGetSourceFunction(
         IMethodSymbol method,
-        out CudaFunctionSource syntax,
-        out SemanticModel model)
+        [NotNullWhen(true)] out CudaFunctionSource? syntax,
+        [NotNullWhen(true)] out SemanticModel? model)
     {
         method = NormalizeMethod(method);
         foreach (var syntaxReference in method.OriginalDefinition.DeclaringSyntaxReferences
@@ -5694,8 +5698,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return true;
         }
 
-        syntax = null!;
-        model = null!;
+        syntax = null;
+        model = null;
         return false;
     }
 

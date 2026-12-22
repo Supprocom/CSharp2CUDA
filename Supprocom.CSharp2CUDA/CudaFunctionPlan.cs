@@ -50,6 +50,8 @@ internal sealed record CudaFunctionPlan(
                 return true;
             }
         }
+        // The "!": the lowerer keeps the result in a local, through which the compiler does not follow an
+        // attribute, so a failed lookup cannot be declared nullable without a change there.
         capture = null!;
         return false;
     }

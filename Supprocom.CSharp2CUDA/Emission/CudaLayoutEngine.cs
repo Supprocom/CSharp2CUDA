@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Compilation;
@@ -15,17 +16,17 @@ internal sealed class CudaLayoutEngine(
 
     public bool TryGetLayout(
         CudaStructPlan structure,
-        out CudaStructLayout layout,
+        [NotNullWhen(true)] out CudaStructLayout? layout,
         out string reason)
     {
-        if (layouts.TryGetValue(structure.Symbol, out layout!))
+        if (layouts.TryGetValue(structure.Symbol, out layout))
         {
             reason = string.Empty;
             return true;
         }
         if (!active.Add(structure.Symbol))
         {
-            layout = null!;
+            layout = null;
             reason = "the structure layout is recursive";
             return false;
         }
@@ -36,7 +37,7 @@ internal sealed class CudaLayoutEngine(
         }
         catch (OverflowException)
         {
-            layout = null!;
+            layout = null;
             reason = "the computed layout exceeds supported size limits";
             return false;
         }
@@ -48,7 +49,7 @@ internal sealed class CudaLayoutEngine(
 
     private bool TryComputeLayout(
         CudaStructPlan structure,
-        out CudaStructLayout layout,
+        [NotNullWhen(true)] out CudaStructLayout? layout,
         out string reason)
     {
         var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
@@ -56,7 +57,7 @@ internal sealed class CudaLayoutEngine(
             !TryBuildFieldLayouts(structure, pack, explicitLayout,
                 out var fields, out var maximumEnd, out var structureAlignment, out reason))
         {
-            layout = null!;
+            layout = null;
             return false;
         }
 
@@ -66,7 +67,7 @@ internal sealed class CudaLayoutEngine(
         {
             if (declaredSize < computedSize)
             {
-                layout = null!;
+                layout = null;
                 reason = $"declared size {declaredSize} is smaller than {computedSize}";
                 return false;
             }
@@ -148,44 +149,44 @@ internal sealed class CudaLayoutEngine(
         int pack,
         bool explicitLayout,
         int offset,
-        out CudaFieldLayout layout,
+        [NotNullWhen(true)] out CudaFieldLayout? layout,
         out string reason)
     {
         var offsetAttribute = field.Symbol is IFieldSymbol symbol ? symbols.GetFieldOffsetAttribute(symbol) : null;
         if (!explicitLayout && offsetAttribute is not null)
         {
-            layout = null!;
+            layout = null;
             reason = $"field '{field.Symbol.Name}' has an offset in sequential layout";
             return false;
         }
-        if (explicitLayout && offsetAttribute?.ConstructorArguments is not [{ Value: int { } }])
+        int? declaredOffset = offsetAttribute?.ConstructorArguments is [{ Value: int value }] ? value : null;
+        if (explicitLayout && declaredOffset is null)
         {
-            layout = null!;
+            layout = null;
             reason = $"field '{field.Symbol.Name}' requires one nonnegative field offset";
             return false;
         }
 
         if (!TryGetTypeLayout(field.ElementType, out var size, out var alignment, out reason))
         {
-            layout = null!;
+            layout = null;
             reason = $"field '{field.Symbol.Name}' {reason}";
             return false;
         }
         if (field.InlineArrayLength > 0)
             size = checked(size * field.InlineArrayLength);
         alignment = Math.Min(alignment, pack);
-        var fieldOffset = explicitLayout
-            ? (int)offsetAttribute!.ConstructorArguments[0].Value!
-            : Align(offset, alignment);
+        // Only a field of an explicit layout has a declared offset: the two checks above refuse the other cases.
+        var fieldOffset = declaredOffset ?? Align(offset, alignment);
         if (fieldOffset < 0)
         {
-            layout = null!;
+            layout = null;
             reason = $"field '{field.Symbol.Name}' has a negative field offset";
             return false;
         }
         if (fieldOffset % alignment != 0)
         {
-            layout = null!;
+            layout = null;
             reason = $"field '{field.Symbol.Name}' has an unaligned explicit offset";
             return false;
         }
