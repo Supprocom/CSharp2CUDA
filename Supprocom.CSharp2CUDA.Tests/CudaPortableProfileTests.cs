@@ -1608,11 +1608,11 @@ public sealed class CudaPortableProfileTests
     }
 
     [Theory]
-    [InlineData("output[0] = p->Number;")]
-    [InlineData("output[0] = (long)p->Number;")]
-    [InlineData("output[0] = p->Frozen;")]
-    [InlineData("if (p->Bit) output[0] = 1;")]
-    public void TranspileRefusesRefReturningPropertiesThroughPointersWithDiagnostic(string statement)
+    [InlineData("public ref int Number => ref *Target;", "output[0] = p->Number;")]
+    [InlineData("public ref int Number => ref *Target;", "output[0] = (long)p->Number;")]
+    [InlineData("public ref readonly int Frozen => ref *Target;", "output[0] = p->Frozen;")]
+    [InlineData("public ref bool Bit => ref *Flag;", "if (p->Bit) output[0] = 1;")]
+    public void TranspileRefusesRefReturningPropertiesThroughPointersWithDiagnostic(string member, string statement)
     {
         var result = CudaTestCompiler.Transpile($$"""
             using Supprocom.CSharp2CUDA;
@@ -1621,9 +1621,7 @@ public sealed class CudaPortableProfileTests
             {
                 public int* Target;
                 public bool* Flag;
-                public ref int Number => ref *Target;
-                public ref readonly int Frozen => ref *Target;
-                public ref bool Bit => ref *Flag;
+                {{member}}
             }
 
             [TranspileToCUDA]

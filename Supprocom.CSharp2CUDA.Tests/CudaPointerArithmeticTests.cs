@@ -264,6 +264,7 @@ public sealed class CudaPointerArithmeticTests
             return r * 31 * 31 + *q * 31 + *p;
             """),
         ("target_is_evaluated_once_through_an_index", Holders + """
+            h[0].Advance(0);
             int i = a & 1;
             int r = *h[i++].P++;
             r = r * 31 + i;

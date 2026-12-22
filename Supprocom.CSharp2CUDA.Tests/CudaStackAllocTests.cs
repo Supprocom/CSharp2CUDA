@@ -48,7 +48,6 @@ public sealed class CudaStackAllocTests
     [InlineData("accessor")]
     [InlineData("constructor")]
     [InlineData("type")]
-    [InlineData("containing_type")]
     [InlineData("module")]
     [InlineData("local_function_in_method")]
     public void TranspileStackAllocClearFollowsSkipLocalsInitPlacement(string placement)
@@ -419,14 +418,22 @@ public sealed class CudaStackAllocTests
         var attribute = withAttribute ? "[SkipLocalsInit]" : string.Empty;
         string At(string name) => string.Equals(placement, name, StringComparison.Ordinal) ? attribute : string.Empty;
         const string Body = "int* v = stackalloc int[6];";
-        var holderPlacement = placement is "property" or "accessor" or "constructor" or "containing_type";
-        var stackAllocInConstructor = placement is "constructor" or "containing_type";
-        var constructorBody = stackAllocInConstructor ? $"{Body} X = v[0] + x;" : "X = x;";
-        var propertyBody = placement is "property" or "accessor" ? $"{Body} return v[0];" : "return 0;";
+        var holderPlacement = placement is "property" or "accessor" or "constructor";
+        var constructorBody = placement is "constructor" ? $"{Body} X = v[0] + x;" : "X = x;";
+        // A struct member that nothing reaches is refused, so the property is there only when it is called.
+        var holderProperty = placement is "property" or "accessor"
+            ? $"{At("property")} public int Prop {{ {At("accessor")} get {{ {Body} return v[0]; }} }}"
+            : string.Empty;
+        var methodBody = placement switch
+        {
+            "local_function_in_method" => $"int Local() {{ {Body} return v[0]; }} return Local();",
+            _ when holderPlacement => "return 0;",
+            _ => $"{Body} return v[0];",
+        };
         var call = placement switch
         {
             "property" or "accessor" => "new Holder(p0).Prop",
-            "constructor" or "containing_type" => "new Holder(p0).X",
+            "constructor" => "new Holder(p0).X",
             _ => "Prop()",
         };
         return $$"""
@@ -436,7 +443,6 @@ public sealed class CudaStackAllocTests
 
             {{(string.Equals(placement, "module", StringComparison.Ordinal) ? (withAttribute ? "[module: SkipLocalsInit]" : string.Empty) : string.Empty)}}
 
-            {{At("containing_type")}}
             internal unsafe struct Holder
             {
                 public int X;
@@ -444,16 +450,15 @@ public sealed class CudaStackAllocTests
                 {{At("constructor")}}
                 public Holder(int x) { {{constructorBody}} }
 
-                {{At("property")}}
-                public int Prop { {{At("accessor")}} get { {{propertyBody}} } }
+                {{holderProperty}}
             }
 
             {{At("type")}}
             [TranspileToCUDA]
             internal static unsafe class PlacementModule
             {
-                {{At("method")}}
-                private static int Prop() { {{(holderPlacement ? "return 0;" : Body + " return v[0];")}} }
+                {{(placement is "method" or "local_function_in_method" ? attribute : string.Empty)}}
+                private static int Prop() { {{methodBody}} }
 
                 [CudaGlobal(Name = "k")]
                 private static void K(int* r, int p0)

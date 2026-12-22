@@ -3683,9 +3683,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
             IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedPositionalRecordMember(method) =>
                 GetComparedEquals(binary.LeftOperand.Type),
-            IBinaryOperation { OperatorMethod: { } method } binary => GetShortCircuitTest(binary) is { } test
-                ? [method, test]
-                : [method],
+            IBinaryOperation { OperatorMethod: { } method } => [method],
             IUnaryOperation { OperatorMethod: { } method } => [method],
             IConversionOperation { OperatorMethod: { } method } => [method],
             ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
@@ -4386,7 +4384,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
     }
 
-    // x && y of a type with its own & is "false(x) ? x : x & y", and x || y is "true(x) ? x : x | y".
+    // x && y of a type with its own & calls its operator false, and x || y its operator true. Both are reported as
+    // calls: a declared operator true or false is refused, and & or | alone would mean something else.
     internal static IMethodSymbol? GetShortCircuitTest(IBinaryOperation binary)
     {
         if (binary.OperatorKind is not (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) ||

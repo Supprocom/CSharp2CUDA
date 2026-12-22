@@ -554,7 +554,7 @@ internal sealed class CudaOperationLowerer(
             syntax.GetLocation());
     }
 
-    // GetOperation of the expression alone leaves out a user operator true or conversion applied to its value.
+    // GetOperation of the expression alone leaves out a user conversion applied to its value.
     private CudaExpressionIr LowerCondition(StatementSyntax statement, ExpressionSyntax expression)
     {
         var condition = semanticModel.GetOperation(statement) switch
@@ -565,8 +565,7 @@ internal sealed class CudaOperationLowerer(
             ISwitchOperation selection => selection.Value,
             _ => null
         };
-        return condition is IUnaryOperation { OperatorMethod: not null } or
-            IConversionOperation { OperatorMethod: not null }
+        return condition is IConversionOperation { OperatorMethod: not null }
                 ? LowerOperation(condition)
                 : LowerExpression(expression);
     }
@@ -2508,8 +2507,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 binary.Type,
                 binary.Syntax.GetLocation());
         }
-        if (CudaEmissionPlan.GetShortCircuitTest(binary) is { } test)
-            return LowerUserDefinedShortCircuit(binary, test);
         if (TryGetUserDefinedCall(binary.OperatorMethod, out var binaryTarget, out var binaryCall))
         {
             return LowerUserDefinedCall(
@@ -2607,51 +2604,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             operation = conversion.Operand;
         }
         return operation;
-    }
-
-    private CudaExpressionIr LowerUserDefinedShortCircuit(IBinaryOperation binary, IMethodSymbol test)
-    {
-        if (!TryGetUserDefinedCall(binary.OperatorMethod, out _, out var combine) ||
-            !TryGetUserDefinedCall(test, out _, out var decide))
-        {
-            return UnsupportedExpression(binary);
-        }
-        var location = binary.Syntax.GetLocation();
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var left = LowerOperation(binary.LeftOperand);
-        prefix.AddRange(left.Prefix);
-        var resultName = NewTemporaryName();
-        prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(binary.Type!, false, location),
-            resultName,
-            left.Value,
-            false,
-            location));
-        var right = LowerOperation(binary.RightOperand);
-        var rest = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        rest.AddRange(right.Prefix);
-        rest.Add(CreateAssignmentStatement(
-            resultName,
-            new CudaValueIr(
-                combine.Format([resultName, right.Value.Code]),
-                binary.Type,
-                CudaEffectIr.Call,
-                false,
-                location),
-            location));
-        prefix.Add(new CudaIfStatementIr(
-            ValueExpression(new CudaValueIr(
-                $"!({decide.Format([resultName])})",
-                semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean),
-                CudaEffectIr.Call,
-                false,
-                location)),
-            new CudaStatementGroupIr(rest.ToImmutable(), location),
-            null,
-            location));
-        return new CudaExpressionIr(
-            prefix.ToImmutable(),
-            new CudaValueIr(resultName, binary.Type, CudaEffectIr.None, true, location));
     }
 
     private CudaExpressionIr LowerShortCircuit(IBinaryOperation binary)

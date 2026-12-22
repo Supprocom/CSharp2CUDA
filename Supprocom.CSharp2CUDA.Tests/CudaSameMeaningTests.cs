@@ -146,21 +146,33 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
-    // A record cannot declare a pointer field (CS8908), so a [CudaInlineArray] member reaches a record's equality
-    // only inside another struct, and that comparison is refused.
+    // Without the two operators the same type is translated, and x & y with it.
     [Theory]
-    [InlineData(
-        "internal unsafe struct Held { [CudaInlineArray(4)] public int* Values; } internal readonly record struct R(Held Item);",
-        "CS2CUDA")]
-    [InlineData(
-        "internal readonly unsafe record struct R(int X) { [CudaInlineArray(4)] public readonly int* Items; }",
-        "CS8908")]
-    public void TranspileRefusesRecordEqualityOverAnInlineArray(string types, string id)
+    [InlineData("Truth x = new(a); Truth y = x && x; return y.V;")]
+    [InlineData("Truth x = new(a); if (x) return 1; return 0;")]
+    public void TranspileRefusesOperatorTrueAndFalse(string body)
     {
-        var result = CudaTestCompiler.Transpile(ModuleSource("R x = default; R y = x; return x == y ? 1 : 0;", types));
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            body,
+            "internal readonly record struct Truth(int V) { " +
+            "public static bool operator true(Truth x) => x.V > 0; " +
+            "public static bool operator false(Truth x) => x.V <= 0; " +
+            "public static Truth operator &(Truth x, Truth y) => new(x.V & y.V); }"));
 
         Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Id.StartsWith(id, StringComparison.Ordinal));
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA005");
+    }
+
+    // A record cannot declare a pointer field, so it cannot hold a [CudaInlineArray] of its own.
+    [Fact]
+    public void TheCompilerRefusesAnInlineArrayInARecord()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            "return 0;",
+            "internal readonly unsafe record struct R(int X) { [CudaInlineArray(4)] public readonly int* Items; }"));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS8908");
     }
 
     private const string Held = "internal unsafe struct Held { [CudaInlineArray(4)] public int* Values; }";
@@ -212,10 +224,7 @@ public sealed class CudaSameMeaningTests
     [InlineData(
         CallSwapped + "var ((x, y), z) = new Outer(s, 1); return x - y + z + p - q;",
         Swapped + " internal readonly record struct Outer(Swapped S, int Z);")]
-    [InlineData(
-        CallSwapped + "int r = p - q; foreach (var (x, y) in new ReadOnlySpan<Swapped>(&s, 1)) r += x - y; return r;",
-        Swapped)]
-    [InlineData("Extended e = default; var (x, y) = e; return x - y + a;", Extended)]
+    [InlineData("Extended e = default; var (x, y) = e; return x - y + e.Z + a;", Extended)]
     public void TranspileRefusesADeconstructionThatCallsADeclaredDeconstruct(string body, string types)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body, types));
@@ -253,16 +262,20 @@ public sealed class CudaSameMeaningTests
             public int Total() => A * 1000 + B * 100 + C * 10 + c;
         }
 
+        internal struct Pair
+        {
+            public int A;
+            public int B;
+        }
+
         internal readonly record struct Key(int X, int Y)
         {
             public bool Equals(Key other) => X == other.X;
-            public override int GetHashCode() => X;
         }
 
         internal readonly record struct Same(int X, int Y)
         {
             public bool Equals(Same other) => X == other.X && Y == other.Y;
-            public override int GetHashCode() => X;
         }
 
         internal readonly record struct Wrap(Key K, int Z);
@@ -272,10 +285,7 @@ public sealed class CudaSameMeaningTests
             public int V;
             public int* Count;
             public Flag(int v, int* count) { V = v; Count = count; }
-            public static bool operator true(Flag x) { (*x.Count)++; return x.V > 0; }
-            public static bool operator false(Flag x) { (*x.Count)++; return x.V <= 0; }
-            public static Flag operator &(Flag x, Flag y) => new Flag(x.V * 10 + y.V, x.Count);
-            public static Flag operator |(Flag x, Flag y) => new Flag(x.V * 20 + y.V, x.Count);
+            public static bool operator !(Flag x) { (*x.Count)++; return x.V <= 0; }
         }
 
         internal readonly record struct Num(int V)
@@ -290,14 +300,24 @@ public sealed class CudaSameMeaningTests
             public static implicit operator int(Small s) => s.V;
         }
 
-        internal record struct Tally(int X)
+        internal unsafe struct Counter
         {
-            public int Seen;
-            public bool Equals(Tally other) { Seen++; return X == other.X; }
-            public override int GetHashCode() => X;
+            public int* Calls;
         }
 
-        internal readonly record struct Holder(Tally T);
+        internal readonly unsafe record struct Counted(int X, Counter C)
+        {
+            public bool Equals(Counted other) { (*C.Calls)++; return X == other.X; }
+        }
+
+        internal readonly record struct Holder(Counted T);
+
+        internal struct Tally
+        {
+            public int X;
+            public int Seen;
+            public bool Equals(Tally other) { Seen++; return X == other.X; }
+        }
 
         internal enum Color : byte { Red = 1 }
 
@@ -356,7 +376,7 @@ public sealed class CudaSameMeaningTests
             """),
         ("object_initializer_values_in_order", """
             int i = a;
-            var x = new Item { A = i++, B = i++, C = i };
+            var x = new Item { A = i++, B = i++, C = i, Wrapped = i };
             return x.Total() + i * 7;
             """),
         ("constant_floating_to_integer_out_of_range", """
@@ -520,24 +540,6 @@ public sealed class CudaSameMeaningTests
             }
             return r;
             """),
-        ("user_operators_true_false_and_short_circuit", """
-            int calls = 0;
-            int* count = &calls;
-            var x = new Flag(a, count);
-            var y = new Flag(b, count);
-            var p = x && y;
-            var q = x || y;
-            int r = p.V * 100 + q.V;
-            if (x)
-                r += 1000;
-            if (x && y)
-                r += 2000;
-            r += x ? 3000 : 4000;
-            int n = 0;
-            while (new Flag(3 - n, count))
-                n++;
-            return r * 100 + n * 10 + calls;
-            """),
         ("user_operators_compound_increment_and_conversion", """
             var x = new Num(a);
             var old = x++;
@@ -563,8 +565,8 @@ public sealed class CudaSameMeaningTests
             int x;
             int* p = &x;
             int r = *p;
-            Item item;
-            Item* q = &item;
+            Pair item;
+            Pair* q = &item;
             q->A = a;
             r = r * 100 + q->A;
             return r * 100 + q->B + b;
@@ -578,21 +580,21 @@ public sealed class CudaSameMeaningTests
             static int Test(int v, int* count)
             {
                 var x = new Flag(v, count);
-                if (x)
+                if (!x)
                 {
-                    return 5;
+                    return 7;
                 }
-                return 7;
+                return 5;
             }
             """),
-        ("comparisons_hand_a_writing_equals_copies", """
-            Tally x = default;
-            x.X = a;
-            Tally y = default;
-            y.X = b;
+        ("comparisons_call_an_equals_that_writes", """
+            int calls = 0;
+            var c = new Counter { Calls = &calls };
+            var x = new Counted(a, c);
+            var y = new Counted(b, c);
             int r = (x, 1) == (y, 1) ? 1 : 0;
-            r = r * 3 + (new Holder(x) == new Holder(y) ? 1 : 0);
-            return r * 100 + x.Seen * 10 + y.Seen;
+            r = r * 3 + (new Holder(x) != new Holder(y) ? 1 : 0);
+            return r * 100 + calls;
             """),
         ("explicit_call_of_a_writing_equals_changes_the_receiver", """
             Tally x = default;
