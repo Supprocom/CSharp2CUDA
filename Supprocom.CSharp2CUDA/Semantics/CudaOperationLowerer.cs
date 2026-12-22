@@ -2182,6 +2182,17 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return ManagedAllocationExpression(conversion);
         }
 
+        if (IsConstantThatRunTimeConversionChanges(conversion))
+        {
+            var typeName = FormatType(conversion.Type!, false, conversion.Syntax.GetLocation());
+            return ValueExpression(new CudaValueIr(
+                $"(({typeName})({FormatConstant(conversion.ConstantValue.Value, conversion.Type)}))",
+                conversion.Type,
+                CudaEffectIr.None,
+                false,
+                conversion.Syntax.GetLocation()));
+        }
+
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var value = Materialize(operand, prefix);
         string code;
@@ -2215,6 +2226,26 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 CudaEffectIr.None,
                 false,
                 conversion.Syntax.GetLocation()));
+    }
+
+    // The C# compiler folds an unchecked constant that is out of the target's range, or NaN, to 0.
+    // The run-time conversion saturates instead, so the compiler's value is emitted.
+    private bool IsConstantThatRunTimeConversionChanges(IConversionOperation conversion)
+    {
+        if (conversion is not
+            {
+                ConstantValue: { HasValue: true, Value: { } folded },
+                Operand.ConstantValue: { HasValue: true, Value: var source }
+            } ||
+            source is not (float or double) ||
+            !IsIntegral(EffectiveType(conversion.Type)))
+        {
+            return false;
+        }
+        var number = folded is char character
+            ? character
+            : Convert.ToDouble(folded, CultureInfo.InvariantCulture);
+        return number != Math.Truncate(Convert.ToDouble(source, CultureInfo.InvariantCulture));
     }
 
     private CudaExpressionIr LowerTupleConversion(

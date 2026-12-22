@@ -122,6 +122,19 @@ public sealed class CudaSameMeaningTests
             var x = new Item { A = i++, B = i++, C = i };
             return x.Total() + i * 7;
             """),
+        ("constant_floating_to_integer_out_of_range", """
+            const double huge = 1e20;
+            int r = unchecked((int)huge);
+            r = r * 31 + unchecked((int)-1e20f);
+            r = r * 31 + (int)unchecked((uint)-5.5);
+            r = r * 31 + unchecked((byte)300.7);
+            r = r * 31 + unchecked((sbyte)-200.0);
+            r = r * 31 + unchecked((char)70000.0);
+            r = r * 31 + (int)unchecked((long)1e30);
+            r = r * 31 + unchecked((int)double.NaN);
+            r = r * 31 + unchecked((int)2.5);
+            return r + a;
+            """),
         // CASES
     ];
 }
