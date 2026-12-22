@@ -1777,14 +1777,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
 
         var value = Materialize(LowerOperation(operation), prefix);
-        var name = NewTemporaryName();
-        prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(parameter.Type, false, operation.Syntax.GetLocation()),
-            name,
-            value,
-            false,
-            operation.Syntax.GetLocation()));
-        return $"&({name})";
+        return AddressOfCopy(value, parameter.Type, prefix, operation.Syntax.GetLocation());
     }
 
     private CudaExpressionIr LowerAtomic(IInvocationOperation invocation, CudaCallPlan call)
@@ -2325,17 +2318,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ReportUnsupported(conversion.Syntax);
             code = value.Code;
         }
-        else if (conversionHelper is not null)
-        {
-            code = $"{conversionHelper}({value.Code})";
-        }
         else
         {
-            var typeName = FormatType(
-                conversion.Type,
-                false,
-                conversion.Syntax.GetLocation());
-            code = $"(({typeName})({value.Code}))";
+            code = ConversionCode(conversionHelper, conversion.Type, value.Code, conversion.Syntax.GetLocation());
         }
         return new CudaExpressionIr(
             prefix.ToImmutable(),
@@ -2390,6 +2375,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     conversion.Syntax.GetLocation()),
                 sourceTuple.TupleElements[index].Type,
                 targetTuple.TupleElements[index].Type,
+                prefix,
                 conversion.Syntax.GetLocation());
             if (converted is null)
             {
@@ -2410,13 +2396,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 conversion.Syntax.GetLocation()));
     }
 
+    // The conversion of a value that is already lowered, with the helpers and operator calls of a conversion that is
+    // written. Null: there is no translation.
     private CudaValueIr? LowerValueConversion(
         CudaValueIr value,
         ITypeSymbol sourceType,
         ITypeSymbol targetType,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
         Location location)
     {
         if (SymbolEqualityComparer.Default.Equals(sourceType, targetType))
+            return value with { Type = targetType };
+        var classified = ((CSharpCompilation)semanticModel.Compilation)
+            .ClassifyConversion(sourceType, targetType);
+        if (classified.IsIdentity || plan.IsCudaInt32Type(classified.MethodSymbol?.ContainingType))
             return value with { Type = targetType };
 
         if (sourceType is INamedTypeSymbol sourceTuple &&
@@ -2437,6 +2430,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     },
                     sourceTuple.TupleElements[index].Type,
                     targetTuple.TupleElements[index].Type,
+                    prefix,
                     location);
                 if (element is null)
                     return null;
@@ -2450,32 +2444,78 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 location);
         }
 
-        var classified = ((CSharpCompilation)semanticModel.Compilation)
-            .ClassifyConversion(sourceType, targetType);
-        if (classified.MethodSymbol is { } method &&
-            TryGetUserDefinedCall(method, out _, out var call))
+        if (plan.IsArrayViewType(sourceType) && plan.IsArrayViewType(targetType))
         {
-            return new CudaValueIr(
-                call.Format([value.Code]),
-                targetType,
-                CudaEffectIr.Call,
-                false,
-                location);
+            var readOnly = targetType is INamedTypeSymbol view &&
+                plan.IsSpanType(view, out var readOnlySpan) && readOnlySpan;
+            if (!SymbolEqualityComparer.Default.Equals(GetViewElementType(sourceType), GetViewElementType(targetType)) ||
+                !readOnly && value.ViewMutability == CudaViewMutability.ReadOnly)
+            {
+                return null;
+            }
+            return value with
+            {
+                Type = targetType,
+                ViewMutability = readOnly ? CudaViewMutability.ReadOnly : value.ViewMutability
+            };
+        }
+
+        if (classified.MethodSymbol is { } method &&
+            TryGetUserDefinedCall(method, out var target, out var call))
+        {
+            // A built-in conversion can stand before and after the operator.
+            var input = LowerValueConversion(value, sourceType, method.Parameters[0].Type, prefix, location);
+            if (input is null)
+                return null;
+            var result = MaterializeValue(CallConversionOperator(target, call, input, prefix, location), prefix);
+            return LowerValueConversion(result, method.ReturnType, targetType, prefix, location);
         }
         if (!classified.Exists ||
             !TryPlanConversion(sourceType, targetType, out var helper))
         {
             return null;
         }
-        var code = helper is null
-            ? $"(({FormatType(targetType, false, location)})({value.Code}))"
-            : $"{helper}({value.Code})";
         return new CudaValueIr(
-            code,
+            ConversionCode(helper, targetType, value.Code, location),
             targetType,
             CudaEffectIr.None,
             false,
             location);
+    }
+
+    private string ConversionCode(string? helper, ITypeSymbol targetType, string code, Location location) =>
+        helper is null
+            ? $"(({FormatType(targetType, false, location)})({code}))"
+            : $"{helper}({code})";
+
+    private CudaValueIr CallConversionOperator(
+        IMethodSymbol target,
+        CudaCallPlan call,
+        CudaValueIr input,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        Location location)
+    {
+        var parameter = target.Parameters[0];
+        var argument = parameter.RefKind == RefKind.None
+            ? input.Code
+            : AddressOfCopy(MaterializeValue(input, prefix), parameter.Type, prefix, location);
+        return new CudaValueIr(call.Format([argument]), target.ReturnType, CudaEffectIr.Call, false, location);
+    }
+
+    private string AddressOfCopy(
+        CudaValueIr value,
+        ITypeSymbol type,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        Location location)
+    {
+        var name = NewTemporaryName();
+        prefix.Add(new CudaVariableDeclarationStatementIr(
+            FormatType(type, false, location),
+            name,
+            value,
+            false,
+            location));
+        return $"&({name})";
     }
 
     private CudaExpressionIr LowerBinary(IBinaryOperation binary)
@@ -3007,15 +3047,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var isRecord = assignment.Value.Type is INamedTypeSymbol recordType &&
             plan.TryGetStruct(recordType, out var record) &&
             record.IsPositionalRecord;
-        if (!CudaEmissionPlan.IsTupleType(assignment.Value.Type) && !isRecord)
+        // A foreach over pairs is refused as a statement, so what arrives here is an assignment.
+        if (assignment.Syntax is not AssignmentExpressionSyntax syntax)
             return UnsupportedExpression(assignment);
-        // The components are copied here. That is what the generated Deconstruct does, and not what a declared or an
-        // extension Deconstruct does, so an assignment for which C# calls one of those is refused.
-        if (assignment.Syntax is AssignmentExpressionSyntax syntax &&
-            CallsDeclaredDeconstruct(semanticModel.GetDeconstructionInfo(syntax)))
-        {
+        var deconstruction = semanticModel.GetDeconstructionInfo(syntax);
+        if (!CudaEmissionPlan.IsTupleType(assignment.Value.Type) && !isRecord && deconstruction.Method is null)
             return UnsupportedExpression(assignment);
-        }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var targets = new Dictionary<IOperation, string>();
         LocateDeconstructionTargets(assignment.Target, targets, prefix);
@@ -3030,29 +3067,94 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             assignment.Value.Syntax.GetLocation()));
         var declarations = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
         CollectDeconstructionDeclarations(assignment.Target, declarations);
+        // C# makes all calls of Deconstruct, then all conversions, then all assignments.
+        var state = new DeconstructionState(
+            declarations,
+            targets,
+            prefix,
+            ImmutableArray.CreateBuilder<CudaStatementIr>(),
+            ImmutableArray.CreateBuilder<CudaStatementIr>(),
+            assignment.Parent is not IExpressionStatementOperation);
         if (!LowerDeconstructionTarget(
                 assignment.Target,
+                deconstruction,
                 valueName,
                 assignment.Value.Type!,
-                declarations,
-                targets,
-                prefix))
+                state,
+                out var result))
         {
             return InvalidExpression(assignment.Syntax.GetLocation());
         }
+        prefix.AddRange(state.Conversions);
+        prefix.AddRange(state.Assignments);
+        // The value of the assignment holds the converted elements; without a conversion a tuple is its own value.
+        var usesResult = state.ResultIsUsed &&
+            (state.Converted || !CudaEmissionPlan.IsTupleType(assignment.Value.Type));
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                valueName,
+                usesResult ? result : valueName,
                 assignment.Type,
                 CudaEffectIr.None,
                 true,
                 assignment.Syntax.GetLocation()));
     }
 
-    private static bool CallsDeclaredDeconstruct(DeconstructionInfo deconstruction) =>
-        deconstruction.Method is { } method && !CudaEmissionPlan.IsGeneratedPositionalRecordMember(method) ||
-        deconstruction.Nested.Any(CallsDeclaredDeconstruct);
+    private sealed record DeconstructionState(
+        ISet<ILocalSymbol> Declarations,
+        Dictionary<IOperation, string> Targets,
+        ImmutableArray<CudaStatementIr>.Builder Calls,
+        ImmutableArray<CudaStatementIr>.Builder Conversions,
+        ImmutableArray<CudaStatementIr>.Builder Assignments,
+        bool ResultIsUsed)
+    {
+        public bool Converted { get; set; }
+    }
+
+    // A declared or extension Deconstruct is called as C# calls it, on the value, with a temporary for each out.
+    private bool TryCallDeconstruct(
+        IMethodSymbol method,
+        string source,
+        DeconstructionState state,
+        Location location,
+        out string[] parts,
+        out ITypeSymbol[] types)
+    {
+        parts = [];
+        types = [];
+        if (!TryGetUserDefinedCall(method.GetConstructedReducedFrom() ?? method, out var target, out var call))
+            return false;
+        var arguments = new List<string>();
+        if (!target.IsStatic)
+        {
+            arguments.Add($"&({source})");
+        }
+        else
+        {
+            // An extension that takes the value by ref could change the variable it came from; this is a copy.
+            var receiver = target.Parameters[0];
+            if (receiver.RefKind == RefKind.Ref)
+                return false;
+            arguments.Add(receiver.RefKind == RefKind.None ? source : $"&({source})");
+        }
+        var outputs = target.Parameters.Where(static parameter => parameter.RefKind == RefKind.Out).ToArray();
+        parts = new string[outputs.Length];
+        types = new ITypeSymbol[outputs.Length];
+        for (var index = 0; index < outputs.Length; index++)
+        {
+            parts[index] = NewTemporaryName();
+            types[index] = outputs[index].Type;
+            state.Calls.Add(new CudaVariableDeclarationStatementIr(
+                FormatType(types[index], false, location),
+                parts[index],
+                new CudaValueIr("{}", types[index], CudaEffectIr.None, true, location),
+                false,
+                location));
+            arguments.Add($"&({parts[index]})");
+        }
+        state.Calls.Add(CreateCallStatement(call, arguments, location));
+        return true;
+    }
 
     private static void CollectDeconstructionDeclarations(
         IOperation operation,
@@ -3103,82 +3205,94 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private bool LowerDeconstructionTarget(
         IOperation target,
+        DeconstructionInfo deconstruction,
         string source,
         ITypeSymbol sourceType,
-        ISet<ILocalSymbol> declarations,
-        Dictionary<IOperation, string> targets,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+        DeconstructionState state,
+        out string result)
     {
+        result = source;
         if (target is IDeclarationExpressionOperation declaration)
-#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
-            return LowerDeconstructionTarget(
-                declaration.ChildOperations.Single(),
-                source,
-                sourceType,
-                declarations,
-                targets,
-                prefix);
-#pragma warning restore HLQ005
-        if (target is IDiscardOperation)
-            return true;
-        if (target is ITupleOperation tuple &&
-            sourceType is INamedTypeSymbol { IsTupleType: true } tupleType &&
-            tuple.Elements.Length == tupleType.TupleElements.Length)
+            return LowerDeconstructionTarget(declaration.Expression, deconstruction, source, sourceType, state, out result);
+        var location = target.Syntax.GetLocation();
+        if (target is ITupleOperation tuple)
         {
-            for (var index = 0; index < tuple.Elements.Length; index++)
+            string[] parts;
+            ITypeSymbol[] types;
+            if (deconstruction.Method is { } method && !CudaEmissionPlan.IsGeneratedPositionalRecordMember(method))
             {
-                if (!LowerDeconstructionTarget(
-                        tuple.Elements[index],
-                        $"({source}).item{index + 1}",
-                        tupleType.TupleElements[index].Type,
-                        declarations,
-                        targets,
-                        prefix))
+                if (!TryCallDeconstruct(method, source, state, location, out parts, out types))
                 {
+                    ReportUnsupported(target.Syntax);
                     return false;
                 }
             }
-            return true;
-        }
-        if (target is ITupleOperation recordTarget &&
-            sourceType is INamedTypeSymbol recordType &&
-            plan.TryGetStruct(recordType, out var record) &&
-            record.IsPositionalRecord)
-        {
-            var components = record.Properties
-                .Where(static property => property.Declaration is ParameterSyntax)
-                .ToArray();
-            if (recordTarget.Elements.Length != components.Length)
+            else if (sourceType is INamedTypeSymbol { IsTupleType: true } tupleType)
+            {
+                types = tupleType.TupleElements.Select(static element => element.Type).ToArray();
+                parts = types.Select((_, index) => $"({source}).item{index + 1}").ToArray();
+            }
+            else if (sourceType is INamedTypeSymbol recordType &&
+                plan.TryGetStruct(recordType, out var record) &&
+                record.IsPositionalRecord)
+            {
+                var components = record.Properties
+                    .Where(static property => property.Declaration is ParameterSyntax)
+                    .ToArray();
+                types = components.Select(static component => component.Symbol.Type).ToArray();
+                parts = components
+                    .Select(component => $"({source}).{plan.GetIdentifier(component.Symbol)}")
+                    .ToArray();
+            }
+            else
             {
                 ReportUnsupported(target.Syntax);
                 return false;
             }
-            for (var index = 0; index < recordTarget.Elements.Length; index++)
+            if (tuple.Elements.Length != parts.Length)
             {
-                var component = components[index];
+                ReportUnsupported(target.Syntax);
+                return false;
+            }
+            var results = new string[parts.Length];
+            for (var index = 0; index < parts.Length; index++)
+            {
                 if (!LowerDeconstructionTarget(
-                        recordTarget.Elements[index],
-                        $"({source}).{plan.GetIdentifier(component.Symbol)}",
-                        component.Symbol.Type,
-                        declarations,
-                        targets,
-                        prefix))
+                        tuple.Elements[index],
+                        deconstruction.Nested[index],
+                        parts[index],
+                        types[index],
+                        state,
+                        out results[index]))
                 {
                     return false;
                 }
             }
+            if (state.ResultIsUsed)
+                result = $"{FormatType(tuple.Type!, false, location)}{{{string.Join(", ", results)}}}";
             return true;
         }
 
-        var value = new CudaValueIr(
-            source,
+        // Every element of a deconstruction has a type, a discard too. A conversion to it is made for a discard as
+        // well, because C# calls its operator.
+        var value = LowerValueConversion(
+            new CudaValueIr(source, sourceType, CudaEffectIr.Read, false, location),
             sourceType,
-            CudaEffectIr.Read,
-            false,
-            target.Syntax.GetLocation());
-        if (target is ILocalReferenceOperation local && declarations.Contains(local.Local))
+            target.Type!,
+            state.Conversions,
+            location);
+        if (value is null)
         {
-            prefix.Add(new CudaVariableDeclarationStatementIr(
+            ReportUnsupported(target.Syntax);
+            return false;
+        }
+        result = value.Code;
+        state.Converted |= !string.Equals(value.Code, source, StringComparison.Ordinal);
+        if (target is IDiscardOperation)
+            return true;
+        if (target is ILocalReferenceOperation local && state.Declarations.Contains(local.Local))
+        {
+            state.Assignments.Add(new CudaVariableDeclarationStatementIr(
                 FormatType(local.Type!, false, local.Syntax.GetLocation()),
                 plan.GetIdentifier(local.Local),
                 value,
@@ -3186,9 +3300,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 local.Syntax.GetLocation()));
             return true;
         }
-        if (targets.TryGetValue(target, out var located))
+        if (state.Targets.TryGetValue(target, out var located))
         {
-            prefix.Add(CreateAssignmentStatement(located, value, target.Syntax.GetLocation()));
+            state.Assignments.Add(CreateAssignmentStatement(located, value, location));
             return true;
         }
         if (!IsAddressable(target))
@@ -3198,8 +3312,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         var place = LowerPlace(target);
         RejectWrite(place, target);
-        prefix.AddRange(place.Prefix);
-        prefix.Add(CreateAssignmentStatement(place.AccessCode, value, target.Syntax.GetLocation()));
+        state.Assignments.AddRange(place.Prefix);
+        state.Assignments.Add(CreateAssignmentStatement(place.AccessCode, value, location));
         return true;
     }
 
@@ -3732,12 +3846,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             return value;
         }
-        return MaterializeValue(new CudaValueIr(
-            conversionCall.Format([value.Code]),
-            conversionTarget.ReturnType,
-            CudaEffectIr.Call,
-            false,
-            location), prefix);
+        return MaterializeValue(
+            CallConversionOperator(conversionTarget, conversionCall, value, prefix, location),
+            prefix);
     }
 
     private CudaExpressionIr LowerUserDefinedCall(

@@ -208,35 +208,6 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
-    private const string Swapped =
-        "internal readonly record struct Swapped(int X, int Y) " +
-        "{ public void Deconstruct(out int x, out int y) { x = Y; y = X; } }";
-
-    // A declared Deconstruct is translated only when something calls it by name, so each body does.
-    private const string CallSwapped = "Swapped s = new(a, b); int p, q; s.Deconstruct(out p, out q); ";
-
-    // Two of the three parameters have storage of their own, and the extension gives them the other way round.
-    private const string Extended =
-        "internal readonly record struct Extended(int X, int Y, int Z) { public int Z => 0; } " +
-        "internal static class Extensions " +
-        "{ public static void Deconstruct(this Extended e, out int x, out int y) { x = e.Y; y = e.X; } }";
-
-    [Theory]
-    [InlineData(CallSwapped + "int x, y; (x, y) = s; return x - y + p - q;", Swapped)]
-    [InlineData(CallSwapped + "var (x, y) = s; return x - y + p - q;", Swapped)]
-    [InlineData(CallSwapped + "var ((x, y), z) = (s, 1); return x - y + z + p - q;", Swapped)]
-    [InlineData(
-        CallSwapped + "var ((x, y), z) = new Outer(s, 1); return x - y + z + p - q;",
-        Swapped + " internal readonly record struct Outer(Swapped S, int Z);")]
-    [InlineData("Extended e = default; var (x, y) = e; return x - y + e.Z + a;", Extended)]
-    public void TranspileRefusesADeconstructionThatCallsADeclaredDeconstruct(string body, string types)
-    {
-        var result = CudaTestCompiler.Transpile(ModuleSource(body, types));
-
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA005");
-    }
-
     // C# drops the argument of a parameter whose property the record declares; creating such a record is refused.
     [Theory]
     [InlineData("public int X => 7;")]
@@ -348,6 +319,25 @@ public sealed class CudaSameMeaningTests
         internal readonly record struct Replaced(int X, int Y)
         {
             public int X => Y + 7;
+        }
+
+        internal readonly record struct Shifted(int V)
+        {
+            public static implicit operator Shifted(int v) => new Shifted(v * 2 + 1);
+        }
+
+        internal readonly record struct Couple(int X, int Y);
+
+        internal readonly record struct Swapped(int X, int Y)
+        {
+            public void Deconstruct(out int x, out int y) { x = Y; y = X; }
+        }
+
+        internal readonly record struct Triple(int X, int Y, int Z);
+
+        internal static class Extensions
+        {
+            public static void Deconstruct(this Triple t, out int x, out int y) { x = t.Y; y = t.X * 10 + t.Z; }
         }
 
         {{types}}
@@ -673,6 +663,32 @@ public sealed class CudaSameMeaningTests
 
             static int Read(ref int v) => v * 2;
             static int Twice(ref int v) => v * 2;
+            """),
+        ("deconstruction_applies_user_conversions", """
+            (int, int) t = (a, b);
+            (Shifted x, int y) = t;
+            ((Shifted u, Shifted v), Shifted w) = (t, b);
+            Shifted p; Shifted q;
+            (p, q) = t;
+            (Shifted m, Shifted n) = new Couple(a, b);
+            return x.V + y * 3 + u.V * 5 + v.V * 7 + w.V * 11 + p.V * 13 + q.V * 17 + m.V * 19 + n.V * 23;
+            """),
+        ("deconstruction_widens", """
+            (int, int) t = (a, b);
+            (long x, double y) = t;
+            long p, q;
+            long s = ((p, q) = t).Item1 * 1000000000L;
+            return (int)((x * 1000000000L + p * 3 + (long)y * 5 + q * 7 + s) % 1000003L);
+            """),
+        ("declared_and_extension_deconstruct", """
+            Swapped s = new(a, b);
+            var (x, y) = s;
+            int p, q;
+            (p, q) = s;
+            var ((m, n), z) = (s, 1);
+            (long k, Shifted h) = s;
+            var (c, d) = new Triple(a, b, 3);
+            return x + y * 3 + p * 5 + q * 7 + m * 11 + n * 13 + z + (int)k * 17 + h.V * 19 + c * 23 + d * 29;
             """),
         // CASES
     ];

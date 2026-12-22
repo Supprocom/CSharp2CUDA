@@ -3711,6 +3711,86 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return true;
     }
 
+    // What C# calls without naming it for a deconstruction or a conversion of a tuple: a declared Deconstruct, and
+    // the conversion operators of the elements.
+    private IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation) => operation switch
+    {
+        IDeconstructionAssignmentOperation
+        {
+            Syntax: AssignmentExpressionSyntax syntax,
+            SemanticModel: { } model,
+            Value.Type: { } source
+        } assignment => GetDeconstructionCalls(assignment.Target, model.GetDeconstructionInfo(syntax), source),
+        IConversionOperation { Operand.Type: { } source, Type: { } target } when IsTupleType(source) =>
+            GetConversionOperators(source, target),
+        _ => []
+    };
+
+    private IEnumerable<IMethodSymbol> GetDeconstructionCalls(
+        IOperation target,
+        DeconstructionInfo deconstruction,
+        ITypeSymbol source)
+    {
+        if (target is IDeclarationExpressionOperation declaration)
+            target = declaration.Expression;
+        if (target is not ITupleOperation tuple)
+        {
+            if (target.Type is { } type)
+            {
+                foreach (var method in GetConversionOperators(source, type))
+                    yield return method;
+            }
+            yield break;
+        }
+
+        ImmutableArray<ITypeSymbol> parts;
+        if (deconstruction.Method is { } deconstruct)
+        {
+            if (!IsGeneratedPositionalRecordMember(deconstruct))
+                yield return deconstruct.GetConstructedReducedFrom() ?? deconstruct;
+            parts = deconstruct.Parameters
+                .Where(static parameter => parameter.RefKind == RefKind.Out)
+                .Select(static parameter => parameter.Type)
+                .ToImmutableArray();
+        }
+        else if (source is INamedTypeSymbol { IsTupleType: true } named)
+        {
+            parts = named.TupleElements.Select(static element => element.Type).ToImmutableArray();
+        }
+        else
+        {
+            yield break;
+        }
+        for (var index = 0; index < parts.Length; index++)
+        {
+            foreach (var method in GetDeconstructionCalls(tuple.Elements[index], deconstruction.Nested[index], parts[index]))
+                yield return method;
+        }
+    }
+
+    private IEnumerable<IMethodSymbol> GetConversionOperators(ITypeSymbol source, ITypeSymbol target)
+    {
+        var conversion = compilation.ClassifyConversion(source, target);
+        if (conversion.IsIdentity)
+            yield break;
+        if (source is INamedTypeSymbol { IsTupleType: true } from &&
+            target is INamedTypeSymbol { IsTupleType: true } to &&
+            from.TupleElements.Length == to.TupleElements.Length)
+        {
+            for (var index = 0; index < from.TupleElements.Length; index++)
+            {
+                foreach (var method in GetConversionOperators(from.TupleElements[index].Type, to.TupleElements[index].Type))
+                    yield return method;
+            }
+        }
+        else if (conversion.MethodSymbol is { } method &&
+            !symbols.IsIndexType(method.ContainingType) &&
+            !symbols.IsCudaInt32Type(method.ContainingType))
+        {
+            yield return method;
+        }
+    }
+
     private bool CallsImpureMethodImplicitly(IOperation operation)
     {
         var called = operation switch
@@ -3723,6 +3803,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             IConversionOperation { OperatorMethod: { } method } => [method],
             ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
             IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
+            IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation),
             _ => []
         };
         return called.Any(method => !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
@@ -4324,6 +4405,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     {
         switch (operation)
         {
+            case IDeconstructionAssignmentOperation:
+            case IConversionOperation { OperatorMethod: null }:
+                foreach (var method in GetImplicitCalls(operation))
+                    yield return new CudaCallSite(method, operation.Syntax);
+                break;
             case IDelegateCreationOperation creation
                 when !IsDirectlyInvokedDelegate(creation):
                 diagnostics.Add(Diagnostic.Create(
