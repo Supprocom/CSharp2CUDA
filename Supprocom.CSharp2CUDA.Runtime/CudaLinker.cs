@@ -12,10 +12,12 @@ public sealed unsafe class CudaLinker : IDisposable
     private const int JitOptimizationLevel = 7;
     private const int InputCubin = 0;
     private const int InputPtx = 1;
+    private const int MaxLinkOptions = 4;
 
     private readonly CudaContext context;
     private readonly nint state;
     private readonly byte* errorLog;
+    private readonly nint* optionValues;
     private readonly CudaRuntimeEvents? events;
     private readonly Stopwatch timer = Stopwatch.StartNew();
     private int inputCount;
@@ -25,11 +27,13 @@ public sealed unsafe class CudaLinker : IDisposable
         CudaContext context,
         nint state,
         byte* errorLog,
+        nint* optionValues,
         CudaRuntimeEvents? events)
     {
         this.context = context;
         this.state = state;
         this.errorLog = errorLog;
+        this.optionValues = optionValues;
         this.events = events;
     }
 
@@ -42,8 +46,10 @@ public sealed unsafe class CudaLinker : IDisposable
         ArgumentNullException.ThrowIfNull(options);
         context.MakeCurrent();
         var log = (byte*)NativeMemory.AllocZeroed((nuint)options.ErrorLogBytes);
-        var keys = stackalloc int[4];
-        var values = stackalloc nint[4];
+        var keys = stackalloc int[MaxLinkOptions];
+        // The driver writes output options such as the log size into this array for as long as the link state
+        // exists, so it lives as long as the linker and not only as long as this call.
+        var values = (nint*)NativeMemory.AllocZeroed(MaxLinkOptions, (nuint)sizeof(nint));
         uint count = 0;
         if (options.MaxRegisters != 0)
         {
@@ -61,9 +67,10 @@ public sealed unsafe class CudaLinker : IDisposable
         {
             var text = ReadLog(log);
             NativeMemory.Free(log);
+            NativeMemory.Free(values);
             context.Require(result, "cuLinkCreate", text);
         }
-        return new CudaLinker(context, state, log, events);
+        return new CudaLinker(context, state, log, values, events);
     }
 
     public void Add(CudaCompiledImage image)
@@ -108,6 +115,7 @@ public sealed unsafe class CudaLinker : IDisposable
         context.MakeCurrentOnDispose();
         var result = DriverNative.LinkDestroy(state);
         NativeMemory.Free(errorLog);
+        NativeMemory.Free(optionValues);
         context.RequireOnDispose(result, "cuLinkDestroy");
     }
 
