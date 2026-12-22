@@ -863,18 +863,52 @@ internal sealed class CudaModuleEmitter(
         }
 
         template <typename T>
-        static __device__ __forceinline__ T* csharp2cuda_pointer_add(T* pointer, int offset)
+        static __device__ __forceinline__ T* csharp2cuda_pointer_add(T* pointer, unsigned long long offset)
         {
+            // int arrives sign-extended and uint zero-extended; the arithmetic wraps in 64 bits.
             unsigned long long address = (unsigned long long)pointer;
-            unsigned long long displacement =
-                (unsigned long long)(long long)offset * (unsigned long long)sizeof(T);
+            unsigned long long displacement = offset * (unsigned long long)sizeof(T);
             return (T*)(address + displacement);
         }
 
         template <typename T>
-        static __device__ __forceinline__ T* csharp2cuda_pointer_add_reverse(int offset, T* pointer)
+        static __device__ __forceinline__ T* csharp2cuda_pointer_add_reverse(unsigned long long offset, T* pointer)
         {
             return csharp2cuda_pointer_add(pointer, offset);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_sub(T* pointer, unsigned long long offset)
+        {
+            return csharp2cuda_pointer_add(pointer, 0ULL - offset);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_pre_increment(T*& target)
+        {
+            return target = csharp2cuda_pointer_add(target, 1ULL);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_post_increment(T*& target)
+        {
+            T* result = target;
+            target = csharp2cuda_pointer_add(target, 1ULL);
+            return result;
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_pre_decrement(T*& target)
+        {
+            return target = csharp2cuda_pointer_sub(target, 1ULL);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_post_decrement(T*& target)
+        {
+            T* result = target;
+            target = csharp2cuda_pointer_sub(target, 1ULL);
+            return result;
         }
 
         static __device__ __forceinline__ double csharp2cuda_f64_maximum(double left, double right)

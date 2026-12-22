@@ -12,4 +12,7 @@ internal sealed record CudaPlaceIr(
     Location Location)
 {
     public CudaViewMutability ViewMutability { get; init; }
+
+    // The place is a pointer variable declared as a pointer to const.
+    public bool HoldsReadOnlyPointer { get; init; }
 }

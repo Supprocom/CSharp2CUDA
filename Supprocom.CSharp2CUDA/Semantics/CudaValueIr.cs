@@ -11,4 +11,7 @@ internal sealed record CudaValueIr(
     Location Location)
 {
     public CudaViewMutability ViewMutability { get; init; }
+
+    // The value is a pointer to const.
+    public bool PointsToReadOnly { get; init; }
 }

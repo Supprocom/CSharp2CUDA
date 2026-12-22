@@ -17,6 +17,8 @@ internal sealed class CudaOperationLowerer(
     private readonly Dictionary<ISymbol, CudaViewMutability> viewMutabilities =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<SwitchStatementSyntax, string> patternSwitchBreakLabels = [];
+    // Pointer locals declared as pointers to const.
+    private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
     private int temporaryIndex;
     private int labelIndex;
 
@@ -211,6 +213,8 @@ internal sealed class CudaOperationLowerer(
             var deepReadOnly = variable.Initializer?.Value is InvocationExpressionSyntax invocation &&
                 semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method &&
                 GetCallPlan(method)?.Kind == CudaCallKind.Unwrap;
+            if ((deepReadOnly || viewMutability == CudaViewMutability.ReadOnly) && local.Type is IPointerTypeSymbol)
+                readOnlyPointerLocals.Add(local);
             statements.Add(new CudaVariableDeclarationStatementIr(
                 FormatType(
                     local.Type,
@@ -2525,7 +2529,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 assignment.Type,
                 CudaEffectIr.Write,
                 false,
-                assignment.Syntax.GetLocation()));
+                assignment.Syntax.GetLocation())
+            {
+                PointsToReadOnly = place.HoldsReadOnlyPointer
+            });
     }
 
     private CudaExpressionIr LowerTuple(ITupleOperation tuple)
@@ -3136,7 +3143,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 assignment.Target.Type,
                 CudaEffectIr.Read,
                 false,
-                assignment.Target.Syntax.GetLocation()),
+                assignment.Target.Syntax.GetLocation())
+            {
+                PointsToReadOnly = place.HoldsReadOnlyPointer
+            },
             prefix);
         current = ApplyUserDefinedCompoundConversion(
             current,
@@ -3189,7 +3199,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 assignment.Type,
                 CudaEffectIr.Read | CudaEffectIr.Write,
                 false,
-                assignment.Syntax.GetLocation()));
+                assignment.Syntax.GetLocation())
+            {
+                PointsToReadOnly = place.HoldsReadOnlyPointer
+            });
     }
 
     private CudaExpressionIr LowerIncrement(IIncrementOrDecrementOperation increment)
@@ -3252,7 +3265,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 increment.Type,
                 CudaEffectIr.Read | CudaEffectIr.Write,
                 false,
-                increment.Syntax.GetLocation()));
+                increment.Syntax.GetLocation())
+            {
+                PointsToReadOnly = place.HoldsReadOnlyPointer
+            });
     }
 
     private CudaExpressionIr LowerPropertyCompoundAssignment(
@@ -4126,7 +4142,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             instance.Syntax.GetLocation()));
     }
 
-    private CudaPlaceIr LowerPlace(IOperation operation)
+    private CudaPlaceIr LowerPlace(IOperation operation) =>
+        LowerPlaceCore(operation) with
+        {
+            HoldsReadOnlyPointer = IsReadOnlyPointerExpression(operation)
+        };
+
+    private CudaPlaceIr LowerPlaceCore(IOperation operation)
     {
         while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
             operation = conversion.Operand;
@@ -4571,12 +4593,24 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             return value;
         }
+        return DeclareTemporary(TemporaryTypeName(value.Type, value), value, prefix);
+    }
+
+    private string TemporaryTypeName(ITypeSymbol type, CudaValueIr value) =>
+        FormatType(
+            type,
+            value.ViewMutability == CudaViewMutability.ReadOnly ||
+                value.PointsToReadOnly && type is IPointerTypeSymbol,
+            value.Location);
+
+    private CudaValueIr DeclareTemporary(
+        string typeName,
+        CudaValueIr value,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
         var name = NewTemporaryName();
         prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(
-                value.Type,
-                value.ViewMutability == CudaViewMutability.ReadOnly,
-                value.Location),
+            typeName,
             name,
             value,
             false,
@@ -4588,7 +4622,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             true,
             value.Location)
         {
-            ViewMutability = value.ViewMutability
+            ViewMutability = value.ViewMutability,
+            PointsToReadOnly = value.PointsToReadOnly
         };
     }
 
@@ -4670,7 +4705,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 return;
             if (!OperandOrder.CanChange(OperandOrder.Analyze(slot.Operation), later, directOnly))
                 continue;
-            slot.Value = PinValue(value, prefix);
+            slot.Value = PinValue(
+                value with
+                {
+                    PointsToReadOnly = value.PointsToReadOnly || IsReadOnlyPointerExpression(slot.Operation)
+                },
+                prefix);
         }
     }
 
@@ -4682,25 +4722,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (type is null)
             return value;
         value = value with { Type = type };
-        var name = NewTemporaryName();
-        prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(
-                type,
-                value.ViewMutability == CudaViewMutability.ReadOnly,
-                value.Location),
-            name,
-            value,
-            false,
-            value.Location));
-        return new CudaValueIr(
-            name,
-            type,
-            CudaEffectIr.None,
-            true,
-            value.Location)
-        {
-            ViewMutability = value.ViewMutability
-        };
+        return DeclareTemporary(TemporaryTypeName(type, value), value, prefix);
     }
 
     private CudaValueIr MaterializeForReuse(
@@ -4719,25 +4741,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             return value;
         }
-        var name = NewTemporaryName();
-        prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(
-                value.Type,
-                value.ViewMutability == CudaViewMutability.ReadOnly,
-                value.Location),
-            name,
-            value,
-            false,
-            value.Location));
-        return new CudaValueIr(
-            name,
-            value.Type,
-            CudaEffectIr.None,
-            true,
-            value.Location)
-        {
-            ViewMutability = value.ViewMutability
-        };
+        return DeclareTemporary(TemporaryTypeName(value.Type, value), value, prefix);
     }
 
     private CudaValueIr MaterializeAddress(
@@ -4752,6 +4756,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             place.Effects,
             false,
             place.Location);
+        // A variable declared as a pointer to const keeps that type behind its address: const T**, not T**.
+        if (place.HoldsReadOnlyPointer)
+            return DeclareTemporary($"{FormatType(place.Type, true, place.Location)}*", value, prefix);
         return MaterializeValue(value, prefix);
     }
 
@@ -5022,12 +5029,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             if (operation.OperatorKind == BinaryOperatorKind.Add &&
                 ResolveType(operation.Type) is IPointerTypeSymbol &&
-                (leftType is IPointerTypeSymbol && right == SpecialType.System_Int32 ||
-                 rightType is IPointerTypeSymbol && left == SpecialType.System_Int32))
+                (leftType is IPointerTypeSymbol && IsPointerOffset(right) ||
+                 rightType is IPointerTypeSymbol && IsPointerOffset(left)))
             {
                 helper = leftType is IPointerTypeSymbol
                     ? "csharp2cuda_pointer_add"
                     : "csharp2cuda_pointer_add_reverse";
+                return true;
+            }
+            if (operation.OperatorKind == BinaryOperatorKind.Subtract &&
+                ResolveType(operation.Type) is IPointerTypeSymbol &&
+                leftType is IPointerTypeSymbol &&
+                IsPointerOffset(right))
+            {
+                helper = "csharp2cuda_pointer_sub";
                 return true;
             }
             return operation.OperatorKind is BinaryOperatorKind.Equals or
@@ -5156,6 +5171,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         helper = null;
         if (operation.OperatorMethod is not null)
             return false;
+        if (ResolveType(operation.Target.Type) is IPointerTypeSymbol)
+        {
+            helper = operation.OperatorKind switch
+            {
+                BinaryOperatorKind.Add => "csharp2cuda_pointer_add",
+                BinaryOperatorKind.Subtract => "csharp2cuda_pointer_sub",
+                _ => null
+            };
+            return helper is not null && IsPointerOffset(EffectiveType(operation.Value.Type));
+        }
         var type = EffectiveType(operation.Target.Type);
         var name = operation.OperatorKind switch
         {
@@ -5228,6 +5253,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return false;
     }
 
+    // C# adds these four types to a pointer; narrower ones arrive converted to int.
+    private static bool IsPointerOffset(SpecialType type) =>
+        type is SpecialType.System_Int32 or SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or SpecialType.System_UInt64;
+
     private string ApplyCompoundResultConversion(string code, ITypeSymbol? targetType)
     {
         return EffectiveType(targetType) switch
@@ -5251,6 +5281,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ? "increment"
             : "decrement";
         var position = operation.IsPostfix ? "post" : "pre";
+        if (ResolveType(operation.Target.Type) is IPointerTypeSymbol)
+        {
+            helper = $"csharp2cuda_pointer_{position}_{operationName}";
+            return true;
+        }
         helper = type switch
         {
             SpecialType.System_SByte => $"csharp2cuda_i8_{position}_{operationName}",
@@ -5457,6 +5492,43 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private static bool IsPointerIndirection(IOperation operation) =>
         operation.Syntax.IsKind(SyntaxKind.PointerIndirectionExpression);
+
+    // True when the emitted C++ type of the expression is a pointer to const: a [CudaReadOnly] pointer
+    // parameter, a local declared so, arithmetic on one, and a pointer loaded through one.
+    // A pointer cast emits a cast to the plain type, so it ends the search.
+    private bool IsReadOnlyPointerExpression(IOperation operation)
+    {
+        while (true)
+        {
+            if (operation is IParenthesizedOperation parenthesized)
+                operation = parenthesized.Operand;
+            else if (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+                operation = conversion.Operand;
+            else
+                break;
+        }
+        if (operation.Type is not IPointerTypeSymbol)
+            return false;
+        switch (operation)
+        {
+            case IParameterReferenceOperation { Parameter: var parameter }:
+                return plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
+            case ILocalReferenceOperation { Local: var local }:
+                return readOnlyPointerLocals.Contains(local);
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary:
+                return IsReadOnlyPointerExpression(binary.LeftOperand) ||
+                    IsReadOnlyPointerExpression(binary.RightOperand);
+            case IIncrementOrDecrementOperation increment:
+                return IsReadOnlyPointerExpression(increment.Target);
+            case IAssignmentOperation assignment:
+                return IsReadOnlyPointerExpression(assignment.Target);
+        }
+        if (IsPointerIndirection(operation))
+            return IsReadOnlyPointerExpression(operation.ChildOperations.First());
+        if (IsPointerElement(operation))
+            return IsReadOnlyPointerExpression(operation.ChildOperations.First());
+        return false;
+    }
 
     private static bool IsPointerElement(IOperation operation) =>
         operation.Kind == OperationKind.None &&
