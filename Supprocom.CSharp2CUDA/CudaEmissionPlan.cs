@@ -2534,7 +2534,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 {
                     continue;
                 }
-                var byReference = RequiresReferenceCapture(operation);
+                var byReference = RequiresReferenceCapture(operation) ||
+                    IsAliasedInMember(symbol, localFunction);
                 if (GetCaptureRefKind(symbol) != RefKind.None)
                 {
                     byReference = true;
@@ -2633,6 +2634,61 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         _ => RefKind.None
     };
 
+    // A captured variable that has a second name (a ref, or a ref parameter of a local function) can change
+    // while the local function runs, or be changed through it, so a copy taken at the call would not do.
+    // C# does not allow a pointer to a captured variable (CS1686).
+    private static bool IsAliasedInMember(ISymbol symbol, CudaFunctionPlan localFunction)
+    {
+        var member = localFunction.Syntax.Node.Ancestors().FirstOrDefault(static node =>
+            node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax);
+        var root = member is null ? null : localFunction.Model.GetOperation(member);
+        return root is not null && root.DescendantsAndSelf().Any(operation =>
+            SymbolEqualityComparer.Default.Equals(
+                operation switch
+                {
+                    ILocalReferenceOperation local => local.Local,
+                    IParameterReferenceOperation parameter => parameter.Parameter,
+                    _ => null
+                },
+                symbol) &&
+            IsAliasingUse(operation));
+    }
+
+    private static bool IsAliasingUse(IOperation reference)
+    {
+        if (IsBoundByRef(reference.Syntax))
+            return true;
+        for (var current = reference; current.Parent is { } parent; current = parent)
+        {
+            if (parent is IArgumentOperation
+                {
+                    Parameter.RefKind: RefKind.Ref or RefKind.Out,
+                    Parent: IInvocationOperation { TargetMethod.MethodKind: MethodKind.LocalFunction }
+                })
+            {
+                return true;
+            }
+            if (parent is not (IFieldReferenceOperation { Instance.Type.IsValueType: true } or
+                IConversionOperation or IParenthesizedOperation))
+            {
+                break;
+            }
+        }
+        return false;
+    }
+
+    // ref x, ref x.F and ref (c ? x : y): a ref local, a ref assignment, a ref return or a ref branch.
+    private static bool IsBoundByRef(SyntaxNode syntax)
+    {
+        while (syntax.Parent is ParenthesizedExpressionSyntax ||
+            syntax.Parent is MemberAccessExpressionSyntax member && member.Expression == syntax ||
+            syntax.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != syntax)
+        {
+            syntax = syntax.Parent;
+        }
+        return syntax.Parent is RefExpressionSyntax;
+    }
+
     private static bool RequiresReferenceCapture(IOperation reference)
     {
         for (var current = reference; current.Parent is { } parent; current = parent)
@@ -2646,9 +2702,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 parent is IArgumentOperation argument &&
                 argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out ||
                 parent is IAddressOfOperation ||
+                parent is IDeconstructionAssignmentOperation deconstruction &&
+                ContainsOperation(deconstruction.Target, current) ||
                 parent is IInvocationOperation invocation &&
                 ReferenceEquals(invocation.Instance, current) &&
-                !invocation.TargetMethod.IsReadOnly)
+                !invocation.TargetMethod.IsReadOnly ||
+                parent is IPropertyReferenceOperation
+                {
+                    Property: { GetMethod.IsReadOnly: false, ContainingType: { IsValueType: true, IsReadOnly: false } }
+                } property &&
+                ReferenceEquals(property.Instance, current))
             {
                 return true;
             }

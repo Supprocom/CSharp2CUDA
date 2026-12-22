@@ -165,6 +165,26 @@ public sealed class CudaSameMeaningTests
             for (int k = 0; k < 8; k++) r = r * 31 + s[k];
             return r * 31 + *p + i;
             """),
+        ("local_function_writes_by_deconstruction", """
+            int x = a, y = b;
+            void Swap() { (x, y) = (y, x); }
+            Swap();
+            return x * 100 + y;
+            """),
+        ("local_function_binds_a_captured_variable_by_ref", """
+            int x = a, y = b;
+            void Add() { ref int r = ref x; r += 10; }
+            ref int Pick() => ref y;
+            Add();
+            Pick() += 20;
+            return x * 100 + y;
+            """),
+        ("local_function_reads_a_variable_passed_to_it_by_ref", """
+            int x = a, z = b;
+            int Change(ref int other) { other += 3; return z * 100 + x; }
+            ref int r = ref x;
+            return Change(ref z) * 1000 + Change(ref r);
+            """),
         // CASES
     ];
 }
