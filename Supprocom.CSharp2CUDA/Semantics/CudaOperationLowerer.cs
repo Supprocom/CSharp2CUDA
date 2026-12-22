@@ -2667,22 +2667,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private string? BuildRecordEquality(CudaStructPlan record, string left, string right)
     {
         var comparisons = new List<string>(record.Fields.Count + record.Properties.Count);
-        foreach (ref readonly var field in CollectionsMarshal.AsSpan(record.Fields))
+        foreach (var member in record.StorageMembers)
         {
+            var name = plan.GetIdentifier(member.Symbol);
             var comparison = BuildValueEquality(
-                field.Symbol.Type,
-                $"({left}).{plan.GetIdentifier(field.Symbol)}",
-                $"({right}).{plan.GetIdentifier(field.Symbol)}",
-                useEqualsSemantics: true);
-            if (comparison is null)
-                return null;
-            comparisons.Add(comparison);
-        }
-        foreach (ref readonly var property in CollectionsMarshal.AsSpan(record.Properties))
-        {
-            var name = plan.GetIdentifier(property.Symbol);
-            var comparison = BuildValueEquality(
-                property.Symbol.Type,
+                member.Type,
                 $"({left}).{name}",
                 $"({right}).{name}",
                 useEqualsSemantics: true);

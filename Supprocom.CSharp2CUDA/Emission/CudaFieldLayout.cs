@@ -6,7 +6,7 @@ using Supprocom.CSharp2CUDA.Compilation;
 namespace Supprocom.CSharp2CUDA.Emission;
 
 internal sealed record CudaFieldLayout(
-    CudaFieldPlan Field,
+    CudaStorageMember Member,
     int Offset,
     int Size,
     int Alignment);

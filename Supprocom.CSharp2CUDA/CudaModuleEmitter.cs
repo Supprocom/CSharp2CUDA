@@ -149,37 +149,20 @@ internal sealed class CudaModuleEmitter(
         }
         else
         {
-            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+            foreach (var member in structure.StorageMembers)
             {
                 output.Write("    ");
-                var fieldType = field.InlineArrayLength > 0
-                    ? ((IPointerTypeSymbol)field.Symbol.Type).PointedAtType
-                    : field.Symbol.Type;
-                output.Write(plan.FormatType(
-                    fieldType,
-                    false,
-                    field.Declaration.Declaration.Type.GetLocation()));
+                output.Write(plan.FormatType(member.ElementType, false, member.TypeLocation));
                 output.Write(' ');
-                output.Write(plan.GetIdentifier(field.Symbol));
-                if (field.InlineArrayLength > 0)
+                output.Write(plan.GetIdentifier(member.Symbol));
+                if (member.InlineArrayLength > 0)
                 {
                     output.Write('[');
-                    output.Write(field.InlineArrayLength.ToString(CultureInfo.InvariantCulture));
+                    output.Write(member.InlineArrayLength.ToString(CultureInfo.InvariantCulture));
                     output.Write(']');
                 }
                 output.WriteLine(";");
             }
-        }
-        foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
-        {
-            output.Write("    ");
-            output.Write(plan.FormatType(
-                property.Symbol.Type,
-                false,
-                property.TypeSyntax.GetLocation()));
-            output.Write(' ');
-            output.Write(plan.GetIdentifier(property.Symbol));
-            output.WriteLine(";");
         }
     }
 
@@ -206,7 +189,7 @@ internal sealed class CudaModuleEmitter(
                 output.Write("static_assert(offsetof(");
                 output.Write(structure.EmittedName);
                 output.Write(", ");
-                output.Write(plan.GetIdentifier(field.Field.Symbol));
+                output.Write(plan.GetIdentifier(field.Member.Symbol));
                 output.Write(") == ");
                 output.Write(field.Offset.ToString(CultureInfo.InvariantCulture));
                 output.WriteLine(", \"CUDA structure field offset mismatch\");");

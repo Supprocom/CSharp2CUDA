@@ -29,4 +29,38 @@ internal sealed class CudaStructPlan(
     public List<CudaFieldPlan> Fields { get; } = [];
     public List<CudaPropertyPlan> Properties { get; } = [];
     public CudaStructLayout? Layout { get; set; }
+
+    // Fields and auto-property backing fields in the one order .NET stores them: the order in which Roslyn lists the
+    // backing storage (source order; the parameters of a positional record first).
+    public ImmutableArray<CudaStorageMember> StorageMembers
+    {
+        get
+        {
+            var order = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
+            foreach (var field in Symbol.GetMembers().OfType<IFieldSymbol>().Where(static field => !field.IsStatic))
+                order[field.AssociatedSymbol ?? (ISymbol)field] = order.Count;
+            return Fields
+                .Select(static field => new CudaStorageMember(
+                    field.Symbol,
+                    field.Symbol.Type,
+                    field.InlineArrayLength,
+                    field.Declaration.Declaration.Type.GetLocation()))
+                .Concat(Properties.Select(static property => new CudaStorageMember(
+                    property.Symbol,
+                    property.Symbol.Type,
+                    0,
+                    property.TypeSyntax.GetLocation())))
+                .OrderBy(member => order.GetValueOrDefault(member.Symbol, int.MaxValue))
+                .ToImmutableArray();
+        }
+    }
+}
+
+internal sealed record CudaStorageMember(
+    ISymbol Symbol,
+    ITypeSymbol Type,
+    int InlineArrayLength,
+    Location TypeLocation)
+{
+    public ITypeSymbol ElementType => InlineArrayLength > 0 ? ((IPointerTypeSymbol)Type).PointedAtType : Type;
 }

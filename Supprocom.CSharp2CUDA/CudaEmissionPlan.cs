@@ -667,7 +667,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             layout = explicitLayout.Fields.First(item =>
                 SymbolEqualityComparer.Default.Equals(
-                    item.Field.Symbol,
+                    item.Member.Symbol,
                     fieldPlan.Symbol));
             return true;
         }
@@ -1546,13 +1546,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var layoutEngine = new CudaLayoutEngine(symbols, structPlans);
         foreach (var structure in structures.Where(static item => !item.IsExternal))
         {
-            if (structure.Properties.Count > 0 && !IsKernelAbiType(structure.Symbol))
-                continue;
+            // A structure with auto-properties that stays on the device needs its packing too; a layout that cannot be
+            // computed is reported only where the layout is part of the kernel ABI.
+            var optional = structure.Properties.Count > 0 && !IsKernelAbiType(structure.Symbol);
             if (layoutEngine.TryGetLayout(structure, out var layout, out var reason))
             {
                 structure.Layout = layout;
                 continue;
             }
+            if (optional)
+                continue;
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidStructureLayout,
                 structure.Syntax.Identifier.GetLocation(),
@@ -3402,13 +3405,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             if (!visited.Add(structure.Symbol))
                 return;
             visiting.Add(structure.Symbol);
-            foreach (var field in structure.Fields.OrderBy(
+            foreach (var field in structure.StorageMembers.OrderBy(
                          static item => item.Symbol.Name,
                          StringComparer.Ordinal))
             {
-                var fieldType = field.InlineArrayLength > 0
-                    ? ((IPointerTypeSymbol)field.Symbol.Type).PointedAtType
-                    : field.Symbol.Type;
+                var fieldType = field.ElementType;
                 if (field.Symbol.IsStatic ||
                     fieldType is IPointerTypeSymbol ||
                     fieldType is not INamedTypeSymbol named ||

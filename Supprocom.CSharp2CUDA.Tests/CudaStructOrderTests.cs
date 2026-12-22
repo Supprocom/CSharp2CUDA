@@ -1,0 +1,191 @@
+using System.Collections.Immutable;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Xunit;
+
+namespace Supprocom.CSharp2CUDA.Tests;
+
+// Fields and auto-properties are stored in one sequence; the device structure must have the bytes where .NET has them.
+public sealed unsafe class CudaStructOrderTests
+{
+    private const int Count = 5;
+    private const int Bytes = 1024;
+
+    public static TheoryData<string> Shapes => new() { "Mixed", "Alternating", "Packed", "Nested", "Positional" };
+
+    [Theory]
+    [MemberData(nameof(Shapes))]
+    public void LayoutHasTheSizeAndOffsetsOfDotNet(string shape)
+    {
+        var compilation = CudaTestCompiler.CreateCompilation(Source(shape));
+        var assembly = Load(compilation);
+        var type = assembly.GetType("S")!;
+        var units = compilation.SyntaxTrees.Single().GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
+            .Where(static unit => string.Equals(unit.Identifier.ValueText, "Module", StringComparison.Ordinal))
+            .ToArray();
+        var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
+
+        var plan = CudaEmissionPlan.Create(compilation, units, diagnostics);
+
+        var layout = plan.Structs.Single(static item => string.Equals(item.Symbol.Name, "S", StringComparison.Ordinal)).Layout;
+        Assert.NotNull(layout);
+        var size = (int)typeof(Unsafe).GetMethod(nameof(Unsafe.SizeOf))!.MakeGenericMethod(type).Invoke(null, null)!;
+        Assert.Equal(size, layout.Size);
+        var expected = new List<string>();
+        foreach (var method in assembly.GetType("Cpu")!.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                     .Where(static method => method.Name.StartsWith("Offset_", StringComparison.Ordinal)))
+        {
+            var memory = new byte[Bytes];
+            fixed (byte* bytes = memory)
+            {
+                var offset = (int)method.Invoke(null, [Pointer.Box(bytes, type.MakePointerType())])!;
+                expected.Add($"{method.Name["Offset_".Length..]}={offset}");
+            }
+        }
+        var actual = layout.Fields.Select(static field => $"{field.Member.Symbol.Name}={field.Offset}");
+        Assert.Equal(expected.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
+    }
+
+    [CudaTheory]
+    [MemberData(nameof(Shapes))]
+    public void CudaReadsWhatCSharpWroteAndCSharpReadsWhatCudaWrote(string shape)
+    {
+        var compilation = CudaTestCompiler.CreateCompilation(Source(shape));
+        var assembly = Load(compilation);
+        var type = assembly.GetType("S")!.MakePointerType();
+        var fill = assembly.GetType("Module")!.GetMethod("Fill")!;
+        var read = assembly.GetType("Module")!.GetMethod("Read")!;
+        var written = new byte[Bytes];
+        var expected = new long[Count];
+        fixed (byte* bytes = written)
+        {
+            for (var index = 0; index < Count; index++)
+            {
+                fill.Invoke(null, [Pointer.Box(bytes, type), index]);
+                expected[index] = (long)read.Invoke(null, [Pointer.Box(bytes, type), index])!;
+            }
+        }
+        var result = CudaTestCompiler.Transpile(compilation);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var fromCSharp = runtime.Allocate<byte>(written);
+        var fromCuda = runtime.Allocate<byte>(new byte[Bytes]);
+        var output = runtime.Allocate<long>(new long[Count]);
+        try
+        {
+            runtime.Launch("r", 1, Count, 0, fromCSharp, output, Count);
+            Assert.Equal(expected, runtime.Read<long>(output, Count));
+
+            runtime.Launch("w", 1, Count, 0, fromCuda, Count);
+            var device = runtime.Read<byte>(fromCuda, Bytes);
+            fixed (byte* bytes = device)
+            {
+                for (var index = 0; index < Count; index++)
+                    Assert.Equal(expected[index], (long)read.Invoke(null, [Pointer.Box(bytes, type), index])!);
+            }
+        }
+        finally
+        {
+            runtime.Free(output);
+            runtime.Free(fromCuda);
+            runtime.Free(fromCSharp);
+        }
+    }
+
+    private static Assembly Load(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation)
+    {
+        using var image = new MemoryStream();
+        var emit = compilation.Emit(image);
+        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
+        return Assembly.Load(image.ToArray());
+    }
+
+    // Offset_name returns where .NET keeps that member: the address of a field, or the first byte a property's setter changes.
+    private static string Source(string shape)
+    {
+        var (declaration, fill, sum, offsets) = shape switch
+        {
+            "Mixed" => (
+                "public struct S { public int A { get; set; } public long B; public byte C { get; set; } public int D; }",
+                "p->A = i + 1; p->B = i * 100000000000L + 2; p->C = (byte)(i + 3); p->D = i + 4;",
+                "M(M(M(p->A, p->B), p->C), p->D)",
+                Set("A", "-1") + Address("B") + Set("C", "255") + Address("D")),
+            "Alternating" => (
+                "public struct S { public byte A; public long B { get; set; } public short C; public double D { get; set; } public byte E { get; set; } }",
+                "p->A = (byte)(i + 1); p->B = i + 2; p->C = (short)(i + 3); p->D = i + 4.5; p->E = (byte)(i + 5);",
+                "M(M(M(M(p->A, p->B), p->C), (long)(p->D * 2)), p->E)",
+                Address("A") + Set("B", "-1") + Address("C") + Set("D", "System.BitConverter.Int64BitsToDouble(-1)") + Set("E", "255")),
+            "Packed" => (
+                "[StructLayout(LayoutKind.Sequential, Pack = 1)] public struct S { public byte A { get; set; } public long B; public short C { get; set; } }",
+                "p->A = (byte)(i + 1); p->B = i * 100000000000L + 2; p->C = (short)(i + 3);",
+                "M(M(p->A, p->B), p->C)",
+                Set("A", "255") + Address("B") + Set("C", "-1")),
+            "Nested" => (
+                "public struct Inner { public byte X; public long Y { get; set; } } " +
+                "public struct S { public byte A { get; set; } public Inner In { get; set; } public int D; }",
+                "p->A = (byte)(i + 1); Inner v = default; v.X = (byte)(i + 2); v.Y = i + 3; p->In = v; p->D = i + 4;",
+                "M(M(M(p->A, p->In.X), p->In.Y), p->D)",
+                Set("A", "255") + Set("In", "new Inner { X = 255 }") + Address("D")),
+            _ => (
+                "public readonly record struct S(int P, long Q) { public readonly byte F; }",
+                "*p = new S(i + 1, i * 100000000000L + 2);",
+                "M(M(p->P, p->Q), p->F)",
+                "public static int Offset_P(S* p) { *p = new S(-1, 0); return First(p); } " +
+                "public static int Offset_Q(S* p) { *p = new S(0, -1); return First(p); } " +
+                // The address of a readonly field is taken through Unsafe.
+                "public static int Offset_F(S* p) => (int)((byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(" +
+                "ref System.Runtime.CompilerServices.Unsafe.AsRef(in p->F)) - (byte*)p);"),
+        };
+        return $$"""
+            using System.Runtime.InteropServices;
+            using Supprocom.CSharp2CUDA;
+
+            {{declaration}}
+
+            [TranspileToCUDA]
+            public static unsafe class Module
+            {
+                static long M(long a, long v) => a * 1000003 + v;
+
+                public static void Fill(S* all, int i) { S* p = all + i; {{fill}} }
+
+                public static long Read(S* all, int i) { S* p = all + i; return {{sum}}; }
+
+                [CudaGlobal(Name = "w")]
+                static void Write(byte* memory, int n)
+                {
+                    int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                    if (i < n) Fill((S*)memory, i);
+                }
+
+                [CudaGlobal(Name = "r")]
+                static void Load(byte* memory, long* output, int n)
+                {
+                    int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                    if (i < n) output[i] = Read((S*)memory, i);
+                }
+            }
+
+            public static unsafe class Cpu
+            {
+                static int First(S* p)
+                {
+                    byte* bytes = (byte*)p;
+                    int offset = 0;
+                    while (bytes[offset] == 0) offset++;
+                    return offset;
+                }
+
+                {{offsets}}
+            }
+            """;
+    }
+
+    private static string Set(string name, string value) =>
+        $"public static int Offset_{name}(S* p) {{ p->{name} = {value}; return First(p); }} ";
+
+    private static string Address(string name) =>
+        $"public static int Offset_{name}(S* p) => (int)((byte*)&p->{name} - (byte*)p); ";
+}

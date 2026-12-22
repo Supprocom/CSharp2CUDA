@@ -127,10 +127,15 @@ internal sealed class CudaLayoutEngine(
         maximumEnd = 0;
         structureAlignment = 1;
         fields = [];
-        foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+        foreach (var member in structure.StorageMembers)
         {
-            if (!TryGetFieldLayout(field, pack, explicitLayout, offset, out var fieldLayout, out reason))
+            if (!TryGetFieldLayout(member, pack, explicitLayout, offset, out var fieldLayout, out reason))
+            {
+                // An auto-property of a type without a layout was never counted; refusing it now would refuse working code.
+                if (member.Symbol is IPropertySymbol && !explicitLayout)
+                    continue;
                 return false;
+            }
             builder.Add(fieldLayout);
             var fieldEnd = checked(fieldLayout.Offset + fieldLayout.Size);
             maximumEnd = Math.Max(maximumEnd, fieldEnd);
@@ -144,14 +149,14 @@ internal sealed class CudaLayoutEngine(
     }
 
     private bool TryGetFieldLayout(
-        CudaFieldPlan field,
+        CudaStorageMember field,
         int pack,
         bool explicitLayout,
         int offset,
         out CudaFieldLayout layout,
         out string reason)
     {
-        var offsetAttribute = symbols.GetFieldOffsetAttribute(field.Symbol);
+        var offsetAttribute = field.Symbol is IFieldSymbol symbol ? symbols.GetFieldOffsetAttribute(symbol) : null;
         if (!explicitLayout && offsetAttribute is not null)
         {
             layout = null!;
@@ -165,10 +170,7 @@ internal sealed class CudaLayoutEngine(
             return false;
         }
 
-        var elementType = field.InlineArrayLength > 0
-            ? ((IPointerTypeSymbol)field.Symbol.Type).PointedAtType
-            : field.Symbol.Type;
-        if (!TryGetTypeLayout(elementType, out var size, out var alignment, out reason))
+        if (!TryGetTypeLayout(field.ElementType, out var size, out var alignment, out reason))
         {
             layout = null!;
             reason = $"field '{field.Symbol.Name}' {reason}";
