@@ -208,7 +208,9 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
             return escaped;
         var result = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         escaped = result;
-        var root = function.Model.GetOperation(function.Syntax.Node);
+        // A property or indexer declaration with an expression body has no operation; its arrow clause has one.
+        var root = function.Model.GetOperation(function.Syntax.Node) ??
+            (function.Syntax.ExpressionBody is { } arrow ? function.Model.GetOperation(arrow) : null);
         if (root is null)
             return result;
         foreach (var operation in root.DescendantsAndSelf())
