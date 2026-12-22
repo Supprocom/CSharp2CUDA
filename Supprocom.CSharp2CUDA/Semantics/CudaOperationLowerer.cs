@@ -180,9 +180,16 @@ internal sealed class CudaOperationLowerer(
                 }
                 var reference = LowerReferenceExpression(variable.Initializer.Value);
                 statements.AddRange(reference.Prefix);
+                // A reference to a pointer variable keeps the variable's type: const T**, not T**.
+                var refersToReadOnlyPointer = local.Type is IPointerTypeSymbol &&
+                    variable.Initializer.Value is RefExpressionSyntax { Expression: var referenced } &&
+                    semanticModel.GetOperation(referenced) is { } referencedOperation &&
+                    IsReadOnlyPointerExpression(referencedOperation);
+                if (refersToReadOnlyPointer)
+                    readOnlyPointerLocals.Add(local);
                 var typeName = FormatType(
                     local.Type,
-                    false,
+                    refersToReadOnlyPointer,
                     declaration.Type.GetLocation());
                 if (local.RefKind == RefKind.RefReadOnly)
                     typeName = "const " + typeName;
@@ -1390,7 +1397,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 address.Syntax.GetLocation())
             {
-                PointsToReadOnly = place.IsReadOnly
+                // The address of a pointer variable declared as a pointer to const is a const T**.
+                PointsToReadOnly = place.IsReadOnly || place.HoldsReadOnlyPointer
             });
     }
 

@@ -114,6 +114,105 @@ public sealed class CudaReadOnlyAddressTests
         }
     }
 
+    // &q and a ref local of a pointer variable declared as a pointer to const have the type const T**.
+    [CudaFact]
+    public void CudaCompilesAndReadsThroughTheAddressOfAReadOnlyPointerVariable() =>
+        Assert.Equal(33, RunOnce(PointerAliasSource, "alias"));
+
+    // C# runs Bump on a copy of an element of a readonly inline array.
+    [CudaFact]
+    public void CudaCallsAMemberOfAReadOnlyInlineArrayElementOnACopy() =>
+        Assert.Equal(708, RunOnce(ReadOnlyElementSource, "element"));
+
+    private static int RunOnce(string source, string kernel)
+    {
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var input = runtime.Allocate<int>([0, 1, 2, 3, 4, 5, 6, 7]);
+        var output = runtime.Allocate<int>([-1]);
+        try
+        {
+            runtime.Launch(kernel, 1, 1, 0, input, output);
+            return runtime.Read<int>(output, 1)[0];
+        }
+        finally
+        {
+            runtime.Free(output);
+            runtime.Free(input);
+        }
+    }
+
+    private const string PointerAliasSource = """
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class ReadOnlyPointerAliasModule
+        {
+            [CudaDevice]
+            private static int Alias([CudaReadOnly] int* p)
+            {
+                int* q = p + 1;
+                int** address = &q;
+                ref int* alias = ref q;
+                alias = alias + 2;
+                return **address * 10 + *alias;
+            }
+
+            [CudaGlobal(Name = "alias")]
+            private static void Run([CudaReadOnly] int* input, int* output)
+            {
+                output[0] = Alias(input);
+            }
+        }
+        """;
+
+    private const string ReadOnlyElementSource = """
+        using System.Runtime.CompilerServices;
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class ReadOnlyElementModule
+        {
+            public struct Counter
+            {
+                public int V;
+                public void Bump()
+                {
+                    V++;
+                }
+            }
+
+            [InlineArray(2)]
+            public struct Two
+            {
+                private Counter _element;
+            }
+
+            public struct Holder
+            {
+                public Two Items;
+            }
+
+            [CudaDevice]
+            private static int Read(in Holder holder)
+            {
+                holder.Items[0].Bump();
+                return holder.Items[0].V;
+            }
+
+            [CudaGlobal(Name = "element")]
+            private static void Run(int* input, int* output)
+            {
+                Holder holder = default;
+                holder.Items[0].V = input[7];
+                int copied = Read(in holder);
+                holder.Items[0].Bump();
+                output[0] = copied * 100 + holder.Items[0].V;
+            }
+        }
+        """;
+
     private const string PointerVariableSource = """
         using Supprocom.CSharp2CUDA;
 
