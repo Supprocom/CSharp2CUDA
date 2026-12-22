@@ -101,7 +101,19 @@ public sealed class CudaSameMeaningTests
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.ToString()));
 
-    private static string ModuleSource(string body, string types = "") => $$"""
+    [Theory]
+    [InlineData("Table[0] = 1; return 0;", "")]
+    [InlineData("Table[a & 3] += 1; return 0;", "")]
+    [InlineData("int x = 0; (a > 0 ? ref Table[0] : ref x) = 1; return x;", "")]
+    public void TranspileRefusesAWriteToAConstantTable(string body, string members)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(body, members: members));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA020");
+    }
+
+    private static string ModuleSource(string body, string types = "", string members = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;
 
@@ -188,6 +200,10 @@ public sealed class CudaSameMeaningTests
         [TranspileToCUDA]
         internal static unsafe class MeaningModule
         {
+            [CudaConstant]
+            private static readonly int[] Table = [2, 0, 3, 1];
+
+        {{members}}
             public static int Case(int a, int b)
             {
         {{body}}
@@ -486,6 +502,14 @@ public sealed class CudaSameMeaningTests
             var x = new Sum(a) + b8;
             x += b8;
             return r + x.V;
+            """),
+        ("constant_table_read_in_the_index_of_a_write", """
+            int* s = stackalloc int[4];
+            for (int k = 0; k < 4; k++) s[k] = k;
+            s[Table[a & 3]] = 10;
+            s[Table[b & 3]] += 5;
+            s[Table[1]]++;
+            return s[0] + s[1] * 100 + s[2] * 10000 + s[3] * 1000000;
             """),
         // CASES
     ];
