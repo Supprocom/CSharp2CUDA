@@ -2997,7 +2997,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (pointer.Type is IPointerTypeSymbol)
                 return Materialize(LowerOperation(pointer), prefix).Code;
         }
-        if (IsAddressable(instance))
+        // this is the struct being changed, not a value: a copy would lose every write made through it.
+        if (instance is IInstanceReferenceOperation || IsAddressable(instance))
             return MaterializeAddress(LowerPlace(instance), prefix).Code;
 
         var value = Materialize(LowerOperation(instance), prefix);
