@@ -969,9 +969,15 @@ internal sealed class CudaOperationLowerer(
         var target = targetExpression.Value;
         if (target.Type is IPointerTypeSymbol)
             target = MaterializeValue(target, prefix);
+        var targetSlot = new OperandSlot(element.ArrayReference, target);
+        PinEarlierOperands([targetSlot], element.Indices[0], prefix, directOnly: true);
+        target = targetSlot.Value;
         if (element.Indices[0] is IRangeOperation range)
             return LowerRangeAccess(target, range, element.Type!, prefix, element.Syntax.GetLocation());
-        var index = LowerIndexArgument(element.Indices[0], target, prefix);
+        var index = element.ArrayReference is IFieldReferenceOperation { Field: var constantField } &&
+            plan.TryGetConstantArray(constantField, out var constant)
+            ? LowerConstantArrayIndex(element.Indices[0], constant, target, prefix)
+            : LowerIndexArgument(element.Indices[0], target, prefix);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -980,6 +986,50 @@ internal sealed class CudaOperationLowerer(
                 CudaEffectIr.Read,
                 false,
                 element.Syntax.GetLocation()));
+    }
+
+    private CudaValueIr LowerConstantArrayIndex(
+        IOperation argument,
+        CudaConstantArrayPlan constant,
+        CudaValueIr target,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var length = constant.Values.Length;
+        var location = argument.Syntax.GetLocation();
+        CudaValueIr index;
+        if (argument is IUnaryOperation { OperatorKind: UnaryOperatorKind.Hat } fromEnd)
+        {
+            var value = Materialize(LowerOperation(fromEnd.Operand), prefix);
+            index = MaterializeValue(
+                new CudaValueIr(
+                    $"csharp2cuda_index_from_end({length.ToString(CultureInfo.InvariantCulture)}, {value.Code})",
+                    semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32),
+                    CudaEffectIr.Trap,
+                    false,
+                    location),
+                prefix);
+        }
+        else
+        {
+            index = LowerIndexArgument(argument, target, prefix);
+            if (argument.ConstantValue is { HasValue: true, Value: int constantIndex } &&
+                constantIndex >= 0 &&
+                constantIndex < length)
+            {
+                return index;
+            }
+        }
+        prefix.Add(new CudaIfStatementIr(
+            ValueExpression(new CudaValueIr(
+                $"(unsigned long long)({index.Code}) >= {length.ToString(CultureInfo.InvariantCulture)}ULL",
+                semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean),
+                CudaEffectIr.Read,
+                false,
+                location)),
+            new CudaTrapStatementIr(location),
+            null,
+            location));
+        return index;
     }
 
     private CudaExpressionIr LowerImplicitIndexer(IImplicitIndexerReferenceOperation indexer)
@@ -1036,6 +1086,12 @@ internal sealed class CudaOperationLowerer(
         var endFromEnd = false;
         if (range.RightOperand is not null)
         {
+            if (startOperand is not null && range.LeftOperand is not null)
+            {
+                var startSlot = new OperandSlot(range.LeftOperand, startOperand);
+                PinEarlierOperands([startSlot], range.RightOperand, prefix);
+                startOperand = startSlot.Value;
+            }
             endOperand = LowerRangeEndpointOperand(
                 range.RightOperand,
                 prefix,
@@ -1486,6 +1542,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         ImmutableArray<CudaStatementIr>.Builder prefix,
         IOrderedEnumerable<IArgumentOperation> explicitArguments)
     {
+        var slots = new List<(OperandSlot Slot, int Index)>();
+        var slotOperands = new List<OperandSlot>();
         foreach (var argument in explicitArguments)
         {
             var ordinal = argument.Parameter?.Ordinal ?? 0;
@@ -1494,10 +1552,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             var targetParameter = targetMethod.Parameters[ordinal];
             if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
             {
-                arguments[argumentOffset + ordinal] = LowerExpandedParamsArgument(
-                    argument,
-                    targetParameter,
-                    prefix);
+                PinEarlierOperands(slotOperands, argument.Value, prefix);
+                var paramsSlot = new OperandSlot(
+                    argument.Value,
+                    LowerExpandedParamsArgument(argument, targetParameter, prefix));
+                slotOperands.Add(paramsSlot);
+                slots.Add((paramsSlot, argumentOffset + ordinal));
                 continue;
             }
             if (targetParameter.RefKind == RefKind.None)
@@ -1509,6 +1569,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         argument.Syntax.GetLocation());
                     continue;
                 }
+                PinEarlierOperands(slotOperands, argument.Value, prefix);
                 var lowered = LowerOperation(argument.Value);
                 if (plan.IsViewParameterWritable(targetParameter) &&
                     lowered.Value.ViewMutability == CudaViewMutability.ReadOnly)
@@ -1518,16 +1579,19 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         argument.Syntax.GetLocation(),
                         targetParameter.Name));
                 }
-                arguments[argumentOffset + ordinal] = Materialize(lowered, prefix).Code;
+                var valueSlot = new OperandSlot(argument.Value, Materialize(lowered, prefix));
+                slotOperands.Add(valueSlot);
+                slots.Add((valueSlot, argumentOffset + ordinal));
             }
             else
             {
-                arguments[argumentOffset + ordinal] = LowerCallArgument(
-                    argument.Value,
-                    targetParameter,
-                    prefix);
+                slots.Add((
+                    AddArgumentOperand(slotOperands, argument.Value, targetParameter, prefix),
+                    argumentOffset + ordinal));
             }
         }
+        foreach (var (slot, slotIndex) in CollectionsMarshal.AsSpan(slots))
+            arguments[slotIndex] = slot.Code;
         foreach (var argument in invocation.Arguments.Where(
             static item => item.ArgumentKind == ArgumentKind.DefaultValue))
         {
@@ -1653,8 +1717,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
 
         var initializers = ImmutableArray.CreateBuilder<CudaValueIr>();
+        var elementSlots = new List<OperandSlot>();
         foreach (var element in elements)
-            initializers.Add(Materialize(LowerOperation(element), prefix));
+            AddOperand(elementSlots, element, prefix);
+        foreach (ref var elementSlot in CollectionsMarshal.AsSpan(elementSlots))
+            initializers.Add(elementSlot.Value);
         var storageName = NewTemporaryName() + "_params";
         prefix.Add(new CudaFixedArrayDeclarationStatementIr(
             elementName,
@@ -1853,17 +1920,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     return UnsupportedExpression(creation);
 
                 var constructorPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-                var arguments = new string?[target.Parameters.Length];
-                foreach (var argument in creation.Arguments
-                             .OrderBy(static item => item.Syntax.SpanStart))
-                {
-                    if (argument.Parameter is null)
-                        continue;
-                    arguments[argument.Parameter.Ordinal] = LowerCallArgument(
-                        argument.Value,
-                        target.Parameters[argument.Parameter.Ordinal],
-                        constructorPrefix);
-                }
+                var arguments = LowerConstructorArguments(creation, target, constructorPrefix);
                 foreach (ref var argument in arguments.AsSpan())
                     argument ??= "csharp2cuda_invalid";
                 return new CudaExpressionIr(
@@ -1889,8 +1946,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var ordered = creation.Arguments
             .OrderBy(static argument => argument.Syntax.SpanStart)
             .ToArray();
-        var address = Materialize(LowerOperation(ordered[0].Value), prefix);
-        var length = Materialize(LowerOperation(ordered[1].Value), prefix);
+        var spanSlots = new List<OperandSlot>();
+        var addressSlot = AddOperand(spanSlots, ordered[0].Value, prefix);
+        var lengthSlot = AddOperand(spanSlots, ordered[1].Value, prefix);
+        var address = addressSlot.Value;
+        var length = lengthSlot.Value;
         var elementName = FormatType(
             named.TypeArguments[0],
             false,
@@ -1913,6 +1973,26 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             });
     }
 
+    private string?[] LowerConstructorArguments(
+        IObjectCreationOperation creation,
+        IMethodSymbol target,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var arguments = new string?[target.Parameters.Length];
+        var slots = new List<OperandSlot>();
+        var ordinals = new List<int>();
+        foreach (var argument in creation.Arguments.OrderBy(static item => item.Syntax.SpanStart))
+        {
+            if (argument.Parameter is null)
+                continue;
+            AddArgumentOperand(slots, argument.Value, target.Parameters[argument.Parameter.Ordinal], prefix);
+            ordinals.Add(argument.Parameter.Ordinal);
+        }
+        for (var slotIndex = 0; slotIndex < slots.Count; slotIndex++)
+            arguments[ordinals[slotIndex]] = slots[slotIndex].Code;
+        return arguments;
+    }
+
     private CudaExpressionIr LowerPositionalRecordCreation(
         IObjectCreationOperation creation,
         INamedTypeSymbol structure,
@@ -1923,15 +2003,18 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return UnsupportedExpression(creation);
         var recordPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var recordArguments = new CudaValueIr?[constructor.Parameters.Length];
+        var recordSlots = new List<OperandSlot>();
+        var recordOrdinals = new List<int>();
         foreach (var argument in creation.Arguments
                      .OrderBy(static item => item.Syntax.SpanStart))
         {
             if (argument.Parameter is null)
                 continue;
-            recordArguments[argument.Parameter.Ordinal] = Materialize(
-                LowerOperation(argument.Value),
-                recordPrefix);
+            AddOperand(recordSlots, argument.Value, recordPrefix);
+            recordOrdinals.Add(argument.Parameter.Ordinal);
         }
+        for (var slotIndex = 0; slotIndex < recordSlots.Count; slotIndex++)
+            recordArguments[recordOrdinals[slotIndex]] = recordSlots[slotIndex].Value;
         var recordType = FormatType(
             structure,
             false,
@@ -2370,8 +2453,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
 
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var left = Materialize(LowerOperation(binary.LeftOperand), prefix);
-        var right = Materialize(LowerOperation(binary.RightOperand), prefix);
+        var operands = new List<OperandSlot>();
+        var leftSlot = AddOperand(operands, binary.LeftOperand, prefix);
+        var rightSlot = AddOperand(operands, binary.RightOperand, prefix);
+        var left = leftSlot.Value;
+        var right = rightSlot.Value;
         if (!TryPlanBinary(binary, out var helper))
         {
             ReportUnsupported(binary.Syntax);
@@ -2575,9 +2661,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (!CudaEmissionPlan.IsTupleType(tuple.Type))
             return UnsupportedExpression(tuple);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var elements = tuple.Elements
-            .Select(element => Materialize(LowerOperation(element), prefix).Code)
-            .ToArray();
+        var tupleSlots = new List<OperandSlot>();
+        foreach (var element in tuple.Elements)
+            AddOperand(tupleSlots, element, prefix);
+        var elements = tupleSlots.Select(static slot => slot.Value.Code).ToArray();
         var typeName = FormatType(tuple.Type!, false, tuple.Syntax.GetLocation());
         return new CudaExpressionIr(
             prefix.ToImmutable(),
@@ -3402,12 +3489,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ReportUnsupported(operands[0].Syntax);
             return InvalidExpression(location);
         }
+        var slots = new List<OperandSlot>();
         for (var index = 0; index < operands.Count; index++)
-        {
-            arguments[index] = target.Parameters[index].RefKind == RefKind.None
-                ? Materialize(LowerOperation(operands[index]), prefix).Code
-                : LowerCallArgument(operands[index], target.Parameters[index], prefix);
-        }
+            AddArgumentOperand(slots, operands[index], target.Parameters[index], prefix);
+        for (var index = 0; index < operands.Count; index++)
+            arguments[index] = slots[index].Code;
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -4368,7 +4454,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var target = targetExpression.Value;
         if (target.Type is IPointerTypeSymbol)
             target = MaterializeValue(target, prefix);
-        var index = LowerIndexArgument(element.Indices[0], target, prefix);
+        var index = element.ArrayReference is IFieldReferenceOperation { Field: var constantField } &&
+            plan.TryGetConstantArray(constantField, out var constant)
+            ? LowerConstantArrayIndex(element.Indices[0], constant, target, prefix)
+            : LowerIndexArgument(element.Indices[0], target, prefix);
         var access = $"({target.Code})[{index.Code}]";
         return new CudaPlaceIr(
             prefix.ToImmutable(),
@@ -4571,6 +4660,117 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaValueIr(
             name,
             value.Type,
+            CudaEffectIr.None,
+            true,
+            value.Location)
+        {
+            ViewMutability = value.ViewMutability
+        };
+    }
+
+    private sealed class OperandSlot
+    {
+        public OperandSlot(IOperation operation, CudaValueIr value)
+        {
+            Operation = operation;
+            Value = value;
+        }
+
+        public OperandSlot(IOperation operation, string fixedCode)
+        {
+            Operation = operation;
+            FixedCode = fixedCode;
+            Value = new CudaValueIr(fixedCode, null, CudaEffectIr.None, true, Location.None);
+        }
+
+        public IOperation Operation { get; }
+
+        public CudaValueIr Value { get; set; }
+
+        public string? FixedCode { get; }
+
+        public string Code => FixedCode ?? Value.Code;
+    }
+
+    private CudaOperandOrderAnalysis? operandOrder;
+
+    private CudaOperandOrderAnalysis OperandOrder => operandOrder ??= new(plan, function);
+
+    // C# reads operands from left to right. An operand lowered to a text that is read later (a variable, a pure
+    // expression over variables) is copied to a temporary before a later operand that can write what it reads.
+    private OperandSlot AddOperand(
+        List<OperandSlot> earlier,
+        IOperation operation,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        PinEarlierOperands(earlier, operation, prefix);
+        var slot = new OperandSlot(operation, Materialize(LowerOperation(operation), prefix));
+        earlier.Add(slot);
+        return slot;
+    }
+
+    private OperandSlot AddArgumentOperand(
+        List<OperandSlot> earlier,
+        IOperation operation,
+        IParameterSymbol parameter,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        PinEarlierOperands(earlier, operation, prefix);
+        var slot = parameter.RefKind == RefKind.None
+            ? new OperandSlot(operation, Materialize(LowerOperation(operation), prefix))
+            : new OperandSlot(operation, LowerCallArgument(operation, parameter, prefix));
+        earlier.Add(slot);
+        return slot;
+    }
+
+    private void PinEarlierOperands(
+        List<OperandSlot> earlier,
+        IOperation next,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        bool directOnly = false)
+    {
+        CudaOperandAccess? later = null;
+        foreach (ref var slot in CollectionsMarshal.AsSpan(earlier))
+        {
+            var value = slot.Value;
+            if (slot.FixedCode is not null ||
+                value.Type is null ||
+                value.Type.SpecialType == SpecialType.System_Void ||
+                value.IsSimple && value.Effects == CudaEffectIr.None ||
+                slot.Operation.ConstantValue.HasValue)
+            {
+                continue;
+            }
+            later ??= OperandOrder.Analyze(next);
+            if (!later.Writes)
+                return;
+            if (!OperandOrder.CanChange(OperandOrder.Analyze(slot.Operation), later, directOnly))
+                continue;
+            slot.Value = PinValue(value, prefix);
+        }
+    }
+
+    private CudaValueIr PinValue(
+        CudaValueIr value,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var type = ResolveType(value.Type) ?? value.Type;
+        if (type is null)
+            return value;
+        value = value with { Type = type };
+        var name = NewTemporaryName();
+        prefix.Add(new CudaVariableDeclarationStatementIr(
+            FormatType(
+                type,
+                value.ViewMutability == CudaViewMutability.ReadOnly,
+                value.Location),
+            name,
+            value,
+            false,
+            value.Location));
+        return new CudaValueIr(
+            name,
+            type,
             CudaEffectIr.None,
             true,
             value.Location)
