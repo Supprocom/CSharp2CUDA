@@ -2460,9 +2460,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             };
         }
 
-        if (classified.MethodSymbol is { } method &&
-            TryGetUserDefinedCall(method, out var target, out var call))
+        // An index type's operators are the translator's own, and are casts.
+        if (classified.MethodSymbol is { } method && !plan.IsIndexType(method.ContainingType))
         {
+            if (!TryGetUserDefinedCall(method, out var target, out var call) ||
+                CarriesStorage(method.Parameters[0].Type) ||
+                CarriesStorage(method.ReturnType))
+            {
+                return null;
+            }
             // A built-in conversion can stand before and after the operator.
             var input = LowerValueConversion(value, sourceType, method.Parameters[0].Type, prefix, location);
             if (input is null)
@@ -2482,6 +2488,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             false,
             location);
     }
+
+    // The view and escape analyses follow invocations. A call that C# makes without one must not move a pointer, a
+    // view or a ref struct.
+    private bool CarriesStorage(ITypeSymbol type) =>
+        type is IPointerTypeSymbol || type.IsRefLikeType || plan.IsArrayViewType(type);
 
     private string ConversionCode(string? helper, ITypeSymbol targetType, string code, Location location) =>
         helper is null
@@ -3138,6 +3149,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             arguments.Add(receiver.RefKind == RefKind.None ? source : $"&({source})");
         }
         var outputs = target.Parameters.Where(static parameter => parameter.RefKind == RefKind.Out).ToArray();
+        if (outputs.Any(output => CarriesStorage(output.Type)))
+            return false;
         parts = new string[outputs.Length];
         types = new ITypeSymbol[outputs.Length];
         for (var index = 0; index < outputs.Length; index++)

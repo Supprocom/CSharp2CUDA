@@ -673,6 +673,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public bool IsCudaInt32Type(ITypeSymbol? type) => symbols.IsCudaInt32Type(type);
 
+    public bool IsIndexType(ITypeSymbol? type) => symbols.IsIndexType(type);
+
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
         symbols.TryGetRuntimeField(field, out code);
 

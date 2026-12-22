@@ -208,6 +208,18 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
+    [Fact]
+    public void TranspileRefusesADeconstructThatGivesOutAView()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            "Spanned s = new(a); (_, int y) = s; return y;",
+            "internal readonly record struct Spanned(int X) " +
+            "{ public void Deconstruct(out System.Span<int> v, out int y) { v = default; y = X; } }"));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA005");
+    }
+
     // C# drops the argument of a parameter whose property the record declares; creating such a record is refused.
     [Theory]
     [InlineData("public int X => 7;")]
