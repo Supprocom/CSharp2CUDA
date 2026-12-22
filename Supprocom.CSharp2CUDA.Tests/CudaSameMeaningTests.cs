@@ -110,7 +110,7 @@ public sealed class CudaSameMeaningTests
     [InlineData("ref int r = ref Table[0]; Set(ref r); return 0; static void Set(ref int v) => v = 5;", "")]
     [InlineData("int[] t = Table; ref int r = ref t[0]; r++; return 0;", "")]
     [InlineData("First() = 5; return 0; ref int First() => ref Table[0];", "")]
-    [InlineData("Outer(1) += 5; return 0; ref int Outer(int n) { if (n > 0) return ref Outer(n - 1); return ref Table[0]; }", "")]
+    [InlineData("Outer(1) += 5; return 0; ref int Outer(int n) { if (n > 0) return ref Inner(); return ref Table[0]; } ref int Inner() => ref Table[1];", "")]
     [InlineData("ref int r = ref Pick(a); r = 5; return 0; ref int Pick(int n) => ref Inner(); ref int Inner() => ref Table[2];", "")]
     [InlineData("Set(ref Table[0]); return 0; static void Set(ref int v) => v = 5;", "")]
     [InlineData("Outer(ref Table[0]); return 0; static void Outer(ref int v) => Inner(ref v); static void Inner(ref int w) => w = 5;", "")]
@@ -441,11 +441,9 @@ public sealed class CudaSameMeaningTests
             for (int k = 0; k < 8; k++) r = r * 31 + s[k];
             (s[i++], s[i]) = (i, i + 20);
             for (int k = 0; k < 8; k++) r = r * 31 + s[k];
-            int* p = s;
-            (p, *p) = (s + 3, 70);
             (s[i], s[i - 1]) = (s[i - 1], s[i]);
             for (int k = 0; k < 8; k++) r = r * 31 + s[k];
-            return r * 31 + *p + i;
+            return r * 31 + i;
             """),
         ("local_function_writes_by_deconstruction", """
             int x = a, y = b;

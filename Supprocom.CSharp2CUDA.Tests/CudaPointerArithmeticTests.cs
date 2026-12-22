@@ -299,7 +299,7 @@ public sealed class CudaPointerArithmeticTests
             q->Auto += b; r = r * 31 + *q->Auto; q->Auto -= b; r = r * 31 + *q->Auto;
             r = r * 31 + *q->Wrapped++; r = r * 31 + *++q->Wrapped; r = r * 31 + *q->Wrapped--; r = r * 31 + *--q->Wrapped;
             q->Wrapped += b; r = r * 31 + *q->Wrapped; q->Wrapped -= b; r = r * 31 + *q->Wrapped;
-            q->Advance(b);
+            (*q).Advance(b);
             r = r * 31 + *q->P; r = r * 31 + *q->Auto; r = r * 31 + *q->Wrapped;
             Holder v = *q;
             v.P++; v.P += b; v.Auto--; v.Wrapped += 2;
