@@ -804,6 +804,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                     } record:
                         RegisterStruct(unit.Model, record, structures);
                         break;
+                    case TypeDeclarationSyntax nested:
+                        ReportNestedKernels(unit.Model, nested);
+                        break;
                     case MethodDeclarationSyntax method:
                         if (HasCudaFunctionContract(unit.Model, method))
                             RegisterFunction(
@@ -870,6 +873,26 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
     }
 
+    // A nested type's methods are translated when device code calls them, and nothing calls a kernel.
+    private void ReportNestedKernels(SemanticModel model, TypeDeclarationSyntax type)
+    {
+        foreach (var method in type.DescendantNodes().OfType<MethodDeclarationSyntax>())
+        {
+            var symbol = Declared<IMethodSymbol>(model.GetDeclaredSymbol(method), method);
+            if (!HasAttribute(symbol, GlobalAttributeName))
+                continue;
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedMember,
+                method.Identifier.GetLocation(),
+                symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+        }
+    }
+
+    // Roslyn declares a symbol for each of these declarations. Passing one over would leave it out of the module.
+    private static T Declared<T>(ISymbol? symbol, SyntaxNode declaration)
+        where T : class, ISymbol =>
+        symbol as T ?? throw new InvalidOperationException($"No symbol is declared for '{declaration}'.");
+
     private void RegisterConstantArray(
         CudaUnitPlan unit,
         FieldDeclarationSyntax syntax,
@@ -886,8 +909,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         var variable = syntax.Declaration.Variables[0];
-        if (unit.Model.GetDeclaredSymbol(variable) is not IFieldSymbol symbol)
-            return;
+        var symbol = Declared<IFieldSymbol>(unit.Model.GetDeclaredSymbol(variable), variable);
         var name = RegisterIdentifier(
             symbol,
             variable.Identifier.ValueText,
@@ -923,7 +945,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             constantElementType,
             FormatType(constantElementType, false, syntax.Declaration.Type.GetLocation()),
             values,
-            GetNamedMemory(GetAttribute(symbol, ConstantAttributeName)));
+            GetMemory(syntax, GetAttribute(symbol, ConstantAttributeName), "device constant array"));
         constants.Add(constant);
         constantArrayPlans[symbol] = constant;
     }
@@ -997,8 +1019,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         var variable = syntax.Declaration.Variables[0];
-        if (unit.Model.GetDeclaredSymbol(variable) is not IFieldSymbol symbol)
-            return;
+        var symbol = Declared<IFieldSymbol>(unit.Model.GetDeclaredSymbol(variable), variable);
         var arrayType = symbol.Type as IArrayTypeSymbol;
         var clrType = arrayType is { Rank: 1 }
             ? GetParameterClrType(arrayType.ElementType.SpecialType)
@@ -1420,8 +1441,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         ICollection<CudaStructPlan> structures,
         INamedTypeSymbol? constructedSymbol = null)
     {
-        if (model.GetDeclaredSymbol(syntax) is not INamedTypeSymbol definitionSymbol)
-            return;
+        var definitionSymbol = Declared<INamedTypeSymbol>(model.GetDeclaredSymbol(syntax), syntax);
 
         var symbol = constructedSymbol ?? definitionSymbol;
         if (structPlans.ContainsKey(symbol))
@@ -1463,11 +1483,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             foreach (var parameter in function.Symbol.Parameters)
                 queue.Enqueue(parameter.Type);
 
-            var root = function.Syntax.Body is not null
-                ? function.Model.GetOperation(function.Syntax.Body)
-                : function.Syntax.ExpressionBodyExpression is not null
-                    ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
-                    : null;
+            var root = GetFunctionOperation(function);
             if (root is null)
                 continue;
             foreach (var operation in EnumerateOperations(root))
@@ -1545,11 +1561,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         bool isInferred,
         IMethodSymbol? constructedSymbol = null)
     {
-        var definitionSymbol = model.GetDeclaredSymbol(syntax.Node) as IMethodSymbol ??
-            constructedSymbol?.OriginalDefinition;
-        if (definitionSymbol is null)
-            return;
-        definitionSymbol = NormalizeMethod(definitionSymbol);
+        // A lambda or an expression-bodied property declares no method symbol; its caller passes the method.
+        var definitionSymbol = NormalizeMethod(Declared<IMethodSymbol>(
+            model.GetDeclaredSymbol(syntax.Node) as IMethodSymbol ?? constructedSymbol?.OriginalDefinition,
+            syntax.Node));
         var symbol = NormalizeMethod(constructedSymbol ?? definitionSymbol);
         if (functionPlans.ContainsKey(symbol))
             return;
@@ -1680,8 +1695,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         recognizedStorageDeclarations.Add(declaration);
         var variable = declaration.Declaration.Variables[0];
-        if (function.Model.GetDeclaredSymbol(variable) is not ILocalSymbol local)
-            return;
+        var local = Declared<ILocalSymbol>(function.Model.GetDeclaredSymbol(variable), variable);
 
         if (function.Kind != CudaFunctionKind.Global ||
             declaration.Modifiers.Count != 0 ||
@@ -1868,14 +1882,19 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var name = structure.Symbol.ToDisplayString();
         var location = structure.Syntax.Identifier.GetLocation();
         var valid = true;
-        if (symbols.GetStructLayoutAttribute(structure.Symbol) is
-            { ConstructorArguments: [{ Value: int layoutKind and not 0 }] })
+        var layoutKind = CudaLayoutEngine.GetLayoutKind(symbols.GetStructLayoutAttribute(structure.Symbol));
+        if (layoutKind != LayoutKind.Sequential)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidInlineArrayLayout,
                 location,
                 name,
-                layoutKind switch { 2 => "explicit", 3 => "automatic", _ => "unsupported" }));
+                layoutKind switch
+                {
+                    LayoutKind.Explicit => "explicit",
+                    LayoutKind.Auto => "automatic",
+                    _ => "unsupported"
+                }));
             valid = false;
         }
 
@@ -1975,8 +1994,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         var variable = field.Declaration.Variables[0];
-        if (structure.Model.GetDeclaredSymbol(variable) is not IFieldSymbol definitionField)
-            return;
+        var definitionField = Declared<IFieldSymbol>(structure.Model.GetDeclaredSymbol(variable), variable);
         var symbol = structure.Symbol.GetMembers(definitionField.Name)
             .OfType<IFieldSymbol>()
             .FirstOrDefault(candidate => SymbolEqualityComparer.Default.Equals(
@@ -2127,11 +2145,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return;
         foreach (var parameter in record.ParameterList.Parameters)
         {
-            if (parameter.Type is null ||
-                structure.Model.GetDeclaredSymbol(parameter) is not IParameterSymbol positional)
-            {
-                continue;
-            }
+            var positional = Declared<IParameterSymbol>(structure.Model.GetDeclaredSymbol(parameter), parameter);
+            var type = parameter.Type ??
+                throw new InvalidOperationException($"Record parameter '{parameter}' has no type.");
             var definitionProperty = structure.DefinitionSymbol.GetMembers(positional.Name)
                 .OfType<IPropertySymbol>()
                 .FirstOrDefault(static property => !property.IsStatic);
@@ -2145,8 +2161,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 parameter.Identifier.ValueText,
                 parameter.Identifier.GetLocation());
             identifierNames[definitionProperty] = name;
-            FormatType(symbol.Type, false, parameter.Type.GetLocation());
-            var propertyPlan = new CudaPropertyPlan(parameter, parameter.Type, symbol);
+            FormatType(symbol.Type, false, type.GetLocation());
+            var propertyPlan = new CudaPropertyPlan(parameter, type, symbol);
             structure.Properties.Add(propertyPlan);
             propertyPlans[symbol] = propertyPlan;
             propertyPlans[definitionProperty] = propertyPlan;
@@ -2316,7 +2332,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     {
         var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
         return attribute is not null &&
-            (attribute.ConstructorArguments is [{ Value: 2 }] ||
+            (CudaLayoutEngine.GetLayoutKind(attribute) == LayoutKind.Explicit ||
              attribute.NamedArguments.Any(static argument => argument.Key is "Pack" or "Size"));
     }
 
@@ -2352,8 +2368,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             ReportUnsupportedSyntax(syntax.Node);
         }
 
-        if (function.Inlining is not null &&
-            (function.Kind == CudaFunctionKind.Global || function.IsExternal))
+        // A number outside the enum would be emitted as __noinline__.
+        if (function.Inlining is { } inlining &&
+            (!Enum.IsDefined(inlining) || function.Kind == CudaFunctionKind.Global || function.IsExternal))
         {
             ReportInvalidStorage(syntax.Node, function.Symbol.Name + " (CudaInline)");
         }
@@ -3623,12 +3640,35 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         _ => null
     };
 
-    private static IOperation? GetFunctionOperation(CudaFunctionPlan function) =>
-        function.Syntax.Body is not null
-            ? function.Model.GetOperation(function.Syntax.Body)
-            : function.Syntax.ExpressionBodyExpression is not null
-                ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
-                : null;
+    // The operation tree has no node for parentheses, ref, checked or "!" around an expression body. Asked for one
+    // of those, GetOperation answers null, and every analysis of the function would pass over it.
+    private static IOperation? GetFunctionOperation(CudaFunctionPlan function)
+    {
+        if (function.Syntax.Body is { } body)
+            return function.Model.GetOperation(body);
+        var expression = function.Syntax.ExpressionBodyExpression;
+        while (true)
+        {
+            switch (expression)
+            {
+                case ParenthesizedExpressionSyntax parenthesized:
+                    expression = parenthesized.Expression;
+                    break;
+                case RefExpressionSyntax reference:
+                    expression = reference.Expression;
+                    break;
+                case CheckedExpressionSyntax arithmetic:
+                    expression = arithmetic.Expression;
+                    break;
+                case PostfixUnaryExpressionSyntax suppression
+                    when suppression.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                    expression = suppression.Operand;
+                    break;
+                default:
+                    return expression is null ? null : function.Model.GetOperation(expression);
+            }
+        }
+    }
 
     private static ITypeSymbol GetCaptureType(ISymbol symbol) => symbol switch
     {
@@ -5210,13 +5250,23 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return CudaMemory.Constant;
     }
 
+    // A cast can put any number into the enum, and every other number would be taken for Constant.
+    private CudaMemory GetMemory(FieldDeclarationSyntax syntax, AttributeData? attribute, string storage)
+    {
+        var memory = GetNamedMemory(attribute);
+        if (Enum.IsDefined(memory))
+            return memory;
+        ReportInvalidStorage(syntax, $"{storage} (Memory = {memory:D})");
+        return CudaMemory.Constant;
+    }
+
     private CudaMemory GetParameterMemory(
         FieldDeclarationSyntax syntax,
         AttributeData? attribute,
         string managedName,
         bool globalIsInvalid)
     {
-        var memory = GetNamedMemory(attribute);
+        var memory = GetMemory(syntax, attribute, "device parameter " + managedName);
         if (memory != CudaMemory.Global || !globalIsInvalid)
             return memory;
         ReportInvalidStorage(syntax, "device parameter " + managedName + " (Memory = Global)");
@@ -5419,11 +5469,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     private CudaCallSite[] EnumerateCallSites(
         CudaFunctionPlan function)
     {
-        IOperation? operation = function.Syntax.Body is not null
-            ? function.Model.GetOperation(function.Syntax.Body)
-            : function.Syntax.ExpressionBodyExpression is not null
-                ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
-                : null;
+        var operation = GetFunctionOperation(function);
         if (operation is null)
             return [];
 

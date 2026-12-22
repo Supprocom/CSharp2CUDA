@@ -522,12 +522,12 @@ internal sealed class CudaModuleEmitter(
 
     private CudaBodyEmission TranslateBody(CudaFunctionPlan function)
     {
-        if (function.Body is null)
-            return new CudaBodyEmission(string.Empty, []);
+        var lowered = function.Body ??
+            throw new InvalidOperationException($"Function '{function.EmittedName}' has no lowered body.");
         return new CudaCppBodyEmitter(
             options.NewLine,
             sourceMapper,
-            options.EmitLineDirectives).Emit(function.Body);
+            options.EmitLineDirectives).Emit(lowered);
     }
 
     private CudaModuleSection CreateMappedSection(string source, Location location)

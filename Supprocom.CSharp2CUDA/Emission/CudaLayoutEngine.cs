@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Compilation;
@@ -87,19 +88,17 @@ internal sealed class CudaLayoutEngine(
         out bool explicitLayout,
         out string reason)
     {
-        var layoutKind = attribute is { ConstructorArguments: [{ Value: int value }] }
-            ? value
-            : 0;
-        explicitLayout = layoutKind == 2;
+        var layoutKind = GetLayoutKind(attribute);
+        explicitLayout = layoutKind == LayoutKind.Explicit;
         pack = 0;
-        if (layoutKind == 3)
+        if (layoutKind == LayoutKind.Auto)
         {
             reason = "automatic layout is not supported";
             return false;
         }
-        if (layoutKind is not (0 or 2))
+        if (layoutKind is not (LayoutKind.Sequential or LayoutKind.Explicit))
         {
-            reason = $"layout kind {layoutKind} is not supported";
+            reason = $"layout kind {layoutKind:D} is not supported";
             return false;
         }
         pack = GetNamedInt(attribute, "Pack");
@@ -113,6 +112,13 @@ internal sealed class CudaLayoutEngine(
         reason = string.Empty;
         return true;
     }
+
+    // StructLayout(3) binds to the constructor that takes a short, StructLayout(LayoutKind.Auto) to the other one.
+    // Without the attribute C# gives a structure sequential layout.
+    public static LayoutKind GetLayoutKind(AttributeData? attribute) =>
+        attribute is { ConstructorArguments: [{ Value: { } value }] }
+            ? (LayoutKind)Convert.ToInt32(value, CultureInfo.InvariantCulture)
+            : LayoutKind.Sequential;
 
     private bool TryBuildFieldLayouts(
         CudaStructPlan structure,

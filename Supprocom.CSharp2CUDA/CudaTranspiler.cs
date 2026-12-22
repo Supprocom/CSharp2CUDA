@@ -336,8 +336,8 @@ public static class CudaTranspiler
                     continue;
                 }
 
-                if (model.GetDeclaredSymbol(candidate) is not INamedTypeSymbol symbol)
-                    continue;
+                var symbol = model.GetDeclaredSymbol(candidate) ??
+                    throw new InvalidOperationException($"No symbol is declared for '{candidate.Identifier}'.");
                 if (!attributedClassesOnly)
                 {
                     units.Add(candidate);
@@ -386,8 +386,8 @@ public static class CudaTranspiler
                          .OfType<TypeDeclarationSyntax>()
                          .Any()))
         {
-            if (model.GetDeclaredSymbol(candidate) is not INamedTypeSymbol nestedSymbol)
-                continue;
+            var nestedSymbol = model.GetDeclaredSymbol(candidate) ??
+                throw new InvalidOperationException($"No symbol is declared for '{candidate.Identifier}'.");
             if (GetMarker(nestedSymbol, attribute) is null)
                 continue;
 
