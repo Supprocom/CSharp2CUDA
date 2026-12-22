@@ -1,5 +1,7 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml.Linq;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tool.Tests;
@@ -67,8 +69,12 @@ public sealed class ToolApplicationTests : IDisposable
         Assert.Equal(sourceHash, ComputeHash(sourcePath));
         var projectText = (await File.ReadAllTextAsync(Path.Combine(output, "Algorithms.Cuda.csproj")).ConfigureAwait(true));
         var adapter = (await File.ReadAllTextAsync(Path.Combine(output, "CudaAdapter.cs")).ConfigureAwait(true));
+        var version = typeof(CudaScaffoldBuilder).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
+            .InformationalVersion.Split('+')[0];
+        Assert.Equal(ReadRepositoryVersion(), version);
         Assert.Contains(
-            "PackageReference Include=\"Supprocom.CSharp2CUDA\" Version=\"0.3.4\"",
+            $"PackageReference Include=\"Supprocom.CSharp2CUDA\" Version=\"{version}\"",
             projectText,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -257,6 +263,19 @@ public sealed class ToolApplicationTests : IDisposable
     {
         if (Directory.Exists(testRoot))
             Directory.Delete(testRoot, recursive: true);
+    }
+
+    private static string ReadRepositoryVersion()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Directory.Build.props")))
+            directory = directory.Parent;
+
+        Assert.NotNull(directory);
+        return XDocument.Load(Path.Combine(directory.FullName, "Directory.Build.props"))
+            .Descendants("Version")
+            .Single()
+            .Value;
     }
 
     private string CreateProject(string source)
