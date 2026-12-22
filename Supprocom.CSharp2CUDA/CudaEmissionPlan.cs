@@ -1480,8 +1480,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             var definitionProperty = structure.DefinitionSymbol.GetMembers(positional.Name)
                 .OfType<IPropertySymbol>()
                 .FirstOrDefault(static property => !property.IsStatic);
-            if (definitionProperty is null)
+            // A property that the record declares itself replaces the parameter's: it is stored or called as written.
+            if (definitionProperty is null || definitionProperty.DeclaringSyntaxReferences.Any(
+                    static reference => reference.GetSyntax() is PropertyDeclarationSyntax))
+            {
                 continue;
+            }
             var symbol = structure.Symbol.GetMembers(positional.Name)
                 .OfType<IPropertySymbol>()
                 .FirstOrDefault(static property => !property.IsStatic) ?? definitionProperty;

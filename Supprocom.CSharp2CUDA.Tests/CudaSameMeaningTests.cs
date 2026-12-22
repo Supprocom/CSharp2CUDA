@@ -224,6 +224,21 @@ public sealed class CudaSameMeaningTests
         Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA005");
     }
 
+    // C# drops the argument of a parameter whose property the record declares; creating such a record is refused.
+    [Theory]
+    [InlineData("public int X => 7;")]
+    [InlineData("public int X { get; }")]
+    [InlineData("public readonly int X;")]
+    public void TranspileRefusesCreationWhenARecordDeclaresAParametersMember(string member)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            "R r = new(a, b); return r.X + r.Y;",
+            $"internal readonly record struct R(int X, int Y) {{ {member} }}"));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static diagnostic => diagnostic.Id == "CS2CUDA005");
+    }
+
     private static string ModuleSource(string body, string types = "", string members = "") => $$"""
         using System;
         using Supprocom.CSharp2CUDA;
@@ -304,6 +319,11 @@ public sealed class CudaSameMeaningTests
         {
             public static Sum operator +(Sum x, int y) => new Sum(x.V + y + 1000);
             public static Sum operator +(Sum x, byte y) => new Sum(x.V + y + 2000);
+        }
+
+        internal readonly record struct Replaced(int X, int Y)
+        {
+            public int X => Y + 7;
         }
 
         {{types}}
@@ -630,6 +650,10 @@ public sealed class CudaSameMeaningTests
             return v;
 
             ref int First() => ref Table[0];
+            """),
+        ("record_property_declared_in_place_of_a_parameter", """
+            Replaced r = default;
+            return r.X * 100 + r.Y + a;
             """),
         // CASES
     ];
