@@ -50,12 +50,12 @@ internal sealed class CudaModuleEmitter(
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
         if (plan.UsesArrayViews)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
+        if (structures.Any(EmitsOffsetAssertions))
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
         if (plan.UsesVolatileMappedMemory)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
         if (plan.UsesGlobalTimer)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
-        if (structures.Any(plan.RequiresAbiLayout))
-            helpers.Add(CudaModuleSection.Raw("#include <stddef.h>"));
         sections.InsertRange(0, helpers);
 
         var source = string.Join(
@@ -166,6 +166,9 @@ internal sealed class CudaModuleEmitter(
         }
     }
 
+    private bool EmitsOffsetAssertions(CudaStructPlan structure) =>
+        structure.Layout is { IsExplicit: false, Fields.Length: > 0 } && plan.RequiresAbiLayout(structure);
+
     private void EmitStructLayoutAssertions(
         TextWriter output,
         CudaStructPlan structure,
@@ -186,7 +189,7 @@ internal sealed class CudaModuleEmitter(
         {
             if (!layout.IsExplicit)
             {
-                output.Write("static_assert(offsetof(");
+                output.Write("static_assert(CSHARP2CUDA_OFFSETOF(");
                 output.Write(structure.EmittedName);
                 output.Write(", ");
                 output.Write(plan.GetIdentifier(field.Member.Symbol));
@@ -387,6 +390,17 @@ internal sealed class CudaModuleEmitter(
         text.Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace('\r', '\n')
             .Replace("\n", options.NewLine, StringComparison.Ordinal);
+
+    private const string OffsetOfMacro = """
+        #ifndef CSHARP2CUDA_OFFSETOF
+        #if defined(__CUDACC_RTC__)
+        #define CSHARP2CUDA_OFFSETOF(type, member) __INTADDR__(&(((type*)0)->member))
+        #else
+        #include <cstddef>
+        #define CSHARP2CUDA_OFFSETOF(type, member) offsetof(type, member)
+        #endif
+        #endif
+        """;
 
     private const string VolatileMappedMemoryIntrinsics = """
         #ifndef CSHARP2CUDA_VOLATILE_MAPPED_MEMORY_0_1

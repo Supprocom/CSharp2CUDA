@@ -134,6 +134,39 @@ public sealed unsafe class CudaStructOrderTests
         }
     }
 
+    // NVRTC has no <stddef.h>. The offsets of a struct in a kernel's signature are asserted without it.
+    private const string StructPointerKernel = """
+        using Supprocom.CSharp2CUDA;
+
+        public struct Entry { public int Kind; public long Value; }
+
+        [TranspileToCUDA]
+        public static unsafe class Module
+        {
+            [CudaGlobal(Name = "k")]
+            static void K(Entry* entry, long* output) { output[0] = entry->Value + entry->Kind; }
+        }
+        """;
+
+    [Fact]
+    public void TranspileAssertsOffsetsWithoutAHeaderThatNvrtcLacks()
+    {
+        var result = CudaTestCompiler.Transpile(StructPointerKernel);
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain("#include <stddef.h>", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(Entry, Value) == 8", result.Source, StringComparison.Ordinal);
+    }
+
+    [CudaFact]
+    public void CudaCompilesTheOffsetAssertions()
+    {
+        var result = CudaTestCompiler.Transpile(StructPointerKernel);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+
+        using var runtime = CudaTestRuntime.Create(result.Source);
+    }
+
     private static Assembly Load(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation)
     {
         using var image = new MemoryStream();
