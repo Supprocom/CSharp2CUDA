@@ -231,6 +231,17 @@ public sealed class CudaSourceEmbeddingTests
         }
     }
 
+    [Fact]
+    public void CharactersThatCannotStandInALiteralAreEscaped()
+    {
+        var source = "a\u0085b\u2028c\u2029d" + (char)0xd800 + "e";
+
+        var text = CudaSourceEmbedding.CreateCSharpClass(source, "Embedded.Test", "Generated");
+
+        Assert.DoesNotContain(text, static character => char.IsSurrogate(character) || character is '\u0085' or '\u2028' or '\u2029');
+        Assert.Equal(source, ReadConstant(Compile(text, "Separators"), "Embedded.Test.Generated", "Source"));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]

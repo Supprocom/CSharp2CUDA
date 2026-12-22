@@ -124,7 +124,8 @@ public static class CudaSourceEmbedding
                     builder.Append("\\n");
                     break;
                 default:
-                    if (character < ' ')
+                    // U+0085, U+2028 and U+2029 end a line in C#; half a surrogate pair does not survive UTF-8.
+                    if (character < ' ' || character is '\u0085' or '\u2028' or '\u2029' || char.IsSurrogate(character))
                         builder.Append("\\u").Append(((int)character).ToString("X4", CultureInfo.InvariantCulture));
                     else
                         builder.Append(character);
