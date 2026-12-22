@@ -3407,6 +3407,12 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return false;
         }
 
+        if (initializer is StackAllocArrayCreationExpressionSyntax { Initializer: null } &&
+            !IsSkipLocalsInit(local))
+        {
+            zeroInitialize = true;
+        }
+
         var initializerExpressions = expressions ?? [];
         int length;
         if (size is not null)
@@ -3445,6 +3451,26 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
         return true;
     }
+
+    private static bool IsSkipLocalsInit(ILocalSymbol local)
+    {
+        for (ISymbol? symbol = local.ContainingSymbol; symbol is not null; symbol = symbol.ContainingSymbol)
+        {
+            if (HasSkipLocalsInit(symbol))
+                return true;
+            if (symbol is IMethodSymbol { AssociatedSymbol: { } associated } && HasSkipLocalsInit(associated))
+                return true;
+        }
+        return HasSkipLocalsInit(local.ContainingModule);
+    }
+
+    private static bool HasSkipLocalsInit(ISymbol symbol) =>
+        symbol.GetAttributes().Any(static attribute =>
+            string.Equals(attribute.AttributeClass?.Name, "SkipLocalsInitAttribute", StringComparison.Ordinal) &&
+            string.Equals(
+                attribute.AttributeClass?.ContainingNamespace?.ToDisplayString(),
+                "System.Runtime.CompilerServices",
+                StringComparison.Ordinal));
 
     private static bool TryParseFixedLocalArrayInitializer(
         ExpressionSyntax initializer,
