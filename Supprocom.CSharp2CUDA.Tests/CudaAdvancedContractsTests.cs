@@ -150,6 +150,32 @@ public sealed class CudaAdvancedContractsTests
         Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, diagnosticId, StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void TranspileReadsNamedIntrinsicArgumentsByParameter()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            internal static unsafe class NamedModule
+            {
+                [CudaGlobal]
+                private static void Run(int* output, int value)
+                {
+                    byte* storage = Cuda.DynamicSharedBytes(8);
+                    int* view = Cuda.DynamicSharedView<int>(elementOffset: 0UL, storage: storage);
+                    view[0] = Cuda.ShuffleDownSync(width: 16, delta: 1u, value: value, mask: 0xffffu);
+                    Cuda.SyncWarp(mask: 0xffffu);
+                    output[0] = view[0];
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+    }
+
     [Theory]
     [MemberData(nameof(InvalidConstantSources))]
     public void TranspileRejectsInvalidConstantArray(string declaration, string diagnosticId)
@@ -292,6 +318,7 @@ public sealed class CudaAdvancedContractsTests
         { "_ = Cuda.ShuffleDownSync(0u, runtimeValue, 1u, 16);", "CS2CUDA017" },
         { "_ = Cuda.ShuffleDownSync(1u, runtimeValue, 1u, 3);", "CS2CUDA018" },
         { "_ = Cuda.ShuffleDownSync(1u, runtimeValue, 1u, runtimeValue);", "CS2CUDA018" },
+        { "_ = Cuda.ShuffleDownSync(delta: 1u, value: runtimeValue, mask: 0u, width: 16);", "CS2CUDA017" },
         { "short value = 0; _ = Cuda.AtomicAdd(ref value, (short)1);", "CS2CUDA019" },
         { "short value = 0; _ = Cuda.AtomicExchange(ref value, (short)1);", "CS2CUDA019" },
         {

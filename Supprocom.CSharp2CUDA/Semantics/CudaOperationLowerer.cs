@@ -5614,13 +5614,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         if (string.Equals(targetMethod.Name, nameof(Cuda.SyncWarp), StringComparison.Ordinal) && invocation.Arguments.Length == 1)
         {
-            ValidateWarpMask(invocation.Arguments[0].Value);
+            ValidateWarpMask(ArgumentOf(invocation, 0));
         }
         else if (string.Equals(targetMethod.Name, nameof(Cuda.ShuffleDownSync), StringComparison.Ordinal) &&
             invocation.Arguments.Length == 4)
         {
-            ValidateWarpMask(invocation.Arguments[0].Value);
-            ValidateWarpWidth(invocation.Arguments[3].Value);
+            ValidateWarpMask(ArgumentOf(invocation, 0));
+            ValidateWarpWidth(ArgumentOf(invocation, 3));
         }
 
         if (call.Kind != CudaCallKind.DynamicSharedView)
@@ -5636,7 +5636,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
-        var storageOperation = invocation.Arguments[0].Value;
+        var storageOperation = ArgumentOf(invocation, 0);
         var storageSymbol = storageOperation switch
         {
             ILocalReferenceOperation local => (ISymbol)local.Local,
@@ -5658,6 +5658,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 nameof(Cuda.DynamicSharedView)));
         }
     }
+
+    // IInvocationOperation.Arguments is in the order written, which named arguments may change.
+    private static IOperation ArgumentOf(IInvocationOperation invocation, int ordinal) =>
+        invocation.Arguments.First(argument => argument.Parameter?.Ordinal == ordinal).Value;
 
     private void ValidateWarpMask(IOperation operation)
     {
