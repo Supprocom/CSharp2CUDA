@@ -37,14 +37,14 @@ internal sealed class CudaStructPlan(
         get
         {
             var order = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
-            foreach (var field in Symbol.GetMembers().OfType<IFieldSymbol>().Where(static field => !field.IsStatic))
-                order[field.AssociatedSymbol ?? (ISymbol)field] = order.Count;
+            foreach (var stored in Symbol.GetMembers().OfType<IFieldSymbol>().Where(static member => !member.IsStatic))
+                order[stored.AssociatedSymbol ?? (ISymbol)stored] = order.Count;
             return Fields
-                .Select(static field => new CudaStorageMember(
-                    field.Symbol,
-                    field.Symbol.Type,
-                    field.InlineArrayLength,
-                    field.Declaration.Declaration.Type.GetLocation()))
+                .Select(static plan => new CudaStorageMember(
+                    plan.Symbol,
+                    plan.Symbol.Type,
+                    plan.InlineArrayLength,
+                    plan.Declaration.Declaration.Type.GetLocation()))
                 .Concat(Properties.Select(static property => new CudaStorageMember(
                     property.Symbol,
                     property.Symbol.Type,
@@ -54,13 +54,4 @@ internal sealed class CudaStructPlan(
                 .ToImmutableArray();
         }
     }
-}
-
-internal sealed record CudaStorageMember(
-    ISymbol Symbol,
-    ITypeSymbol Type,
-    int InlineArrayLength,
-    Location TypeLocation)
-{
-    public ITypeSymbol ElementType => InlineArrayLength > 0 ? ((IPointerTypeSymbol)Type).PointedAtType : Type;
 }

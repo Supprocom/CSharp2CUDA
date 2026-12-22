@@ -77,10 +77,7 @@ public sealed class CudaPointerArithmeticTests
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.ToString()));
 
-    private static string ModuleSource(string name)
-    {
-        var body = Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
-        return $$"""
+    private const string ModuleTemplate = """
             using System;
             using Supprocom.CSharp2CUDA;
 
@@ -177,6 +174,11 @@ public sealed class CudaPointerArithmeticTests
                 }
             }
             """;
+
+    private static string ModuleSource(string name)
+    {
+        var body = Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
+        return ModuleTemplate.Replace("{{body}}", body, StringComparison.Ordinal);
     }
 
     // Every form on one element type; READ(x) is the int value read through the pointer x.

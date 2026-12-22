@@ -272,10 +272,12 @@ public sealed class ToolApplicationTests : IDisposable
             directory = directory.Parent;
 
         Assert.NotNull(directory);
+#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
         return XDocument.Load(Path.Combine(directory.FullName, "Directory.Build.props"))
             .Descendants("Version")
             .Single()
             .Value;
+#pragma warning restore HLQ005
     }
 
     private string CreateProject(string source)

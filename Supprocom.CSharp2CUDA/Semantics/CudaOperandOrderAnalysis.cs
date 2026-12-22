@@ -43,27 +43,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
     {
         if (GetAssignedTarget(operation) is { } assigned)
             NoteWrite(assigned, access);
-        var userOperator = operation switch
-        {
-            IBinaryOperation binary => binary.OperatorMethod,
-            IUnaryOperation unary => unary.OperatorMethod,
-            IConversionOperation conversion => conversion.OperatorMethod,
-            ICompoundAssignmentOperation compound => compound.OperatorMethod,
-            IIncrementOrDecrementOperation increment => increment.OperatorMethod,
-            _ => null
-        };
-        if (userOperator is not null && !plan.IsCudaInt32Type(userOperator.ContainingType))
-        {
-            // A record's generated == calls only the Equals methods that records declare.
-            var called = CudaEmissionPlan.IsGeneratedPositionalRecordMember(userOperator)
-                ? CudaEmissionPlan.GetComparedEquals(userOperator.Parameters[0].Type)
-                : [userOperator];
-            foreach (var method in called)
-                NoteCall(method, [], access);
-        }
-        // A declared Deconstruct and the conversion operators of elements are called without a node of their own.
-        foreach (var method in plan.GetImplicitCalls(operation))
-            NoteCall(method, [], access);
+        NoteOperatorCalls(operation, access);
         switch (operation)
         {
             case ILocalReferenceOperation local:
@@ -109,6 +89,31 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
         }
         foreach (var child in operation.ChildOperations)
             Visit(child, access);
+    }
+
+    private void NoteOperatorCalls(IOperation operation, CudaOperandAccess access)
+    {
+        var userOperator = operation switch
+        {
+            IBinaryOperation binary => binary.OperatorMethod,
+            IUnaryOperation unary => unary.OperatorMethod,
+            IConversionOperation conversion => conversion.OperatorMethod,
+            ICompoundAssignmentOperation compound => compound.OperatorMethod,
+            IIncrementOrDecrementOperation increment => increment.OperatorMethod,
+            _ => null
+        };
+        if (userOperator is not null && !plan.IsCudaInt32Type(userOperator.ContainingType))
+        {
+            // A record's generated == calls only the Equals methods that records declare.
+            var called = CudaEmissionPlan.IsGeneratedPositionalRecordMember(userOperator)
+                ? CudaEmissionPlan.GetComparedEquals(userOperator.Parameters[0].Type)
+                : [userOperator];
+            foreach (var method in called)
+                NoteCall(method, [], access);
+        }
+        // A declared Deconstruct and the conversion operators of elements are called without a node of their own.
+        foreach (var method in plan.GetImplicitCalls(operation))
+            NoteCall(method, [], access);
     }
 
     private void NoteCall(

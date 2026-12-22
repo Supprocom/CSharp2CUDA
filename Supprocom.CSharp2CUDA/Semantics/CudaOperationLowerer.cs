@@ -180,7 +180,7 @@ internal sealed class CudaOperationLowerer(
 
         static bool HasBuffer(ITypeSymbol type) =>
             type is INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure &&
-            (structure.GetAttributes().Any(static attribute => attribute.AttributeClass?.Name == "InlineArrayAttribute") ||
+            (structure.GetAttributes().Any(static attribute => string.Equals(attribute.AttributeClass?.Name, "InlineArrayAttribute", StringComparison.Ordinal)) ||
                 structure.GetMembers().OfType<IFieldSymbol>().Any(field =>
                     !field.IsStatic && (field.IsFixedSizeBuffer || HasBuffer(field.Type))));
     }
@@ -2933,7 +2933,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (CudaEmissionPlan.GetDeclaredRecordEquals(record.Symbol) is { } declared)
         {
             return plan.GetCallPlan(plan.ResolveMethod(declared, function)) is
-                { Kind: CudaCallKind.PlannedFunction } call
+            { Kind: CudaCallKind.PlannedFunction } call
                     ? $"{call.Name}(&({left}), {right})"
                     : null;
         }
@@ -3216,6 +3216,84 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         _ => false
     };
 
+    private bool LowerDeconstructionTuple(
+        ITupleOperation tuple,
+        DeconstructionInfo deconstruction,
+        string source,
+        ITypeSymbol sourceType,
+        DeconstructionState state,
+        out string result)
+    {
+        result = source;
+        var location = tuple.Syntax.GetLocation();
+        if (!TryGetDeconstructionParts(
+                deconstruction,
+                source,
+                sourceType,
+                state,
+                location,
+                out var parts,
+                out var types) ||
+            tuple.Elements.Length != parts.Length)
+        {
+            ReportUnsupported(tuple.Syntax);
+            return false;
+        }
+        var results = new string[parts.Length];
+        for (var index = 0; index < parts.Length; index++)
+        {
+            if (!LowerDeconstructionTarget(
+                    tuple.Elements[index],
+                    deconstruction.Nested[index],
+                    parts[index],
+                    types[index],
+                    state,
+                    out results[index]))
+            {
+                return false;
+            }
+        }
+        if (state.ResultIsUsed)
+            result = $"{FormatType(tuple.Type!, false, location)}{{{string.Join(", ", results)}}}";
+        return true;
+    }
+
+    // The expressions and types of the parts of one level: of a called Deconstruct, a tuple or a positional record.
+    private bool TryGetDeconstructionParts(
+        DeconstructionInfo deconstruction,
+        string source,
+        ITypeSymbol sourceType,
+        DeconstructionState state,
+        Location location,
+        out string[] parts,
+        out ITypeSymbol[] types)
+    {
+        if (deconstruction.Method is { } method && !CudaEmissionPlan.IsGeneratedPositionalRecordMember(method))
+            return TryCallDeconstruct(method, source, state, location, out parts, out types);
+        if (sourceType is INamedTypeSymbol { IsTupleType: true } tupleType)
+        {
+            types = tupleType.TupleElements.Select(static element => element.Type).ToArray();
+            parts = types.Select((_, index) => $"({source}).item{index + 1}").ToArray();
+            return true;
+        }
+        if (sourceType is INamedTypeSymbol recordType &&
+            plan.TryGetStruct(recordType, out var record) &&
+            record.IsPositionalRecord)
+        {
+            var components = record.Properties
+                .Where(static property => property.Declaration is ParameterSyntax)
+                .ToArray();
+            types = components.Select(static component => component.Symbol.Type).ToArray();
+            parts = components
+                .Select(component => $"({source}).{plan.GetIdentifier(component.Symbol)}")
+                .ToArray();
+            return true;
+        }
+        parts = [];
+        types = [];
+        return false;
+    }
+
     private bool LowerDeconstructionTarget(
         IOperation target,
         DeconstructionInfo deconstruction,
@@ -3229,62 +3307,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return LowerDeconstructionTarget(declaration.Expression, deconstruction, source, sourceType, state, out result);
         var location = target.Syntax.GetLocation();
         if (target is ITupleOperation tuple)
-        {
-            string[] parts;
-            ITypeSymbol[] types;
-            if (deconstruction.Method is { } method && !CudaEmissionPlan.IsGeneratedPositionalRecordMember(method))
-            {
-                if (!TryCallDeconstruct(method, source, state, location, out parts, out types))
-                {
-                    ReportUnsupported(target.Syntax);
-                    return false;
-                }
-            }
-            else if (sourceType is INamedTypeSymbol { IsTupleType: true } tupleType)
-            {
-                types = tupleType.TupleElements.Select(static element => element.Type).ToArray();
-                parts = types.Select((_, index) => $"({source}).item{index + 1}").ToArray();
-            }
-            else if (sourceType is INamedTypeSymbol recordType &&
-                plan.TryGetStruct(recordType, out var record) &&
-                record.IsPositionalRecord)
-            {
-                var components = record.Properties
-                    .Where(static property => property.Declaration is ParameterSyntax)
-                    .ToArray();
-                types = components.Select(static component => component.Symbol.Type).ToArray();
-                parts = components
-                    .Select(component => $"({source}).{plan.GetIdentifier(component.Symbol)}")
-                    .ToArray();
-            }
-            else
-            {
-                ReportUnsupported(target.Syntax);
-                return false;
-            }
-            if (tuple.Elements.Length != parts.Length)
-            {
-                ReportUnsupported(target.Syntax);
-                return false;
-            }
-            var results = new string[parts.Length];
-            for (var index = 0; index < parts.Length; index++)
-            {
-                if (!LowerDeconstructionTarget(
-                        tuple.Elements[index],
-                        deconstruction.Nested[index],
-                        parts[index],
-                        types[index],
-                        state,
-                        out results[index]))
-                {
-                    return false;
-                }
-            }
-            if (state.ResultIsUsed)
-                result = $"{FormatType(tuple.Type!, false, location)}{{{string.Join(", ", results)}}}";
-            return true;
-        }
+            return LowerDeconstructionTuple(tuple, deconstruction, source, sourceType, state, out result);
 
         // Every element of a deconstruction has a type, a discard too. A conversion to it is made for a discard as
         // well, because C# calls its operator.
@@ -4590,38 +4613,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         switch (operation)
         {
             case ILocalReferenceOperation local:
-                {
-                    var captured = function.TryGetCapture(local.Local, out var capture);
-                    var name = captured ? capture.EmittedName : plan.GetIdentifier(local.Local);
-                    var indirect = captured
-                        ? capture.ByReference
-                        : local.Local.RefKind != RefKind.None;
-                    var access = indirect ? $"*({name})" : name;
-                    return new CudaPlaceIr(
-                        [],
-                        access,
-                        indirect ? name : $"&({name})",
-                        local.Type!,
-                        CudaEffectIr.Read,
-                        local.Syntax.GetLocation());
-                }
+                return LowerVariablePlace(local, local.Local, local.Local.RefKind);
             case IParameterReferenceOperation parameter:
-                {
-                    var captured = function.TryGetCapture(parameter.Parameter, out var capture);
-                    var name = captured
-                        ? capture.EmittedName
-                        : plan.GetIdentifier(parameter.Parameter);
-                    var indirect = captured
-                        ? capture.ByReference
-                        : parameter.Parameter.RefKind != RefKind.None;
-                    return new CudaPlaceIr(
-                        [],
-                        indirect ? $"*({name})" : name,
-                        indirect ? name : $"&({name})",
-                        parameter.Type!,
-                        CudaEffectIr.Read,
-                        parameter.Syntax.GetLocation());
-                }
+                return LowerVariablePlace(parameter, parameter.Parameter, parameter.Parameter.RefKind);
             case IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ImplicitReceiver } receiver
                 when initializedObject is not null:
                 return new CudaPlaceIr(
@@ -4705,6 +4699,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         ITypeSymbol compilationIntType() =>
             semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
+    }
+
+    private CudaPlaceIr LowerVariablePlace(IOperation reference, ISymbol symbol, RefKind refKind)
+    {
+        var captured = function.TryGetCapture(symbol, out var capture);
+        var name = captured ? capture.EmittedName : plan.GetIdentifier(symbol);
+        var indirect = captured ? capture.ByReference : refKind != RefKind.None;
+        return new CudaPlaceIr(
+            [],
+            indirect ? $"*({name})" : name,
+            indirect ? name : $"&({name})",
+            reference.Type!,
+            CudaEffectIr.Read,
+            reference.Syntax.GetLocation());
     }
 
     private CudaPlaceIr LowerFieldPlace(IFieldReferenceOperation field)
@@ -5497,30 +5505,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var right = EffectiveType(rightType);
         var hasPointer = leftType is IPointerTypeSymbol || rightType is IPointerTypeSymbol;
         if (hasPointer)
-        {
-            if (operation.OperatorKind == BinaryOperatorKind.Add &&
-                ResolveType(operation.Type) is IPointerTypeSymbol &&
-                (leftType is IPointerTypeSymbol && IsPointerOffset(right) ||
-                 rightType is IPointerTypeSymbol && IsPointerOffset(left)))
-            {
-                helper = leftType is IPointerTypeSymbol
-                    ? "csharp2cuda_pointer_add"
-                    : "csharp2cuda_pointer_add_reverse";
-                return true;
-            }
-            if (operation.OperatorKind == BinaryOperatorKind.Subtract &&
-                ResolveType(operation.Type) is IPointerTypeSymbol &&
-                leftType is IPointerTypeSymbol &&
-                IsPointerOffset(right))
-            {
-                helper = "csharp2cuda_pointer_sub";
-                return true;
-            }
-            return operation.OperatorKind is BinaryOperatorKind.Equals or
-                    BinaryOperatorKind.NotEquals &&
-                (leftType is IPointerTypeSymbol || leftType is null) &&
-                (rightType is IPointerTypeSymbol || rightType is null);
-        }
+            return TryPlanPointerBinary(operation, leftType, rightType, out helper);
 
         if (operation.OperatorKind is BinaryOperatorKind.ConditionalAnd or
             BinaryOperatorKind.ConditionalOr)
@@ -5603,6 +5588,39 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (result is SpecialType.System_UInt32 or SpecialType.System_UInt64)
             return !isDivision && !isShift;
         return false;
+    }
+
+    private bool TryPlanPointerBinary(
+        IBinaryOperation operation,
+        ITypeSymbol? leftType,
+        ITypeSymbol? rightType,
+        out string? helper)
+    {
+        helper = null;
+        var left = EffectiveType(leftType);
+        var right = EffectiveType(rightType);
+        if (operation.OperatorKind == BinaryOperatorKind.Add &&
+            ResolveType(operation.Type) is IPointerTypeSymbol &&
+            (leftType is IPointerTypeSymbol && IsPointerOffset(right) ||
+             rightType is IPointerTypeSymbol && IsPointerOffset(left)))
+        {
+            helper = leftType is IPointerTypeSymbol
+                ? "csharp2cuda_pointer_add"
+                : "csharp2cuda_pointer_add_reverse";
+            return true;
+        }
+        if (operation.OperatorKind == BinaryOperatorKind.Subtract &&
+            ResolveType(operation.Type) is IPointerTypeSymbol &&
+            leftType is IPointerTypeSymbol &&
+            IsPointerOffset(right))
+        {
+            helper = "csharp2cuda_pointer_sub";
+            return true;
+        }
+        return operation.OperatorKind is BinaryOperatorKind.Equals or
+                BinaryOperatorKind.NotEquals &&
+            (leftType is IPointerTypeSymbol || leftType is null) &&
+            (rightType is IPointerTypeSymbol || rightType is null);
     }
 
     private bool TryPlanUnary(IUnaryOperation operation, out string? helper)

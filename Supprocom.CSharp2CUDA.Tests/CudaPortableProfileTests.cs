@@ -1489,7 +1489,7 @@ public sealed class CudaPortableProfileTests
         ("method_call_result", "At(b, 2)->Bump(x);"),
     ];
 
-    private static string PointerMemberSource((string Name, string Body)[] cases)
+    private static string PointerMemberMembers((string Name, string Body)[] cases)
     {
         var members = new System.Text.StringBuilder();
         if (cases.Any(static item => item.Body.Contains("Prop", StringComparison.Ordinal) || item.Body.Contains("Renew", StringComparison.Ordinal) ||
@@ -1508,9 +1508,13 @@ public sealed class CudaPortableProfileTests
             if (cases.Any(item => item.Body.Contains(use, StringComparison.Ordinal)))
                 members.Append(member);
         }
-        var constructs = cases.Any(static item => item.Body.Contains("new @T@(", StringComparison.Ordinal));
         if (cases.Any(static item => item.Body.Contains("Bump", StringComparison.Ordinal)))
             members.Append(" public void Bump(int d) { A += d; B = d; C ^= d; In.A = d; } public int Sum() => A + B + (int)C;");
+        return members.ToString();
+    }
+
+    private static string PointerMemberStructsFor((string Name, string Body)[] cases)
+    {
         var structs = PointerMemberStructs;
         if (cases.Any(static item => item.Body.Contains(".P ", StringComparison.Ordinal) || item.Body.Contains("->Deep", StringComparison.Ordinal)))
         {
@@ -1519,28 +1523,11 @@ public sealed class CudaPortableProfileTests
                 .Replace("[FieldOffset(4)] public int B;\n}", "[FieldOffset(4)] public int B;" + property + "\n}", StringComparison.Ordinal)
                 .Replace("public int B;\n}\n\n[StructLayout(LayoutKind.Explicit, Size = 64)]", "public int B;" + property + "\n}\n\n[StructLayout(LayoutKind.Explicit, Size = 64)]", StringComparison.Ordinal);
         }
-        var parts = structs.Split("// @MEMBERS@");
-        var builder = new System.Text.StringBuilder(parts[0]);
-        string[] types = ["ArrowExplicit", "ArrowSequential"];
-        for (var index = 0; index < types.Length; index++)
-        {
-            builder.Append(members);
-            if (constructs)
-                builder.Append(" public ").Append(types[index]).Append("(int v) { A = v; B = v + 1; C = 2L * v; D = v + 2; }");
-            builder.Append(parts[index + 1]);
-        }
-        foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
-        {
-            if (!cases.Any(static item => item.Body.Contains("Holder", StringComparison.Ordinal)))
-                break;
-            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"\npublic unsafe struct HolderS_{type} {{ public {type}* Ptr; }}\n");
-            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"[StructLayout(LayoutKind.Explicit, Size = 8)] public unsafe struct HolderX_{type} {{ [FieldOffset(0)] public {type}* Ptr; }}\n");
-        }
-        builder.Append("\n[TranspileToCUDA]\npublic static unsafe class ArrowProbe\n{\n");
-        builder.Append("    static long M(long a, long v) => a * 1000003 + v;\n");
-        builder.Append("    static void Set(ref int d, int v) { d = v; }\n");
-        builder.Append("    static void SetLong(ref long d, long v) { d = v; }\n");
-        builder.Append("    static int Get(ref int d) => d;\n");
+        return structs;
+    }
+
+    private static void AppendPointerMemberCases(System.Text.StringBuilder builder, (string Name, string Body)[] cases)
+    {
         foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
         {
             builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"    static {type}* At({type}* q, int i) => q + i;\n");
@@ -1577,6 +1564,36 @@ public sealed class CudaPortableProfileTests
                     """);
             }
         }
+    }
+
+    private static string PointerMemberSource((string Name, string Body)[] cases)
+    {
+        var members = PointerMemberMembers(cases);
+        var constructs = cases.Any(static item => item.Body.Contains("new @T@(", StringComparison.Ordinal));
+        var structs = PointerMemberStructsFor(cases);
+        var parts = structs.Split("// @MEMBERS@");
+        var builder = new System.Text.StringBuilder(parts[0]);
+        string[] types = ["ArrowExplicit", "ArrowSequential"];
+        for (var index = 0; index < types.Length; index++)
+        {
+            builder.Append(members);
+            if (constructs)
+                builder.Append(" public ").Append(types[index]).Append("(int v) { A = v; B = v + 1; C = 2L * v; D = v + 2; }");
+            builder.Append(parts[index + 1]);
+        }
+        foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
+        {
+            if (!cases.Any(static item => item.Body.Contains("Holder", StringComparison.Ordinal)))
+                break;
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"\npublic unsafe struct HolderS_{type} {{ public {type}* Ptr; }}\n");
+            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"[StructLayout(LayoutKind.Explicit, Size = 8)] public unsafe struct HolderX_{type} {{ [FieldOffset(0)] public {type}* Ptr; }}\n");
+        }
+        builder.Append("\n[TranspileToCUDA]\npublic static unsafe class ArrowProbe\n{\n");
+        builder.Append("    static long M(long a, long v) => a * 1000003 + v;\n");
+        builder.Append("    static void Set(ref int d, int v) { d = v; }\n");
+        builder.Append("    static void SetLong(ref long d, long v) { d = v; }\n");
+        builder.Append("    static int Get(ref int d) => d;\n");
+        AppendPointerMemberCases(builder, cases);
         builder.Append("}\n");
         return builder.ToString();
     }
@@ -1752,6 +1769,30 @@ public sealed class CudaPortableProfileTests
             "r = M(r, (*p).Peek()); r = M(r, p->A);"),
     ];
 
+    private const string StructInstanceCase = """
+                    public static long Case_{{type}}({{type}}* b, int x)
+                    {
+                        byte* raw = (byte*)b;
+                        for (int k = 0; k < 192; k++) raw[k] = (byte)(k * 31 + x * 7 + 5);
+                        for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
+                        {{type}}* p = b + 1;
+                        long r = 0;
+                        {{body}}
+                        for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
+                        long h = r;
+                        for (int k = 0; k < 192; k++) h = M(h, raw[k]);
+                        return h;
+                    }
+
+                    [CudaGlobal(Name = "k_{{type}}")]
+                    static void K_{{type}}(int* input, long* output, byte* memory, int n)
+                    {
+                        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                        if (i < n) output[i] = Case_{{type}}(({{type}}*)(memory + i * 192), input[i]);
+                    }
+
+                """;
+
     private static string StructInstanceSource((string Name, string Members, string Top, string Helpers, string Body) item)
     {
         string[] types = ["ArrowExplicit", "ArrowSequential"];
@@ -1790,29 +1831,9 @@ public sealed class CudaPortableProfileTests
         foreach (var type in types)
         {
             builder.Append("    ").Append(item.Helpers.Replace("@T@", type, StringComparison.Ordinal)).Append('\n');
-            builder.Append(System.Globalization.CultureInfo.InvariantCulture, $$"""
-                    public static long Case_{{type}}({{type}}* b, int x)
-                    {
-                        byte* raw = (byte*)b;
-                        for (int k = 0; k < 192; k++) raw[k] = (byte)(k * 31 + x * 7 + 5);
-                        for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
-                        {{type}}* p = b + 1;
-                        long r = 0;
-                        {{item.Body.Replace("@T@", type, StringComparison.Ordinal)}}
-                        for (int j = 0; j < 3; j++) for (int k = 0; k < 8; k++) raw[j * 64 + 56 + k] = 0;
-                        long h = r;
-                        for (int k = 0; k < 192; k++) h = M(h, raw[k]);
-                        return h;
-                    }
-
-                    [CudaGlobal(Name = "k_{{type}}")]
-                    static void K_{{type}}(int* input, long* output, byte* memory, int n)
-                    {
-                        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
-                        if (i < n) output[i] = Case_{{type}}(({{type}}*)(memory + i * 192), input[i]);
-                    }
-
-                """);
+            builder.Append(StructInstanceCase
+                .Replace("{{type}}", type, StringComparison.Ordinal)
+                .Replace("{{body}}", item.Body.Replace("@T@", type, StringComparison.Ordinal), StringComparison.Ordinal));
         }
         builder.Append("}\n");
         return builder.ToString();

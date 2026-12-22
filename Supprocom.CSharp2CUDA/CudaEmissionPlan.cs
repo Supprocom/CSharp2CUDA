@@ -2697,7 +2697,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 when model.GetSymbolInfo(call).Symbol is IMethodSymbol method &&
                     method.ContainingType.SpecialType == SpecialType.System_Array:
                 return method.Name is "Fill" or "Sort" or "Reverse" or "Clear" ||
-                    method.Name == "Copy" && call.ArgumentList.Arguments.IndexOf(argument) is var index &&
+                    string.Equals(method.Name, "Copy", StringComparison.Ordinal) && call.ArgumentList.Arguments.IndexOf(argument) is var index &&
                     index == (method.Parameters.Length == 3 ? 1 : 2);
             case EqualsValueClauseSyntax { Parent: VariableDeclaratorSyntax declarator }
                 when model.GetDeclaredSymbol(declarator) is ILocalSymbol local && visited.Add(local):
@@ -4454,6 +4454,17 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 if (property.Property.SetMethod is { } setter && HasSourceBody(setter))
                     yield return new CudaCallSite(setter, property.Syntax);
                 break;
+            default:
+                foreach (var callSite in GetOperatorCallSites(operation))
+                    yield return callSite;
+                break;
+        }
+    }
+
+    private IEnumerable<CudaCallSite> GetOperatorCallSites(IOperation operation)
+    {
+        switch (operation)
+        {
             case IBinaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType):
                 break;

@@ -169,8 +169,10 @@ public sealed class CudaSourceMappingTests
         var result = CudaTestCompiler.Transpile(StatementKernel);
         Assert.True(result.Succeeded, FormatDiagnostics(result));
 
+#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
         var method = CSharpSyntaxTree.ParseText(StatementKernel).GetRoot()
             .DescendantNodes().OfType<MethodDeclarationSyntax>().Single();
+#pragma warning restore HLQ005
         var statements = method.Body!.DescendantNodesAndSelf()
             .Where(static node => node is StatementSyntax or SwitchSectionSyntax)
             .Select(static node => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1)

@@ -22,14 +22,18 @@ public sealed unsafe class CudaStructOrderTests
         var compilation = CudaTestCompiler.CreateCompilation(Source(shape));
         var assembly = Load(compilation);
         var type = assembly.GetType("S")!;
+#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
         var units = compilation.SyntaxTrees.Single().GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
             .Where(static unit => string.Equals(unit.Identifier.ValueText, "Module", StringComparison.Ordinal))
             .ToArray();
+#pragma warning restore HLQ005
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
 
         var plan = CudaEmissionPlan.Create(compilation, units, diagnostics);
 
+#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
         var layout = plan.Structs.Single(static item => string.Equals(item.Symbol.Name, "S", StringComparison.Ordinal)).Layout;
+#pragma warning restore HLQ005
         Assert.NotNull(layout);
         var size = (int)typeof(Unsafe).GetMethod(nameof(Unsafe.SizeOf))!.MakeGenericMethod(type).Invoke(null, null)!;
         Assert.Equal(size, layout.Size);
@@ -175,43 +179,7 @@ public sealed unsafe class CudaStructOrderTests
         return Assembly.Load(image.ToArray());
     }
 
-    // Offset_name returns where .NET keeps that member: the address of a field, or the first byte a property's setter changes.
-    private static string Source(string shape)
-    {
-        var (declaration, fill, sum, offsets) = shape switch
-        {
-            "Mixed" => (
-                "public struct S { public int A { get; set; } public long B; public byte C { get; set; } public int D; }",
-                "p->A = i + 1; p->B = i * 100000000000L + 2; p->C = (byte)(i + 3); p->D = i + 4;",
-                "M(M(M(p->A, p->B), p->C), p->D)",
-                Set("A", "-1") + Address("B") + Set("C", "255") + Address("D")),
-            "Alternating" => (
-                "public struct S { public byte A; public long B { get; set; } public short C; public double D { get; set; } public byte E { get; set; } }",
-                "p->A = (byte)(i + 1); p->B = i + 2; p->C = (short)(i + 3); p->D = i + 4.5; p->E = (byte)(i + 5);",
-                "M(M(M(M(p->A, p->B), p->C), (long)(p->D * 2)), p->E)",
-                Address("A") + Set("B", "-1") + Address("C") + Set("D", "System.BitConverter.Int64BitsToDouble(-1)") + Set("E", "255")),
-            "Packed" => (
-                "[StructLayout(LayoutKind.Sequential, Pack = 1)] public struct S { public byte A { get; set; } public long B; public short C { get; set; } }",
-                "p->A = (byte)(i + 1); p->B = i * 100000000000L + 2; p->C = (short)(i + 3);",
-                "M(M(p->A, p->B), p->C)",
-                Set("A", "255") + Address("B") + Set("C", "-1")),
-            "Nested" => (
-                "public struct Inner { public byte X; public long Y { get; set; } } " +
-                "public struct S { public byte A { get; set; } public Inner In { get; set; } public int D; }",
-                "p->A = (byte)(i + 1); Inner v = default; v.X = (byte)(i + 2); v.Y = i + 3; p->In = v; p->D = i + 4;",
-                "M(M(M(p->A, p->In.X), p->In.Y), p->D)",
-                Set("A", "255") + Set("In", "new Inner { X = 255 }") + Address("D")),
-            _ => (
-                "public readonly record struct S(int P, long Q) { public readonly byte F; }",
-                "*p = new S(i + 1, i * 100000000000L + 2);",
-                "M(M(p->P, p->Q), p->F)",
-                "public static int Offset_P(S* p) { *p = new S(-1, 0); return First(p); } " +
-                "public static int Offset_Q(S* p) { *p = new S(0, -1); return First(p); } " +
-                // The address of a readonly field is taken through Unsafe.
-                "public static int Offset_F(S* p) => (int)((byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(" +
-                "ref System.Runtime.CompilerServices.Unsafe.AsRef(in p->F)) - (byte*)p);"),
-        };
-        return $$"""
+    private const string ModuleTemplate = """
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
 
@@ -254,6 +222,51 @@ public sealed unsafe class CudaStructOrderTests
                 {{offsets}}
             }
             """;
+
+    // Offset_name returns where .NET keeps that member: the address of a field, or the first byte a property's setter changes.
+    private static (string Declaration, string Fill, string Sum, string Offsets) Shape(string shape) =>
+        shape switch
+        {
+            "Mixed" => (
+                "public struct S { public int A { get; set; } public long B; public byte C { get; set; } public int D; }",
+                "p->A = i + 1; p->B = i * 100000000000L + 2; p->C = (byte)(i + 3); p->D = i + 4;",
+                "M(M(M(p->A, p->B), p->C), p->D)",
+                Set("A", "-1") + Address("B") + Set("C", "255") + Address("D")),
+            "Alternating" => (
+                "public struct S { public byte A; public long B { get; set; } public short C; public double D { get; set; } public byte E { get; set; } }",
+                "p->A = (byte)(i + 1); p->B = i + 2; p->C = (short)(i + 3); p->D = i + 4.5; p->E = (byte)(i + 5);",
+                "M(M(M(M(p->A, p->B), p->C), (long)(p->D * 2)), p->E)",
+                Address("A") + Set("B", "-1") + Address("C") + Set("D", "System.BitConverter.Int64BitsToDouble(-1)") + Set("E", "255")),
+            "Packed" => (
+                "[StructLayout(LayoutKind.Sequential, Pack = 1)] public struct S { public byte A { get; set; } public long B; public short C { get; set; } }",
+                "p->A = (byte)(i + 1); p->B = i * 100000000000L + 2; p->C = (short)(i + 3);",
+                "M(M(p->A, p->B), p->C)",
+                Set("A", "255") + Address("B") + Set("C", "-1")),
+            "Nested" => (
+                "public struct Inner { public byte X; public long Y { get; set; } } " +
+                "public struct S { public byte A { get; set; } public Inner In { get; set; } public int D; }",
+                "p->A = (byte)(i + 1); Inner v = default; v.X = (byte)(i + 2); v.Y = i + 3; p->In = v; p->D = i + 4;",
+                "M(M(M(p->A, p->In.X), p->In.Y), p->D)",
+                Set("A", "255") + Set("In", "new Inner { X = 255 }") + Address("D")),
+            _ => (
+                "public readonly record struct S(int P, long Q) { public readonly byte F; }",
+                "*p = new S(i + 1, i * 100000000000L + 2);",
+                "M(M(p->P, p->Q), p->F)",
+                "public static int Offset_P(S* p) { *p = new S(-1, 0); return First(p); } " +
+                "public static int Offset_Q(S* p) { *p = new S(0, -1); return First(p); } " +
+                // The address of a readonly field is taken through Unsafe.
+                "public static int Offset_F(S* p) => (int)((byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(" +
+                "ref System.Runtime.CompilerServices.Unsafe.AsRef(in p->F)) - (byte*)p);"),
+        };
+
+    private static string Source(string shape)
+    {
+        var (declaration, fill, sum, offsets) = Shape(shape);
+        return ModuleTemplate
+            .Replace("{{declaration}}", declaration, StringComparison.Ordinal)
+            .Replace("{{fill}}", fill, StringComparison.Ordinal)
+            .Replace("{{sum}}", sum, StringComparison.Ordinal)
+            .Replace("{{offsets}}", offsets, StringComparison.Ordinal);
     }
 
     private static string Set(string name, string value) =>
