@@ -500,6 +500,40 @@ public sealed class CudaParameterTests
         AssertFailsWith(result, "CS2CUDA020");
     }
 
+    private const string Tables =
+        "[CudaParameter] public static int[] Table = [1, 2]; " +
+        "[CudaConstant] private static readonly int[] Fixed = [3, 4]; " +
+        "[CudaDevice] private static void Bump(ref int value) { value = 1; } ";
+
+    [Theory]
+    [InlineData("ref int r = ref Table[0]; r = 5;", false)]
+    [InlineData("ref int r = ref Table[1]; r++;", false)]
+    [InlineData("ref int r = ref Table[1]; r += 2;", false)]
+    [InlineData("ref int r = ref Table[1]; Bump(ref r);", false)]
+    [InlineData("ref int r = ref Table[0]; ref int q = ref r; q = 5;", false)]
+    [InlineData("int x = 0; ref int r = ref x; r = ref Table[0]; r = 5;", false)]
+    [InlineData("ref int r = ref Fixed[0]; r = 5;", false)]
+    [InlineData("ref int r = ref Rows; r = 5;", true)]
+    public void AWriteThroughARefToATableOrParameterIsAnError(string statement, bool runtime)
+    {
+        var members = Tables + $"[CudaGlobal] private static void Run(int* output) {{ {statement} output[0] = 1; }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members), runtime ? Options(runtime: [Rows]) : null);
+
+        AssertFailsWith(result, "CS2CUDA020");
+    }
+
+    [Fact]
+    public void ReadingThroughARefToATableIsNotAWrite()
+    {
+        var members = Tables +
+            "[CudaGlobal] private static void Run(int* output) { ref int r = ref Table[0]; ref int q = ref Fixed[1]; output[r] = q; }";
+
+        var result = CudaTestCompiler.Transpile(Module(members));
+
+        Assert.True(result.Succeeded, Describe(result));
+    }
+
     [Fact]
     public void FoldedExpressionsOfBakedParametersAreShapes()
     {

@@ -19,6 +19,8 @@ internal sealed class CudaOperationLowerer(
     private readonly Dictionary<SwitchStatementSyntax, string> patternSwitchBreakLabels = [];
     // Pointer locals declared as pointers to const.
     private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
+    // Ref locals that point into a constant or parameter table, or at a parameter.
+    private readonly Dictionary<ILocalSymbol, IFieldSymbol> tableReferences = new(SymbolEqualityComparer.Default);
     // The variable that the members of the object initializer being lowered belong to.
     private string? initializedObject;
     private int temporaryIndex;
@@ -205,6 +207,13 @@ internal sealed class CudaOperationLowerer(
                 }
                 var reference = LowerReferenceExpression(variable.Initializer.Value);
                 statements.AddRange(reference.Prefix);
+                if (local.RefKind == RefKind.Ref &&
+                    variable.Initializer.Value is RefExpressionSyntax { Expression: var target } &&
+                    semanticModel.GetOperation(target) is { } targetOperation &&
+                    FindReferencedTable(targetOperation) is { } table)
+                {
+                    tableReferences[local] = table;
+                }
                 // A reference to a pointer variable keeps the variable's type: const T**, not T**.
                 var refersToReadOnlyPointer = local.Type is IPointerTypeSymbol &&
                     variable.Initializer.Value is RefExpressionSyntax { Expression: var referenced } &&
@@ -1921,7 +1930,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return "nullptr";
         }
 
-        if (parameter.RefKind is RefKind.Ref or RefKind.Out && FindConstantArrayField(operation) is { } arrayField)
+        if (parameter.RefKind is RefKind.Ref or RefKind.Out &&
+            (FindConstantArrayField(operation) ?? FindTableAlias(operation)) is { } arrayField)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ConstantWrite,
@@ -2902,6 +2912,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             assignment.Target is ILocalReferenceOperation { Local.RefKind: not RefKind.None } local)
         {
             var reference = LowerReferenceOperation(assignment.Value);
+            if (FindReferencedTable(assignment.Value) is { } table)
+                tableReferences[local.Local] = table;
             var name = plan.GetIdentifier(local.Local);
             return new CudaExpressionIr(
                 reference.Prefix,
@@ -5436,6 +5448,26 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     : null)
             .FirstOrDefault(static value => value is not null);
 
+    // The table or parameter a ref local points into, if any.
+    private IFieldSymbol? FindTableAlias(IOperation operation) =>
+        UnwrapIdentity(operation) is ILocalReferenceOperation local
+            ? tableReferences.GetValueOrDefault(local.Local)
+            : null;
+
+    // The table or parameter that a reference to this place points into. A write through the reference would change
+    // the C# field, which the device cannot do.
+    private IFieldSymbol? FindReferencedTable(IOperation operation) => UnwrapIdentity(operation) switch
+    {
+        IArrayElementReferenceOperation element =>
+            TryGetConstantArrayField(element.ArrayReference)?.Symbol ??
+            TryGetParameterField(element.ArrayReference)?.Symbol,
+        IFieldReferenceOperation field => TryGetParameterField(field)?.Symbol,
+        ILocalReferenceOperation local => tableReferences.GetValueOrDefault(local.Local),
+        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
+            FindReferencedTable(conditional.WhenTrue) ?? FindReferencedTable(whenFalse),
+        _ => null
+    };
+
     private void RejectWrite(CudaPlaceIr place, IOperation target)
     {
         if (target is ILocalReferenceOperation local &&
@@ -5453,7 +5485,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 target.Syntax.ToString()));
             return;
         }
-        var constant = FindConstantArrayField(target);
+        var constant = FindConstantArrayField(target) ?? FindTableAlias(target);
         if (constant is not null)
         {
             diagnostics.Add(Diagnostic.Create(
