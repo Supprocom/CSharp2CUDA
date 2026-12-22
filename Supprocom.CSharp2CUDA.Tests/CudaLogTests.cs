@@ -88,7 +88,6 @@ public sealed class CudaLogTests
     public void NvrtcCompilesGeneratedLogAndWeeklyFormulaModule()
     {
         using var runtime = CreateRuntime();
-        Assert.NotNull(runtime);
     }
 
     [CudaFact]

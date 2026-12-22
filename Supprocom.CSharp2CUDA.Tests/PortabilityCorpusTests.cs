@@ -96,7 +96,6 @@ public sealed class PortabilityCorpusTests
 
         RetainCudaSource(result.Source);
         using var runtime = CudaTestRuntime.Create(result.Source + MathOracleSource);
-        Assert.NotNull(runtime);
     }
 
     [CudaFact]

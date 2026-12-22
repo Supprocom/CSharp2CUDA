@@ -43,7 +43,6 @@ public sealed class CudaRealExecutionTests
     public void NvrtcCompilesEveryAcceptedAdvancedProbe()
     {
         using var runtime = CreateRuntime();
-        Assert.NotNull(runtime);
     }
 
     [CudaFact]
