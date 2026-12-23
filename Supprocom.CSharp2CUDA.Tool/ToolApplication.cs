@@ -25,10 +25,12 @@ internal static class ToolApplication
                 ToolCommandKind.Scaffold => await ScaffoldAsync(
                     command,
                     output,
+                    error,
                     cancellationToken).ConfigureAwait(false),
                 ToolCommandKind.Refresh => await RefreshAsync(
                     command,
                     output,
+                    error,
                     cancellationToken).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("The command kind is not valid.")
             };
@@ -137,6 +139,7 @@ internal static class ToolApplication
     private static async Task<int> ScaffoldAsync(
         ToolCommand command,
         TextWriter output,
+        TextWriter error,
         CancellationToken cancellationToken)
     {
         var outputDirectory = Path.GetFullPath(command.OutputPath!);
@@ -172,6 +175,7 @@ internal static class ToolApplication
     private static async Task<int> RefreshAsync(
         ToolCommand command,
         TextWriter output,
+        TextWriter error,
         CancellationToken cancellationToken)
     {
         var outputDirectory = Path.GetFullPath(command.OutputPath!);

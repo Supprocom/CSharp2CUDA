@@ -47,31 +47,12 @@ public sealed class ToolScaffoldWarningTests : IDisposable
             "namespace Algorithms; public static class Arithmetic { public static int Twice(int value) => value * 2; }").ConfigureAwait(true);
         await WriteAsync(Path.Combine(directory, "Marked.cs"), "public static class Marked { }").ConfigureAwait(true);
         await WriteAsync(Path.Combine(directory, "extra.txt"), "extra").ConfigureAwait(true);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        using var output = new StringWriter();
-        using var error = new StringWriter();
+        var run = await ScaffoldAsync(project).ConfigureAwait(true);
 
-        var exitCode = await ToolApplication.RunAsync(
-            [
-                "scaffold",
-                "--project",
-                project,
-                "--method",
-                "Algorithms.Arithmetic.Twice(int)",
-                "--mapping",
-                "elementwise",
-                "--output",
-                Path.Combine(testRoot, "scaffold")
-            ],
-            output,
-            error,
-            timeout.Token).ConfigureAwait(true);
-
-        var warnings = error.ToString();
-        Assert.Equal(0, exitCode);
-        Assert.Contains("Marked.cs' is not in the scaffold", warnings, StringComparison.Ordinal);
-        Assert.Contains("AdditionalFiles 'extra.txt': the metadata Kind is not copied", warnings, StringComparison.Ordinal);
-        Assert.Contains(".dll' is not in the scaffold", warnings, StringComparison.Ordinal);
+        Assert.Equal(0, run.ExitCode);
+        Assert.Contains("Marked.cs' is not in the scaffold", run.Error, StringComparison.Ordinal);
+        Assert.Contains("AdditionalFiles 'extra.txt': the metadata Kind is not copied", run.Error, StringComparison.Ordinal);
+        Assert.Contains(".dll' is not in the scaffold", run.Error, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -81,12 +62,43 @@ public sealed class ToolScaffoldWarningTests : IDisposable
         var library = Path.Combine(testRoot, "library");
         var feed = Path.Combine(testRoot, "feed");
         Directory.CreateDirectory(directory);
+        await WriteOfflineFeedAsync(feed, library).ConfigureAwait(true);
+        var project = Path.Combine(directory, "Algorithms.csproj");
+        await WriteAsync(
+            project,
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="../library/Library.csproj" />
+                <PackageReference Include="Offline.Package" Version="1.0.0" />
+              </ItemGroup>
+            </Project>
+            """).ConfigureAwait(true);
+        await WriteAsync(
+            Path.Combine(directory, "Algorithm.cs"),
+            "namespace Algorithms; public static class Arithmetic { public static int Twice(int value) => value * 2; }").ConfigureAwait(true);
+
+        var run = await ScaffoldAsync(project).ConfigureAwait(true);
+
+        Assert.Equal(string.Empty, run.Error);
+        Assert.Equal(0, run.ExitCode);
+    }
+
+    private async Task WriteOfflineFeedAsync(string feed, string library)
+    {
         Directory.CreateDirectory(library);
         Directory.CreateDirectory(feed);
         // A package of this test's own, so that restore needs no network.
-        using (var package = ZipFile.Open(Path.Combine(feed, "offline.package.1.0.0.nupkg"), ZipArchiveMode.Create))
+        var path = Path.Combine(feed, "offline.package.1.0.0.nupkg");
+        var package = await ZipFile.OpenAsync(path, ZipArchiveMode.Create, CancellationToken.None).ConfigureAwait(true);
+        await using (package.ConfigureAwait(true))
         {
-            await using var nuspec = new StreamWriter(package.CreateEntry("Offline.Package.nuspec").Open());
+            var entry = await package.CreateEntry("Offline.Package.nuspec").OpenAsync(CancellationToken.None).ConfigureAwait(true);
+            var nuspec = new StreamWriter(entry);
+            await using var closeNuspec = nuspec.ConfigureAwait(true);
             await nuspec.WriteAsync(
                 """
                 <package>
@@ -121,27 +133,13 @@ public sealed class ToolScaffoldWarningTests : IDisposable
               </PropertyGroup>
             </Project>
             """).ConfigureAwait(true);
-        var project = Path.Combine(directory, "Algorithms.csproj");
-        await WriteAsync(
-            project,
-            """
-            <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
-              </PropertyGroup>
-              <ItemGroup>
-                <ProjectReference Include="../library/Library.csproj" />
-                <PackageReference Include="Offline.Package" Version="1.0.0" />
-              </ItemGroup>
-            </Project>
-            """).ConfigureAwait(true);
-        await WriteAsync(
-            Path.Combine(directory, "Algorithm.cs"),
-            "namespace Algorithms; public static class Arithmetic { public static int Twice(int value) => value * 2; }").ConfigureAwait(true);
+    }
+
+    private async Task<(int ExitCode, string Error)> ScaffoldAsync(string project)
+    {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         using var output = new StringWriter();
         using var error = new StringWriter();
-
         var exitCode = await ToolApplication.RunAsync(
             [
                 "scaffold",
@@ -157,9 +155,7 @@ public sealed class ToolScaffoldWarningTests : IDisposable
             output,
             error,
             timeout.Token).ConfigureAwait(true);
-
-        Assert.Equal(string.Empty, error.ToString());
-        Assert.Equal(0, exitCode);
+        return (exitCode, error.ToString());
     }
 
     public void Dispose()
