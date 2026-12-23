@@ -57,6 +57,20 @@ public sealed class CudaSameMeaningTests
         Compare(body, SharedMemoryModuleSource(body), ModuleSource(plain));
     }
 
+    // The managed member of an inline array is a pointer, so C#'s value is that of the same statements over an array.
+    [CudaFact]
+    public void CudaReadsAndWritesElementsOfAMisalignedInlineArray()
+    {
+        const string rest = " v[0] = a; v[1] = b; v[0]++; ++v[1]; v[1] += a; v[i] = v[i] * 3 + v[1 - i]; int r = v[0] * 100 + v[1];";
+        const string cells = " w[0].X = a; w[1].Y = b; w[1].Y += 2; w[i].X++; return r * 10000 + w[0].X * 100 + w[1].X * 10 + w[1].Y;";
+        var cuda = "int i = a & 1; PackedBuffered s = default; PackedBuffered* v = &s; PackedCells c = default; PackedCells* w = &c;" +
+            rest.Replace("v[", "v->V[", StringComparison.Ordinal) +
+            cells.Replace("w[", "w->Items[", StringComparison.Ordinal);
+        var plain = "int i = a & 1; int* v = stackalloc int[2]; Cell* w = stackalloc Cell[2];" + rest + cells;
+
+        Compare("misaligned_inline_array", ModuleSource(cuda), ModuleSource(plain));
+    }
+
     // Only a kernel declares shared memory, so it declares the array and the case takes it.
     private static string SharedMemoryModuleSource(string body) =>
         body.Contains("Cuda.Atomic", StringComparison.Ordinal)
@@ -262,6 +276,11 @@ public sealed class CudaSameMeaningTests
     [InlineData("Tight t = default; Cuda.AtomicAdd(ref t.B, 1L); return 0;")]
     [InlineData("Framed f = default; int y; default(Bumping).Deconstruct(out f.In.A, out y); return y;")]
     [InlineData("PackedBuffered b = default; return Use(&b); static int Use(PackedBuffered* p) { var s = new Span<int>(p->V, 2); return s[0]; }")]
+    [InlineData("PackedBuffered b = default; PackedBuffered* p = &b; ref int r = ref p->V[0]; r = 1; return 0;")]
+    [InlineData("PackedBuffered b = default; PackedBuffered* p = &b; int* q = &p->V[0]; return *q;")]
+    [InlineData("PackedBuffered b = default; PackedBuffered* p = &b; Set(ref p->V[a & 1]); return 0; static void Set(ref int v) => v = 1;")]
+    [InlineData("PackedBuffered b = default; PackedBuffered* p = &b; Cuda.AtomicAdd(ref p->V[0], 1); return 0;")]
+    [InlineData("PackedCells c = default; PackedCells* p = &c; Set(ref p->Items[0].X); return 0; static void Set(ref int v) => v = 1;")]
     public void TranspileRefusesAPointerToAMisalignedMember(string body)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
@@ -402,6 +421,19 @@ public sealed class CudaSameMeaningTests
         {
             public byte Head;
             [CudaInlineArray(2)] public int* V;
+        }
+
+        internal struct Cell
+        {
+            public int X;
+            public int Y;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+        internal unsafe struct PackedCells
+        {
+            public byte Head;
+            [CudaInlineArray(2)] public Cell* Items;
         }
 
         internal readonly unsafe record struct Bumping(Counter C)

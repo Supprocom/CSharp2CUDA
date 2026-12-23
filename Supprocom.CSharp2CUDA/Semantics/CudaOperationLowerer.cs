@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Emission;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
 
@@ -1290,6 +1291,22 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaExpressionIr LowerPointerElement(IOperation element)
     {
+        if (TryGetInlineArray(element, out var array) && IsMisaligned(array))
+        {
+            var place = LowerPlace(element);
+            return new CudaExpressionIr(
+                place.Prefix,
+                new CudaValueIr(
+                    place.AccessCode,
+                    place.Type,
+                    CudaEffectIr.Read,
+                    false,
+                    element.Syntax.GetLocation())
+                {
+                    PointsToReadOnly = place.HoldsReadOnlyPointer
+                });
+        }
+
         var children = element.ChildOperations.ToArray();
         CudaExpressionIr targetExpression;
         CudaExpressionIr indexExpression;
@@ -4902,26 +4919,91 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         while (operation is IParenthesizedOperation parenthesized)
             operation = parenthesized.Operand;
         actual = needed = 0;
+        if (TryGetInlineArray(operation, out var array))
+            return TryGetElementAlignment(array, out actual, out needed);
         var (member, instance) = operation switch
         {
             IFieldReferenceOperation field => ((ISymbol)field.Field, field.Instance),
             IPropertyReferenceOperation property => (property.Property, property.Instance),
             _ => (null, null)
         };
-        if (member is null || instance is null ||
-            !plan.TryGetStruct(member.ContainingType, out var structure) ||
-            structure.Layout is not { } layout ||
-            layout.Fields.FirstOrDefault(item =>
-                SymbolEqualityComparer.Default.Equals(item.Member.Symbol, member)) is not { } place)
-        {
+        if (member is null || instance is null || !TryGetFieldLayout(member, out var layout, out var place))
             return false;
-        }
 
         // A struct that is not itself a member lies as its own layout asks.
         var holder = TryGetMemberAlignment(instance, out var outer, out _) ? outer : layout.Alignment;
         actual = place.Offset == 0 ? holder : Math.Min(holder, place.Offset & -place.Offset);
         needed = place.TypeAlignment;
         return true;
+    }
+
+    private bool TryGetFieldLayout(ISymbol member, out CudaStructLayout layout, out CudaFieldLayout field)
+    {
+        layout = null!;
+        field = null!;
+        if (!plan.TryGetStruct(member.ContainingType, out var structure) || structure.Layout is not { } found)
+            return false;
+        layout = found;
+        field = found.Fields.FirstOrDefault(item =>
+            SymbolEqualityComparer.Default.Equals(item.Member.Symbol, member))!;
+        return field is not null;
+    }
+
+    // The elements lie one size apart from where the array starts, whichever the index is.
+    private bool TryGetElementAlignment(IFieldReferenceOperation array, out int actual, out int needed)
+    {
+        if (!TryGetMemberAlignment(array, out actual, out needed) ||
+            !TryGetFieldLayout(array.Field, out _, out var field))
+        {
+            return false;
+        }
+        var stride = field.Size / field.Member.InlineArrayLength;
+        actual = Math.Min(actual, stride & -stride);
+        return true;
+    }
+
+    // The inline array whose element the operation is, for an operation that is one.
+    private bool TryGetInlineArray(IOperation element, out IFieldReferenceOperation array)
+    {
+        array = null!;
+        if (!IsPointerElement(element))
+            return false;
+        var target = element.ChildOperations.Count == 2
+            ? element.ChildOperations.First()
+            : element.Syntax is ElementAccessExpressionSyntax syntax
+                ? semanticModel.GetOperation(syntax.Expression)
+                : null;
+        if (target is not IFieldReferenceOperation reference || !IsInlineArrayMember(reference))
+            return false;
+        array = reference;
+        return true;
+    }
+
+    // An element of a misaligned inline array is named through the array, so no pointer to it or to the array is made.
+    private CudaPlaceIr LowerMisalignedElementPlace(IOperation element, IFieldReferenceOperation array)
+    {
+        var holder = LowerPlace(array);
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        prefix.AddRange(holder.Prefix);
+        var index = Materialize(
+            element.ChildOperations.Count == 2
+                ? LowerOperation(element.ChildOperations.Last())
+                : LowerExpression(((ElementAccessExpressionSyntax)element.Syntax).ArgumentList.Arguments[0].Expression),
+            prefix);
+        var access = $"({holder.AccessCode})[{index.Code}]";
+        var type = element.Type ?? semanticModel.GetTypeInfo(element.Syntax).Type!;
+        return new CudaPlaceIr(
+            prefix.ToImmutable(),
+            access,
+            $"&({access})",
+            type,
+            CudaEffectIr.Read,
+            element.Syntax.GetLocation())
+        {
+            Packed = IsMisaligned(element)
+                ? new CudaPackedMember(holder, $"[{index.Code}]", element.Syntax) { IsElement = true }
+                : null
+        };
     }
 
     // The one rule for an address that leaves the expression: none may point to a misaligned member.
@@ -5101,6 +5183,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaPlaceIr LowerPointerElementPlace(IOperation element)
     {
+        if (TryGetInlineArray(element, out var array) && IsMisaligned(array))
+            return LowerMisalignedElementPlace(element, array);
+
         var children = element.ChildOperations.ToArray();
         CudaExpressionIr targetExpression;
         CudaExpressionIr indexExpression;
@@ -5370,7 +5455,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (packed.Container is not { } container)
             return place.AccessCode;
         if (container.Packed is { } outer)
-            return $"({PinnedPath(container, outer, prefix)}).{packed.Name}";
+            return $"({PinnedPath(container, outer, prefix)}){(packed.IsElement ? string.Empty : ".")}{packed.Name}";
         return $"({MaterializeAddress(container with { Prefix = [] }, prefix).Code})->{packed.Name}";
     }
 
