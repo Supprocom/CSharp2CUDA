@@ -9,4 +9,5 @@ namespace Supprocom.CSharp2CUDA.Tool;
 internal sealed record CudaScaffoldPlan(
     string OutputDirectory,
     ImmutableDictionary<string, string> Files,
-    CudaScaffoldManifest Manifest);
+    CudaScaffoldManifest Manifest,
+    ImmutableArray<string> Warnings);

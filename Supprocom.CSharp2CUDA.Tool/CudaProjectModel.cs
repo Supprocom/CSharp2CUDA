@@ -28,7 +28,8 @@ internal sealed record CudaProjectModel(
     ImmutableArray<CudaProjectItem> PackageReferences,
     ImmutableArray<CudaProjectItem> ProjectReferences,
     ImmutableArray<CudaProjectItem> AdditionalFiles,
-    ImmutableArray<CudaProjectItem> AnalyzerFiles)
+    ImmutableArray<CudaProjectItem> AnalyzerFiles,
+    ImmutableArray<string> LeftOut)
 {
     public static CudaProjectModel Load(string projectPath)
     {
@@ -46,7 +47,12 @@ internal sealed record CudaProjectModel(
         try
         {
             var project = collection.LoadProject(projectPath);
-            var sourceFiles = GetSourceFiles(project, projectDirectory);
+            var intermediateRoot = GetFullDirectory(
+                projectDirectory,
+                FirstNonempty(project.GetPropertyValue("BaseIntermediateOutputPath"), "obj"));
+            var leftOut = new List<string>();
+            var sourceFiles = GetSourceFiles(project, projectDirectory, intermediateRoot, leftOut);
+            var analyzerFiles = GetProjectAnalyzers(project, projectPath, projectDirectory, intermediateRoot, leftOut);
 
             return new CudaProjectModel(
                 projectPath,
@@ -66,14 +72,8 @@ internal sealed record CudaProjectModel(
                 GetItems(project, "PackageReference", projectDirectory),
                 GetItems(project, "ProjectReference", projectDirectory),
                 GetItems(project, "AdditionalFiles", projectDirectory),
-                GetItems(
-                    project,
-                    "Analyzer",
-                    projectDirectory,
-                    item => string.Equals(
-                        item.Xml.ContainingProject.FullPath,
-                        projectPath,
-                        StringComparison.OrdinalIgnoreCase)));
+                analyzerFiles,
+                leftOut.ToImmutableArray());
         }
         finally
         {
@@ -82,35 +82,61 @@ internal sealed record CudaProjectModel(
         }
     }
 
+    // Files below the intermediate directory need no line: the build creates them again.
+    // A Compile item without a file has refused the project in CudaProjectLoader.
     private static ImmutableArray<string> GetSourceFiles(
         Microsoft.Build.Evaluation.Project project,
-        string projectDirectory)
+        string projectDirectory,
+        string intermediateRoot,
+        List<string> leftOut)
     {
-        var intermediateRoot = GetFullDirectory(
-            projectDirectory,
-            FirstNonempty(
-                project.GetPropertyValue("BaseIntermediateOutputPath"),
-                "obj"));
-        return project.GetItems("Compile")
-            .Where(static item => !GetBooleanMetadata(item, "AutoGen") &&
-                !GetBooleanMetadata(item, "DesignTime") &&
-                !GetBooleanMetadata(item, "Generated"))
-            .Select(item => GetItemFullPath(item, projectDirectory))
-            .Where(path => path is not null &&
-                File.Exists(path) &&
-                !IsBelow(path, intermediateRoot))
-            .Select(static path => path!)
+        var sources = project.GetItems("Compile")
+            .Select(item => (
+                FullPath: GetItemFullPath(item, projectDirectory),
+                Marked: GetBooleanMetadata(item, "AutoGen") ||
+                    GetBooleanMetadata(item, "DesignTime") ||
+                    GetBooleanMetadata(item, "Generated")))
+            .Where(item => item.FullPath is not null &&
+                File.Exists(item.FullPath) &&
+                !IsBelow(item.FullPath, intermediateRoot))
+            .ToLookup(static item => item.Marked, static item => item.FullPath!);
+        leftOut.AddRange(sources[true].Distinct(PathComparer).Select(static path =>
+            $"Source file '{path}' is not in the scaffold: it is marked AutoGen, DesignTime or Generated."));
+        return sources[false]
             .Distinct(PathComparer)
             .OrderBy(static path => path, PathComparer)
             .ToImmutableArray();
     }
 
+    private static ImmutableArray<CudaProjectItem> GetProjectAnalyzers(
+        Microsoft.Build.Evaluation.Project project,
+        string projectPath,
+        string projectDirectory,
+        string intermediateRoot,
+        List<string> leftOut)
+    {
+        var analyzers = project.GetItems("Analyzer").ToLookup(item => string.Equals(
+            item.Xml.ContainingProject.FullPath,
+            projectPath,
+            StringComparison.OrdinalIgnoreCase));
+        // The SDK marks the analyzers it adds, and adds them to the scaffold again.
+        leftOut.AddRange(analyzers[false]
+            .Where(static item => !GetBooleanMetadata(item, "IsImplicitlyDefined"))
+            .Select(item => GetItemFullPath(item, projectDirectory))
+            .Where(path => path is not null && !IsBelow(path, intermediateRoot))
+            .Select(static path =>
+                $"Analyzer '{path}' is not in the scaffold: it comes from an imported file, and only analyzers named in the project file are copied."));
+        return ToProjectItems(analyzers[true], projectDirectory);
+    }
+
     private static ImmutableArray<CudaProjectItem> GetItems(
         Microsoft.Build.Evaluation.Project project,
         string itemType,
-        string projectDirectory,
-        Func<ProjectItem, bool>? predicate = null) => project.GetItems(itemType)
-        .Where(item => predicate?.Invoke(item) ?? true)
+        string projectDirectory) => ToProjectItems(project.GetItems(itemType), projectDirectory);
+
+    private static ImmutableArray<CudaProjectItem> ToProjectItems(
+        IEnumerable<ProjectItem> items,
+        string projectDirectory) => items
         .Select(item => new CudaProjectItem(
             item.EvaluatedInclude,
             GetItemFullPath(item, projectDirectory),
@@ -119,9 +145,20 @@ internal sealed record CudaProjectModel(
                 .ToImmutableDictionary(
                     static metadata => metadata.Name,
                     static metadata => metadata.EvaluatedValue,
-                    StringComparer.OrdinalIgnoreCase)))
+                    StringComparer.OrdinalIgnoreCase),
+            GetOwnMetadataNames(item)))
         .OrderBy(static item => item.Include, StringComparer.OrdinalIgnoreCase)
         .ToImmutableArray();
+
+    // DirectMetadata leaves out what item definitions give every item of a type.
+    private static ImmutableArray<string> GetOwnMetadataNames(ProjectItem item) =>
+        GetBooleanMetadata(item, "IsImplicitlyDefined")
+            ? []
+            : item.DirectMetadata
+                .Where(static metadata => !string.IsNullOrWhiteSpace(metadata.EvaluatedValue))
+                .Select(static metadata => metadata.Name)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToImmutableArray();
 
     private static string? GetItemFullPath(ProjectItem item, string projectDirectory)
     {

@@ -13,4 +13,5 @@ namespace Supprocom.CSharp2CUDA.Tool;
 internal sealed record CudaProjectItem(
     string Include,
     string? FullPath,
-    ImmutableDictionary<string, string> Metadata);
+    ImmutableDictionary<string, string> Metadata,
+    ImmutableArray<string> OwnMetadata);
