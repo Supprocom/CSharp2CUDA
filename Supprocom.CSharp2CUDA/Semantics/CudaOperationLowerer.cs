@@ -1962,11 +1962,24 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var viewName = readOnly
             ? "csharp2cuda_readonly_array_view"
             : "csharp2cuda_array_view";
+        // The cast below would drop const, so what may only be read becomes a read-only view or none.
+#pragma warning disable HLQ005 // Exactly one parameter has this ordinal; First would silently accept duplicates.
+        var pointer = creation.Arguments.Single(static item => item.Parameter?.Ordinal == 0).Value;
+#pragma warning restore HLQ005
+        var overReadOnly = address.PointsToReadOnly || IsReadOnlyPointerExpression(pointer, throughCasts: true);
+        if (overReadOnly && !readOnly)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                pointer.Syntax.GetLocation(),
+                pointer.Syntax.ToString()));
+        }
+        var elementPointer = overReadOnly ? $"const {elementName}*" : $"{elementName}*";
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
                 // C# takes the address as void*; the view takes a pointer to its element.
-                $"{viewName}<{elementName}>(({elementName}*)({address.Code}), {length.Code})",
+                $"{viewName}<{elementName}>(({elementPointer})({address.Code}), {length.Code})",
                 creation.Type,
                 CudaEffectIr.None,
                 false,
@@ -6010,7 +6023,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     // True when the emitted C++ type of the expression is a pointer to const: a [CudaReadOnly] pointer
     // parameter, a local declared so, arithmetic on one, and a pointer loaded through one.
     // A pointer cast emits a cast to the plain type, so it ends the search.
-    private bool IsReadOnlyPointerExpression(IOperation operation)
+    private bool IsReadOnlyPointerExpression(IOperation operation, bool throughCasts = false)
     {
         while (true)
         {
@@ -6018,6 +6031,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 operation = parenthesized.Operand;
             else if (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
                 operation = conversion.Operand;
+            else if (throughCasts &&
+                operation is IConversionOperation { Type: IPointerTypeSymbol, Operand.Type: IPointerTypeSymbol } cast)
+                operation = cast.Operand;
             else
                 break;
         }
@@ -6030,17 +6046,17 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             case ILocalReferenceOperation { Local: var local }:
                 return readOnlyPointerLocals.Contains(local);
             case IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary:
-                return IsReadOnlyPointerExpression(binary.LeftOperand) ||
-                    IsReadOnlyPointerExpression(binary.RightOperand);
+                return IsReadOnlyPointerExpression(binary.LeftOperand, throughCasts) ||
+                    IsReadOnlyPointerExpression(binary.RightOperand, throughCasts);
             case IIncrementOrDecrementOperation increment:
-                return IsReadOnlyPointerExpression(increment.Target);
+                return IsReadOnlyPointerExpression(increment.Target, throughCasts);
             case IAssignmentOperation assignment:
-                return IsReadOnlyPointerExpression(assignment.Target);
+                return IsReadOnlyPointerExpression(assignment.Target, throughCasts);
         }
         if (IsPointerIndirection(operation))
-            return IsReadOnlyPointerExpression(operation.ChildOperations.First());
+            return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
         if (IsPointerElement(operation))
-            return IsReadOnlyPointerExpression(operation.ChildOperations.First());
+            return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
         return false;
     }
 
