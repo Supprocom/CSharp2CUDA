@@ -4191,8 +4191,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var value = Materialize(LowerOperation(selection.Value), prefix);
         var resultName = NewTemporaryName();
+        var overReadOnly = IsReadOnlyPointerExpression(selection);
         prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(selection.Type, false, selection.Syntax.GetLocation()),
+            FormatType(selection.Type, overReadOnly, selection.Syntax.GetLocation()),
             resultName,
             null,
             false,
@@ -4259,7 +4260,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 selection.Type,
                 CudaEffectIr.None,
                 true,
-                selection.Syntax.GetLocation()));
+                selection.Syntax.GetLocation())
+            {
+                PointsToReadOnly = overReadOnly
+            });
     }
 
     private CudaExpressionIr LowerIsPattern(IIsPatternOperation operation)
@@ -4387,8 +4391,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             false,
             selection.Value.Syntax.GetLocation()));
         var resultName = NewTemporaryName();
+        var overReadOnly = IsReadOnlyPointerExpression(selection);
         prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(selection.Type!, false, selection.Syntax.GetLocation()),
+            FormatType(selection.Type!, overReadOnly, selection.Syntax.GetLocation()),
             resultName,
             null,
             false,
@@ -4444,7 +4449,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 selection.Type,
                 CudaEffectIr.None,
                 true,
-                selection.Syntax.GetLocation()));
+                selection.Syntax.GetLocation())
+            {
+                PointsToReadOnly = overReadOnly
+            });
     }
 
     private bool TryLowerCaseClause(
@@ -6344,6 +6352,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 return IsReadOnlyPointerExpression(increment.Target, throughCasts);
             case IAssignmentOperation assignment:
                 return IsReadOnlyPointerExpression(assignment.Target, throughCasts);
+            case ISwitchExpressionOperation selection:
+                return selection.Arms.Any(arm => IsReadOnlyPointerExpression(arm.Value, throughCasts));
             case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
                 return IsReadOnlyPointerExpression(conditional.WhenTrue, throughCasts) ||
                     IsReadOnlyPointerExpression(whenFalse, throughCasts);
