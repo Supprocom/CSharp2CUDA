@@ -255,6 +255,20 @@ public sealed class CudaTrapTests
     public Task CudaValueKernelGivesTheManagedValue(string kernel, long left, long right) =>
         SameValue(kernel, left, right);
 
+    // Forms that could throw and that have no translation, so no kernel can give a value for them.
+    [Theory]
+    [InlineData("", "int quotient = Math.DivRem(left[0], right[0], out int rest); result[0] = quotient + rest;")]
+    [InlineData("[System.Runtime.CompilerServices.InlineArray(4)] public struct Four { private int first; }",
+        "Four cells = default; result[0] = cells[left[0]];")]
+    [InlineData("", "result[0] = checked(left[0] + right[0]);")]
+    [InlineData("", "result[0] = checked((short)left[0]);")]
+    public void TranspileRefusesAThrowingFormWithoutATranslation(string declaration, string body)
+    {
+        var result = CudaTestCompiler.Transpile(Module(declaration, "int", body));
+
+        Assert.False(result.Succeeded, result.Source);
+    }
+
     private static async Task Trapped(string name, long left, long right)
     {
         Assert.ThrowsAny<Exception>(() => Managed(name, left, right));
@@ -276,9 +290,16 @@ public sealed class CudaTrapTests
     private static string Source(string name)
     {
         var (type, body) = Kernels[name];
+        return Module(string.Empty, type, body);
+    }
+
+    private static string Module(string declaration, string type, string body)
+    {
         return $$"""
             using System;
             using Supprocom.CSharp2CUDA;
+
+            {{declaration}}
 
             [TranspileToCUDA]
             public static unsafe class TrapModule
