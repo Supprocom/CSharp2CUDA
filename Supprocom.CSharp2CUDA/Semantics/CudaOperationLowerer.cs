@@ -647,7 +647,7 @@ internal sealed class CudaOperationLowerer(
         return new CudaExpressionIr(
             place.Prefix,
             new CudaValueIr(
-                place.AddressCode,
+                EscapingAddress(place),
                 pointerType,
                 place.Effects,
                 false,
@@ -884,6 +884,13 @@ internal sealed class CudaOperationLowerer(
         var fieldInstance = field.Instance;
         if (fieldInstance is null)
             return ReferenceExpression(name, field.Type, field.Syntax.GetLocation());
+
+        // The value of an inline array is its address. Only an element access keeps it inside the expression.
+        if (IsInlineArrayMember(field) && IsMisaligned(field) &&
+            !(field.Parent is { } parent && IsPointerElement(parent)))
+        {
+            ReportUnsupported(field.Syntax);
+        }
 
         return LowerInstanceField(field, fieldInstance, name);
     }
@@ -1362,7 +1369,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             place.Prefix,
             new CudaValueIr(
-                place.AddressCode,
+                EscapingAddress(place),
                 address.Type,
                 place.Effects,
                 false,
@@ -1483,7 +1490,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             if (invocation.Instance is null)
                 return UnsupportedExpression(invocation);
-            arguments[0] = NeedsDefensiveCopy(invocation.Instance, invocation.TargetMethod)
+            arguments[0] = NeedsCopy(invocation.Instance, invocation.TargetMethod)
                 ? LowerCopyAddress(invocation.Instance, prefix)
                 : MaterializeAddress(LowerPlace(invocation.Instance), prefix).Code;
         }
@@ -1772,7 +1779,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (parameter.RefKind == RefKind.None)
             return Materialize(LowerOperation(operation), prefix).Code;
 
-        if (IsAddressable(operation))
+        // An in argument of a misaligned member is a copy: the callee only reads it.
+        if (IsAddressable(operation) &&
+            !(parameter.RefKind == RefKind.In && IsMisaligned(operation)))
             return MaterializeAddress(LowerPlace(operation), prefix).Code;
 
         if (parameter.RefKind != RefKind.In)
@@ -1813,7 +1822,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             else
             {
                 prefix.AddRange(location.Prefix);
-                address = location.AddressCode;
+                address = EscapingAddress(location);
             }
         }
         if (call.Kind == CudaCallKind.SignedInt64Atomic)
@@ -2793,7 +2802,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var place = LowerPlace(assignment.Target);
         RejectWrite(place, assignment.Target);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var address = MaterializeAddress(place, prefix);
+        var address = MaterializeTarget(place, prefix);
         var value = Materialize(LowerOperation(assignment.Value), prefix);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
@@ -3224,7 +3233,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         var place = LowerPlace(target);
         RejectWrite(place, target);
-        targets.Add(target, $"*({MaterializeAddress(place, prefix).Code})");
+        targets.Add(target, $"*({MaterializeTarget(place, prefix).Code})");
     }
 
     // A variable, and a field of one held by value, stay where they are whatever is evaluated or assigned.
@@ -3456,7 +3465,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         ImmutableArray<CudaStatementIr>.Builder prefix,
         IMethodSymbol? member = null)
     {
-        if (member is not null && NeedsDefensiveCopy(instance, member))
+        if (member is not null && NeedsCopy(instance, member))
             return LowerCopyAddress(instance, prefix);
 
         // p->Member: Roslyn reports the instance as an implicit operation of the struct type whose only child is the pointer p.
@@ -3537,11 +3546,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             statements.AddRange(place.Prefix);
             statements.Add(CreateAssignmentStatement(
                 name,
-                new CudaValueIr($"({typeName})({place.AddressCode})", pointerType, place.Effects, false, location),
+                new CudaValueIr($"({typeName})({EscapingAddress(place)})", pointerType, place.Effects, false, location),
                 location));
             return new CudaStatementGroupIr(statements.ToImmutable(), location);
         }
     }
+
+    // A member that only reads gives the same value on a copy, and no pointer to a misaligned struct is made.
+    private bool NeedsCopy(IOperation instance, IMethodSymbol member) =>
+        NeedsDefensiveCopy(instance, member) ||
+        (member.IsReadOnly || member.ContainingType.IsReadOnly) && IsMisaligned(instance);
 
     // C# runs a member that may write on a copy when the variable is readonly, so the original must not change.
     private bool NeedsDefensiveCopy(IOperation instance, IMethodSymbol member) =>
@@ -3587,7 +3601,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var place = LowerPlace(assignment.Target);
         RejectWrite(place, assignment.Target);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var address = MaterializeAddress(place, prefix);
+        var address = MaterializeTarget(place, prefix);
         var current = MaterializeValue(
             new CudaValueIr(
                 $"*({address.Code})",
@@ -3673,7 +3687,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var place = LowerPlace(increment.Target);
         RejectWrite(place, increment.Target);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var address = MaterializeAddress(place, prefix);
+        var address = MaterializeTarget(place, prefix);
         if (TryGetUserDefinedCall(
                 increment.OperatorMethod,
                 out var incrementTarget,
@@ -4679,6 +4693,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
                     var name = plan.GetIdentifier(propertyPlan.Symbol);
                     string access;
+                    CudaPlaceIr? container = null;
                     if (property.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression))
                     {
                         access = $"({Materialize(LowerOperation(property.Instance), prefix).Code})->{name}";
@@ -4689,6 +4704,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         var owner = LowerPlace(property.Instance);
                         prefix.AddRange(owner.Prefix);
                         access = $"({owner.AccessCode}).{name}";
+                        container = owner;
                     }
                     else
                     {
@@ -4700,7 +4716,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         $"&({access})",
                         property.Type!,
                         CudaEffectIr.Read,
-                        property.Syntax.GetLocation());
+                        property.Syntax.GetLocation())
+                    {
+                        Packed = PackedMember(property, container, name)
+                    };
                 }
             case IPropertyReferenceOperation property when
                 property.Property.IsIndexer &&
@@ -4809,6 +4828,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         string access;
+        CudaPlaceIr? container = null;
         if (IsPointerMemberAccess(field))
         {
             var instance = Materialize(LowerOperation(fieldInstance), prefix);
@@ -4828,6 +4848,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             var instance = LowerPlace(fieldInstance);
             prefix.AddRange(instance.Prefix);
             access = $"({instance.AccessCode}).{name}";
+            container = instance;
         }
         else
         {
@@ -4840,7 +4861,60 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             $"&({access})",
             field.Type!,
             CudaEffectIr.Read,
-            field.Syntax.GetLocation());
+            field.Syntax.GetLocation())
+        {
+            Packed = PackedMember(field, container, name)
+        };
+    }
+
+    private CudaPackedMember? PackedMember(IOperation member, CudaPlaceIr? container, string name) =>
+        IsMisaligned(member) ? new CudaPackedMember(container, name, member.Syntax) : null;
+
+    // PTX needs every access aligned to its size; .NET on x64 does not. Pack alone does not decide: an int that a
+    // Pack = 4 struct holds lies where an int must.
+    private bool IsMisaligned(IOperation operation) =>
+        TryGetMemberAlignment(operation, out var actual, out var needed) && actual < needed;
+
+    private bool TryGetMemberAlignment(IOperation operation, out int actual, out int needed)
+    {
+        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+            operation = conversion.Operand;
+        while (operation is IParenthesizedOperation parenthesized)
+            operation = parenthesized.Operand;
+        actual = needed = 0;
+        var (member, instance) = operation switch
+        {
+            IFieldReferenceOperation field => ((ISymbol)field.Field, field.Instance),
+            IPropertyReferenceOperation property => (property.Property, property.Instance),
+            _ => (null, null)
+        };
+        if (member is null || instance is null ||
+            !plan.TryGetStruct(member.ContainingType, out var structure) ||
+            structure.Layout is not { } layout ||
+            layout.Fields.FirstOrDefault(item =>
+                SymbolEqualityComparer.Default.Equals(item.Member.Symbol, member)) is not { } place)
+        {
+            return false;
+        }
+
+        // A struct that is not itself a member lies as its own layout asks.
+        var holder = TryGetMemberAlignment(instance, out var outer, out _) ? outer : layout.Alignment;
+        actual = place.Offset == 0 ? holder : Math.Min(holder, place.Offset & -place.Offset);
+        needed = place.TypeAlignment;
+        return true;
+    }
+
+    // The one rule for an address that leaves the expression: none may point to a misaligned member.
+    private void RefuseMisaligned(CudaPlaceIr place)
+    {
+        if (place.Packed is { } packed)
+            ReportUnsupported(packed.Syntax);
+    }
+
+    private string EscapingAddress(CudaPlaceIr place)
+    {
+        RefuseMisaligned(place);
+        return place.AddressCode;
     }
 
     private static bool TryGetTupleFieldName(IFieldSymbol field, out string name)
@@ -4878,6 +4952,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 CudaEffectIr.None,
                 field.Syntax.GetLocation());
         }
+
+        // Explicit layout is read and written through a typed pointer, so a misaligned field has no translation.
+        if (IsMisaligned(field))
+            ReportUnsupported(field.Syntax);
 
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var instanceAddress = LowerInstanceAddress(field.Instance, prefix);
@@ -5231,10 +5309,23 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return DeclareTemporary(TemporaryTypeName(value.Type, value), value, prefix);
     }
 
+    // The address of what an assignment in this expression writes. It is used only as *(address).
+    private CudaValueIr MaterializeTarget(
+        CudaPlaceIr place,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        if (place.Packed is not { } packed)
+            return MaterializeAddress(place, prefix);
+        prefix.AddRange(place.Prefix);
+        var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(place.Type);
+        return new CudaValueIr(PinPackedAddress(place, packed, prefix), pointerType, place.Effects, false, place.Location);
+    }
+
     private CudaValueIr MaterializeAddress(
         CudaPlaceIr place,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
+        RefuseMisaligned(place);
         prefix.AddRange(place.Prefix);
         var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(place.Type);
         var value = new CudaValueIr(
@@ -5247,6 +5338,21 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (place.HoldsReadOnlyPointer)
             return DeclareTemporary($"{FormatType(place.Type, true, place.Location)}*", value, prefix);
         return MaterializeValue(value, prefix);
+    }
+
+    // The struct that holds the field is pinned, not the field: a temporary of the field's own pointer type would lose
+    // the packing. The place's prefix, its container's included, is already in the list.
+    private string PinPackedAddress(
+        CudaPlaceIr place,
+        CudaPackedMember packed,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        if (packed.Container is not { } container)
+            return place.AddressCode;
+        var instance = container.Packed is { } outer
+            ? PinPackedAddress(container, outer, prefix)
+            : MaterializeAddress(container with { Prefix = [] }, prefix).Code;
+        return $"&(({instance})->{packed.Name})";
     }
 
     private static CudaValueIr ApplyConversion(CudaValueIr value, string? typeName) =>

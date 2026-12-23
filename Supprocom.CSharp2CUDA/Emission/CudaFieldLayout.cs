@@ -9,4 +9,8 @@ internal sealed record CudaFieldLayout(
     CudaStorageMember Member,
     int Offset,
     int Size,
-    int Alignment);
+    int Alignment)
+{
+    // What the type needs on its own; Alignment is this capped by Pack.
+    public int TypeAlignment { get; init; }
+}

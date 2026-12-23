@@ -15,4 +15,8 @@ internal sealed record CudaPlaceIr(
 
     // The place is a pointer variable declared as a pointer to const.
     public bool HoldsReadOnlyPointer { get; init; }
+
+    // Set for a misaligned member. A misaligned access through a typed pointer is undefined on the device, so the
+    // member is written as a member of its struct and no pointer to it leaves the expression.
+    public CudaPackedMember? Packed { get; init; }
 }

@@ -173,6 +173,7 @@ internal sealed class CudaLayoutEngine(
         }
         if (field.InlineArrayLength > 0)
             size = checked(size * field.InlineArrayLength);
+        var typeAlignment = alignment;
         alignment = Math.Min(alignment, pack);
         var fieldOffset = explicitLayout
             ? (int)offsetAttribute!.ConstructorArguments[0].Value!
@@ -189,7 +190,7 @@ internal sealed class CudaLayoutEngine(
             reason = $"field '{field.Symbol.Name}' has an unaligned explicit offset";
             return false;
         }
-        layout = new CudaFieldLayout(field, fieldOffset, size, alignment);
+        layout = new CudaFieldLayout(field, fieldOffset, size, alignment) { TypeAlignment = typeAlignment };
         reason = string.Empty;
         return true;
     }

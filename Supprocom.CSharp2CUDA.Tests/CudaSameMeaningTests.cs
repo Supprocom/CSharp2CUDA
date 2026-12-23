@@ -235,6 +235,27 @@ public sealed class CudaSameMeaningTests
         Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
     }
 
+    // No pointer to a misaligned member may leave the expression: an access through it is undefined on the device.
+    [Theory]
+    [InlineData("Tight t = default; Set(ref t.B); return 0; static void Set(ref long v) => v = 1;")]
+    [InlineData("Tight t = default; Set(out t.B); return 0; static void Set(out long v) => v = 1;")]
+    [InlineData("Tight t = default; ref long r = ref t.B; r = 1; return 0;")]
+    [InlineData("Tight t = default; Tight* p = &t; Pick(p) = 1; return 0; static ref long Pick(Tight* q) => ref q->B;")]
+    [InlineData("Tight t = default; long* q = &t.B; *q = 1; return 0;")]
+    [InlineData("Framed f = default; Pair* q = &f.In; return q->A;")]
+    [InlineData("Moved m = default; m.In.Bump(); return 0;")]
+    [InlineData("Moved m = default; Moved* q = &m; q->In.P = 3; return 0;")]
+    [InlineData("Tight t = default; Cuda.AtomicAdd(ref t.B, 1L); return 0;")]
+    [InlineData("Framed f = default; int y; default(Bumping).Deconstruct(out f.In.A, out y); return y;")]
+    [InlineData("PackedBuffered b = default; return Use(&b); static int Use(PackedBuffered* p) { var s = new Span<int>(p->V, 2); return s[0]; }")]
+    public void TranspileRefusesAPointerToAMisalignedMember(string body)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(body));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal));
+    }
+
     private static string ModuleSource(string body, string types = "", string members = "") => ModuleTemplate
             .Replace("{{types}}", types, StringComparison.Ordinal)
             .Replace("{{members}}", members, StringComparison.Ordinal)
@@ -311,6 +332,51 @@ public sealed class CudaSameMeaningTests
             public long Doubled => A * 2;
             public int this[int i] => i == 0 ? A : B;
             public long Through() => this.Doubled * 3 + this[1];
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+        internal struct Tight
+        {
+            public byte A;
+            public long B;
+            public short C;
+            public int D { get; set; }
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+        internal struct Framed
+        {
+            public byte Head;
+            public Pair In;
+        }
+
+        internal struct Mover
+        {
+            public int A;
+            public int P { readonly get => A; set => A = value; }
+            public void Bump() => A++;
+            public readonly int Twice() => A * 2;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+        internal struct Moved
+        {
+            public byte Head;
+            public Mover In;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 4)]
+        internal struct Quad
+        {
+            public byte Head;
+            public int V;
+        }
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+        internal unsafe struct PackedBuffered
+        {
+            public byte Head;
+            [CudaInlineArray(2)] public int* V;
         }
 
         internal readonly unsafe record struct Bumping(Counter C)
@@ -736,6 +802,46 @@ public sealed class CudaSameMeaningTests
             s.B = b;
             Arrowed* p = &s;
             return (int)(s.Doubled + s[1] * 3 + s.Through() * 5 + p->Doubled * 7 + (*p)[0] * 11);
+            """),
+        ("packed_struct_members_written_in_place", """
+            Tight t = default;
+            t.B = a;
+            t.B += b;
+            t.B++;
+            ++t.C;
+            t.C += (short)b;
+            Tight* p = &t;
+            p->B += 3;
+            p->C--;
+            (*p).B++;
+            (t.B, p->C) = (p->B * 2, (short)(t.C + a));
+            Framed f = default;
+            t.D = a;
+            t.D += b;
+            p->D++;
+            f.In.B = a;
+            f.In.B += 2;
+            f.In.A++;
+            Framed* q = &f;
+            q->In.B++;
+            q->In.A = f.In.B + b;
+            return (int)t.B * 1000 + t.C * 100 + f.In.A * 10 + q->In.B + t.D * 100000;
+            """),
+        ("misaligned_members_copied_for_in_and_readonly_members", """
+            Tight t = default;
+            t.B = a;
+            Moved m = default;
+            m.In.A = b;
+            Moved* q = &m;
+            long r = Read(in t.B) * 100 + Read(t.B) * 1000 + m.In.Twice() * 10 + q->In.P + q->In.Twice() * 7 + m.In.P;
+            Quad x = default;
+            Add(ref x.V, a + 5);
+            AddByte(ref t.A, 3);
+            return (int)r * 100 + x.V * 10 + t.A;
+
+            static long Read(in long v) => v;
+            static void Add(ref int v, int n) => v += n;
+            static void AddByte(ref byte v, int n) => v += (byte)n;
             """),
         // CASES
     ];
