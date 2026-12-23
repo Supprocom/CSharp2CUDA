@@ -71,8 +71,7 @@ public sealed class CudaSameMeaningTests
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     [Fact]
@@ -228,8 +227,7 @@ public sealed class CudaSameMeaningTests
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body, members: members));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA020", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA020");
     }
 
     [Fact]
@@ -265,8 +263,7 @@ public sealed class CudaSameMeaningTests
             "public static bool operator false(Truth x) => x.V <= 0; " +
             "public static Truth operator &(Truth x, Truth y) => new(x.V & y.V); }"));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     // A record cannot declare a pointer field, so it cannot hold a [CudaInlineArray] of its own.
@@ -294,8 +291,7 @@ public sealed class CudaSameMeaningTests
             $"Held x = default; Held y = x; return {comparison} ? 1 : 0;",
             Held));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     // The device holds the elements in the structure, so a loop over them compares a member with another pointer.
@@ -318,8 +314,7 @@ public sealed class CudaSameMeaningTests
             "internal readonly record struct Spanned(int X) " +
             "{ public void Deconstruct(out System.Span<int> v, out int y) { v = default; y = X; } }"));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     // C# drops the argument of a parameter whose property the record declares; creating such a record is refused.
@@ -333,8 +328,7 @@ public sealed class CudaSameMeaningTests
             "R r = new(a, b); return r.X + r.Y;",
             $"internal readonly record struct R(int X, int Y) {{ {member} }}"));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     // No pointer to a misaligned member may leave the expression: an access through it is undefined on the device.
@@ -364,8 +358,7 @@ public sealed class CudaSameMeaningTests
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     // The row "m.In.Slot()" above is refused for the address, not for [UnscopedRef] or the ref return: aligned, it is accepted.

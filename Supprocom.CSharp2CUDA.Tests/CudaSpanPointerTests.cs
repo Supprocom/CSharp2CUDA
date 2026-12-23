@@ -18,8 +18,7 @@ public sealed class CudaSpanPointerTests
     {
         var result = CudaTestCompiler.Transpile(Source(declaration + " result[0] = s.Length;"));
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA031", StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
     }
 
     [CudaTheory]

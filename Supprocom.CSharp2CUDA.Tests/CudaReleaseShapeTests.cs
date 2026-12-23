@@ -39,7 +39,6 @@ public sealed class CudaReleaseShapeTests
     [InlineData("record_equals_default")]
     [InlineData("conversion_in_deconstruction_struct")]
     [InlineData("ro_conversion_in_deconstruction_record")]
-    [InlineData("ro_record_property_auto")]
     [InlineData("record_property_default")]
     [InlineData("ro_deconstruct_declared_record")]
     [InlineData("deconstruct_declared")]
@@ -82,6 +81,7 @@ public sealed class CudaReleaseShapeTests
     }
 
     [Theory]
+    [InlineData("ro_record_property_auto", "CS2CUDA005")]
     [InlineData("stackalloc_argument_span", "CS2CUDA005")]
     [InlineData("stackalloc_argument_overload_int", "CS2CUDA005")]
     [InlineData("stackalloc_conditional", "CS2CUDA005")]
@@ -95,8 +95,7 @@ public sealed class CudaReleaseShapeTests
     {
         var result = CudaTestCompiler.Transpile(Shapes[shape]);
 
-        Assert.False(result.Succeeded, result.Source);
-        Assert.Contains(result.Diagnostics, item => string.Equals(item.Id, id, StringComparison.Ordinal));
+        CudaTestCompiler.AssertRefused(result, id);
     }
 
     private static MethodInfo Load(string source)

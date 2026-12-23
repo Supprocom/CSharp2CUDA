@@ -268,7 +268,7 @@ public sealed class CudaTrapTests
     {
         var result = CudaTestCompiler.Transpile(Module(declaration, "int", body));
 
-        Assert.False(result.Succeeded, result.Source);
+        CudaTestCompiler.AssertRefused(result);
     }
 
     private static async Task Trapped(string name, long left, long right)
