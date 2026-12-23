@@ -189,13 +189,23 @@ public sealed unsafe class CudaStructOrderTests
         PackedMatches("Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D;");
 
     [CudaFact]
-    public void CudaPassesAMisalignedMemberByRef() => PackedMatches("Add(ref all[i].B); return all[i].B;", pointerToMember: true);
+    public void CudaPassesAMisalignedMemberByRef() => PackedMatches("Add(ref all[i].B); return all[i].B;", refused: true);
+
+    // An in argument is a copy where the callee writes nothing and returns no address.
+    [CudaFact]
+    public void CudaPassesAMisalignedMemberByIn() =>
+        PackedMatches("return Twice(in all[i].B); static long Twice(in long v) => v * 2;");
+
+    // So is the instance of such a readonly member.
+    [CudaFact]
+    public void CudaCallsAReadonlyMethodOnAPackedInnerStruct() => PackedMatches("return all[i].In.Sum();");
 
     [CudaFact]
-    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();", pointerToMember: true);
+    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();", refused: true);
 
-    // A case that takes a pointer to a misaligned member may be refused; a value it gives must be C#'s.
-    private static void PackedMatches(string body, bool pointerToMember = false)
+    // A refused case takes a pointer to a misaligned member that the callee writes through: it must be CS2CUDA005. Where
+    // it is translated instead, the failure says whether the values were C#'s.
+    private static void PackedMatches(string body, bool refused = false)
     {
         var compilation = CudaTestCompiler.CreateCompilation($$"""
             using System.Runtime.InteropServices;
@@ -208,7 +218,7 @@ public sealed unsafe class CudaStructOrderTests
                 public byte Z;
                 public long Y;
                 public void Bump() { X++; Y += 3; }
-                public long Sum() => X + Y;
+                public readonly long Sum() => X + Y;
             }
 
             [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -249,7 +259,7 @@ public sealed unsafe class CudaStructOrderTests
                 expected[index] = (long)run.Invoke(null, [Pointer.Box(bytes, type), index])!;
         }
         var result = CudaTestCompiler.Transpile(compilation);
-        if (pointerToMember && !result.Succeeded)
+        if (refused && !result.Succeeded)
         {
             Assert.All(result.Diagnostics, static item => Assert.Equal("CS2CUDA005", item.Id));
             return;
@@ -268,6 +278,7 @@ public sealed unsafe class CudaStructOrderTests
         while (first < Bytes && managed[first] == device[first])
             first++;
         Assert.True(first == Bytes, first < Bytes ? $"MEMORY byte {first}: C# {managed[first]} GPU {device[first]}" : string.Empty);
+        Assert.False(refused, "ACCEPTED, and the values and the memory are C#'s; this form is to be refused");
     }
 
     private static Assembly Load(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation)

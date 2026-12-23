@@ -368,6 +368,17 @@ public sealed class CudaSameMeaningTests
         Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal));
     }
 
+    // The row "m.In.Slot()" above is refused for the address, not for [UnscopedRef] or the ref return: aligned, it is accepted.
+    [Fact]
+    public void TranspileAcceptsAReferenceReturnedByAnUnscopedMemberOfAnAlignedStruct()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            "Aligned m = default; ref readonly int r = ref m.In.Slot(); return r;",
+            "internal struct Aligned { public byte Head; public Mover In; }"));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
     // A pointer to the misaligned holder would claim the holder's alignment, so the whole path is written as members.
     [Fact]
     public void TranspileWritesAMemberOfAMisalignedStructAsAMemberPath()
@@ -1036,6 +1047,30 @@ public sealed class CudaSameMeaningTests
             static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
             static int ByGetter(int* q) { var w = new Counting { Q = q }; return w.Next; }
             static int Through(int* q) { return ByGetter(q) + 1; }
+            """),
+        ("callee_writing_through_a_ref_local_is_not_reordered", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = p[0] * 100 + ByRefLocal(p);
+            return r * 31 + p[0];
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("callee_writing_in_a_constructor_is_not_reordered", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = p[0] * 100 + ByConstructor(p);
+            return r * 31 + p[0];
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("callee_writing_in_a_getter_is_not_reordered", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = p[0] * 100 + ByGetter(p);
+            return r * 31 + p[0];
+
+            static int ByGetter(int* q) { var w = new Counting { Q = q }; return w.Next; }
             """),
         // CASES
     ];
