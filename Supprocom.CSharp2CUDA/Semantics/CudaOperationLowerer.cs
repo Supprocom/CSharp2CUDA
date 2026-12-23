@@ -1894,7 +1894,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             IPropertyReferenceOperation { Instance: { Type.IsValueType: true } instance } property
                 when plan.TryGetProperty(property.Property, out _) => IsLocalMemory(instance),
             IArrayElementReferenceOperation { ArrayReference: ILocalReferenceOperation array } =>
-                GetInitializer(array.Local) is CollectionExpressionSyntax or ArrayCreationExpressionSyntax or
+                GetKeptInitializer(array.Local) is CollectionExpressionSyntax or ArrayCreationExpressionSyntax or
                     ImplicitArrayCreationExpressionSyntax or InitializerExpressionSyntax,
             _ => false
         };
@@ -1903,7 +1903,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     // A stackalloc local or an inline array of a local struct, also with an offset.
     private bool IsStackPointer(IOperation pointer) => pointer switch
     {
-        ILocalReferenceOperation local => GetInitializer(local.Local) is
+        ILocalReferenceOperation local => GetKeptInitializer(local.Local) is
             StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax,
         IFieldReferenceOperation field => IsInlineArrayMember(field) && IsLocalMemory(field),
         IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary =>
@@ -1917,6 +1917,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         GetInitializer(local) is InvocationExpressionSyntax invocation &&
         semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method &&
         plan.GetCallPlan(method) is { Kind: CudaCallKind.Storage };
+
+    // What the local was declared with, where that is still what it names: a pointer assigned again can reach shared memory.
+    private ExpressionSyntax? GetKeptInitializer(ILocalSymbol local) =>
+        CudaEmissionPlan.IsNeverRebound(local, semanticModel) ? GetInitializer(local) : null;
 
     private static ExpressionSyntax? GetInitializer(ILocalSymbol local) =>
         local.DeclaringSyntaxReferences.Length == 1 &&

@@ -88,6 +88,22 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
+    [Fact]
+    public void TranspileAcceptsAnAtomicThroughAStackPointerAssignedAgain()
+    {
+        var source = ModuleSource(
+                "int* s = stackalloc int[4]; s[0] = 0; if (a > 0) s = cells; Cuda.AtomicAdd(ref s[0], 1); return s[0];")
+            .Replace("Case(int a, int b)", "Case(int* cells, int a, int b)", StringComparison.Ordinal)
+            .Replace(
+                "result[0] = Case(input[0], input[1]);",
+                "int* cells = Cuda.SharedArray<int>(4); result[0] = Case(cells, input[0], input[1]);",
+                StringComparison.Ordinal);
+
+        var result = CudaTestCompiler.Transpile(source);
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
     // The managed member of an inline array is a pointer, so C#'s value is that of the same statements over an array.
     [CudaFact]
     public void CudaReadsAndWritesElementsOfAMisalignedInlineArray()
