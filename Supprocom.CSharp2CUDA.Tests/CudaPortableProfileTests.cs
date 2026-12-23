@@ -1817,8 +1817,7 @@ public sealed class CudaPortableProfileTests
             {
                 // Explicit layout gets an ordinary property over a field; the sequential struct gets a real auto-property.
                 own = own["// AUTO".Length..];
-                if (index == 0)
-                    own = "public long Auto { get => C; set => C = value; } " + own;
+                own = (index == 0 ? "public long Auto { get => C; set => C = value; } " : "public long Auto { get; set; } ") + own;
             }
             builder.Append(own).Append(rest);
         }
