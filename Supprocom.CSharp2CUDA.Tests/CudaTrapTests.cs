@@ -41,6 +41,7 @@ public sealed class CudaTrapTests
         ["array_compound"] = ("int", ArrayCells + Compound),
         ["array_from_end"] = ("int", ArrayCells + FromEnd),
         ["index_evaluated_once"] = ("int", SpanCells + "int i = left[0]; values[i++] += 5; result[0] = values[left[0]] * 100 + i;"),
+        ["index_before_value"] = ("int", SpanCells + "int i = left[0]; values[i++] = i * 10; result[0] = values[left[0]] * 100 + i;"),
         ["int_divide"] = ("int", Divide),
         ["uint_divide"] = ("uint", Divide),
         ["long_divide"] = ("long", Divide),
@@ -202,6 +203,7 @@ public sealed class CudaTrapTests
     [InlineData("array_compound", 0, 0)]
     [InlineData("array_from_end", 4, 0)]
     [InlineData("index_evaluated_once", 2, 0)]
+    [InlineData("index_before_value", 1, 0)]
     public Task CudaIndexedKernelGivesTheManagedValue(string kernel, int index, int unused) =>
         SameValue(kernel, index, unused);
 
