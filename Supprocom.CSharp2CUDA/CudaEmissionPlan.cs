@@ -3680,8 +3680,12 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
         // Operators, conversions and record comparisons call methods without an invocation in the syntax.
         var body = function.Model.GetOperation(function.Syntax.Body);
-        if (body is not null && EnumerateOperations(body).Any(CallsImpureMethodImplicitly))
+        if (body is not null && EnumerateOperations(body).Any(operation =>
+                CallsImpureMethodImplicitly(operation) ||
+                MayWriteThroughHiddenCall(operation, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default))))
+        {
             return false;
+        }
         foreach (var node in function.Syntax.Body.DescendantNodes())
         {
             if (node is InvocationExpressionSyntax invocation)
@@ -3692,7 +3696,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     return false;
                 }
             }
-            else if (node is AssignmentExpressionSyntax assignment &&
+            // `r = ref x` points a ref local elsewhere and writes nothing.
+            else if (node is AssignmentExpressionSyntax { Right: not RefExpressionSyntax } assignment &&
                 !IsLocalMutationTarget(assignment.Left, function.Model, function.Symbol))
             {
                 return false;
@@ -3824,9 +3829,6 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return IsPureCall(method);
         if (function.IsExternal)
             return function.IsPureExternal;
-        // A constructor's initializers are not in its body.
-        if (function.IsConstructor)
-            return false;
         if (!seen.Add(method))
             return true;
         SyntaxNode? body = function.Syntax.Body;
@@ -3840,66 +3842,108 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     {
         var target = operation switch
         {
+            ISimpleAssignmentOperation { IsRef: true } => null,
             IAssignmentOperation assignment => assignment.Target,
             IIncrementOrDecrementOperation increment => increment.Target,
             _ => null
         };
-        if (target is not null && !IsOwnVariable(target, owner))
+        var thisIsOwn = owner.MethodKind is MethodKind.Constructor or MethodKind.PropertySet;
+        if (target is not null && !IsOwnVariable(target, owner, thisIsOwn))
             return false;
-        var called = operation switch
-        {
-            IInvocationOperation invocation => [invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod],
-            IObjectCreationOperation { Constructor: { IsImplicitlyDeclared: false } constructor } => [constructor],
-            IPropertyReferenceOperation { Property.GetMethod: { } getter } when functionPlans.ContainsKey(getter) =>
-                [getter],
-            _ => GetCalledImplicitly(operation)
-        };
-        return called.All(method => symbols.IsCudaInt32Type(method.ContainingType) || OnlyReads(method, seen));
+        if (operation is IInvocationOperation invocation)
+            return OnlyReads(invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod, seen);
+        return !MayWriteThroughHiddenCall(operation, seen) &&
+            GetCalledImplicitly(operation).All(method =>
+                symbols.IsCudaInt32Type(method.ContainingType) || OnlyReads(method, seen));
     }
 
-    private bool IsOwnVariable(IOperation target, IMethodSymbol owner) => target switch
+    // A constructor and a property getter are called without an invocation.
+    private bool MayWriteThroughHiddenCall(IOperation operation, HashSet<IMethodSymbol> seen)
+    {
+        var called = operation switch
+        {
+            IObjectCreationOperation creation => creation.Constructor,
+            IPropertyReferenceOperation property => property.Property.GetMethod,
+            _ => null
+        };
+        if (called is null || called.IsImplicitlyDeclared && called.MethodKind == MethodKind.Constructor)
+            return false;
+        return functionPlans.ContainsKey(called) ? !OnlyReads(called, seen) : IsPlannedFunctionDefinition(called);
+    }
+
+    // The extra condition of purity: a deconstruction or a discard is not looked into.
+    private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model, IMethodSymbol owner)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+        return model.GetOperation(expression) is { } target &&
+            target is not (ITupleOperation or IDeclarationExpressionOperation or IDiscardOperation) &&
+            IsOwnVariable(target, owner, thisIsOwn: false);
+    }
+
+    // The one rule for what a function may write and nobody else can see: its locals and by-value parameters, what
+    // they hold by value, and the elements of its own fixed local arrays. A constructor and a setter are also asked
+    // about `this`, which their caller has then judged.
+    private bool IsOwnVariable(IOperation target, IMethodSymbol owner, bool thisIsOwn) => target switch
     {
         ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
             SymbolEqualityComparer.Default.Equals(local.Local.ContainingSymbol, owner),
         IParameterReferenceOperation { Parameter.RefKind: RefKind.None } parameter =>
             SymbolEqualityComparer.Default.Equals(parameter.Parameter.ContainingSymbol, owner),
+        IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } => thisIsOwn,
         IFieldReferenceOperation { Field.IsStatic: false, Instance: { Type.IsValueType: true } instance } =>
-            IsOwnVariable(instance, owner),
-        IPropertyReferenceOperation { Instance: { Type.IsValueType: true } instance } property
-            when TryGetProperty(property.Property, out _) => IsOwnVariable(instance, owner),
-        ITupleOperation tuple => tuple.Elements.All(element => IsOwnVariable(element, owner)),
-        IDeclarationExpressionOperation declaration => IsOwnVariable(declaration.Expression, owner),
-        IConversionOperation { Conversion.IsIdentity: true } conversion => IsOwnVariable(conversion.Operand, owner),
-        IParenthesizedOperation parenthesized => IsOwnVariable(parenthesized.Operand, owner),
+            IsOwnVariable(instance, owner, thisIsOwn),
+        IPropertyReferenceOperation { Instance: { Type.IsValueType: true } instance } property =>
+            IsOwnVariable(instance, owner, thisIsOwn) &&
+            (TryGetProperty(property.Property, out _) ||
+                property.Property.SetMethod is { } setter && functionPlans.ContainsKey(setter) && OnlyReads(setter)),
+        ITupleOperation tuple => tuple.Elements.All(element => IsOwnVariable(element, owner, thisIsOwn)),
+        IDeclarationExpressionOperation declaration => IsOwnVariable(declaration.Expression, owner, thisIsOwn),
+        IConversionOperation { Conversion.IsIdentity: true } conversion =>
+            IsOwnVariable(conversion.Operand, owner, thisIsOwn),
+        IParenthesizedOperation parenthesized => IsOwnVariable(parenthesized.Operand, owner, thisIsOwn),
         IDiscardOperation => true,
-        _ => false
+        _ => IsOwnArrayElement(target, owner)
     };
 
-    private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model, IMethodSymbol owner)
+    private bool IsOwnArrayElement(IOperation element, IMethodSymbol owner) =>
+        element is { Syntax: ElementAccessExpressionSyntax access, SemanticModel: { } model } &&
+        model.GetSymbolInfo(access.Expression).Symbol is ILocalSymbol local &&
+        SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, owner) &&
+        local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is
+            VariableDeclaratorSyntax { Parent.Parent: LocalDeclarationStatementSyntax declaration } &&
+        fixedLocalArrays.ContainsKey(declaration) &&
+        IsNeverRebound(local, model);
+
+    // True when the local still names what it was declared with: never assigned again, passed by ref or out, or
+    // taken the address of.
+    public static bool IsNeverRebound(ILocalSymbol local, SemanticModel model)
     {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-            expression = parenthesized.Expression;
-        if (expression is IdentifierNameSyntax)
+        var declarator = local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+        var member = declarator?.Ancestors().OfType<MemberDeclarationSyntax>().FirstOrDefault();
+        return member is not null &&
+            !member.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
+                string.Equals(name.Identifier.ValueText, local.Name, StringComparison.Ordinal) &&
+                IsReboundAt(name) &&
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local));
+    }
+
+    private static bool IsReboundAt(ExpressionSyntax expression)
+    {
+        while (expression.Parent is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized;
+        return expression.Parent switch
         {
-            // A local or parameter of an enclosing function (captured by a local function) is not local to this one.
-            return model.GetSymbolInfo(expression).Symbol is { } symbol &&
-                SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, owner) &&
-                symbol is ILocalSymbol or IParameterSymbol { RefKind: RefKind.None };
-        }
-        if (expression is MemberAccessExpressionSyntax member &&
-            member.IsKind(SyntaxKind.SimpleMemberAccessExpression))
-        {
-            return IsLocalMutationTarget(member.Expression, model, owner);
-        }
-        if (expression is ElementAccessExpressionSyntax element &&
-            model.GetSymbolInfo(element.Expression).Symbol is ILocalSymbol local &&
-            local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is
-                VariableDeclaratorSyntax variable &&
-            variable.Parent?.Parent is LocalDeclarationStatementSyntax declaration)
-        {
-            return fixedLocalArrays.ContainsKey(declaration);
-        }
-        return false;
+            AssignmentExpressionSyntax assignment => assignment.Left == expression,
+            PrefixUnaryExpressionSyntax unary => unary.Kind() is SyntaxKind.PreIncrementExpression or
+                SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression,
+            PostfixUnaryExpressionSyntax unary => unary.Kind() is SyntaxKind.PostIncrementExpression or
+                SyntaxKind.PostDecrementExpression,
+            RefExpressionSyntax => true,
+            ArgumentSyntax { Parent: TupleExpressionSyntax tuple } => IsReboundAt(tuple),
+            ArgumentSyntax argument => argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword,
+            _ => false
+        };
     }
 
     private List<CudaStructPlan> OrderStructs(IReadOnlyCollection<CudaStructPlan> structures)

@@ -477,6 +477,18 @@ public sealed class CudaSameMeaningTests
             [CudaInlineArray(2)] public int* V;
         }
 
+        internal unsafe struct Writer
+        {
+            public int V;
+            public Writer(int* q) { q[0] += 7; V = 2; }
+        }
+
+        internal unsafe struct Counting
+        {
+            public int* Q;
+            public int Next { get { Q[0] += 3; return 4; } }
+        }
+
         internal readonly unsafe record struct Bumping(Counter C)
         {
             public void Deconstruct(out int x, out int y) { (*C.Calls)++; x = 1; y = 2; }
@@ -958,6 +970,20 @@ public sealed class CudaSameMeaningTests
             static long Read(in long v) => v;
             static void Add(ref int v, int n) => v += n;
             static void AddByte(ref byte v, int n) => v += (byte)n;
+            """),
+        ("callees_that_write_are_not_reordered", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = p[0] * 100 + ByRefLocal(p);
+            r = r * 31 + p[0] * 100 + ByConstructor(p);
+            r = r * 31 + p[0] * 100 + ByGetter(p);
+            r = r * 31 + p[0] * 100 + Through(p);
+            return r * 31 + p[0];
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            static int ByGetter(int* q) { var w = new Counting { Q = q }; return w.Next; }
+            static int Through(int* q) { return ByGetter(q) + 1; }
             """),
         // CASES
     ];
