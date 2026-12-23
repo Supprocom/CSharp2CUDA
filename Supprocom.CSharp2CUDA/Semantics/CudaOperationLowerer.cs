@@ -3718,6 +3718,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ReportUnsupported(increment.Syntax);
             return InvalidExpression(increment.Syntax.GetLocation());
         }
+        // The helpers take a reference, which claims the type's alignment: a misaligned member goes through a copy.
+        if (helper is not null && place.Packed is not null)
+            return IncrementThroughCopy(increment, helper, target, prefix);
         var code = helper is not null
             ? $"{helper}({target})"
             : increment.IsPostfix
@@ -3734,6 +3737,23 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             {
                 PointsToReadOnly = place.HoldsReadOnlyPointer
             });
+    }
+
+    private CudaExpressionIr IncrementThroughCopy(
+        IIncrementOrDecrementOperation increment,
+        string helper,
+        string target,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var location = increment.Syntax.GetLocation();
+        var copy = MaterializeValue(
+            new CudaValueIr(target, increment.Target.Type, CudaEffectIr.Read, false, location),
+            prefix);
+        var result = MaterializeValue(
+            new CudaValueIr($"{helper}({copy.Code})", increment.Type, CudaEffectIr.Read | CudaEffectIr.Write, false, location),
+            prefix);
+        prefix.Add(CreateAssignmentStatement(target, copy, location));
+        return new CudaExpressionIr(prefix.ToImmutable(), result);
     }
 
     private CudaExpressionIr LowerPropertyCompoundAssignment(
