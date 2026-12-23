@@ -207,6 +207,10 @@ public sealed unsafe class CudaStructOrderTests
     // it is translated instead, the failure says whether the values were C#'s.
     private static void PackedMatches(string body, bool refused = false)
     {
+        // A version without struct methods refuses a module that declares one, so only the cases that call them do.
+        var methods = body.Contains(".In.", StringComparison.Ordinal)
+            ? "public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;"
+            : string.Empty;
         var compilation = CudaTestCompiler.CreateCompilation($$"""
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
@@ -217,8 +221,7 @@ public sealed unsafe class CudaStructOrderTests
                 public byte X;
                 public byte Z;
                 public long Y;
-                public void Bump() { X++; Y += 3; }
-                public readonly long Sum() => X + Y;
+                {{methods}}
             }
 
             [StructLayout(LayoutKind.Sequential, Pack = 1)]
