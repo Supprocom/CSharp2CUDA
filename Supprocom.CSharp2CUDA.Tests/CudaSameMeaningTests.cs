@@ -129,6 +129,33 @@ public sealed class CudaSameMeaningTests
                     StringComparison.Ordinal)
             : ModuleSource(body);
 
+    // A form that may be refused. If it is translated, it gives C#'s value.
+    [CudaTheory]
+    [InlineData("return Use(stackalloc int[4]) + a; static int Use(Span<int> s) => s.Length * 10;")]
+    [InlineData("return Use(stackalloc int[] { a, b }); static int Use(Span<int> s) => s[0] * 10 + s[1];")]
+    [InlineData("Span<int> s = a > 0 ? stackalloc int[4] : stackalloc int[8]; return s.Length * 100 + s[0] + a;")]
+    [InlineData("int calls = 0; var y = new Gate(a) && Touch(&calls, b); return calls * 1000 + y.V; static Gate Touch(int* c, int v) { (*c)++; return new Gate(v); }")]
+    [InlineData("int calls = 0; var y = new Gate(a) || Touch(&calls, b); return calls * 1000 + y.V; static Gate Touch(int* c, int v) { (*c)++; return new Gate(v); }")]
+    [InlineData("int calls = 0; int r = 0; if (new Gate(a) && Touch(&calls, b)) r = 1; return calls * 1000 + r; static Gate Touch(int* c, int v) { (*c)++; return new Gate(v); }")]
+    public void CudaRefusesTheFormOrGivesTheValueManagedCodeGives(string body)
+    {
+        var source = ModuleSource(
+            body,
+            "internal readonly record struct Gate(int V) { " +
+            "public static bool operator true(Gate x) => x.V > 0; " +
+            "public static bool operator false(Gate x) => x.V <= 0; " +
+            "public static Gate operator &(Gate x, Gate y) => new(x.V & y.V); " +
+            "public static Gate operator |(Gate x, Gate y) => new(x.V | y.V); }");
+        var result = CudaTestCompiler.Transpile(source);
+        if (!result.Succeeded && result.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error)
+                .All(static d => string.Equals(d.Id, "CS2CUDA005", StringComparison.Ordinal)))
+        {
+            return;
+        }
+
+        Compare(body, source, source);
+    }
+
     private static void Compare(string name, string source, string managedSource)
     {
         var result = CudaTestCompiler.Transpile(source);
@@ -594,6 +621,11 @@ public sealed class CudaSameMeaningTests
         ("object_initializer", """
             var x = new Item { A = a, B = b + 1, C = 3, Wrapped = a + b };
             return x.Total();
+            """),
+        ("object_initializer_leaves_other_members_default", """
+            var x = new Item { A = a };
+            var y = new Item { C = b, Wrapped = a };
+            return x.Total() * 100000 + y.Total();
             """),
         ("object_initializer_values_in_order", """
             int i = a;

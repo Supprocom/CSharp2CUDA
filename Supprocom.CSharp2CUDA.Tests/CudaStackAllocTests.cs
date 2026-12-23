@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -50,6 +51,9 @@ public sealed class CudaStackAllocTests
     [InlineData("type")]
     [InlineData("module")]
     [InlineData("local_function_in_method")]
+    [InlineData("local_function")]
+    [InlineData("local_function_type")]
+    [InlineData("local_function_module")]
     public void TranspileStackAllocClearFollowsSkipLocalsInitPlacement(string placement)
     {
         var without = CudaTestCompiler.Transpile(PlacementSource(placement, withAttribute: false));
@@ -62,15 +66,49 @@ public sealed class CudaStackAllocTests
     }
 
     [Theory]
-    [InlineData("assigned_later", "int* p; p = stackalloc int[4]; r[0] = p[0];")]
-    [InlineData("conditional", "int* p = p0 > 0 ? stackalloc int[4] : stackalloc int[8]; r[0] = p[0];")]
-    [InlineData("argument", "r[0] = Use(stackalloc int[4]);")]
-    [InlineData("implicit_argument", "r[0] = Use(stackalloc[] { 7 });")]
-    [InlineData("conditional_span", "System.Span<int> s = p0 > 0 ? stackalloc int[4] : stackalloc int[8]; r[0] = s[0];")]
+    [InlineData("argument_span", "r[0] = Use(stackalloc int[4]);")]
+    [InlineData("argument_read_only_span", "r[0] = Read(stackalloc int[4]);")]
+    [InlineData("argument_with_initializer", "r[0] = Use(stackalloc int[] { 7, 8 });")]
+    [InlineData("argument_implicit", "r[0] = Use(stackalloc[] { 7 });")]
+    [InlineData("argument_generic", "r[0] = First<int>(stackalloc int[4]);")]
+    [InlineData("conditional_span", "Span<int> s = p0 > 0 ? stackalloc int[4] : stackalloc int[8]; r[0] = s.Length;")]
+    [InlineData("conditional_read_only_span", "ReadOnlySpan<int> s = p0 > 0 ? stackalloc int[4] : stackalloc int[8]; r[0] = s.Length;")]
+    [InlineData("switch_expression", "Span<int> s = p0 switch { 0 => stackalloc int[4], _ => stackalloc int[8] }; r[0] = s.Length;")]
+    [InlineData("assignment", "scoped Span<int> s = default; s = stackalloc int[4]; r[0] = s.Length;")]
+    [InlineData("nested_length", "r[0] = (stackalloc int[4]).Length;")]
+    [InlineData("nested_element", "r[0] = (stackalloc[] { 1, 2 })[1] + p0;")]
+    [InlineData("return", "r[0] = Returns();")]
+    [InlineData("parenthesized", "Span<int> s = (stackalloc int[4]); r[0] = s.Length;")]
+    [InlineData("sliced", "Span<int> s = (stackalloc int[8]).Slice(2); r[0] = s.Length;")]
+    [InlineData("for_initializer", "for (Span<int> s = stackalloc int[4]; r[0] < s.Length; r[0]++) { }")]
+    [InlineData("implicit_declaration", "int* s = stackalloc[] { 1, 2 }; r[0] = s[0];")]
     [InlineData("variable_length", "int* p = stackalloc int[p0]; r[0] = p[0];")]
+    [InlineData("in_local_function", "int L() => Use(stackalloc int[4]); r[0] = L();")]
     public void TranspileRefusesStackAllocWhereItIsNotADeclarationInitializer(string name, string statement)
     {
-        var source = $$"""
+        ArgumentNullException.ThrowIfNull(statement);
+        var source = RefusedSource(statement);
+
+        var result = CudaTestCompiler.Transpile(source);
+
+        Assert.False(result.Succeeded, name);
+        Assert.Empty(result.Source);
+        var errors = result.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        Assert.True(
+            errors.All(static d => string.Equals(d.Id, "CS2CUDA005", StringComparison.Ordinal)),
+            FormatDiagnostics(errors));
+        Assert.Equal(
+            StackAllocPositions(source),
+            errors.Select(static d => d.Location.GetLineSpan().StartLinePosition).Order());
+    }
+
+    private static string RefusedSource(string statement)
+    {
+        // Returns() holds a stackalloc of its own, so it is there only when it is called.
+        var returns = statement.Contains("Returns()", StringComparison.Ordinal)
+            ? "private static int Returns() { return (stackalloc int[3]).Length; }"
+            : string.Empty;
+        return $$"""
             using System;
             using Supprocom.CSharp2CUDA;
 
@@ -78,6 +116,9 @@ public sealed class CudaStackAllocTests
             internal static unsafe class RefusedModule
             {
                 private static int Use(Span<int> s) => s[0];
+                private static int Read(ReadOnlySpan<int> s) => s[0];
+                private static int First<T>(Span<T> s) => s.Length;
+                {{returns}}
 
                 [CudaGlobal(Name = "k")]
                 private static void K(int* r, int p0)
@@ -86,11 +127,73 @@ public sealed class CudaStackAllocTests
                 }
             }
             """;
+    }
 
-        var result = CudaTestCompiler.Transpile(source);
+    private static List<LinePosition> StackAllocPositions(string source)
+    {
+        var lines = SourceText.From(source).Lines;
+        var positions = new List<LinePosition>();
+        for (var index = source.IndexOf("stackalloc", StringComparison.Ordinal);
+             index >= 0;
+             index = source.IndexOf("stackalloc", index + 1, StringComparison.Ordinal))
+        {
+            positions.Add(lines.GetLinePosition(index));
+        }
+        return positions;
+    }
 
-        Assert.False(result.Succeeded, name);
-        Assert.NotEmpty(result.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error));
+    [CudaTheory]
+    [InlineData("static_local", "static int L(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 7; return read; } r[0] = L(p0) + L(p0);")]
+    [InlineData("span_local", "int L(int i) { Span<int> v = stackalloc int[4]; var read = v[i] + v.Length; v[i] = 7; return read; } r[0] = L(p0) + L(p0);")]
+    [InlineData("initialized", "int L(int i) { int* v = stackalloc int[4] { 1, 2, 3, 4 }; return v[i]; } r[0] = L(p0);")]
+    [InlineData("in_loop", "int L(int i) { var sum = 0; for (var k = 0; k < 3; k++) { int* v = stackalloc int[4]; sum += v[i]; v[i] = 5; } return sum; } r[0] = L(p0);")]
+    [InlineData("nested", "int L(int i) { int M(int j) { Span<int> w = stackalloc int[4]; w[j] += j + 1; return w[j]; } int* v = stackalloc int[4]; v[i] += M(i); return v[i]; } r[0] = L(p0);")]
+    public unsafe void CudaStackAllocInLocalFunctionReadsAsManagedCodeDoes(string name, string statement)
+    {
+        var result = CudaTestCompiler.Transpile($$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            internal static unsafe class LocalModule
+            {
+                [CudaGlobal(Name = "k")]
+                private static void K(int* index, int* unused, int* r)
+                {
+                    int p0 = index[0];
+                    {{statement}}
+                }
+            }
+            """);
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+
+        foreach (var index in new[] { 0, 3 })
+            Assert.Equal(ManagedLocal(name, index), Run(runtime, "k", index));
+    }
+
+    private static unsafe int ManagedLocal(string name, int p0)
+    {
+        static int Static(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 7; return read; }
+        int Spanned(int i) { Span<int> v = stackalloc int[4]; var read = v[i] + v.Length; v[i] = 7; return read; }
+        int Initialized(int i) { int* v = stackalloc int[4] { 1, 2, 3, 4 }; return v[i]; }
+        int InLoop(int i) { var sum = 0; for (var k = 0; k < 3; k++) { sum += Fresh(i); } return sum; }
+        static int Fresh(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 5; return read; }
+        int Nested(int i)
+        {
+            int M(int j) { Span<int> w = stackalloc int[4]; w[j] += j + 1; return w[j]; }
+            int* v = stackalloc int[4];
+            v[i] += M(i);
+            return v[i];
+        }
+        return name switch
+        {
+            "static_local" => Static(p0) + Static(p0),
+            "span_local" => Spanned(p0) + Spanned(p0),
+            "initialized" => Initialized(p0),
+            "in_loop" => InLoop(p0),
+            _ => Nested(p0),
+        };
     }
 
     [CudaFact]
@@ -418,6 +521,8 @@ public sealed class CudaStackAllocTests
         var attribute = withAttribute ? "[SkipLocalsInit]" : string.Empty;
         string At(string name) => string.Equals(placement, name, StringComparison.Ordinal) ? attribute : string.Empty;
         const string Body = "int* v = stackalloc int[6];";
+        var local = placement is "local_function_in_method" or "local_function" or
+            "local_function_type" or "local_function_module";
         var holderPlacement = placement is "property" or "accessor" or "constructor";
         var constructorBody = placement is "constructor" ? $"{Body} X = v[0] + x;" : "X = x;";
         // A struct member that nothing reaches is refused, so the property is there only when it is called.
@@ -426,7 +531,7 @@ public sealed class CudaStackAllocTests
             : string.Empty;
         var methodBody = placement switch
         {
-            "local_function_in_method" => $"int Local() {{ {Body} return v[0]; }} return Local();",
+            _ when local => $"{At("local_function")} int Local() {{ {Body} return v[0]; }} return Local();",
             _ when holderPlacement => "return 0;",
             _ => $"{Body} return v[0];",
         };
@@ -441,7 +546,7 @@ public sealed class CudaStackAllocTests
             using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
-            {{(string.Equals(placement, "module", StringComparison.Ordinal) ? (withAttribute ? "[module: SkipLocalsInit]" : string.Empty) : string.Empty)}}
+            {{(placement is "module" or "local_function_module" ? (withAttribute ? "[module: SkipLocalsInit]" : string.Empty) : string.Empty)}}
 
             internal unsafe struct Holder
             {
@@ -453,7 +558,7 @@ public sealed class CudaStackAllocTests
                 {{holderProperty}}
             }
 
-            {{At("type")}}
+            {{(placement is "type" or "local_function_type" ? attribute : string.Empty)}}
             [TranspileToCUDA]
             internal static unsafe class PlacementModule
             {
