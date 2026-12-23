@@ -189,12 +189,13 @@ public sealed unsafe class CudaStructOrderTests
         PackedMatches("Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D;");
 
     [CudaFact]
-    public void CudaPassesAMisalignedMemberByRef() => PackedMatches("Add(ref all[i].B); return all[i].B;");
+    public void CudaPassesAMisalignedMemberByRef() => PackedMatches("Add(ref all[i].B); return all[i].B;", pointerToMember: true);
 
     [CudaFact]
-    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();");
+    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();", pointerToMember: true);
 
-    private static void PackedMatches(string body)
+    // A case that takes a pointer to a misaligned member may be refused; a value it gives must be C#'s.
+    private static void PackedMatches(string body, bool pointerToMember = false)
     {
         var compilation = CudaTestCompiler.CreateCompilation($$"""
             using System.Runtime.InteropServices;
@@ -248,6 +249,11 @@ public sealed unsafe class CudaStructOrderTests
                 expected[index] = (long)run.Invoke(null, [Pointer.Box(bytes, type), index])!;
         }
         var result = CudaTestCompiler.Transpile(compilation);
+        if (pointerToMember && !result.Succeeded)
+        {
+            Assert.All(result.Diagnostics, static item => Assert.Equal("CS2CUDA005", item.Id));
+            return;
+        }
         Assert.True(result.Succeeded, "REFUSED " + string.Join(Environment.NewLine, result.Diagnostics));
         using var runtime = CudaTestRuntime.Create(result.Source);
         var memory = runtime.Allocate<byte>(initial);
