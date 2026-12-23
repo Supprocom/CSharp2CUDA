@@ -40,19 +40,33 @@ public sealed class CudaSameMeaningTests
     // The atomics and views of Cuda have no managed code: C#'s value is that of the plain statements.
     [CudaTheory]
     [InlineData(
-        "int* s = stackalloc int[4]; s[0] = a; int v = b + 10; Cuda.AtomicAdd(value: v, location: ref s[0]); return s[0] * 100 + v;",
+        "s[0] = a; int v = b + 10; Cuda.AtomicAdd(value: v, location: ref s[0]); return s[0] * 100 + v;",
         "int* s = stackalloc int[4]; s[0] = a; int v = b + 10; s[0] += v; return s[0] * 100 + v;")]
     [InlineData(
-        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; Cuda.AtomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;",
+        "for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; Cuda.AtomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;",
         "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; s[i] += i++; int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;")]
     [InlineData(
-        "int* s = stackalloc int[4]; s[0] = a; Cuda.AtomicCompareExchange(value: 7, compare: b, location: ref s[0]); return s[0];",
+        "s[0] = a; Cuda.AtomicCompareExchange(value: 7, compare: b, location: ref s[0]); return s[0];",
         "int* s = stackalloc int[4]; s[0] = a; if (s[0] == b) s[0] = 7; return s[0];")]
     [InlineData(
         "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; int[] v = Cuda.ReadOnlyArray<int>(length: 5, address: s + 2); return v.Length * 100 + v[0];",
         "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; var v = new ReadOnlySpan<int>(s + 2, 5); return v.Length * 100 + v[0];")]
-    public void CudaGivesTheValueOfThePlainStatements(string body, string plain) =>
-        Compare(body, ModuleSource(body), ModuleSource(plain));
+    public void CudaGivesTheValueOfThePlainStatements(string body, string plain)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        Compare(body, SharedMemoryModuleSource(body), ModuleSource(plain));
+    }
+
+    // Only a kernel declares shared memory, so it declares the array and the case takes it.
+    private static string SharedMemoryModuleSource(string body) =>
+        body.Contains("Cuda.Atomic", StringComparison.Ordinal)
+            ? ModuleSource(body)
+                .Replace("Case(int a, int b)", "Case(int* s, int a, int b)", StringComparison.Ordinal)
+                .Replace(
+                    "result[0] = Case(input[0], input[1]);",
+                    "int* s = Cuda.SharedArray<int>(8); result[0] = Case(s, input[0], input[1]);",
+                    StringComparison.Ordinal)
+            : ModuleSource(body);
 
     private static void Compare(string name, string source, string managedSource)
     {
