@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
@@ -84,14 +82,9 @@ public sealed class CudaRemainderTests
         var result = CudaTestCompiler.Transpile(KernelSource);
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
 
-        var lines = await RunChildAsync(result.Source, kernel, width, left, right).ConfigureAwait(false);
+        var line = await RunChildAsync(result.Source, kernel, width, left, right).ConfigureAwait(false);
 
-        var line = string.Join('|', lines);
-        Assert.StartsWith("error ", line, StringComparison.Ordinal);
-        Assert.True(
-            line.EndsWith(" cuCtxSynchronize", StringComparison.Ordinal) ||
-            line.EndsWith(" cuLaunchKernel", StringComparison.Ordinal),
-            line);
+        CudaTrapChild.AssertTrapped(line);
     }
 
     [CudaFact]
@@ -100,9 +93,9 @@ public sealed class CudaRemainderTests
         var result = CudaTestCompiler.Transpile(KernelSource);
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
 
-        var lines = await RunChildAsync(result.Source, "rem_i32", "32", -7, 3).ConfigureAwait(false);
+        var line = await RunChildAsync(result.Source, "rem_i32", "32", -7, 3).ConfigureAwait(false);
 
-        Assert.Equal(["ok -1"], lines);
+        Assert.Equal("ok -1", line);
     }
 
     private static int Run32(CudaTestRuntime runtime, string kernel, int left, int right)
@@ -141,43 +134,8 @@ public sealed class CudaRemainderTests
         }
     }
 
-    private static async Task<string[]> RunChildAsync(string source, string kernel, string width, long left, long right)
-    {
-        // A device trap poisons every later context of the process that hit it, so each trapping
-        // case runs in its own child process and this process never traps.
-        var childAssembly = Path.Combine(AppContext.BaseDirectory, "Supprocom.CSharp2CUDA.Tests.CudaChild.dll");
-        var processPath = Environment.ProcessPath;
-        var host = Path.GetFileNameWithoutExtension(processPath) is "dotnet"
-            ? processPath!
-            : "dotnet";
-        var startInfo = new ProcessStartInfo(host)
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        startInfo.ArgumentList.Add("exec");
-        startInfo.ArgumentList.Add(childAssembly);
-        startInfo.ArgumentList.Add(kernel);
-        startInfo.ArgumentList.Add(width);
-        startInfo.ArgumentList.Add(left.ToString(CultureInfo.InvariantCulture));
-        startInfo.ArgumentList.Add(right.ToString(CultureInfo.InvariantCulture));
-
-        using var child = Process.Start(startInfo)!;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        await child.StandardInput.WriteAsync(source.AsMemory(), timeout.Token).ConfigureAwait(false);
-        child.StandardInput.Close();
-        var output = child.StandardOutput.ReadToEndAsync(timeout.Token);
-        var error = child.StandardError.ReadToEndAsync(timeout.Token);
-        await child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-        var errorText = await error.ConfigureAwait(false);
-        Assert.True(
-            child.ExitCode == 0,
-            string.Create(CultureInfo.InvariantCulture, $"Child exited with {child.ExitCode}: {errorText}"));
-        return (await output.ConfigureAwait(false))
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-    }
+    private static Task<string> RunChildAsync(string source, string kernel, string width, long left, long right) =>
+        CudaTrapChild.RunAsync(source, kernel, width, left, right, TimeSpan.FromSeconds(120));
 
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
