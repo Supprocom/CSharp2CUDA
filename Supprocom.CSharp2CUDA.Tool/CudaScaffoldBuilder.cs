@@ -9,6 +9,25 @@ namespace Supprocom.CSharp2CUDA.Tool;
 
 internal static class CudaScaffoldBuilder
 {
+    private static readonly string[] PackageMetadata =
+    [
+        "Version",
+        "VersionOverride",
+        "PrivateAssets",
+        "IncludeAssets",
+        "ExcludeAssets",
+        "Aliases",
+        "GeneratePathProperty"
+    ];
+
+    private static readonly string[] ReferenceMetadata =
+    [
+        "ReferenceOutputAssembly",
+        "OutputItemType",
+        "PrivateAssets",
+        "Aliases"
+    ];
+
     // The tool scaffolds projects for the core package of its own version.
     public static string CorePackageVersion =>
         (typeof(CudaScaffoldBuilder).Assembly
@@ -52,7 +71,11 @@ internal static class CudaScaffoldBuilder
             adapter.CudaOutputPath,
             sourceFiles,
             generatedFiles);
-        return new CudaScaffoldPlan(outputDirectory, files.ToImmutable(), manifest);
+        return new CudaScaffoldPlan(
+            outputDirectory,
+            files.ToImmutable(),
+            manifest,
+            model.LeftOut.AddRange(DescribeUncopiedMetadata(model)));
     }
 
     public static string FormatMapping(CudaAdapterMapping mapping) => mapping switch
@@ -88,15 +111,7 @@ internal static class CudaScaffoldBuilder
                 "PackageReference",
                 new XAttribute("Include", "Supprocom.CSharp2CUDA"),
                 new XAttribute("Version", CorePackageVersion)));
-        foreach (var package in model.PackageReferences.Where(static item =>
-                     !string.Equals(
-                         item.Include,
-                         "Supprocom.CSharp2CUDA",
-                         StringComparison.OrdinalIgnoreCase) &&
-                     !string.Equals(
-                         item.Include,
-                         "Supprocom.CSharp2CUDA.Tool",
-                         StringComparison.OrdinalIgnoreCase)))
+        foreach (var package in CopiedPackages(model))
         {
             packageGroup.Add(CreateReferenceElement("PackageReference", package, null));
         }
@@ -158,24 +173,7 @@ internal static class CudaScaffoldBuilder
         var element = new XElement(
             name,
             new XAttribute("Include", includeOverride ?? item.Include));
-        var names = string.Equals(name, "PackageReference"
-, StringComparison.Ordinal) ? new[]
-            {
-                "Version",
-                "VersionOverride",
-                "PrivateAssets",
-                "IncludeAssets",
-                "ExcludeAssets",
-                "Aliases",
-                "GeneratePathProperty"
-            }
-            : new[]
-            {
-                "ReferenceOutputAssembly",
-                "OutputItemType",
-                "PrivateAssets",
-                "Aliases"
-            };
+        var names = GetCopiedMetadata(name);
         foreach (var metadataName in names)
         {
             if (item.Metadata.TryGetValue(metadataName, out var value) &&
@@ -185,6 +183,41 @@ internal static class CudaScaffoldBuilder
             }
         }
         return element;
+    }
+
+    private static IEnumerable<CudaProjectItem> CopiedPackages(CudaProjectModel model) =>
+        model.PackageReferences.Where(static item =>
+            !string.Equals(item.Include, "Supprocom.CSharp2CUDA", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(item.Include, "Supprocom.CSharp2CUDA.Tool", StringComparison.OrdinalIgnoreCase));
+
+    private static string[] GetCopiedMetadata(string itemName) =>
+        string.Equals(itemName, "PackageReference", StringComparison.Ordinal)
+            ? PackageMetadata
+            : ReferenceMetadata;
+
+    private static IEnumerable<string> DescribeUncopiedMetadata(CudaProjectModel model) =>
+        DescribeUncopiedMetadata("PackageReference", CopiedPackages(model))
+            .Concat(DescribeUncopiedMetadata("ProjectReference", model.ProjectReferences))
+            .Concat(DescribeUncopiedMetadata("AdditionalFiles", model.AdditionalFiles))
+            .Concat(DescribeUncopiedMetadata("Analyzer", model.AnalyzerFiles));
+
+    private static IEnumerable<string> DescribeUncopiedMetadata(
+        string itemName,
+        IEnumerable<CudaProjectItem> items)
+    {
+        var copied = GetCopiedMetadata(itemName);
+        foreach (var item in items)
+        {
+            var left = item.OwnMetadata
+                .Where(key => !copied.Contains(key, StringComparer.OrdinalIgnoreCase))
+                .Order(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (left.Length > 0)
+            {
+                yield return $"{itemName} '{item.Include}': the metadata {string.Join(", ", left)} is not copied, " +
+                    $"because the scaffold copies only {string.Join(", ", copied)}.";
+            }
+        }
     }
 
     private static void AddPathItems(

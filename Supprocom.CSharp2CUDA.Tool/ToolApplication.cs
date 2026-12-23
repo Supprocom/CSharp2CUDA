@@ -157,6 +157,7 @@ internal static class ToolApplication
             command.Mapping.Value,
             outputDirectory,
             adapter);
+        await WriteWarningsAsync(plan, error).ConfigureAwait(false);
         CudaScaffoldStore.Create(plan);
 
         await output.WriteLineAsync($"Created CUDA scaffold: {outputDirectory}")
@@ -195,11 +196,18 @@ internal static class ToolApplication
             mapping,
             outputDirectory,
             adapter);
+        await WriteWarningsAsync(plan, error).ConfigureAwait(false);
         CudaScaffoldStore.Refresh(plan, previous);
 
         await output.WriteLineAsync($"Refreshed CUDA scaffold: {outputDirectory}")
             .ConfigureAwait(false);
         return 0;
+    }
+
+    private static async Task WriteWarningsAsync(CudaScaffoldPlan plan, TextWriter error)
+    {
+        foreach (var warning in plan.Warnings)
+            await error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
     }
 
     private static void ValidateTranslation(
