@@ -171,6 +171,99 @@ public sealed unsafe class CudaStructOrderTests
         using var runtime = CudaTestRuntime.Create(result.Source);
     }
 
+    // Members that Pack = 1 leaves at addresses their types do not allow. One test per access: the device error spoils the process.
+    [CudaFact]
+    public void CudaReadsAMisalignedMember() => PackedMatches("return all[i].B + all[i].C + all[i].D;");
+
+    [CudaFact]
+    public void CudaWritesAMisalignedMember() => PackedMatches("all[i].B = i + 7000000000L; all[i].D = i + 5; return 1;");
+
+    [CudaFact]
+    public void CudaCompoundWritesAMisalignedMember() => PackedMatches("all[i].B += 5; all[i].D *= 3; return 1;");
+
+    [CudaFact]
+    public void CudaIncrementsAMisalignedMember() => PackedMatches("long r = all[i].B++; ++all[i].D; all[i].C++; return r;");
+
+    [CudaFact]
+    public void CudaWritesAMisalignedMemberThroughAPointer() =>
+        PackedMatches("Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D;");
+
+    [CudaFact]
+    public void CudaPassesAMisalignedMemberByRef() => PackedMatches("Add(ref all[i].B); return all[i].B;");
+
+    [CudaFact]
+    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();");
+
+    private static void PackedMatches(string body)
+    {
+        var compilation = CudaTestCompiler.CreateCompilation($$"""
+            using System.Runtime.InteropServices;
+            using Supprocom.CSharp2CUDA;
+
+            [StructLayout(LayoutKind.Sequential, Pack = 1)]
+            public struct PackedInner
+            {
+                public byte X;
+                public byte Z;
+                public long Y;
+                public void Bump() { X++; Y += 3; }
+                public long Sum() => X + Y;
+            }
+
+            [StructLayout(LayoutKind.Sequential, Pack = 1)]
+            public struct Packed
+            {
+                public byte A;
+                public long B;
+                public short C;
+                public int D;
+                public PackedInner In;
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class Module
+            {
+                static void Add(ref long v) => v += 11;
+                public static long Run(Packed* all, int i) { {{body}} }
+
+                [CudaGlobal(Name = "k")]
+                static void K(Packed* all, long* output, int n)
+                {
+                    int i = Cuda.ThreadIdx.X;
+                    if (i < n) output[i] = Run(all, i);
+                }
+            }
+            """);
+        var assembly = Load(compilation);
+        var type = assembly.GetType("Packed")!.MakePointerType();
+        var run = assembly.GetType("Module")!.GetMethod("Run")!;
+        var initial = new byte[Bytes];
+        for (var index = 0; index < initial.Length; index++)
+            initial[index] = (byte)((index * 31 + 5) % 97);
+        var managed = (byte[])initial.Clone();
+        var expected = new long[Count];
+        fixed (byte* bytes = managed)
+        {
+            for (var index = 0; index < Count; index++)
+                expected[index] = (long)run.Invoke(null, [Pointer.Box(bytes, type), index])!;
+        }
+        var result = CudaTestCompiler.Transpile(compilation);
+        Assert.True(result.Succeeded, "REFUSED " + string.Join(Environment.NewLine, result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var memory = runtime.Allocate<byte>(initial);
+        var output = runtime.Allocate<long>(new long[Count]);
+        runtime.Launch("k", 1, Count, 0, memory, output, Count);
+        var actual = runtime.Read<long>(output, Count);
+        Assert.True(
+            expected.AsSpan().SequenceEqual(actual),
+            $"VALUE C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
+        var device = runtime.Read<byte>(memory, Bytes);
+        var first = 0;
+        while (first < Bytes && managed[first] == device[first])
+            first++;
+        Assert.True(first == Bytes, first < Bytes ? $"MEMORY byte {first}: C# {managed[first]} GPU {device[first]}" : string.Empty);
+    }
+
     private static Assembly Load(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation)
     {
         using var image = new MemoryStream();
