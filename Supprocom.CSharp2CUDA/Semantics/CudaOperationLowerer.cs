@@ -2802,12 +2802,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var place = LowerPlace(assignment.Target);
         RejectWrite(place, assignment.Target);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var address = MaterializeTarget(place, prefix);
+        var target = MaterializeTarget(place, prefix);
         var value = Materialize(LowerOperation(assignment.Value), prefix);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"(*({address.Code}) = {value.Code})",
+                $"({target} = {value.Code})",
                 assignment.Type,
                 CudaEffectIr.Write,
                 false,
@@ -3233,7 +3233,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         var place = LowerPlace(target);
         RejectWrite(place, target);
-        targets.Add(target, $"*({MaterializeTarget(place, prefix).Code})");
+        targets.Add(target, MaterializeTarget(place, prefix));
     }
 
     // A variable, and a field of one held by value, stay where they are whatever is evaluated or assigned.
@@ -3601,10 +3601,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var place = LowerPlace(assignment.Target);
         RejectWrite(place, assignment.Target);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var address = MaterializeTarget(place, prefix);
+        var target = MaterializeTarget(place, prefix);
         var current = MaterializeValue(
             new CudaValueIr(
-                $"*({address.Code})",
+                target,
                 assignment.Target.Type,
                 CudaEffectIr.Read,
                 false,
@@ -3638,7 +3638,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return new CudaExpressionIr(
                 prefix.ToImmutable(),
                 new CudaValueIr(
-                    $"(*({address.Code}) = {operatorResult.Code})",
+                    $"({target} = {operatorResult.Code})",
                     assignment.Type,
                     CudaEffectIr.Write,
                     false,
@@ -3660,7 +3660,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"(*({address.Code}) = {result})",
+                $"({target} = {result})",
                 assignment.Type,
                 CudaEffectIr.Read | CudaEffectIr.Write,
                 false,
@@ -3687,14 +3687,14 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var place = LowerPlace(increment.Target);
         RejectWrite(place, increment.Target);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var address = MaterializeTarget(place, prefix);
+        var target = MaterializeTarget(place, prefix);
         if (TryGetUserDefinedCall(
                 increment.OperatorMethod,
                 out var incrementTarget,
                 out var incrementCall))
         {
             var current = MaterializeValue(new CudaValueIr(
-                $"*({address.Code})",
+                target,
                 increment.Target.Type,
                 CudaEffectIr.Read,
                 false,
@@ -3706,7 +3706,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 increment.Syntax.GetLocation()), prefix);
             prefix.Add(CreateAssignmentStatement(
-                $"*({address.Code})",
+                target,
                 updated,
                 increment.Syntax.GetLocation()));
             return new CudaExpressionIr(
@@ -3719,10 +3719,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return InvalidExpression(increment.Syntax.GetLocation());
         }
         var code = helper is not null
-            ? $"{helper}(*({address.Code}))"
+            ? $"{helper}({target})"
             : increment.IsPostfix
-                ? $"(*({address.Code})){(increment.Kind == OperationKind.Increment ? "++" : "--")}"
-                : $"{(increment.Kind == OperationKind.Increment ? "++" : "--")}(*({address.Code}))";
+                ? $"({target}){(increment.Kind == OperationKind.Increment ? "++" : "--")}"
+                : $"{(increment.Kind == OperationKind.Increment ? "++" : "--")}({target})";
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -5309,16 +5309,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return DeclareTemporary(TemporaryTypeName(value.Type, value), value, prefix);
     }
 
-    // The address of what an assignment in this expression writes. It is used only as *(address).
-    private CudaValueIr MaterializeTarget(
+    // What an assignment in this expression writes. A misaligned member is named as a member, never through a pointer.
+    private string MaterializeTarget(
         CudaPlaceIr place,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         if (place.Packed is not { } packed)
-            return MaterializeAddress(place, prefix);
+            return $"*({MaterializeAddress(place, prefix).Code})";
         prefix.AddRange(place.Prefix);
-        var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(place.Type);
-        return new CudaValueIr(PinPackedAddress(place, packed, prefix), pointerType, place.Effects, false, place.Location);
+        return PinnedPath(place, packed, prefix);
     }
 
     private CudaValueIr MaterializeAddress(
@@ -5340,19 +5339,19 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return MaterializeValue(value, prefix);
     }
 
-    // The struct that holds the field is pinned, not the field: a temporary of the field's own pointer type would lose
-    // the packing. The place's prefix, its container's included, is already in the list.
-    private string PinPackedAddress(
+    // Only the nearest holder that is as aligned as its type says is pinned in a pointer; from it the member path is
+    // written as member access, so no pointer claims more alignment than its place has. The place's prefix, its
+    // holders' included, is already in the list.
+    private string PinnedPath(
         CudaPlaceIr place,
         CudaPackedMember packed,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         if (packed.Container is not { } container)
-            return place.AddressCode;
-        var instance = container.Packed is { } outer
-            ? PinPackedAddress(container, outer, prefix)
-            : MaterializeAddress(container with { Prefix = [] }, prefix).Code;
-        return $"&(({instance})->{packed.Name})";
+            return place.AccessCode;
+        if (container.Packed is { } outer)
+            return $"({PinnedPath(container, outer, prefix)}).{packed.Name}";
+        return $"({MaterializeAddress(container with { Prefix = [] }, prefix).Code})->{packed.Name}";
     }
 
     private static CudaValueIr ApplyConversion(CudaValueIr value, string? typeName) =>

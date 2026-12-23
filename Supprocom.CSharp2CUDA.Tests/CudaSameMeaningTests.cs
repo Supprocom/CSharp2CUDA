@@ -270,6 +270,17 @@ public sealed class CudaSameMeaningTests
         Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal));
     }
 
+    // A pointer to the misaligned holder would claim the holder's alignment, so the whole path is written as members.
+    [Fact]
+    public void TranspileWritesAMemberOfAMisalignedStructAsAMemberPath()
+    {
+        var result = CudaTestCompiler.Transpile(
+            ModuleSource("Framed f = default; Framed* q = &f; q->In.B = a; return f.In.B;"));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.Contains("->In).B = ", result.Source, StringComparison.Ordinal);
+    }
+
     private static string ModuleSource(string body, string types = "", string members = "") => ModuleTemplate
             .Replace("{{types}}", types, StringComparison.Ordinal)
             .Replace("{{members}}", members, StringComparison.Ordinal)
