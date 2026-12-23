@@ -11,6 +11,7 @@ public sealed class CudaSpanPointerTests
     [InlineData("var s = new Span<int>((void*)input, 2);")]
     [InlineData("var s = new Span<byte>((byte*)input, 8);")]
     [InlineData("int* q = input; var s = new Span<int>(q, 2);")]
+    [InlineData("var s = new Span<int>(result[0] == 0 ? input : input + 1, 1);")]
     public void TranspileRefusesAWritableSpanOverAReadOnlyPointer(string declaration)
     {
         var result = CudaTestCompiler.Transpile(Source(declaration + " result[0] = s.Length;"));
@@ -22,6 +23,7 @@ public sealed class CudaSpanPointerTests
     [CudaTheory]
     [InlineData("var s = new ReadOnlySpan<int>(input, 2); result[0] = s[0] * 10 + s[1];", 57)]
     [InlineData("var s = new ReadOnlySpan<int>((void*)(input + 1), 1); result[0] = s[0];", 7)]
+    [InlineData("var s = new ReadOnlySpan<int>(result[0] == 0 ? input : input + 1, 1); result[0] = s[0];", 5)]
     [InlineData("byte* bytes = (byte*)result; var s = new Span<int>(bytes, 1); s[0] = input[0] + 1;", 6)]
     public void CudaReadsAndWritesThroughASpanOverAPointer(string body, int expected)
     {

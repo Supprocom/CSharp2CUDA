@@ -4139,8 +4139,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return InvalidExpression(conditional.Syntax.GetLocation());
         }
         var resultName = NewTemporaryName();
+        var overReadOnly = IsReadOnlyPointerExpression(conditional);
         prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(conditional.Type, false, conditional.Syntax.GetLocation()),
+            FormatType(conditional.Type, overReadOnly, conditional.Syntax.GetLocation()),
             resultName,
             null,
             false,
@@ -4165,7 +4166,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 conditional.Type,
                 CudaEffectIr.None,
                 true,
-                conditional.Syntax.GetLocation()));
+                conditional.Syntax.GetLocation())
+            {
+                PointsToReadOnly = overReadOnly
+            });
     }
 
     private CudaExpressionIr LowerSwitchExpression(ISwitchExpressionOperation selection)
@@ -6336,6 +6340,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 return IsReadOnlyPointerExpression(increment.Target, throughCasts);
             case IAssignmentOperation assignment:
                 return IsReadOnlyPointerExpression(assignment.Target, throughCasts);
+            case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
+                return IsReadOnlyPointerExpression(conditional.WhenTrue, throughCasts) ||
+                    IsReadOnlyPointerExpression(whenFalse, throughCasts);
         }
         if (IsPointerIndirection(operation))
             return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
