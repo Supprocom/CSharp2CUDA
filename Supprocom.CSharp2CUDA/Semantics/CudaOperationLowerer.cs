@@ -3638,7 +3638,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     // C# passes the variable itself, so a write to it while the callee runs, or by a later argument, is seen there.
     private bool CopyKeepsValue(IOperation value, IMethodSymbol callee)
     {
-        if (!plan.OnlyReads(callee))
+        if (!plan.OnlyReads(callee) || plan.CanReturnAnAddress(callee))
             return false;
         var operand = value.Parent is IArgumentOperation argument ? argument : value;
         return operand.Parent is { } call &&

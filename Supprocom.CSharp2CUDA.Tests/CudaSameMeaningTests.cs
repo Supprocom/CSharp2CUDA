@@ -315,6 +315,8 @@ public sealed class CudaSameMeaningTests
     [InlineData("Tight t = default; return (int)F(in t.B, &t); static long F(in long v, Tight* p) { p->B = 5; return v; }")]
     [InlineData("Tight t = default; return (int)G(in t.B, t.B = 5); static long G(in long v, long w) { return v + w; }")]
     [InlineData("Moved m = default; Moved* q = &m; return m.In.Write(q);")]
+    [InlineData("Tight t = default; ref readonly long r = ref F(in t.B); t.B = 5; return (int)r; static ref readonly long F(in long v) => ref v;")]
+    [InlineData("Moved m = default; ref readonly int r = ref m.In.Slot(); return r;")]
     public void TranspileRefusesAPointerToAMisalignedMember(string body)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
@@ -434,6 +436,8 @@ public sealed class CudaSameMeaningTests
             public int P { readonly get => A; set => A = value; }
             public void Bump() => A++;
             public readonly int Twice() => A * 2;
+            [System.Diagnostics.CodeAnalysis.UnscopedRef]
+            public readonly ref readonly int Slot() => ref A;
             public readonly unsafe int Write(Moved* p) { p->In.A = 5; return A; }
         }
 

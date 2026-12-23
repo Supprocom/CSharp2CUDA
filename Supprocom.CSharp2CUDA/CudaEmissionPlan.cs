@@ -3823,6 +3823,22 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     public bool OnlyReads(IMethodSymbol method) =>
         OnlyReads(method, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
 
+    // True when what the call gives back can hold the address of an argument or of its instance.
+    public bool CanReturnAnAddress(IMethodSymbol method) =>
+        method.ReturnsByRef || method.ReturnsByRefReadonly ||
+        CanHoldAnAddress(
+            method.MethodKind == MethodKind.Constructor ? method.ContainingType : method.ReturnType,
+            new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default));
+
+    private bool CanHoldAnAddress(ITypeSymbol type, HashSet<ITypeSymbol> seen) =>
+        type is IPointerTypeSymbol or IFunctionPointerTypeSymbol or IArrayTypeSymbol or ITypeParameterSymbol ||
+        type.IsRefLikeType ||
+        IsArrayViewType(type) ||
+        type is INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure &&
+            seen.Add(structure) &&
+            structure.GetMembers().OfType<IFieldSymbol>()
+                .Any(field => !field.IsStatic && CanHoldAnAddress(field.Type, seen));
+
     private bool OnlyReads(IMethodSymbol method, HashSet<IMethodSymbol> seen)
     {
         if (!functionPlans.TryGetValue(method, out var function))
