@@ -468,13 +468,18 @@ public sealed class CudaSameMeaningTests
         ("named_arguments_of_slices_and_spans", """
             int* p = stackalloc int[16];
             for (int k = 0; k < 16; k++) p[k] = k * 3 + 1;
-            Span<int> s = new Span<int>(length: 12, pointer: p);
-            int i = a & 3;
-            Span<int> t = s.Slice(length: 4, start: i);
-            int r = t.Length * 1000 + t[0];
-            Span<int> u = s.Slice(length: i + 2, start: i++);
-            r = r * 31 + u.Length * 1000 + u[0];
-            return r * 31 + i;
+            return Use(p, a & 3);
+
+            // A span over a local stackalloc is refused; over a parameter it is a view.
+            static int Use(int* p, int i)
+            {
+                Span<int> s = new Span<int>(length: 12, pointer: p);
+                Span<int> t = s.Slice(length: 4, start: i);
+                int r = t.Length * 1000 + t[0];
+                Span<int> u = s.Slice(length: i + 2, start: i++);
+                r = r * 31 + u.Length * 1000 + u[0];
+                return r * 31 + i;
+            }
             """),
         ("array_initializer_elements_in_order", """
             int i = a;

@@ -1965,7 +1965,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"{viewName}<{elementName}>({address.Code}, {length.Code})",
+                // C# takes the address as void*; the view takes a pointer to its element.
+                $"{viewName}<{elementName}>(({elementName}*)({address.Code}), {length.Code})",
                 creation.Type,
                 CudaEffectIr.None,
                 false,
