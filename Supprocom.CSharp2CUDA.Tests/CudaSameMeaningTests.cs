@@ -1035,7 +1035,8 @@ public sealed class CudaSameMeaningTests
             static void AddByte(ref byte v, int n) => v += (byte)n;
             """),
         ("callees_that_write_are_not_reordered", """
-            int* p = stackalloc int[2];
+            Pair s = default;
+            int* p = &s.A;
             p[0] = a;
             int r = p[0] * 100 + ByRefLocal(p);
             r = r * 31 + p[0] * 100 + ByConstructor(p);
@@ -1065,7 +1066,8 @@ public sealed class CudaSameMeaningTests
             static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
             """),
         ("callee_writing_in_a_getter_is_not_reordered", """
-            int* p = stackalloc int[2];
+            Pair s = default;
+            int* p = &s.A;
             p[0] = a;
             int r = p[0] * 100 + ByGetter(p);
             return r * 31 + p[0];
@@ -1105,7 +1107,8 @@ public sealed class CudaSameMeaningTests
             static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
             """),
         ("getter_write_before_call_arguments", """
-            int* p = stackalloc int[2];
+            Pair s = default;
+            int* p = &s.A;
             p[0] = a;
             int r = Join(p[0], ByGetter(p)); static int Join(int x, int y) => x * 100 + y;
             return r * 31 + p[0];
@@ -1113,7 +1116,8 @@ public sealed class CudaSameMeaningTests
             static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
             """),
         ("getter_write_before_element_index", """
-            int* p = stackalloc int[2];
+            Pair s = default;
+            int* p = &s.A;
             p[0] = a;
             int* t = stackalloc int[64]; for (int k = 0; k < 64; k++) t[k] = k; int r = t[p[0] & 15] * 100 + ByGetter(p);
             return r * 31 + p[0];
@@ -1121,7 +1125,8 @@ public sealed class CudaSameMeaningTests
             static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
             """),
         ("getter_without_initializer_is_not_reordered", """
-            int* p = stackalloc int[2];
+            Pair s = default;
+            int* p = &s.A;
             p[0] = a;
             int r = p[0] * 100 + ByGetter(p);
             return r * 31 + p[0];
@@ -1161,7 +1166,8 @@ public sealed class CudaSameMeaningTests
             static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
             """),
         ("getter_write_in_compound_add_to_element", """
-            int* p = stackalloc int[2];
+            Pair s = default;
+            int* p = &s.A;
             p[0] = a;
             p[0] += ByGetter(p);
             return p[0];
@@ -1209,7 +1215,8 @@ public sealed class CudaSameMeaningTests
             static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
             """),
         ("getter_write_in_compound_subtract_to_element", """
-            int* p = stackalloc int[2];
+            Pair s = default;
+            int* p = &s.A;
             p[0] = a;
             p[0] -= ByGetter(p);
             return p[0];
