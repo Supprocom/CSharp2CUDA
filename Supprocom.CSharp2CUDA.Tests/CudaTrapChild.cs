@@ -8,6 +8,12 @@ namespace Supprocom.CSharp2CUDA.Tests;
 // trap runs its kernel in its own child process and the test process never traps.
 internal static class CudaTrapChild
 {
+    // CUDA_ERROR_LAUNCH_FAILED, cuda.h (CUDA 13.5): "An exception occurred on the device while executing a kernel."
+    // NVIDIA does not say which CUresult __trap() gives; this is the one measured for it. The header gives the same
+    // code to other device exceptions, and separate ones to an illegal address (700), a launch timeout (702) and a
+    // misaligned address (716), which are not a trap.
+    private const int CudaErrorLaunchFailed = 719;
+
     public static async Task<string> RunAsync(
         string source,
         string kernel,
@@ -37,11 +43,25 @@ internal static class CudaTrapChild
 
         using var child = Process.Start(startInfo)!;
         using var timeout = new CancellationTokenSource(limit);
-        await child.StandardInput.WriteAsync(source.AsMemory(), timeout.Token).ConfigureAwait(false);
-        child.StandardInput.Close();
-        var output = child.StandardOutput.ReadToEndAsync(timeout.Token);
-        var error = child.StandardError.ReadToEndAsync(timeout.Token);
-        await child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+        Task<string> output;
+        Task<string> error;
+        try
+        {
+            await child.StandardInput.WriteAsync(source.AsMemory(), timeout.Token).ConfigureAwait(false);
+            child.StandardInput.Close();
+            output = child.StandardOutput.ReadToEndAsync(timeout.Token);
+            error = child.StandardError.ReadToEndAsync(timeout.Token);
+            await child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            // A child that runs on keeps holding the GPU.
+            child.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            throw new TimeoutException(string.Create(
+                CultureInfo.InvariantCulture,
+                $"The child process of kernel {kernel} ran longer than {limit.TotalSeconds} s and was killed."));
+        }
         var errorText = await error.ConfigureAwait(false);
         Assert.True(
             child.ExitCode == 0,
@@ -51,10 +71,10 @@ internal static class CudaTrapChild
 
     public static void AssertTrapped(string line)
     {
-        Assert.StartsWith("error ", line, StringComparison.Ordinal);
+        var expected = string.Create(CultureInfo.InvariantCulture, $"error {CudaErrorLaunchFailed} ");
         Assert.True(
-            line.EndsWith(" cuCtxSynchronize", StringComparison.Ordinal) ||
-            line.EndsWith(" cuLaunchKernel", StringComparison.Ordinal),
-            line);
+            string.Equals(line, expected + "cuCtxSynchronize", StringComparison.Ordinal) ||
+            string.Equals(line, expected + "cuLaunchKernel", StringComparison.Ordinal),
+            $"Expected the trap's {expected.Trim()}, the child said: {line}");
     }
 }
