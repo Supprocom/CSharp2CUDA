@@ -1072,14 +1072,6 @@ public sealed class CudaSameMeaningTests
 
             static int ByGetter(int* q) { var w = new Counting { Q = q }; return w.Next; }
             """),
-        ("ref_local_write_before_compound_assignment", """
-            int* p = stackalloc int[2];
-            p[0] = a;
-            p[0] += ByRefLocal(p);
-            return p[0];
-
-            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
-            """),
         ("ref_local_write_before_call_arguments", """
             int* p = stackalloc int[2];
             p[0] = a;
@@ -1096,14 +1088,6 @@ public sealed class CudaSameMeaningTests
 
             static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
             """),
-        ("constructor_write_before_compound_assignment", """
-            int* p = stackalloc int[2];
-            p[0] = a;
-            p[0] += ByConstructor(p);
-            return p[0];
-
-            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
-            """),
         ("constructor_write_before_call_arguments", """
             int* p = stackalloc int[2];
             p[0] = a;
@@ -1119,14 +1103,6 @@ public sealed class CudaSameMeaningTests
             return r * 31 + p[0];
 
             static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
-            """),
-        ("getter_write_before_compound_assignment", """
-            int* p = stackalloc int[2];
-            p[0] = a;
-            p[0] += ByGetter(p);
-            return p[0];
-
-            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
             """),
         ("getter_write_before_call_arguments", """
             int* p = stackalloc int[2];
@@ -1149,6 +1125,102 @@ public sealed class CudaSameMeaningTests
             p[0] = a;
             int r = p[0] * 100 + ByGetter(p);
             return r * 31 + p[0];
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
+        ("ref_local_write_in_compound_add_to_element", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] += ByRefLocal(p);
+            return p[0];
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("ref_local_write_in_compound_add_to_member", """
+            Pair s = default;
+            s.A = a;
+            s.A += ByRefLocal(&s.A);
+            return s.A;
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("constructor_write_in_compound_add_to_element", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] += ByConstructor(p);
+            return p[0];
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("constructor_write_in_compound_add_to_member", """
+            Pair s = default;
+            s.A = a;
+            s.A += ByConstructor(&s.A);
+            return s.A;
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("getter_write_in_compound_add_to_element", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] += ByGetter(p);
+            return p[0];
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
+        ("getter_write_in_compound_add_to_member", """
+            Pair s = default;
+            s.A = a;
+            s.A += ByGetter(&s.A);
+            return s.A;
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
+        ("ref_local_write_in_compound_subtract_to_element", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] -= ByRefLocal(p);
+            return p[0];
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("ref_local_write_in_compound_subtract_to_member", """
+            Pair s = default;
+            s.A = a;
+            s.A -= ByRefLocal(&s.A);
+            return s.A;
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("constructor_write_in_compound_subtract_to_element", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] -= ByConstructor(p);
+            return p[0];
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("constructor_write_in_compound_subtract_to_member", """
+            Pair s = default;
+            s.A = a;
+            s.A -= ByConstructor(&s.A);
+            return s.A;
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("getter_write_in_compound_subtract_to_element", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] -= ByGetter(p);
+            return p[0];
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
+        ("getter_write_in_compound_subtract_to_member", """
+            Pair s = default;
+            s.A = a;
+            s.A -= ByGetter(&s.A);
+            return s.A;
 
             static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
             """),
