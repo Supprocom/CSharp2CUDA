@@ -3125,8 +3125,9 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         FormatType(type, false, declaration.Declaration.Type.GetLocation());
     }
 
-    // C# keeps local functions of different methods apart; CUDA C++ has one namespace for them. Only a local function
-    // that would collide gets the names of its containing members in front, so that all other names stay as they are.
+    // C# keeps local functions of different methods apart, and overloads that C++ sees as one signature; CUDA C++ does
+    // not. Only a local or inferred function that would collide gets the names of its containing members in front, so
+    // that all other names stay as they are.
     private void QualifyCollidingFunctions(
         List<CudaFunctionPlan> functions,
         IEnumerable<CudaStructPlan> structures,

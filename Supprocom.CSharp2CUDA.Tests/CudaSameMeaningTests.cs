@@ -841,6 +841,24 @@ public sealed class CudaSameMeaningTests
             q->In.A = f.In.B + b;
             return (int)t.B * 1000 + t.C * 100 + f.In.A * 10 + q->In.B + t.D * 100000;
             """),
+        ("unchecked_expression_converted_or_combined", """
+            int x = a + 2000000000;
+            int y = b + 2000000000;
+            long sum = unchecked(x + y);
+            double product = unchecked(x * y);
+            int r = (int)(sum % 1000003);
+            r = r * 31 + unchecked((int)(product % 100003));
+            r = r * 31 + unchecked((byte)(x + 300));
+            r = unchecked(r * 31) + (int)(Wide(x, y) % 997);
+            int i = a;
+            r = r * 31 + unchecked(i + i++);
+            return r * 31 + i;
+
+            static long Wide(int a, int b)
+            {
+                return unchecked(a + b);
+            }
+            """),
         ("misaligned_members_copied_for_in_and_readonly_members", """
             Tight t = default;
             t.B = a;
