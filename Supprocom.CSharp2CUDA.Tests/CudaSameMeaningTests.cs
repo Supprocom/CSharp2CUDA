@@ -1072,6 +1072,86 @@ public sealed class CudaSameMeaningTests
 
             static int ByGetter(int* q) { var w = new Counting { Q = q }; return w.Next; }
             """),
+        ("ref_local_write_before_compound_assignment", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] += ByRefLocal(p);
+            return p[0];
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("ref_local_write_before_call_arguments", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = Join(p[0], ByRefLocal(p)); static int Join(int x, int y) => x * 100 + y;
+            return r * 31 + p[0];
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("ref_local_write_before_element_index", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int* t = stackalloc int[64]; for (int k = 0; k < 64; k++) t[k] = k; int r = t[p[0] & 15] * 100 + ByRefLocal(p);
+            return r * 31 + p[0];
+
+            static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
+            """),
+        ("constructor_write_before_compound_assignment", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] += ByConstructor(p);
+            return p[0];
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("constructor_write_before_call_arguments", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = Join(p[0], ByConstructor(p)); static int Join(int x, int y) => x * 100 + y;
+            return r * 31 + p[0];
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("constructor_write_before_element_index", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int* t = stackalloc int[64]; for (int k = 0; k < 64; k++) t[k] = k; int r = t[p[0] & 15] * 100 + ByConstructor(p);
+            return r * 31 + p[0];
+
+            static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
+            """),
+        ("getter_write_before_compound_assignment", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            p[0] += ByGetter(p);
+            return p[0];
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
+        ("getter_write_before_call_arguments", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = Join(p[0], ByGetter(p)); static int Join(int x, int y) => x * 100 + y;
+            return r * 31 + p[0];
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
+        ("getter_write_before_element_index", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int* t = stackalloc int[64]; for (int k = 0; k < 64; k++) t[k] = k; int r = t[p[0] & 15] * 100 + ByGetter(p);
+            return r * 31 + p[0];
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
+        ("getter_without_initializer_is_not_reordered", """
+            int* p = stackalloc int[2];
+            p[0] = a;
+            int r = p[0] * 100 + ByGetter(p);
+            return r * 31 + p[0];
+
+            static int ByGetter(int* q) { Counting w = default; w.Q = q; return w.Next; }
+            """),
         // CASES
     ];
 }
