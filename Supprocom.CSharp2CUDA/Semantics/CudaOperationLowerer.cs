@@ -2237,7 +2237,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 conversion.Syntax.GetLocation());
         }
         var operand = LowerOperation(conversion.Operand);
+        // `this = default` wraps the default of the struct in a conversion to the same type that is not an identity one.
         if (conversion.Conversion.IsIdentity ||
+            conversion.Operand is IDefaultValueOperation &&
+            SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type) ||
             plan.IsCudaInt32Type(conversion.OperatorMethod?.ContainingType))
         {
             return operand with
