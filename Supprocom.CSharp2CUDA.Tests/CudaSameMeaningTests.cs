@@ -57,6 +57,37 @@ public sealed class CudaSameMeaningTests
         Compare(body, SharedMemoryModuleSource(body), ModuleSource(plain));
     }
 
+    // PTX has atomics for global and shared memory only.
+    [Theory]
+    [InlineData("int x = 0; Cuda.AtomicAdd(ref x, 1); return x;")]
+    [InlineData("long x = 0; Cuda.AtomicAdd(ref x, 1L); return (int)x;")]
+    [InlineData("Cuda.AtomicAdd(ref a, 1); return a;")]
+    [InlineData("Item x = default; Cuda.AtomicAdd(ref x.A, 1); return x.A;")]
+    [InlineData("Item x = default; Cuda.AtomicExchange(ref x.A, 1); return x.A;")]
+    [InlineData("int* s = stackalloc int[2]; Cuda.AtomicAdd(ref s[1], 1); return s[1];")]
+    [InlineData("int* s = stackalloc int[2]; Cuda.AtomicCompareExchange(ref *(s + 1), 0, 1); return s[1];")]
+    [InlineData("Buffered x = default; Cuda.AtomicAdd(ref x.V[0], 1); return 0;")]
+    public void TranspileRefusesAnAtomicOnLocalMemory(string body)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(body));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TranspileAcceptsAnAtomicOnASharedVariable()
+    {
+        var source = ModuleSource("return a;").Replace(
+            "result[0] = Case(input[0], input[1]);",
+            "int c = Cuda.Shared<int>(); Cuda.AtomicAdd(ref c, 1); result[0] = c;",
+            StringComparison.Ordinal);
+
+        var result = CudaTestCompiler.Transpile(source);
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+    }
+
     // The managed member of an inline array is a pointer, so C#'s value is that of the same statements over an array.
     [CudaFact]
     public void CudaReadsAndWritesElementsOfAMisalignedInlineArray()
@@ -438,6 +469,12 @@ public sealed class CudaSameMeaningTests
         {
             public byte Head;
             [CudaInlineArray(2)] public Cell* Items;
+        }
+
+        internal unsafe struct Buffered
+        {
+            public byte Head;
+            [CudaInlineArray(2)] public int* V;
         }
 
         internal readonly unsafe record struct Bumping(Counter C)
