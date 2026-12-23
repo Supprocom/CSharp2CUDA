@@ -281,6 +281,9 @@ public sealed class CudaSameMeaningTests
     [InlineData("PackedBuffered b = default; PackedBuffered* p = &b; Set(ref p->V[a & 1]); return 0; static void Set(ref int v) => v = 1;")]
     [InlineData("PackedBuffered b = default; PackedBuffered* p = &b; Cuda.AtomicAdd(ref p->V[0], 1); return 0;")]
     [InlineData("PackedCells c = default; PackedCells* p = &c; Set(ref p->Items[0].X); return 0; static void Set(ref int v) => v = 1;")]
+    [InlineData("Tight t = default; return (int)F(in t.B, &t); static long F(in long v, Tight* p) { p->B = 5; return v; }")]
+    [InlineData("Tight t = default; return (int)G(in t.B, t.B = 5); static long G(in long v, long w) { return v + w; }")]
+    [InlineData("Moved m = default; Moved* q = &m; return m.In.Write(q);")]
     public void TranspileRefusesAPointerToAMisalignedMember(string body)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
@@ -400,6 +403,7 @@ public sealed class CudaSameMeaningTests
             public int P { readonly get => A; set => A = value; }
             public void Bump() => A++;
             public readonly int Twice() => A * 2;
+            public readonly unsafe int Write(Moved* p) { p->In.A = 5; return A; }
         }
 
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]

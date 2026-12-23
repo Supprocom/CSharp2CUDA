@@ -1796,9 +1796,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (parameter.RefKind == RefKind.None)
             return Materialize(LowerOperation(operation), prefix).Code;
 
-        // An in argument of a misaligned member is a copy: the callee only reads it.
+        // An in argument of a misaligned member is a copy where the callee cannot tell; elsewhere it is refused.
         if (IsAddressable(operation) &&
-            !(parameter.RefKind == RefKind.In && IsMisaligned(operation)))
+            !(parameter.RefKind == RefKind.In && IsMisaligned(operation) &&
+                parameter.ContainingSymbol is IMethodSymbol callee && CopyKeepsValue(operation, callee)))
             return MaterializeAddress(LowerPlace(operation), prefix).Code;
 
         if (parameter.RefKind != RefKind.In)
@@ -3569,10 +3570,24 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
     }
 
-    // A member that only reads gives the same value on a copy, and no pointer to a misaligned struct is made.
+    // No pointer to a misaligned struct is made for a readonly member that cannot tell a copy from the original.
     private bool NeedsCopy(IOperation instance, IMethodSymbol member) =>
         NeedsDefensiveCopy(instance, member) ||
-        (member.IsReadOnly || member.ContainingType.IsReadOnly) && IsMisaligned(instance);
+        (member.IsReadOnly || member.ContainingType.IsReadOnly) && IsMisaligned(instance) &&
+            CopyKeepsValue(instance, member);
+
+    // C# passes the variable itself, so a write to it while the callee runs, or by a later argument, is seen there.
+    private bool CopyKeepsValue(IOperation value, IMethodSymbol callee)
+    {
+        if (!plan.OnlyReads(callee))
+            return false;
+        var operand = value.Parent is IArgumentOperation argument ? argument : value;
+        return operand.Parent is { } call &&
+            !call.ChildOperations.Any(later =>
+                later.Syntax.SpanStart > operand.Syntax.SpanStart &&
+                (later is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } ||
+                    OperandOrder.Analyze(later).Writes));
+    }
 
     // C# runs a member that may write on a copy when the variable is readonly, so the original must not change.
     private bool NeedsDefensiveCopy(IOperation instance, IMethodSymbol member) =>

@@ -3794,23 +3794,86 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
     }
 
-    private bool CallsImpureMethodImplicitly(IOperation operation)
+    private bool CallsImpureMethodImplicitly(IOperation operation) =>
+        GetCalledImplicitly(operation).Any(method =>
+            !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
+
+    private IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation) => operation switch
     {
+        ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
+        IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedPositionalRecordMember(method) =>
+            GetComparedEquals(binary.LeftOperand.Type),
+        IBinaryOperation { OperatorMethod: { } method } => [method],
+        IUnaryOperation { OperatorMethod: { } method } => [method],
+        IConversionOperation { OperatorMethod: { } method } => [method],
+        ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
+        IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
+        IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation),
+        _ => []
+    };
+
+    // True when the call writes nothing but its own variables. Only then does a callee see the same value through a
+    // copy of its argument as through the argument itself. Stricter than purity: getters, constructors and writes
+    // through ref locals count; wider in that in parameters and expression bodies are read.
+    public bool OnlyReads(IMethodSymbol method) =>
+        OnlyReads(method, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+    private bool OnlyReads(IMethodSymbol method, HashSet<IMethodSymbol> seen)
+    {
+        if (!functionPlans.TryGetValue(method, out var function))
+            return IsPureCall(method);
+        if (function.IsExternal)
+            return function.IsPureExternal;
+        // A constructor's initializers are not in its body.
+        if (function.IsConstructor)
+            return false;
+        if (!seen.Add(method))
+            return true;
+        SyntaxNode? body = function.Syntax.Body;
+        body ??= function.Syntax.OperationBodyExpression;
+        return body is not null &&
+            function.Model.GetOperation(body) is { } operation &&
+            EnumerateOperations(operation).All(item => WritesOnlyOwnVariables(item, function.Symbol, seen));
+    }
+
+    private bool WritesOnlyOwnVariables(IOperation operation, IMethodSymbol owner, HashSet<IMethodSymbol> seen)
+    {
+        var target = operation switch
+        {
+            IAssignmentOperation assignment => assignment.Target,
+            IIncrementOrDecrementOperation increment => increment.Target,
+            _ => null
+        };
+        if (target is not null && !IsOwnVariable(target, owner))
+            return false;
         var called = operation switch
         {
-            ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
-            IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedPositionalRecordMember(method) =>
-                GetComparedEquals(binary.LeftOperand.Type),
-            IBinaryOperation { OperatorMethod: { } method } => [method],
-            IUnaryOperation { OperatorMethod: { } method } => [method],
-            IConversionOperation { OperatorMethod: { } method } => [method],
-            ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
-            IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
-            IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation),
-            _ => []
+            IInvocationOperation invocation => [invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod],
+            IObjectCreationOperation { Constructor: { IsImplicitlyDeclared: false } constructor } => [constructor],
+            IPropertyReferenceOperation { Property.GetMethod: { } getter } when functionPlans.ContainsKey(getter) =>
+                [getter],
+            _ => GetCalledImplicitly(operation)
         };
-        return called.Any(method => !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
+        return called.All(method => symbols.IsCudaInt32Type(method.ContainingType) || OnlyReads(method, seen));
     }
+
+    private bool IsOwnVariable(IOperation target, IMethodSymbol owner) => target switch
+    {
+        ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
+            SymbolEqualityComparer.Default.Equals(local.Local.ContainingSymbol, owner),
+        IParameterReferenceOperation { Parameter.RefKind: RefKind.None } parameter =>
+            SymbolEqualityComparer.Default.Equals(parameter.Parameter.ContainingSymbol, owner),
+        IFieldReferenceOperation { Field.IsStatic: false, Instance: { Type.IsValueType: true } instance } =>
+            IsOwnVariable(instance, owner),
+        IPropertyReferenceOperation { Instance: { Type.IsValueType: true } instance } property
+            when TryGetProperty(property.Property, out _) => IsOwnVariable(instance, owner),
+        ITupleOperation tuple => tuple.Elements.All(element => IsOwnVariable(element, owner)),
+        IDeclarationExpressionOperation declaration => IsOwnVariable(declaration.Expression, owner),
+        IConversionOperation { Conversion.IsIdentity: true } conversion => IsOwnVariable(conversion.Operand, owner),
+        IParenthesizedOperation parenthesized => IsOwnVariable(parenthesized.Operand, owner),
+        IDiscardOperation => true,
+        _ => false
+    };
 
     private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model, IMethodSymbol owner)
     {
