@@ -92,15 +92,16 @@ internal sealed class CudaFunctionSource
 
     // The record whose initializers this constructor runs: the generated one, a declared one without this(...), and
     // one whose this() is the parameterless constructor that C# supplies.
-    public RecordDeclarationSyntax? InitializedRecord => Node switch
+    public TypeDeclarationSyntax? InitializedType => Node switch
     {
         RecordDeclarationSyntax record => record,
-        ConstructorDeclarationSyntax { Parent: RecordDeclarationSyntax record } constructor
-            when constructor.Initializer is null || IsSuppliedConstructorCall(constructor.Initializer, record) => record,
+        ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax type } constructor
+            when constructor.Initializer is null || IsSuppliedConstructorCall(constructor.Initializer, type) => type,
         _ => null
     };
 
-    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, RecordDeclarationSyntax record) =>
+    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, TypeDeclarationSyntax record) =>
+        call.IsKind(SyntaxKind.ThisConstructorInitializer) &&
         record.ParameterList is null &&
         call.ArgumentList.Arguments.Count == 0 &&
         !record.Members.OfType<ConstructorDeclarationSyntax>().Any(static declared =>
@@ -114,7 +115,7 @@ internal sealed class CudaFunctionSource
             var roots = new List<SyntaxNode>();
             if (Node is ConstructorDeclarationSyntax { Initializer: { } chained })
                 roots.Add(chained);
-            if (InitializedRecord is { } record)
+            if (InitializedType is { } record)
                 roots.AddRange(GetInstanceInitializers(record).Select(static item => item.Value));
             if (Body is not null)
                 roots.Add(Body);
@@ -131,7 +132,7 @@ internal sealed class CudaFunctionSource
 
     // The field and auto-property initializers of a record, in the order written, which is the order C# runs them.
     public static IEnumerable<(SyntaxNode Member, EqualsValueClauseSyntax Value)> GetInstanceInitializers(
-        RecordDeclarationSyntax record)
+        TypeDeclarationSyntax record)
     {
         foreach (var member in record.Members)
         {

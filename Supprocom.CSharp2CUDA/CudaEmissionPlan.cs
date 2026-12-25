@@ -196,6 +196,25 @@ internal sealed class CudaEmissionPlan
         return method.OriginalDefinition.Construct(arguments);
     }
 
+    // A call through a constraint, x.Bump() with x of a type parameter, is a call of the struct's own method.
+    public IMethodSymbol InvokedMethod(IInvocationOperation invocation, CudaFunctionPlan caller)
+    {
+        var member = invocation.TargetMethod;
+        if (member is not { IsStatic: false, ContainingType.TypeKind: TypeKind.Interface })
+            return member;
+        var receiver = invocation.Instance;
+        while (receiver is IConversionOperation conversion)
+            receiver = conversion.Operand;
+        return receiver?.Type is ITypeParameterSymbol parameter &&
+            SubstituteType(parameter, caller) is INamedTypeSymbol { TypeKind: TypeKind.Struct } structure &&
+            structure.FindImplementationForInterfaceMember(member) is IMethodSymbol
+            {
+                ContainingType.TypeKind: TypeKind.Struct
+            } implementation
+                ? implementation
+                : member;
+    }
+
     public ITypeSymbol SubstituteType(ITypeSymbol type, CudaFunctionPlan function)
     {
         if (type is ITypeParameterSymbol parameter)
@@ -1337,7 +1356,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 "the structure contains managed storage"));
         }
         if (syntax.Modifiers.Any(modifier => !StructModifiers.Contains(modifier.Kind())) ||
-            syntax.BaseList is not null ||
             invalidDeclarationShape ||
             !HasOnlyAttributes(
                 syntax.AttributeLists,
@@ -1464,11 +1482,17 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         // The initializers of a record run in its constructors.
         if (symbol.IsStatic || symbol.IsConst || symbol.IsVolatile ||
-            variable.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax)
+            variable.Initializer is not null && !RunsInitializers(structure))
         {
             ReportUnsupportedSyntax(field);
         }
     }
+
+    // The constructors of a record and the declared constructors of a struct run the initializers. A struct with a
+    // parameter list or in several parts has initializers that they do not reach.
+    private static bool RunsInitializers(CudaStructPlan structure) =>
+        structure.IsRecord ||
+        structure.Syntax.ParameterList is null && structure.Symbol.DeclaringSyntaxReferences.Length == 1;
 
     private bool IsPlannedFunctionDefinition(IMethodSymbol method)
     {
@@ -1487,7 +1511,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             property.AccessorList.Accessors.Any(static accessor =>
                 accessor.Body is not null || accessor.ExpressionBody is not null) ||
             property.Modifiers.Any(static modifier => modifier.IsKind(SyntaxKind.StaticKeyword)) ||
-            property.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax ||
+            property.Initializer is not null && !RunsInitializers(structure) ||
             property.AttributeLists.SelectMany(static list => list.Attributes).Any())
         {
             return false;
@@ -1708,13 +1732,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 GlobalAttributeName)))
         {
             ReportUnsupportedSyntax(syntax.Node);
-        }
-
-        if (function.IsConstructor &&
-            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null } &&
-            !function.Symbol.ContainingType.IsRecord)
-        {
-            ReportUnsupportedSyntax(function.Syntax.Node);
         }
 
         if (function.Syntax.Node is OperatorDeclarationSyntax { CheckedKeyword.RawKind: not 0 } or
@@ -4511,7 +4528,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     yield return new CudaCallSite(equals, tuple.Syntax);
                 break;
             case IInvocationOperation invocation:
-                yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax, invocation.ConstrainedToType);
+                yield return new CudaCallSite(InvokedMethod(invocation, function), invocation.Syntax, invocation.ConstrainedToType);
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
                 when !HasConstructorFunction(constructor):

@@ -84,7 +84,7 @@ internal sealed class CudaOperationLowerer(
             start,
             false,
             location));
-        if (function.Syntax.InitializedRecord is { } record)
+        if (function.Syntax.InitializedType is { } record)
             AddRecordInitializers(record, statements);
         if (function.Syntax.Body is { } body)
             statements.AddRange(LowerBlock(body).Statements);
@@ -178,7 +178,7 @@ internal sealed class CudaOperationLowerer(
     }
 
     private void AddRecordInitializers(
-        RecordDeclarationSyntax record,
+        TypeDeclarationSyntax record,
         ImmutableArray<CudaStatementIr>.Builder statements)
     {
         foreach (var (member, clause) in CudaFunctionSource.GetInstanceInitializers(record))
@@ -973,6 +973,15 @@ internal sealed class CudaOperationLowerer(
                 true,
                 field.Syntax.GetLocation()));
         }
+        if (CudaStorageAnalysis.IsNeverSet(field.Field))
+        {
+            return ValueExpression(new CudaValueIr(
+                FormatType(field.Field.Type, false, field.Syntax.GetLocation()) + "{}",
+                field.Field.Type,
+                CudaEffectIr.None,
+                true,
+                field.Syntax.GetLocation()));
+        }
         if (plan.TryGetRuntimeField(field.Field, out var runtimeFieldCode) &&
             runtimeFieldCode is not null)
         {
@@ -1551,7 +1560,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var reducedFrom = invocation.TargetMethod.ReducedFrom;
         var sourceTarget = TryGetDirectAnonymousFunction(invocation.Instance, out var anonymous)
             ? anonymous.Symbol
-            : invocation.TargetMethod;
+            : plan.InvokedMethod(invocation, function);
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
         if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod))
         {
@@ -1660,7 +1669,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             if (invocation.Instance is null || IsPointerMethodAccess(invocation))
                 return UnsupportedExpression(invocation);
-            arguments[0] = LowerInstanceAddress(invocation.Instance, prefix, invocation.TargetMethod);
+            arguments[0] = LowerInstanceAddress(invocation.Instance, prefix, targetMethod);
         }
         else if (isReducedExtension)
         {
@@ -2248,6 +2257,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         initializedObject = name;
         foreach (var member in initializer.Initializers)
         {
+            // I = { V = a } assigns the members of the struct that the field already holds.
+            if (member is IMemberInitializerOperation
+                {
+                    InitializedMember: IFieldReferenceOperation { Type: INamedTypeSymbol { IsValueType: true } } field
+                } nested)
+            {
+                LowerNestedInitializer(field, nested.Initializer, prefix);
+                continue;
+            }
             var assigned = LowerOperation(member);
             prefix.AddRange(assigned.Prefix);
             prefix.Add(new CudaExpressionStatementIr(
@@ -2258,6 +2276,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(name, structure, CudaEffectIr.None, true, location));
+    }
+
+    private void LowerNestedInitializer(
+        IFieldReferenceOperation field,
+        IObjectOrCollectionInitializerOperation initializer,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var place = LowerPlace(field);
+        var target = MaterializeTarget(place, prefix);
+        LowerMemberInitializers((INamedTypeSymbol)ResolveType(field.Type)!, target, initializer, prefix);
     }
 
     private string?[] LowerConstructorArguments(
@@ -6369,6 +6397,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return helper is not null && IsPointerOffset(EffectiveType(operation.Value.Type));
         }
         var type = EffectiveType(operation.Target.Type);
+        // C++ works these out as int; the assignment makes the bool again.
+        if (type == SpecialType.System_Boolean)
+        {
+            return operation.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                BinaryOperatorKind.ExclusiveOr;
+        }
         var name = operation.OperatorKind switch
         {
             BinaryOperatorKind.Add => "add",

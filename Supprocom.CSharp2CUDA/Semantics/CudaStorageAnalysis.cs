@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
@@ -93,9 +94,16 @@ internal static class CudaStorageAnalysis
             ? CudaStorage.ReadOnlyVariable
             : CudaStorage.Variable;
 
+    // A static readonly struct without an initializer and without a static constructor holds its default for good.
+    public static bool IsNeverSet(IFieldSymbol field) =>
+        field is { IsStatic: true, IsReadOnly: true, Type: { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } } &&
+        field.ContainingType.StaticConstructors.IsEmpty &&
+        field.DeclaringSyntaxReferences is [var reference] &&
+        reference.GetSyntax() is VariableDeclaratorSyntax { Initializer: null };
+
     private static CudaStorage ClassifyField(IFieldReferenceOperation field, CudaFunctionPlan function)
     {
-        if (field.Field.IsConst)
+        if (field.Field.IsConst || IsNeverSet(field.Field))
             return CudaStorage.Value;
         // A field of a class or behind a pointer stays where it is; a field of a struct is where the struct is.
         var holder = field.Instance is { Type.IsValueType: true } owner && !IsPointerMember(field)
