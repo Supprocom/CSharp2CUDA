@@ -29,11 +29,11 @@ Set `TranspileToCUDA` to select the complete project for CUDA emission.
     <TranspileToCUDA>true</TranspileToCUDA>
     <TranspileToCUDAOutputPath>cuda/HelloCuda.cu</TranspileToCUDAOutputPath>
   </PropertyGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.4" />
-  </ItemGroup>
 </Project>
+```
+
+```bash
+dotnet add package Supprocom.CSharp2CUDA
 ```
 
 The project still passes through Roslyn compile checking.

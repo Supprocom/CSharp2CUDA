@@ -12,7 +12,7 @@ can create a separate, compile-checked CUDA adapter project.
 ## Install
 
 ```text
-dotnet tool install --global Supprocom.CSharp2CUDA.Tool --version 0.3.4
+dotnet tool install --global Supprocom.CSharp2CUDA.Tool
 csharp2cuda --help
 ```
 
