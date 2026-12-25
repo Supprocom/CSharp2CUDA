@@ -2348,19 +2348,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 conversion.Syntax.GetLocation());
         }
         if (conversion.Type is IArrayTypeSymbol { Rank: 1 } nullArray && IsNullConstant(conversion.Operand))
-        {
-            plan.RequireArrayViews();
-            var element = FormatType(nullArray.ElementType, false, conversion.Syntax.GetLocation());
-            return ValueExpression(new CudaValueIr(
-                $"csharp2cuda_array_view<{element}>(nullptr, 0, true)",
-                conversion.Type,
-                CudaEffectIr.None,
-                false,
-                conversion.Syntax.GetLocation())
-            {
-                ViewMutability = CudaViewMutability.Writable
-            });
-        }
+            return LowerNullArrayConversion(conversion, nullArray);
         var operand = LowerOperation(conversion.Operand);
         // `this = default` wraps the default of the struct in a conversion to the same type that is not an identity one.
         if (conversion.Conversion.IsIdentity ||
@@ -2389,35 +2377,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (plan.IsArrayViewType(conversion.Operand.Type) &&
             plan.IsArrayViewType(conversion.Type))
         {
-            var sourceElement = GetViewElementType(conversion.Operand.Type);
-            var targetElement = GetViewElementType(conversion.Type);
-            if (sourceElement is null || targetElement is null ||
-                !SymbolEqualityComparer.Default.Equals(sourceElement, targetElement))
-            {
-                ReportUnsupported(conversion.Syntax);
-                return InvalidExpression(conversion.Syntax.GetLocation());
-            }
-
-            var targetReadOnly = conversion.Type is INamedTypeSymbol targetView &&
-                plan.IsSpanType(targetView, out var readOnly) && readOnly;
-            if (!targetReadOnly && operand.Value.ViewMutability == CudaViewMutability.ReadOnly)
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.ViewEscape,
-                    conversion.Syntax.GetLocation(),
-                    conversion.Syntax.ToString()));
-                return InvalidExpression(conversion.Syntax.GetLocation());
-            }
-            return operand with
-            {
-                Value = operand.Value with
-                {
-                    Type = conversion.Type,
-                    ViewMutability = targetReadOnly
-                        ? CudaViewMutability.ReadOnly
-                        : operand.Value.ViewMutability
-                }
-            };
+            return LowerArrayViewConversion(conversion, operand);
         }
 
         if (conversion.Operand.Type?.IsValueType == true &&
@@ -2464,6 +2424,54 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 CudaEffectIr.None,
                 false,
                 conversion.Syntax.GetLocation()));
+    }
+
+    private CudaExpressionIr LowerNullArrayConversion(IConversionOperation conversion, IArrayTypeSymbol nullArray)
+    {
+        plan.RequireArrayViews();
+        var element = FormatType(nullArray.ElementType, false, conversion.Syntax.GetLocation());
+        return ValueExpression(new CudaValueIr(
+            $"csharp2cuda_array_view<{element}>(nullptr, 0, true)",
+            conversion.Type,
+            CudaEffectIr.None,
+            false,
+            conversion.Syntax.GetLocation())
+        {
+            ViewMutability = CudaViewMutability.Writable
+        });
+    }
+
+    private CudaExpressionIr LowerArrayViewConversion(IConversionOperation conversion, CudaExpressionIr operand)
+    {
+        var sourceElement = GetViewElementType(conversion.Operand.Type);
+        var targetElement = GetViewElementType(conversion.Type);
+        if (sourceElement is null || targetElement is null ||
+            !SymbolEqualityComparer.Default.Equals(sourceElement, targetElement))
+        {
+            ReportUnsupported(conversion.Syntax);
+            return InvalidExpression(conversion.Syntax.GetLocation());
+        }
+
+        var targetReadOnly = conversion.Type is INamedTypeSymbol targetView &&
+            plan.IsSpanType(targetView, out var readOnly) && readOnly;
+        if (!targetReadOnly && operand.Value.ViewMutability == CudaViewMutability.ReadOnly)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                conversion.Syntax.GetLocation(),
+                conversion.Syntax.ToString()));
+            return InvalidExpression(conversion.Syntax.GetLocation());
+        }
+        return operand with
+        {
+            Value = operand.Value with
+            {
+                Type = conversion.Type,
+                ViewMutability = targetReadOnly
+                    ? CudaViewMutability.ReadOnly
+                    : operand.Value.ViewMutability
+            }
+        };
     }
 
     // The C# compiler folds an unchecked constant that is out of the target's range, or NaN, to 0.
