@@ -335,20 +335,20 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
-    public static readonly DiagnosticDescriptor UnusedProjectOutputPath = new(
-        "CS2CUDA052",
-        "TranspileToCUDAOutputPath is not used",
-        "TranspileToCUDAOutputPath is '{0}', but TranspileToCUDA is not true. The path is not used: a [TranspileToCUDA] path, or else the assembly name, names the output.",
-        Category,
-        DiagnosticSeverity.Warning,
-        isEnabledByDefault: true);
-
     public static readonly DiagnosticDescriptor NoTranslation = new(
         "CS2CUDA061",
         "Method has no CUDA translation",
         "'{0}' has no CUDA translation: {1}. {2}.",
         Category,
         DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UnusedProjectOutputPath = new(
+        "CS2CUDA063",
+        "TranspileToCUDAOutputPath is not used",
+        "TranspileToCUDAOutputPath is '{0}', but TranspileToCUDA is not true. The path is not used: a [TranspileToCUDA] path, or else the assembly name, names the output.",
+        Category,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
@@ -394,7 +394,7 @@ internal static class CudaDiagnostics
         UnsupportedRangeOperation,
         FixedLocalStorageLimit,
         UnreadEntireProjectValue,
-        UnusedProjectOutputPath,
-        NoTranslation
+        NoTranslation,
+        UnusedProjectOutputPath
     ];
 }

@@ -150,7 +150,7 @@ internal static class CudaProjectLoader
             !(bool.TryParse(model.TranspileToCuda, out var entireProject) && entireProject))
         {
             await error.WriteLineAsync(
-                $"Warning: CS2CUDA052: TranspileToCUDAOutputPath is '{model.TranspileToCudaOutputPath}', but TranspileToCUDA " +
+                $"Warning: CS2CUDA063: TranspileToCUDAOutputPath is '{model.TranspileToCudaOutputPath}', but TranspileToCUDA " +
                 "is not true. The path is not used: a [TranspileToCUDA] path, or else the assembly name, names the output.")
                 .ConfigureAwait(false);
         }

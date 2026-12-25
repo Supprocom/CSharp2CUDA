@@ -80,9 +80,9 @@ public sealed class CudaAnalyzerDesignTimeTests
         var diagnostics = await AnalyzeAsync("internal static class Plain { }", "false", "cuda/whole.cu").ConfigureAwait(true);
 
         var matching = diagnostics
-            .Where(static item => string.Equals(item.Id, "CS2CUDA052", StringComparison.Ordinal))
+            .Where(static item => string.Equals(item.Id, "CS2CUDA063", StringComparison.Ordinal))
             .ToArray();
-        Assert.True(matching is [_], $"CS2CUDA052 was reported {matching.Length} times.");
+        Assert.True(matching is [_], $"CS2CUDA063 was reported {matching.Length} times.");
         Assert.Contains(
             "'cuda/whole.cu'",
             matching[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture),

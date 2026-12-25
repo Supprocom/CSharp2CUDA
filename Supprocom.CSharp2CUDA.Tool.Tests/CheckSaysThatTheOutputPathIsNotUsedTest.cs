@@ -18,6 +18,6 @@ public sealed class CheckSaysThatTheOutputPathIsNotUsedTest : UncopiedInputTest
             "Algorithms.Arithmetic.Twice(int)").ConfigureAwait(true);
 
         Assert.Equal(0, result.ExitCode);
-        Assert.Contains("CS2CUDA052: TranspileToCUDAOutputPath is 'cuda/whole.cu'", result.Error, StringComparison.Ordinal);
+        Assert.Contains("CS2CUDA063: TranspileToCUDAOutputPath is 'cuda/whole.cu'", result.Error, StringComparison.Ordinal);
     }
 }
