@@ -25,7 +25,7 @@ internal sealed class CudaStructPlan(
     public SemanticModel Model { get; } = model;
     public string EmittedName { get; } = emittedName;
     public bool IsExternal { get; } = isExternal;
-    public bool IsPositionalRecord => Syntax is RecordDeclarationSyntax { ParameterList: not null };
+    public bool IsRecord => Syntax is RecordDeclarationSyntax;
     public List<CudaFieldPlan> Fields { get; } = [];
     public List<CudaPropertyPlan> Properties { get; } = [];
     public CudaStructLayout? Layout { get; set; }
