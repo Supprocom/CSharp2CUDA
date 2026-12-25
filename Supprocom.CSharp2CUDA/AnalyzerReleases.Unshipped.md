@@ -15,3 +15,4 @@ CS2CUDA040 | Supprocom.CSharp2CUDA | Error | Reports fixed local storage that ex
 CS2CUDA051 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDA value that is not a boolean and is read as false.
 CS2CUDA061 | Supprocom.CSharp2CUDA | Error | Reports a method that has no CUDA translation.
 CS2CUDA063 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDAOutputPath that is not used.
+CS2CUDA064 | Supprocom.CSharp2CUDA | Error | Reports an address of a member that is not aligned for CUDA.

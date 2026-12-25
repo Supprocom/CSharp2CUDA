@@ -351,6 +351,14 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor MisalignedAddress = new(
+        "CS2CUDA064",
+        "Member is not aligned",
+        "'{0}' is not aligned to its size in its packed layout, so CUDA cannot use an address of it. Use a local copy and assign it back: 'var copy = {0};', pass 'ref copy' or use the copy, then '{0} = copy;'.",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -395,6 +403,7 @@ internal static class CudaDiagnostics
         FixedLocalStorageLimit,
         UnreadEntireProjectValue,
         NoTranslation,
-        UnusedProjectOutputPath
+        UnusedProjectOutputPath,
+        MisalignedAddress
     ];
 }

@@ -5489,7 +5489,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private void RefuseMisaligned(CudaPlaceIr place)
     {
         if (place.Packed is { } packed)
-            ReportUnsupported(packed.Syntax);
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.MisalignedAddress,
+                packed.Syntax.GetLocation(),
+                packed.Syntax.ToString()));
+        }
     }
 
     private string EscapingAddress(CudaPlaceIr place)
