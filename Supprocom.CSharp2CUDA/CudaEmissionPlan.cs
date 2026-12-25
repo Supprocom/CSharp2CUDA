@@ -3767,14 +3767,15 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     // What C# calls without naming it for a deconstruction or a conversion of a tuple: a declared Deconstruct, and
     // the conversion operators of the elements.
-    public IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation) => operation switch
+    // The operations of a control flow graph have no semantic model of their own, so its reader gives one.
+    public IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation, SemanticModel? known = null) => operation switch
     {
         IDeconstructionAssignmentOperation
         {
             Syntax: AssignmentExpressionSyntax syntax,
-            SemanticModel: { } model,
             Value.Type: { } source
-        } assignment => GetDeconstructionCalls(assignment.Target, model.GetDeconstructionInfo(syntax), source),
+        } assignment when (known ?? assignment.SemanticModel) is { } model =>
+            GetDeconstructionCalls(assignment.Target, model.GetDeconstructionInfo(syntax), source),
         IConversionOperation { Operand.Type: { } source, Type: { } target } when IsTupleType(source) =>
             GetConversionOperators(source, target),
         _ => []
@@ -3849,7 +3850,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         GetCalledImplicitly(operation).Any(method =>
             !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
 
-    private IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation) => operation switch
+    public IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation, SemanticModel? known = null) => operation switch
     {
         ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
         IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedPositionalRecordMember(method) =>
@@ -3859,7 +3860,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         IConversionOperation { OperatorMethod: { } method } => [method],
         ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
         IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
-        IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation),
+        IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation, known),
         _ => []
     };
 

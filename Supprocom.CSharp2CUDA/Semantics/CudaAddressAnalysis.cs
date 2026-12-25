@@ -58,31 +58,47 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     {
         var symbol = function.Symbol;
         // Recursion is refused before; the guard only keeps the analysis finite.
-        if (running.Contains(symbol) || GetGraph(function) is not { } graph)
+        if (running.Contains(symbol))
             return Unknown;
         entered.Add(symbol);
         state = state.Without(index => IsVariableOf(index, symbol));
         var parameters = symbol.OriginalDefinition.Parameters;
+        var roots = new List<int> { Elsewhere, Get(symbol.OriginalDefinition, ObjectKind.Instance) };
+        state = state.Set(roots[1], instance);
         for (var index = 0; index < parameters.Length && index < arguments.Count; index++)
-            state = state.Set(Variable(parameters[index]), arguments[index]);
-        state = state.Set(Get(symbol.OriginalDefinition, ObjectKind.Instance), instance);
-
-        var key = state.Describe(Get(symbol, ObjectKind.Function));
-        if (!calls.TryGetValue(key, out var result))
         {
-            var caller = frame;
-            frame = function;
-            running.Add(symbol);
-            var exit = Solve(graph);
-            running.Remove(symbol);
-            frame = caller;
-            var returned = exit.Get(Get(symbol, ObjectKind.Returned));
-            exit = exit.Without(index => IsVariableOf(index, symbol));
-            result = (exit, returned);
-            calls.Add(key, result);
+            roots.Add(Variable(parameters[index]));
+            state = state.Set(roots[^1], arguments[index]);
         }
-        state = result.State;
+
+        // A method sees only what it can reach from what it is given, so calls that agree there are followed once.
+        // A local function or lambda also sees the variables that it captures, so it gets everything.
+        var captures = symbol.MethodKind is MethodKind.LocalFunction or MethodKind.AnonymousFunction;
+        var seen = captures ? null : state.Reach(roots);
+        var caller = state;
+        if (seen is not null)
+            state = state.Without(index => !seen.Contains(index));
+        var result = Follow(function);
+        state = seen is null ? result.State : caller.Without(seen.Contains).Join(result.State);
         return result.Returned;
+    }
+
+    private (State State, ImmutableHashSet<Entry> Returned) Follow(CudaFunctionPlan function)
+    {
+        var symbol = function.Symbol;
+        var key = state.Describe(Get(symbol, ObjectKind.Function));
+        if (calls.TryGetValue(key, out var result))
+            return result;
+        var caller = frame;
+        frame = function;
+        running.Add(symbol);
+        var exit = Solve(GetGraph(function));
+        running.Remove(symbol);
+        frame = caller;
+        var returned = exit.Get(Get(symbol, ObjectKind.Returned));
+        result = (exit.Without(index => IsVariableOf(index, symbol)), returned);
+        calls.Add(key, result);
+        return result;
     }
 
     private State Solve(ControlFlowGraph graph)
@@ -131,7 +147,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         state = state.Set(returned, state.Get(returned).Union(result));
     }
 
-    private ControlFlowGraph? GetGraph(CudaFunctionPlan function)
+    private ControlFlowGraph GetGraph(CudaFunctionPlan function)
     {
         var symbol = function.Symbol.OriginalDefinition;
         if (graphs.TryGetValue(symbol, out var graph))
@@ -158,14 +174,18 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             _ => null
         };
         if (root is null)
-            return null;
+            throw NoGraph(symbol);
         if (model.GetDeclaredSymbol(member) is IMethodSymbol declared)
             graphs[declared] = root;
         else if (model.GetDeclaredSymbol(member) is IPropertySymbol { GetMethod: { } getter })
             graphs[getter] = root;
         AddNestedGraphs(root);
-        return graphs.GetValueOrDefault(symbol);
+        return graphs.GetValueOrDefault(symbol) ?? throw NoGraph(symbol);
     }
+
+    // A body that is emitted and not followed could hide an address.
+    private static InvalidOperationException NoGraph(IMethodSymbol method) =>
+        new($"No control flow graph for '{method.ToDisplayString()}'.");
 
     private void AddNestedGraphs(ControlFlowGraph graph)
     {
@@ -208,6 +228,9 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
                 ((ISymbol)key).ContainingSymbol,
                 method.OriginalDefinition),
             ObjectKind.Returned => SymbolEqualityComparer.Default.Equals((ISymbol)key, method),
+            ObjectKind.CapturedValue or ObjectKind.CapturedPlace => SymbolEqualityComparer.Default.Equals(
+                (((IMethodSymbol, CaptureId))key).Item1,
+                method),
             _ => false
         };
     }
@@ -545,14 +568,11 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
                 return Address(address.Reference);
             case IConversionOperation conversion:
                 return Convert(conversion);
-            case IBinaryOperation binary:
-                return Combine(binary);
             case ISimpleAssignmentOperation assignment:
                 return Assign(assignment);
-            case ICompoundAssignmentOperation compound:
-                return Update(compound.Target, compound.Value, compound.OperatorMethod);
-            case IIncrementOrDecrementOperation increment:
-                return Update(increment.Target, null, increment.OperatorMethod);
+            case IBinaryOperation or ICompoundAssignmentOperation or IIncrementOrDecrementOperation:
+            case IUnaryOperation { OperatorMethod: not null }:
+                return Arithmetic(operation);
             case IDeconstructionAssignmentOperation deconstruction:
                 Deconstruct(deconstruction);
                 return Nothing;
@@ -578,6 +598,28 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             all = all.Union(Evaluate(child));
         Implicit(operation, all);
         return all;
+    }
+
+    private ImmutableHashSet<Entry> Arithmetic(IOperation operation)
+    {
+        switch (operation)
+        {
+            case IBinaryOperation binary:
+                return Combine(binary);
+            case ICompoundAssignmentOperation compound:
+                return Update(
+                    compound.Target,
+                    compound.Value,
+                    compound.OperatorMethod,
+                    compound.InConversion.MethodSymbol,
+                    compound.OutConversion.MethodSymbol);
+            case IIncrementOrDecrementOperation increment:
+                return Update(increment.Target, null, increment.OperatorMethod);
+        }
+
+        var unary = (IUnaryOperation)operation;
+        var value = Evaluate(unary.Operand);
+        return TryGetBody(unary.OperatorMethod!, out var target) ? Run(target, Nothing, [value]) : value;
     }
 
     // A range makes a slice of the same memory; an index reads an element of it.
@@ -654,9 +696,11 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         var right = Evaluate(binary.RightOperand);
         if (binary.OperatorMethod is { } method)
         {
-            return TryGetBody(method, out var target)
-                ? Run(target, Nothing, [left, right])
-                : CanHold(binary.Type) ? Spread(left.Union(right)) : Nothing;
+            if (TryGetBody(method, out var target))
+                return Run(target, Nothing, [left, right]);
+            // == of a record calls the Equals that the record or a member of it declares.
+            Implicit(binary, left.Union(right));
+            return CanHold(binary.Type) ? Spread(left.Union(right)) : Nothing;
         }
         // A pointer moved by a number still points into the same object, whatever the number was computed from.
         if (binary.Type is IPointerTypeSymbol)
@@ -689,24 +733,35 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         return value;
     }
 
-    private ImmutableHashSet<Entry> Update(IOperation target, IOperation? operand, IMethodSymbol? method)
+    private ImmutableHashSet<Entry> Update(
+        IOperation target,
+        IOperation? operand,
+        IMethodSymbol? method,
+        IMethodSymbol? before = null,
+        IMethodSymbol? after = null)
     {
         // A property with a setter is read and written by calls; anything else has an address.
         var property = WithSetter(target);
         var address = property is null ? Address(target) : Nothing;
         var old = property is null ? Load(address) : Evaluate(target);
         var value = Evaluate(operand);
+        old = Converted(before, old);
         var result = method is not null && TryGetBody(method, out var body)
             ? Run(body, Nothing, operand is null ? [old] : [old, value])
             : target.Type is IPointerTypeSymbol
                 ? Spread(old)
                 : CanHold(target.Type) ? old.Union(value) : Nothing;
+        result = Converted(after, result);
         if (property is null)
             Store(address, result);
         else
             Accessor(property, property.Property.SetMethod, result);
         return result;
     }
+
+    // The conversion that a compound assignment runs on its way in or out.
+    private ImmutableHashSet<Entry> Converted(IMethodSymbol? conversion, ImmutableHashSet<Entry> value) =>
+        conversion is not null && TryGetBody(conversion, out var target) ? Run(target, Nothing, [value]) : value;
 
     private IPropertyReferenceOperation? WithSetter(IOperation target) =>
         target is IPropertyReferenceOperation { Property.SetMethod: not null } reference &&
@@ -747,7 +802,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     // Equals, Deconstruct and conversions that run without a node of their own.
     private void Implicit(IOperation operation, ImmutableHashSet<Entry> operands)
     {
-        foreach (var method in plan.GetImplicitCalls(operation))
+        foreach (var method in plan.GetCalledImplicitly(operation, frame.Model))
         {
             if (!TryGetBody(method, out var target))
                 continue;
@@ -893,6 +948,23 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         }
 
         public State Without(Func<int, bool> remove) => new(contents.RemoveRange(contents.Keys.Where(remove)));
+
+        /// <summary>The objects that can be reached from these.</summary>
+        public HashSet<int> Reach(IEnumerable<int> roots)
+        {
+            var found = roots.ToHashSet();
+            var pending = new Stack<int>(found);
+            while (pending.TryPop(out var index))
+            {
+                foreach (var item in Get(index))
+                {
+                    if (found.Add(item.To.Object))
+                        pending.Push(item.To.Object);
+                }
+            }
+
+            return found;
+        }
 
         /// <summary>This state and the other one; this instance when the other adds nothing.</summary>
         public State Join(State other)
