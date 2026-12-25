@@ -791,7 +791,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
-        ValidateTableUnchanged(functions);
+        ValidateTableUnchanged();
         AnalyzeViewParameters(functions);
         QualifyCollidingFunctions(functions, structures, constants);
 
@@ -2687,11 +2687,14 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     }
 
     // The device holds the values of the initializer, so a table that is not only read is refused.
-    private void ValidateTableUnchanged(IReadOnlyCollection<CudaFunctionPlan> functions)
+    private void ValidateTableUnchanged()
     {
+        if (constantArrayPlans.Count == 0)
+            return;
+        var source = new CudaSourceNames(compilation);
         foreach (var table in constantArrayPlans.Keys)
         {
-            var changes = CudaConstantArrayUses.FindChanges(compilation, table, functions);
+            var changes = CudaConstantArrayUses.FindChanges(source, table);
             foreach (var location in changes.Select(static node => node.GetLocation()).Distinct())
                 diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ConstantWrite, location, table.Name));
         }
