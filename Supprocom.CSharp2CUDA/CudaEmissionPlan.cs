@@ -143,6 +143,7 @@ internal sealed class CudaEmissionPlan
     public bool UsesGlobalTimer { get; private set; }
 
     private bool usesAtomics;
+    private bool usesReadOnly;
 
     public bool UsesDotNetHelper(string name) => dotNetHelpers.Contains(name);
 
@@ -437,9 +438,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             nameof(Cuda.Int) => new(CudaCallKind.BooleanToInteger, string.Empty),
             nameof(Cuda.Bool) => new(CudaCallKind.IntegerToBoolean, string.Empty),
             nameof(Cuda.Unsigned) => new(CudaCallKind.SignedToUnsigned, string.Empty),
-            nameof(Cuda.ReadOnly) => new(CudaCallKind.Unwrap, string.Empty),
+            nameof(Cuda.ReadOnly) => GetRecordedReadOnlyCallPlan(new(CudaCallKind.Unwrap, string.Empty)),
             nameof(Cuda.Array) => GetArrayViewCallPlan(readOnly: false),
-            nameof(Cuda.ReadOnlyArray) => GetArrayViewCallPlan(readOnly: true),
+            nameof(Cuda.ReadOnlyArray) => GetRecordedReadOnlyCallPlan(GetArrayViewCallPlan(readOnly: true)),
             nameof(Cuda.FloatingRemainder) => new(CudaCallKind.Direct, "fmod"),
             nameof(Cuda.NearbyInteger) => new(CudaCallKind.Direct, "nearbyint"),
             nameof(Cuda.SignBit) => new(CudaCallKind.Direct, "signbit"),
@@ -476,6 +477,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 CudaCallKind.AsSpanView or
                 CudaCallKind.NaN ||
                 call.Kind == CudaCallKind.Direct && !IsImpureIntrinsic(call.Name));
+    }
+
+    private CudaCallPlan GetRecordedReadOnlyCallPlan(CudaCallPlan call)
+    {
+        usesReadOnly = true;
+        return call;
     }
 
     private CudaCallPlan GetRecordedAtomicCallPlan(IMethodSymbol method)
@@ -689,6 +696,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var parameter = function.Symbol.Parameters[index];
         var syntax = function.Syntax.ParameterList.Parameters[index];
         var readOnly = HasAttribute(parameter, ReadOnlyAttributeName);
+        usesReadOnly |= readOnly;
         if (IsArrayViewType(parameter.Type))
             readOnly = !IsViewParameterWritable(parameter);
         var prefix = parameter.RefKind == RefKind.In ? "const " : string.Empty;
@@ -711,8 +719,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
         symbols.TryGetRuntimeField(field, out code);
 
-    public bool IsSpanType(ITypeSymbol? type, out bool readOnly) =>
-        symbols.IsSpanType(type, out readOnly);
+    public bool IsSpanType(ITypeSymbol? type, out bool readOnly)
+    {
+        var span = symbols.IsSpanType(type, out readOnly);
+        usesReadOnly |= span && readOnly;
+        return span;
+    }
 
     public bool RequiresAbiLayout(CudaStructPlan structure) =>
         IsKernelAbiType(structure.Symbol);
@@ -837,7 +849,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         // Where an address comes from is followed only in a module that the lowering accepts and that asks for it.
-        if (usesAtomics && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
+        if ((usesAtomics || usesReadOnly) && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
             new CudaAddressAnalysis(this, diagnostics).Analyze();
     }
 
@@ -2820,6 +2832,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     {
         var syntax = function.Syntax.ParameterList.Parameters[parameter.Ordinal];
         var readOnly = HasAttribute(parameter, ReadOnlyAttributeName);
+        usesReadOnly |= readOnly;
         if (!HasOnlyAttributes(syntax.AttributeLists, ReadOnlyAttributeName) ||
             syntax.Type is null && !function.IsAnonymousFunction ||
             parameter.IsThis && !function.IsInferred ||
@@ -3557,14 +3570,15 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     // What C# calls without naming it for a deconstruction or a conversion of a tuple: a declared Deconstruct, and
     // the conversion operators of the elements.
-    public IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation) => operation switch
+    // The operations of a control flow graph have no semantic model of their own, so its reader gives one.
+    public IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation, SemanticModel? known = null) => operation switch
     {
         IDeconstructionAssignmentOperation
         {
             Syntax: AssignmentExpressionSyntax syntax,
-            SemanticModel: { } model,
             Value.Type: { } source
-        } assignment => GetDeconstructionCalls(assignment.Target, model.GetDeconstructionInfo(syntax), source),
+        } assignment when (known ?? assignment.SemanticModel) is { } model =>
+            GetDeconstructionCalls(assignment.Target, model.GetDeconstructionInfo(syntax), source),
         IConversionOperation { Operand.Type: { } source, Type: { } target } when IsTupleType(source) =>
             GetConversionOperators(source, target),
         _ => []
@@ -3654,7 +3668,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         GetCalledImplicitly(operation).Any(method =>
             !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
 
-    private IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation) => operation switch
+    public IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation, SemanticModel? known = null) => operation switch
     {
         ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
         IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedRecordMember(method) =>
@@ -3664,7 +3678,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         IConversionOperation { OperatorMethod: { } method } => [method],
         ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
         IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
-        IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation),
+        IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation, known),
         _ => []
     };
 
