@@ -2172,11 +2172,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 pointer.Syntax.GetLocation(),
                 pointer.Syntax.ToString()));
         }
+        // C# takes the address as void*; the view takes a pointer to its element.
         var elementPointer = overReadOnly ? $"const {elementName}*" : $"{elementName}*";
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                // C# takes the address as void*; the view takes a pointer to its element.
                 $"{viewName}<{elementName}>(({elementPointer})({address.Code}), {length.Code})",
                 creation.Type,
                 CudaEffectIr.None,
@@ -2326,7 +2326,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             syntax.GetLocation()));
         var components = CudaEmissionPlan.GetRecordComponents(structure);
         if (components.Length != recordArguments.Length)
-            {
+        {
             ReportUnsupported(syntax);
             return InvalidExpression(syntax.GetLocation());
         }

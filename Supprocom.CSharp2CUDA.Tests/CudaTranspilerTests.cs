@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -23,10 +24,7 @@ public sealed class CudaTranspilerTests
     [InlineData("Vector")]
     public void TranspileProducesDeterministicCatalog(string catalog)
     {
-        var goldenDirectory = Path.Combine(AppContext.BaseDirectory, "Golden");
-        var sourcePath = Path.Combine(goldenDirectory, $"{catalog}Module.cs");
-        var first = CudaTranspiler.TranspileFile(sourcePath);
-        var second = CudaTranspiler.TranspileFile(sourcePath);
+        var (first, second) = TranspileCatalogTwice(catalog);
 
         Assert.True(first.Succeeded, FormatDiagnostics(first.Diagnostics));
         Assert.True(second.Succeeded, FormatDiagnostics(second.Diagnostics));
@@ -52,25 +50,22 @@ public sealed class CudaTranspilerTests
             ("Advanced", "mathblocks_advanced"),
             ("Transport", "mathblocks_transport")
         ];
-        var goldenDirectory = Path.Combine(AppContext.BaseDirectory, "Golden");
         var modules = new string[2];
-        foreach (ref var module in modules.AsSpan())
+        for (var index = 0; index < modules.Length; index++)
         {
             var builder = new StringBuilder();
             foreach (var (catalog, entryPoint) in catalogs)
             {
-                var sourcePath = Path.Combine(goldenDirectory, $"{catalog}Module.cs");
-                var result = CudaTranspiler.TranspileFile(sourcePath);
+                var result = Translation(catalog, index);
 
                 Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
                 AppendDeviceCatalog(builder, result.Source, entryPoint);
             }
 
-            var dispatch = CudaTranspiler.TranspileFile(
-                Path.Combine(goldenDirectory, "DeviceDispatchModule.cs"));
+            var dispatch = Translation("DeviceDispatch", index);
             Assert.True(dispatch.Succeeded, FormatDiagnostics(dispatch.Diagnostics));
             builder.Append('\n').Append(dispatch.Source);
-            module = builder.ToString();
+            modules[index] = builder.ToString();
         }
 
         Assert.Equal(modules[0], modules[1]);
@@ -78,7 +73,24 @@ public sealed class CudaTranspilerTests
         Assert.Equal(
             SHA256.HashData(Encoding.UTF8.GetBytes(modules[0])),
             SHA256.HashData(Encoding.UTF8.GetBytes(modules[1])));
+
+        static CudaTranspilationResult Translation(string catalog, int index)
+        {
+            var (first, second) = TranspileCatalogTwice(catalog);
+            return index == 0 ? first : second;
+        }
     }
+
+    private static readonly ConcurrentDictionary<string, Lazy<(CudaTranspilationResult First, CudaTranspilationResult Second)>>
+        TranslatedCatalogs = new(StringComparer.Ordinal);
+
+    // Two translations from the file, which the tests of the single catalogs and of the whole module share.
+    private static (CudaTranspilationResult First, CudaTranspilationResult Second) TranspileCatalogTwice(string catalog) =>
+        TranslatedCatalogs.GetOrAdd(catalog, static name => new(() =>
+        {
+            var sourcePath = Path.Combine(AppContext.BaseDirectory, "Golden", $"{name}Module.cs");
+            return (CudaTranspiler.TranspileFile(sourcePath), CudaTranspiler.TranspileFile(sourcePath));
+        })).Value;
 
     private const string TranspileProducesExactReferenceNumericHelpersSource1 = """
             using System;
