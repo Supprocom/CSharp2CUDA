@@ -1,0 +1,451 @@
+The C# of each case is the kernel of ConstantArrayModule in the frame below.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class ConstantArrayModule
+{
+    [CudaConstant]
+    private static readonly int[] Table = [10, 20, 30, 40];
+
+{{kernel}}
+}
+
+=== case c_read
+--- C#
+[CudaGlobal(Name = "c_read")]
+private static void Read(int* index, int* unused, int* result)
+{
+    result[0] = Table[index[0]];
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void c_read(int* index, int* unused, int* result);
+
+extern "C" __global__ void c_read(int* index, int* unused, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (index)[0];
+    if ((unsigned long long)(csharp2cuda_temp_1) >= 4ULL)
+    {
+        asm volatile("trap;");
+    }
+    int csharp2cuda_temp_2 = (Table)[csharp2cuda_temp_1];
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_2);
+}
+
+=== case c_loop
+--- C#
+[CudaGlobal(Name = "c_loop")]
+private static void Loop(int* count, int* unused, int* result)
+{
+    int sum = 0;
+    for (int i = 0; i < count[0]; i++)
+        sum += Table[i];
+    result[0] = sum;
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void c_loop(int* count, int* unused, int* result);
+
+extern "C" __global__ void c_loop(int* count, int* unused, int* result)
+{
+    int sum = 0;
+    {
+        int i = 0;
+        while (true)
+        {
+            int csharp2cuda_temp_1 = (count)[0];
+            if (!(((i) < (csharp2cuda_temp_1))))
+                break;
+            int* csharp2cuda_temp_2 = &(sum);
+            int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+            if ((unsigned long long)(i) >= 4ULL)
+            {
+                asm volatile("trap;");
+            }
+            int csharp2cuda_temp_4 = (Table)[i];
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_temp_4));
+            int* csharp2cuda_temp_0 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    (*(csharp2cuda_temp_5) = sum);
+}
+
+=== case c_ref_readonly
+--- C#
+[CudaGlobal(Name = "c_ref_readonly")]
+private static void RefReadOnly(int* index, int* unused, int* result)
+{
+    ref readonly int element = ref Table[index[0]];
+    result[0] = element;
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void c_ref_readonly(int* index, int* unused, int* result);
+
+extern "C" __global__ void c_ref_readonly(int* index, int* unused, int* result)
+{
+    int csharp2cuda_temp_0 = (index)[0];
+    if ((unsigned long long)(csharp2cuda_temp_0) >= 4ULL)
+    {
+        asm volatile("trap;");
+    }
+    const int* element = &((Table)[csharp2cuda_temp_0]);
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    (*(csharp2cuda_temp_1) = *(element));
+}
+
+=== case c_from_end
+--- C#
+[CudaGlobal(Name = "c_from_end")]
+private static void FromEnd(int* index, int* unused, int* result)
+{
+    result[0] = Table[^index[0]];
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void c_from_end(int* index, int* unused, int* result);
+
+extern "C" __global__ void c_from_end(int* index, int* unused, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (index)[0];
+    int csharp2cuda_temp_2 = csharp2cuda_index_from_end(4, csharp2cuda_temp_1);
+    if ((unsigned long long)(csharp2cuda_temp_2) >= 4ULL)
+    {
+        asm volatile("trap;");
+    }
+    int csharp2cuda_temp_3 = (Table)[csharp2cuda_temp_2];
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case g_ternary
+--- C#
+[CudaGlobal(Name = "g_ternary")]
+private static void Ternary(int* index, int* unused, int* result)
+{
+    int i = index[0];
+    result[0] = i < 4 ? Table[i] : 0;
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void g_ternary(int* index, int* unused, int* result);
+
+extern "C" __global__ void g_ternary(int* index, int* unused, int* result)
+{
+    int i = (index)[0];
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1;
+    if (((i) < (4)))
+    {
+        if ((unsigned long long)(i) >= 4ULL)
+        {
+            asm volatile("trap;");
+        }
+        csharp2cuda_temp_1 = (Table)[i];
+    }
+    else
+    {
+        csharp2cuda_temp_1 = 0;
+    }
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+=== case g_and
+--- C#
+[CudaGlobal(Name = "g_and")]
+private static void And(int* index, int* unused, int* result)
+{
+    int i = index[0];
+    result[0] = i < 4 && Table[i] > 0 ? 1 : 0;
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void g_and(int* index, int* unused, int* result);
+
+extern "C" __global__ void g_and(int* index, int* unused, int* result)
+{
+    int i = (index)[0];
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    bool csharp2cuda_temp_1;
+    if (((i) < (4)))
+    {
+        if ((unsigned long long)(i) >= 4ULL)
+        {
+            asm volatile("trap;");
+        }
+        int csharp2cuda_temp_2 = (Table)[i];
+        csharp2cuda_temp_1 = ((csharp2cuda_temp_2) > (0));
+    }
+    else
+    {
+        csharp2cuda_temp_1 = false;
+    }
+    int csharp2cuda_temp_3;
+    if (csharp2cuda_temp_1)
+    {
+        csharp2cuda_temp_3 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_3 = 0;
+    }
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case g_or
+--- C#
+[CudaGlobal(Name = "g_or")]
+private static void Or(int* index, int* unused, int* result)
+{
+    int i = index[0];
+    result[0] = i >= 4 || Table[i] > 15 ? 1 : 0;
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void g_or(int* index, int* unused, int* result);
+
+extern "C" __global__ void g_or(int* index, int* unused, int* result)
+{
+    int i = (index)[0];
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    bool csharp2cuda_temp_1;
+    if (!(((i) >= (4))))
+    {
+        if ((unsigned long long)(i) >= 4ULL)
+        {
+            asm volatile("trap;");
+        }
+        int csharp2cuda_temp_2 = (Table)[i];
+        csharp2cuda_temp_1 = ((csharp2cuda_temp_2) > (15));
+    }
+    else
+    {
+        csharp2cuda_temp_1 = true;
+    }
+    int csharp2cuda_temp_3;
+    if (csharp2cuda_temp_1)
+    {
+        csharp2cuda_temp_3 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_3 = 0;
+    }
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case g_while
+--- C#
+[CudaGlobal(Name = "g_while")]
+private static void While(int* index, int* unused, int* result)
+{
+    int i = index[0];
+    while (i < 4 && Table[i] != 0)
+        i++;
+    result[0] = i;
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void g_while(int* index, int* unused, int* result);
+
+extern "C" __global__ void g_while(int* index, int* unused, int* result)
+{
+    int i = (index)[0];
+    while (true)
+    {
+        bool csharp2cuda_temp_0;
+        if (((i) < (4)))
+        {
+            if ((unsigned long long)(i) >= 4ULL)
+            {
+                asm volatile("trap;");
+            }
+            int csharp2cuda_temp_1 = (Table)[i];
+            csharp2cuda_temp_0 = ((csharp2cuda_temp_1) != (0));
+        }
+        else
+        {
+            csharp2cuda_temp_0 = false;
+        }
+        if (!(csharp2cuda_temp_0))
+            break;
+        int* csharp2cuda_temp_2 = &(i);
+        csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+    }
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = i);
+}
+
+=== case g_switch
+--- C#
+[CudaGlobal(Name = "g_switch")]
+private static void Switch(int* index, int* unused, int* result)
+{
+    int i = index[0];
+    switch (i < 4 ? 1 : 0)
+    {
+        case 1:
+            result[0] = Table[i];
+            break;
+        default:
+            result[0] = -1;
+            break;
+    }
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void g_switch(int* index, int* unused, int* result);
+
+extern "C" __global__ void g_switch(int* index, int* unused, int* result)
+{
+    int i = (index)[0];
+    int csharp2cuda_temp_3;
+    if (((i) < (4)))
+    {
+        csharp2cuda_temp_3 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_3 = 0;
+    }
+    switch (csharp2cuda_temp_3)
+    {
+        case 1:
+            {
+                int* csharp2cuda_temp_0 = &((result)[0]);
+                if ((unsigned long long)(i) >= 4ULL)
+                {
+                    asm volatile("trap;");
+                }
+                int csharp2cuda_temp_1 = (Table)[i];
+                (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+                break;
+            }
+        default:
+            int* csharp2cuda_temp_2 = &((result)[0]);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_neg(1));
+            break;
+    }
+}
+
+=== case g_switch_expression
+--- C#
+[CudaGlobal(Name = "g_switch_expression")]
+private static void SwitchExpression(int* index, int* unused, int* result)
+{
+    int i = index[0];
+    result[0] = (i < 4 ? 1 : 0) switch { 1 => Table[i], _ => -1 };
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void g_switch_expression(int* index, int* unused, int* result);
+
+extern "C" __global__ void g_switch_expression(int* index, int* unused, int* result)
+{
+    int i = (index)[0];
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1;
+    if (((i) < (4)))
+    {
+        csharp2cuda_temp_1 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_1 = 0;
+    }
+    int csharp2cuda_temp_2;
+    switch (csharp2cuda_temp_1)
+    {
+        case 1:
+            if ((unsigned long long)(i) >= 4ULL)
+            {
+                asm volatile("trap;");
+            }
+            csharp2cuda_temp_2 = (Table)[i];
+            break;
+        default:
+            csharp2cuda_temp_2 = csharp2cuda_i32_neg(1);
+            break;
+    }
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_2);
+}
+
+=== case g_for
+--- C#
+[CudaGlobal(Name = "g_for")]
+private static void For(int* index, int* unused, int* result)
+{
+    int sum = 0;
+    for (int i = index[0]; i < 4; i++)
+        sum += Table[i];
+    result[0] = sum;
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void g_for(int* index, int* unused, int* result);
+
+extern "C" __global__ void g_for(int* index, int* unused, int* result)
+{
+    int sum = 0;
+    {
+        int i = (index)[0];
+        while (true)
+        {
+            if (!(((i) < (4))))
+                break;
+            int* csharp2cuda_temp_1 = &(sum);
+            int csharp2cuda_temp_2 = *(csharp2cuda_temp_1);
+            if ((unsigned long long)(i) >= 4ULL)
+            {
+                asm volatile("trap;");
+            }
+            int csharp2cuda_temp_3 = (Table)[i];
+            (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3));
+            int* csharp2cuda_temp_0 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    int* csharp2cuda_temp_4 = &((result)[0]);
+    (*(csharp2cuda_temp_4) = sum);
+}
+
+=== case c_constant_out_of_range
+--- C#
+[CudaGlobal(Name = "c_constant_out_of_range")]
+private static void OutOfRange(int* index, int* unused, int* result)
+{
+    result[0] = Table[4];
+}
+--- CUDA
+__device__ __constant__ int Table[4] = { 10, 20, 30, 40 };
+
+extern "C" __global__ void c_constant_out_of_range(int* index, int* unused, int* result);
+
+extern "C" __global__ void c_constant_out_of_range(int* index, int* unused, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    if ((unsigned long long)(4) >= 4ULL)
+    {
+        asm volatile("trap;");
+    }
+    int csharp2cuda_temp_1 = (Table)[4];
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
