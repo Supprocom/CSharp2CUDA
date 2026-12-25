@@ -1094,11 +1094,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 ? CudaFunctionKind.Global
                 : CudaFunctionKind.External;
         var namingAttribute = device ?? global ?? externalDevice;
-        var name = isInferred
-            ? CreateInferredFunctionName(symbol)
-            : namingAttribute is null
-            ? symbol.Name
-            : GetNamedString(namingAttribute, nameof(CudaDeviceAttribute.Name)) ?? symbol.Name;
+        var name = isInferred ? CreateInferredFunctionName(symbol) : DeclaredFunctionName(symbol, namingAttribute, external);
         var location = namingAttribute is null
             ? syntax.Identifier.GetLocation()
             : GetNameLocation(symbol, namingAttribute);
@@ -4145,10 +4141,27 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return values.Length > 0;
     }
 
+    // A device function whose C# name is one of CUDA's gets a name of its own. A name the source asks for and the name
+    // of a kernel, which the host looks up, are not changed: RegisterIdentifier refuses them.
+    private string DeclaredFunctionName(IMethodSymbol symbol, AttributeData? namingAttribute, bool external)
+    {
+        if (namingAttribute is not null &&
+            GetNamedString(namingAttribute, nameof(CudaDeviceAttribute.Name)) is { } chosen)
+        {
+            return chosen;
+        }
+
+        return !external && CudaIdentifier.IsCudaMathName(symbol.Name) && GetAttribute(symbol, GlobalAttributeName) is null
+            ? $"{NormalizeIdentifierPart(symbol.ContainingType.Name)}_{symbol.Name}"
+            : symbol.Name;
+    }
+
     private string RegisterIdentifier(ISymbol symbol, string name, Location location)
     {
         if (!CudaIdentifier.IsValid(name) ||
-            (CudaIdentifier.IsForExternalDeclarationsOnly(name) && !IsExternalDeclaration(symbol)))
+            ((CudaIdentifier.IsForExternalDeclarationsOnly(name) ||
+              (symbol is IMethodSymbol && CudaIdentifier.IsCudaMathName(name))) &&
+             !IsExternalDeclaration(symbol)))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidIdentifier,

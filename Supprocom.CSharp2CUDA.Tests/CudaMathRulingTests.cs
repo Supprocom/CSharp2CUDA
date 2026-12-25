@@ -168,7 +168,6 @@ public sealed class CudaMathRulingTests
 
     // asin is CUDA's name: a declaration of CUDA's function may have it, and nothing of the developer's own.
     [Theory]
-    [InlineData("a[0] = asin(a[1]);", "[CudaDevice] private static double asin(double x) => x;")]
     [InlineData("a[0] = Own(a[1]);", "[CudaDevice(Name = \"asin\")] private static double Own(double x) => x;")]
     [InlineData("double asin = a[1]; a[0] = asin;", "")]
     [InlineData("a[0] = Own(a[1]);", "[CudaDevice] private static double Own(double asin) => asin;")]
@@ -176,6 +175,16 @@ public sealed class CudaMathRulingTests
     [InlineData("Holder x = default; a[0] = x.asin;", "private struct Holder { public double asin; }")]
     public void RefusesTheNameAsinForTheDevelopersOwn(string body, string members) =>
         CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(Module(body, members)), "CS2CUDA010");
+
+    [Fact]
+    public void WritesTheDevelopersOwnAsinUnderAnotherName()
+    {
+        var result = CudaTestCompiler.Transpile(Module("a[0] = asin(a[1]);", "[CudaDevice] private static double asin(double x) => x;"));
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Matches(@"__device__ double \w+_asin\(double x\)", result.Source);
+        Assert.DoesNotMatch(@"\basin\(", result.Source);
+    }
 
     [Theory]
     [InlineData("[CudaExternal] private static double asin(double x) => throw new NotSupportedException();", "a[0] = asin(a[1]);")]
