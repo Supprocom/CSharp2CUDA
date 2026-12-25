@@ -1,0 +1,62 @@
+The C# of the ILogB module and the CUDA it must produce.
+
+=== case ilogb_of_double_and_float
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class IlogbModule
+{
+    [CudaGlobal(Name = "ilogb64")]
+    private static void Ilogb64(double* input, int* output, int count)
+    {
+        for (int i = 0; i < count; i++)
+            output[i] = Math.ILogB(input[i]);
+    }
+
+    [CudaGlobal(Name = "ilogb32")]
+    private static void Ilogb32(float* input, int* output, int count)
+    {
+        for (int i = 0; i < count; i++)
+            output[i] = MathF.ILogB(input[i]);
+    }
+}
+--- CUDA
+extern "C" __global__ void ilogb32(float* input, int* output, int count);
+
+extern "C" __global__ void ilogb64(double* input, int* output, int count);
+
+extern "C" __global__ void ilogb32(float* input, int* output, int count)
+{
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (count))))
+                break;
+            int* csharp2cuda_temp_1 = &((output)[i]);
+            float csharp2cuda_temp_2 = (input)[i];
+            (*(csharp2cuda_temp_1) = csharp2cuda_net_f32_ilogb(csharp2cuda_temp_2));
+            int* csharp2cuda_temp_0 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+}
+
+extern "C" __global__ void ilogb64(double* input, int* output, int count)
+{
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (count))))
+                break;
+            int* csharp2cuda_temp_1 = &((output)[i]);
+            double csharp2cuda_temp_2 = (input)[i];
+            (*(csharp2cuda_temp_1) = csharp2cuda_net_f64_ilogb(csharp2cuda_temp_2));
+            int* csharp2cuda_temp_0 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+}
