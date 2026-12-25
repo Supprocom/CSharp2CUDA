@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Reflection;
@@ -18,36 +19,29 @@ internal static class CudaProjectLoader
 
     public static async Task<CudaProjectContext> LoadAsync(
         string projectPath,
+        TextWriter error,
         CancellationToken cancellationToken)
     {
         projectPath = ValidateProjectPath(projectPath);
-        await EnsureRestoreAsync(projectPath, cancellationToken).ConfigureAwait(false);
+        await EnsureRestoreAsync(projectPath, error, cancellationToken).ConfigureAwait(false);
         RegisterMSBuild();
         var model = CudaProjectModel.Load(projectPath);
         ValidateProject(model);
 
-        var failures = new List<string>();
+        var reported = new ConcurrentQueue<(WorkspaceDiagnosticKind Kind, string Message)>();
         var workspace = MSBuildWorkspace.Create(new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["Configuration"] = "Release"
         });
-        workspace.RegisterWorkspaceFailedHandler(eventArguments =>
-        {
-            if (eventArguments.Diagnostic.Kind == WorkspaceDiagnosticKind.Failure)
-                failures.Add(eventArguments.Diagnostic.Message);
-        });
+        workspace.RegisterWorkspaceFailedHandler(eventArguments => reported.Enqueue(
+            (eventArguments.Diagnostic.Kind, eventArguments.Diagnostic.Message)));
 
         try
         {
             var project = await workspace.OpenProjectAsync(
                 projectPath,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
-            if (failures.Count > 0)
-            {
-                throw new ToolException(
-                    "CS2CUDA102",
-                    $"Roslyn could not load the complete project: {failures[0]}");
-            }
+            await RefuseWorkspaceFailuresAsync(reported, error).ConfigureAwait(false);
             if (!string.Equals(project.Language, LanguageNames.CSharp, StringComparison.Ordinal) ||
                 await project.GetCompilationAsync(cancellationToken).ConfigureAwait(false) is not
                     CSharpCompilation compilation)
@@ -56,7 +50,8 @@ internal static class CudaProjectLoader
                     "CS2CUDA102",
                     "Roslyn did not create a C# compilation for the project.");
             }
-
+            // Roslyn can report more while it creates the compilation.
+            await RefuseWorkspaceFailuresAsync(reported, error).ConfigureAwait(false);
             await RefuseUnreadableSourcesAsync(project.Solution, cancellationToken).ConfigureAwait(false);
 
             compilation = ReplaceCoreReference(compilation);
@@ -67,7 +62,7 @@ internal static class CudaProjectLoader
             {
                 throw new ToolException(
                     "CS2CUDA103",
-                    $"The source project does not compile: {compilationErrors[0]}");
+                    $"The source project does not compile: {string.Join(Environment.NewLine, compilationErrors)}");
             }
             return new CudaProjectContext(workspace, project, compilation, model);
         }
@@ -75,6 +70,23 @@ internal static class CudaProjectLoader
         {
             workspace.Dispose();
             throw;
+        }
+    }
+
+    // Takes the diagnostics out of the queue, so that each is written once.
+    internal static async Task RefuseWorkspaceFailuresAsync(
+        ConcurrentQueue<(WorkspaceDiagnosticKind Kind, string Message)> reported,
+        TextWriter error)
+    {
+        var pending = new List<(WorkspaceDiagnosticKind Kind, string Message)>();
+        while (reported.TryDequeue(out var diagnostic))
+            pending.Add(diagnostic);
+        var failures = await ReportWorkspaceDiagnosticsAsync(pending, error).ConfigureAwait(false);
+        if (failures.Count > 0)
+        {
+            throw new ToolException(
+                "CS2CUDA102",
+                $"Roslyn could not load the complete project: {string.Join(Environment.NewLine, failures)}");
         }
     }
 
@@ -103,6 +115,24 @@ internal static class CudaProjectLoader
         }
         if (unreadable.Count > 0)
             throw new ToolException("CS2CUDA102", string.Join(Environment.NewLine, unreadable));
+    }
+
+    // Writes every workspace diagnostic that does not stop the load to the error writer, and returns
+    // the failures for the caller to refuse the project with.
+    internal static async Task<IReadOnlyList<string>> ReportWorkspaceDiagnosticsAsync(
+        IEnumerable<(WorkspaceDiagnosticKind Kind, string Message)> diagnostics,
+        TextWriter error)
+    {
+        var failures = new List<string>();
+        foreach (var (kind, message) in diagnostics)
+        {
+            if (kind == WorkspaceDiagnosticKind.Failure)
+                failures.Add(message);
+            else
+                await error.WriteLineAsync($"Warning: Roslyn reported while loading the project: {message}").ConfigureAwait(false);
+        }
+
+        return failures;
     }
 
     private static string ValidateProjectPath(string projectPath)
@@ -139,6 +169,7 @@ internal static class CudaProjectLoader
 
     private static async Task EnsureRestoreAsync(
         string projectPath,
+        TextWriter warnings,
         CancellationToken cancellationToken)
     {
         using var process = new Process
@@ -175,13 +206,23 @@ internal static class CudaProjectLoader
         await WaitForExitOrKillAsync(process, cancellationToken).ConfigureAwait(false);
         var output = await standardOutput.ConfigureAwait(false);
         var error = await standardError.ConfigureAwait(false);
+        var lines = (error + "\n" + output).Split(
+            '\n',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (process.ExitCode != 0)
         {
-            var detail = FirstMessage(error) ?? FirstMessage(output) ??
-                $"dotnet restore returned exit code {process.ExitCode}.";
+            var detail = lines.Length > 0
+                ? string.Join(Environment.NewLine, lines)
+                : $"dotnet restore returned exit code {process.ExitCode}.";
             throw new ToolException(
                 "CS2CUDA102",
                 $"The source project restore failed: {detail}");
+        }
+        foreach (var line in lines
+                     .Where(static line => line.Contains(": warning ", StringComparison.Ordinal))
+                     .Distinct(StringComparer.Ordinal))
+        {
+            await warnings.WriteLineAsync($"Warning: dotnet restore reported: {line}").ConfigureAwait(false);
         }
     }
 
@@ -197,11 +238,6 @@ internal static class CudaProjectLoader
             throw;
         }
     }
-
-    private static string? FirstMessage(string value) => value
-        .Replace("\r\n", "\n", StringComparison.Ordinal)
-        .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-        .FirstOrDefault();
 
     private static void TryStop(Process process)
     {

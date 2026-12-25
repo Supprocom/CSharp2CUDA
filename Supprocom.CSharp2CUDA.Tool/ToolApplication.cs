@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 
@@ -23,6 +24,7 @@ internal static class ToolApplication
                 ToolCommandKind.Check => await CheckAsync(
                     command,
                     output,
+                    error,
                     cancellationToken).ConfigureAwait(false),
                 ToolCommandKind.Scaffold => await ScaffoldAsync(
                     command,
@@ -64,16 +66,18 @@ internal static class ToolApplication
     private static async Task<int> CheckAsync(
         ToolCommand command,
         TextWriter output,
+        TextWriter error,
         CancellationToken cancellationToken)
     {
         using var project = await CudaProjectLoader.LoadAsync(
             command.ProjectPath!,
+            error,
             cancellationToken).ConfigureAwait(false);
         var method = CudaMethodSelector.Select(project.Compilation, command.Method!);
         var rows = new[]
         {
-            CheckMapping(project, method, CudaAdapterMapping.Elementwise),
-            CheckMapping(project, method, CudaAdapterMapping.SingleThread)
+            CheckMapping(project, method, CudaAdapterMapping.Elementwise, error),
+            CheckMapping(project, method, CudaAdapterMapping.SingleThread, error)
         };
 
         await output.WriteLineAsync($"Project: {project.Model.ProjectPath}").ConfigureAwait(false);
@@ -94,7 +98,8 @@ internal static class ToolApplication
     private static CudaCompatibilityRow CheckMapping(
         CudaProjectContext project,
         CudaMethodSelection method,
-        CudaAdapterMapping mapping)
+        CudaAdapterMapping mapping,
+        TextWriter error)
     {
         try
         {
@@ -114,11 +119,15 @@ internal static class ToolApplication
                     "CudaAdapter.g.cs"));
             if (!result.Succeeded)
             {
+                // The table row holds one error; the others go to the error writer.
+                var errors = GetErrors(result.Diagnostics);
+                foreach (var further in errors.Skip(1))
+                    error.WriteLine($"{CudaScaffoldBuilder.FormatMapping(mapping)}: {further}");
                 return new CudaCompatibilityRow(
                     mapping,
                     false,
                     "Not supported",
-                    GetFirstError(result));
+                    errors[0]);
             }
             // The project's own kernels are translated too; the adapter adds exactly one.
             var entryPoint = result.EntryPoints.First(static entry =>
@@ -148,6 +157,7 @@ internal static class ToolApplication
         var outputDirectory = Path.GetFullPath(command.OutputPath!);
         using var project = await CudaProjectLoader.LoadAsync(
             command.ProjectPath!,
+            error,
             cancellationToken).ConfigureAwait(false);
         var method = CudaMethodSelector.Select(project.Compilation, command.Method!);
         var cudaOutputPath = GetProjectOutputPath(project) ??
@@ -189,6 +199,7 @@ internal static class ToolApplication
             previous);
         using var project = await CudaProjectLoader.LoadAsync(
             sourceProject,
+            error,
             cancellationToken).ConfigureAwait(false);
         var method = CudaMethodSelector.Select(project.Compilation, previous.Method);
         var mapping = CudaScaffoldBuilder.ParseMapping(previous.Mapping);
@@ -244,14 +255,18 @@ internal static class ToolApplication
         {
             throw new ToolException(
                 "CS2CUDA116",
-                $"The generated adapter is not GPU-portable: {GetFirstError(result)}");
+                $"The generated adapter is not GPU-portable: {string.Join(Environment.NewLine, GetErrors(result.Diagnostics))}");
         }
     }
 
-    private static string GetFirstError(CudaTranspilationResult result) =>
-        result.Diagnostics.FirstOrDefault(static diagnostic =>
-            diagnostic.Severity == DiagnosticSeverity.Error)?.ToString() ??
-        "The transpiler did not create one CUDA entry point.";
+    internal static string[] GetErrors(ImmutableArray<Diagnostic> diagnostics)
+    {
+        var errors = diagnostics
+            .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            .Select(static diagnostic => diagnostic.ToString())
+            .ToArray();
+        return errors.Length > 0 ? errors : ["The transpiler did not create one CUDA entry point."];
+    }
 
     private static string NormalizeFileName(string value)
     {
