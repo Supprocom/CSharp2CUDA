@@ -1741,7 +1741,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var slotOperands = new List<OperandSlot>();
         foreach (var argument in explicitArguments)
         {
-            var ordinal = argument.Parameter?.Ordinal ?? 0;
+            // Only a value passed through __arglist has no parameter.
+            if (argument.Parameter is null)
+            {
+                ReportArgList(argument.Syntax);
+                continue;
+            }
+            var ordinal = argument.Parameter.Ordinal;
             if (isReducedExtension)
                 ordinal++;
             var targetParameter = targetMethod.Parameters[ordinal];
@@ -2264,8 +2270,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var ordinals = new List<int>();
         foreach (var argument in creationArguments.OrderBy(static item => item.Syntax.SpanStart))
         {
+            // Only a value passed through __arglist has no parameter.
             if (argument.Parameter is null)
+            {
+                ReportArgList(argument.Syntax);
                 continue;
+            }
             AddArgumentOperand(slots, argument.Value, target.Parameters[argument.Parameter.Ordinal], prefix);
             ordinals.Add(argument.Parameter.Ordinal);
         }
@@ -6086,6 +6096,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         CudaDiagnostics.UnsupportedSyntax,
         syntax.GetLocation(),
         syntax.Kind().ToString()));
+
+    private void ReportArgList(SyntaxNode syntax) => diagnostics.Add(Diagnostic.Create(
+        CudaDiagnostics.UnsupportedSyntax,
+        syntax.GetLocation(),
+        "__arglist"));
 
     private string NewTemporaryName() => $"csharp2cuda_temp_{temporaryIndex++}";
 

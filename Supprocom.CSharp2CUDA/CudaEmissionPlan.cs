@@ -1677,6 +1677,14 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     private void ValidateFunction(CudaFunctionPlan function)
     {
+        if (function.Symbol.IsVararg)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedSyntax,
+                function.Syntax.Identifier.GetLocation(),
+                "__arglist"));
+            return;
+        }
         ValidateFunctionDeclaration(function);
         ValidateFunctionSignatureAndBody(function);
     }
