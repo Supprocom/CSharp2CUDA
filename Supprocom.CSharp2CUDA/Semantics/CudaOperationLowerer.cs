@@ -3184,7 +3184,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         // x.Equals(y) reads x when the method runs, after y: an argument that can write is evaluated first.
         CudaValueIr leftValue;
         CudaValueIr rightValue;
-        if (receiverByReference && IsAddressable(leftOperation) && CanWrite(rightOperation))
+        if (receiverByReference && IsVariable(leftOperation) && CanWrite(rightOperation))
         {
             var receiver = LowerPlace(leftOperation);
             prefix.AddRange(receiver.Prefix);
@@ -3325,7 +3325,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         // Deconstruct reads its variable while it assigns. A copy does, unless a getter or an argument can write it.
         string instanceName;
-        if (IsAddressable(invocation.Instance) &&
+        if (IsVariable(invocation.Instance) &&
             (invocation.Arguments.Any(argument =>
                     CanWrite(argument.Value) || MentionsVariable(argument.Value, invocation.Instance)) ||
                 components.Any(component => !IsStored(component))))
