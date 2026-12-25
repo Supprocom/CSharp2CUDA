@@ -1,17 +1,14 @@
-using System.Globalization;
-using System.Reflection;
-using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // ++, --, +=, -=, + and - on pointers, with int, uint, long and ulong offsets.
-// The expected value of every case is produced by the C# method itself, compiled and run by the test.
-// Positions are compared through the values read there, or as address differences; never as addresses.
+// The C# of each case reads through the pointer or takes an address difference; it never returns an address.
+// Translations/CudaPointerArithmeticTests.txt holds the C# of every case and the CUDA it must produce.
 public sealed class CudaPointerArithmeticTests
 {
-    private static readonly (int A, int B)[] Inputs = [(0, 0), (1, 2), (2, -1), (3, 1), (-3, 3), (5, -2)];
+    private const string Pairs = nameof(CudaPointerArithmeticTests);
 
     public static TheoryData<string> CaseNames()
     {
@@ -30,48 +27,20 @@ public sealed class CudaPointerArithmeticTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
-    [CudaTheory]
+    [Theory]
     [MemberData(nameof(CaseNames))]
-    public void CudaGivesTheValueManagedCodeGives(string name)
+    public void TranslatesToTheExpectedCuda(string name)
     {
-        var source = ModuleSource(name);
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var managed = LoadManaged(source);
-        using var runtime = CudaTestRuntime.Create(result.Source);
+        var result = CudaTestCompiler.Transpile(ModuleSource(name));
 
-        foreach (var (a, b) in Inputs)
-        {
-            var expected = (int)managed.Invoke(null, [a, b])!;
-            var input = runtime.Allocate<int>([a, b]);
-            var output = runtime.Allocate<int>([int.MinValue]);
-            try
-            {
-                runtime.Launch("k", 1, 1, 0, input, output);
-                var actual = runtime.Read<int>(output, 1)[0];
-                Assert.True(
-                    expected == actual,
-                    string.Create(CultureInfo.InvariantCulture, $"{name}({a}, {b}): C# {expected}, CUDA {actual}"));
-            }
-            finally
-            {
-                runtime.Free(output);
-                runtime.Free(input);
-            }
-        }
+        CudaTranslationPairs.AssertPair(Pairs, name, Body(name), result);
     }
 
-    private static MethodInfo LoadManaged(string source)
+    [Fact]
+    public void EveryTranslationPairIsUsed()
     {
-        var compilation = CudaTestCompiler.CreateCompilation(source);
-        using var stream = new MemoryStream();
-        var emit = compilation.Emit(stream);
-        Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error)));
-        stream.Position = 0;
-        var context = new AssemblyLoadContext(null, isCollectible: true);
-        var assembly = context.LoadFromStream(stream);
-        var type = assembly.GetType("PointerModule", throwOnError: true)!;
-        return type.GetMethod("Case", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+        CudaTranslationPairs.AssertFrame(Pairs, ModuleTemplate);
+        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, Cases.Select(static item => item.Name));
     }
 
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
@@ -175,11 +144,11 @@ public sealed class CudaPointerArithmeticTests
             }
             """;
 
-    private static string ModuleSource(string name)
-    {
-        var body = Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
-        return ModuleTemplate.Replace("{{body}}", body, StringComparison.Ordinal);
-    }
+    private static string Body(string name) =>
+        Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
+
+    private static string ModuleSource(string name) =>
+        ModuleTemplate.Replace("{{body}}", Body(name), StringComparison.Ordinal);
 
     // Every form on one element type; READ(x) is the int value read through the pointer x.
     private static string Forms(string type, string set, Func<string, string> read) => $$"""
