@@ -36,9 +36,13 @@ internal static class CudaIdentifier
     private static readonly HashSet<string> RuntimeIdentifiers = new(StringComparer.Ordinal)
     {
         "CSHARP2CUDA_GLOBAL_TIMER_0_1",
+        "CSHARP2CUDA_ILOGB_0_3_7",
+        "CSHARP2CUDA_IS_NEGATIVE_0_3_7",
+        "CSHARP2CUDA_IS_NORMAL_0_3_7",
+        "CSHARP2CUDA_IEEE_REMAINDER_0_3_7",
         "CSHARP2CUDA_INTEGER_SEMANTICS_0_1",
+        "CSHARP2CUDA_SCALE_B_0_3_7",
         "CSHARP2CUDA_VOLATILE_MAPPED_MEMORY_0_1",
-        "asin",
         "atomicAdd",
         "atomicCAS",
         "atomicExch",

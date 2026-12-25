@@ -89,6 +89,7 @@ internal sealed class CudaEmissionPlan
     private readonly CSharpCompilation compilation;
     private readonly ImmutableArray<Diagnostic>.Builder diagnostics;
     private readonly CudaSymbolCatalog symbols;
+    private readonly HashSet<string> dotNetHelpers = new(StringComparer.Ordinal);
     private readonly Dictionary<ISymbol, string> identifierNames =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IMethodSymbol, CudaFunctionPlan> functionPlans =
@@ -139,6 +140,8 @@ internal sealed class CudaEmissionPlan
     public bool UsesVolatileMappedMemory { get; private set; }
 
     public bool UsesGlobalTimer { get; private set; }
+
+    public bool UsesDotNetHelper(string name) => dotNetHelpers.Contains(name);
 
     public static CudaEmissionPlan Create(
         CSharpCompilation compilation,
@@ -371,8 +374,23 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         return symbols.TryGetRuntimeMethod(method, out var mappedName)
-            ? new CudaCallPlan(CudaCallKind.Direct, mappedName)
+            ? GetRuntimeCallPlan(mappedName)
             : null;
+    }
+
+    private CudaCallPlan GetRuntimeCallPlan(string name)
+    {
+        // The name of a helper translated from .NET is csharp2cuda_net_, the type, then the method.
+        if (name.StartsWith("csharp2cuda_net_", StringComparison.Ordinal))
+        {
+            var method = name["csharp2cuda_net_f64_".Length..];
+            dotNetHelpers.Add(method);
+            if (string.Equals(method, "ieee_remainder", StringComparison.Ordinal))
+                dotNetHelpers.Add("is_negative");
+            if (string.Equals(method, "ilogb", StringComparison.Ordinal))
+                dotNetHelpers.Add("is_normal");
+        }
+        return new CudaCallPlan(CudaCallKind.Direct, name);
     }
     private CudaCallPlan? GetIntrinsicCallPlan(IMethodSymbol method) =>
         method.Name switch
@@ -4190,6 +4208,18 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             foreach (var invocation in EnumerateCallSites(function))
             {
                 var target = ResolveMethod(invocation.Target, function);
+                if (TryGetRefusedCall(target, invocation.ConstrainedTo, function, out var implementation, out var refused))
+                {
+                    var callPath = BuildCallPath(function.Symbol, implementation, parents);
+                    diagnostics.Add(Diagnostic.Create(
+                        CudaDiagnostics.NoTranslation,
+                        invocation.Syntax.GetLocation(),
+                        CreateReachabilityProperties(function.Symbol, implementation, parents, callPath, refused.Advice),
+                        refused.Name,
+                        refused.Reason,
+                        refused.Advice));
+                    continue;
+                }
                 if (target.MethodKind == MethodKind.Constructor &&
                     (symbols.IsSpanType(target.ContainingType, out _) ||
                      target.ContainingType.IsReferenceType))
@@ -4318,12 +4348,36 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return [];
 
         return EnumerateOperations(operation)
-            .SelectMany(GetOperationCallSites)
+            .SelectMany(item => GetOperationCallSites(item, function))
             .OrderBy(static invocation => invocation.Syntax.SpanStart)
             .ToArray();
     }
 
-    private IEnumerable<CudaCallSite> GetOperationCallSites(IOperation operation)
+    // T.Exp is the method that the type argument declares for it, so the type argument decides whether it is refused.
+    private bool TryGetRefusedCall(
+        IMethodSymbol target,
+        ITypeSymbol? constrainedTo,
+        CudaFunctionPlan caller,
+        out IMethodSymbol implementation,
+        out CudaRefusedMethod refused)
+    {
+        implementation = target;
+        if (constrainedTo is not null && SubstituteType(constrainedTo, caller) is INamedTypeSymbol receiver)
+        {
+            var member = receiver.AllInterfaces
+                .SelectMany(item => item.GetMembers(target.Name))
+                .OfType<IMethodSymbol>()
+                .FirstOrDefault(item => SymbolEqualityComparer.Default.Equals(item.OriginalDefinition, target.OriginalDefinition));
+            if (member is not null && receiver.FindImplementationForInterfaceMember(member) is IMethodSymbol found)
+                implementation = found;
+        }
+        return symbols.TryGetRefusedMethod(implementation, out refused);
+    }
+
+    private bool IsRefusedReference(IMethodReferenceOperation reference, CudaFunctionPlan caller) =>
+        TryGetRefusedCall(ResolveMethod(reference.Method, caller), reference.ConstrainedToType, caller, out _, out _);
+
+    private IEnumerable<CudaCallSite> GetOperationCallSites(IOperation operation, CudaFunctionPlan function)
     {
         switch (operation)
         {
@@ -4332,8 +4386,13 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 foreach (var method in GetImplicitCalls(operation))
                     yield return new CudaCallSite(method, operation.Syntax);
                 break;
+            // A method group, delegate or function pointer of a refused method gets that error, not the delegate's own.
+            case IMethodReferenceOperation reference when IsRefusedReference(reference, function):
+                yield return new CudaCallSite(reference.Method, reference.Syntax, reference.ConstrainedToType);
+                break;
             case IDelegateCreationOperation creation
-                when !IsDirectlyInvokedDelegate(creation):
+                when !IsDirectlyInvokedDelegate(creation) &&
+                    !(creation.Target is IMethodReferenceOperation target && IsRefusedReference(target, function)):
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.ClosureEscape,
                     creation.Syntax.GetLocation(),
@@ -4360,7 +4419,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     yield return new CudaCallSite(equals, tuple.Syntax);
                 break;
             case IInvocationOperation invocation:
-                yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax);
+                yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax, invocation.ConstrainedToType);
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
                 when IsGeneratedPositionalRecordMember(constructor) ||

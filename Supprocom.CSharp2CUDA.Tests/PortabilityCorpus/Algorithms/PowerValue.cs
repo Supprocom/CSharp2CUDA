@@ -1,4 +1,4 @@
-using System;
+using Supprocom.CSharp2CUDA;
 
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
@@ -6,5 +6,5 @@ namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 public static class PowerValue
 {
 #pragma warning restore CA1515
-    public static double Calculate(double value, double power) => Math.Pow(value, power);
+    public static double Calculate(double value, double power) => Cuda.Pow(value, power);
 }

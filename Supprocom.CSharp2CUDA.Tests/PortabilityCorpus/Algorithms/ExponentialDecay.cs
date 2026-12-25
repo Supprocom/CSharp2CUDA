@@ -1,4 +1,4 @@
-using System;
+using Supprocom.CSharp2CUDA;
 
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
@@ -7,5 +7,5 @@ public static class ExponentialDecay
 {
 #pragma warning restore CA1515
     public static double Calculate(double initial, double rate, double time) =>
-        initial * Math.Exp(-rate * time);
+        initial * Cuda.Exp(-rate * time);
 }
