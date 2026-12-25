@@ -16,9 +16,11 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>cuda;csharp;roslyn;transpiler;source-translation;gpu</PackageTags>
-    <PackageReleaseNotes>Correctness fixes: these cases gave another result on the GPU than in C#, without an error. Updating is recommended.
+    <PackageReleaseNotes>Code that calls Exp, Log, Log2, Log10, Pow, Cbrt, Sin, Cos, Tan, Asin, Acos, Atan, Atan2 or a hyperbolic function such as Sinh or Acosh of Math, MathF, double or float no longer builds (CS2CUDA061). .NET has no C# source for them, and CUDA's functions differ in the last digits, so the GPU gave other results than C#. To use CUDA's functions, write Cuda.Exp, Cuda.Log or Cuda.Pow, or declare the function with [CudaExternal]; the error shows the declaration.
+Correctness fixes: these cases gave another result on the GPU than in C#, without an error. Updating is recommended.
 - Fields and auto-properties of a struct have the same order in memory as in C#. Before, all auto-properties came after the fields, so data shared with C# was read from the wrong place.
-- A property called on the result of a ref return or a ref conditional changes the original, not a copy.
+- A field, property, method or element used through a ref return or a ref conditional works on the original, not on a copy, at any depth, such as Get(ref o).I.V = 5.
+- A struct passed as an argument keeps its value when a member called by a later argument changes it.
 - A method or property that can change a struct works on a copy when it is called on a readonly field, as in C#.
 - A deconstruction finds its targets before it assigns, so (i, s[i]) = (i + 1, 50) writes to the same element as in C#.
 - A local function that captures a variable changed by deconstruction or through a ref uses the variable, not a copy.
@@ -27,29 +29,36 @@
 - is double.NaN matches NaN.
 - Constant conversions out of range, such as unchecked((int)1e20), give the value of the C# compiler.
 - A local without a value that is read through a pointer starts at zero.
-- A [CudaConstant] array that other code of its class changes is refused with CS2CUDA020. Before, the GPU kept the values of the initializer.
+- A [CudaConstant] array that any code of the project changes, or hands to code that may change it, is refused with CS2CUDA020. Before, the GPU kept the values of the initializer.
+- Elements of an inline array at a misaligned address in a Pack = 1 struct are read and written as part of the struct. Before, the code used a misaligned pointer, which a GPU can't read or write through.
 - == and != between two [CudaInlineArray] members are refused with CS2CUDA005. Before, the GPU compared the addresses of two separate arrays.
 These cases were refused, emitted invalid CUDA C++, or stopped the translator, and now work:
 - new S { A = a } on a struct without a constructor.
 - ==, != and Equals on a record struct with its own Equals.
 - A Deconstruct method you wrote, and your own implicit conversions in a deconstruction.
 - A property that a record struct declares in place of a parameter's, such as int X =&gt; 7.
+- Record structs that are mutable, generic or without a parameter list, their initializers, and with.
+- A constructor with an expression body, or with return; in it.
+- A method of a readonly struct that calls another one of the same struct.
 - A method that can change a struct, called on an in parameter.
 - Arrays used only through an index, foreach over a [CudaConstant] array, constant arrays passed as an argument, and named arguments of new Span.
-- Layout checks for kernels with a struct pointer parameter use __builtin_offsetof instead of including stddef.h.
+- Layout checks for kernels with a struct pointer parameter need no header file when NVRTC compiles the code. Before, the code always included stddef.h.
 - s[T[0]] = 1, where T is a [CudaConstant] array.
 - delegate { ... } without a parameter list, for delegate types with parameters.
 - stackalloc in local functions, and local functions with the same name in different methods.
 - p++, p--, p += n, p -= n and p - n on pointers.
-- Elements of an inline array at a misaligned address in a Pack = 1 struct.
 These cases failed later and are now refused with a clear error:
 - stackalloc used directly as an argument or in a ?: expression (CS2CUDA005).
 - Writing to a [CudaConstant] array through a ref local or a ref argument (CS2CUDA020).
-- Atomics on stackalloc memory (CS2CUDA005).
-- A writable Span over a read-only pointer (CS2CUDA031).
+- Atomics on a thread's own memory, such as stackalloc, a local variable or a parameter passed by value, however its address gets to the atomic (CS2CUDA005).
+- A pointer, ref or span to an inline array at a misaligned address, such as int* q = s.V in a Pack = 1 struct (CS2CUDA005).
+- Writing to memory from a [CudaReadOnly] pointer, Cuda.ReadOnly, Cuda.ReadOnlyArray or a ReadOnlySpan, also through a cast, a struct or another method (CS2CUDA031).
+- Passing a read-only pointer to a pointer parameter without [CudaReadOnly] (CS2CUDA031).
 In the csharp2cuda tool:
 - A package restore may take longer than two minutes. Before, the tool stopped it with CS2CUDA102, so a valid project could fail.
 - scaffold and refresh print a warning for each source file, imported analyzer and item metadata that they leave out. Before, they left them out without a word.
+Speed:
+- Translating large classes needs less processor time: about a third less for the twelve large classes in our tests.
 
 If you compare generated .cu files with saved copies, expect differences.
 This version comes with version 4.1 of the Supprocom Commercial License.

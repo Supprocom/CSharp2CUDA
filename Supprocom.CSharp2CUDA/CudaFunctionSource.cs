@@ -92,7 +92,7 @@ internal sealed class CudaFunctionSource
 
     // The record whose initializers this constructor runs: the generated one, a declared one without this(...), and
     // one whose this() is the parameterless constructor that C# supplies.
-    public TypeDeclarationSyntax? InitializedType => Node switch
+    public TypeDeclarationSyntax? InitializedRecord => Node switch
     {
         RecordDeclarationSyntax record => record,
         ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax type } constructor
@@ -115,7 +115,7 @@ internal sealed class CudaFunctionSource
             var roots = new List<SyntaxNode>();
             if (Node is ConstructorDeclarationSyntax { Initializer: { } chained })
                 roots.Add(chained);
-            if (InitializedType is { } record)
+            if (InitializedRecord is { } record)
                 roots.AddRange(GetInstanceInitializers(record).Select(static item => item.Value));
             if (Body is not null)
                 roots.Add(Body);

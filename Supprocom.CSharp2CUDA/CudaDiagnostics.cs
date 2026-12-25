@@ -255,6 +255,14 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor ReadOnlyArgument = new(
+        "CS2CUDA031",
+        "CUDA view access is invalid",
+        "Read-only pointer '{0}' is passed to parameter '{1}', which is not [CudaReadOnly]; put [CudaReadOnly] on that parameter",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor InvalidStructureLayout = new(
         "CS2CUDA032",
         "Structure layout cannot be preserved",

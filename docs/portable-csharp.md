@@ -16,7 +16,7 @@ a diagnostic and emits no partial CUDA source.
 | Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, and supported unmanaged structs | No `decimal`, native-sized integers, nullable values, strings, `object`, boxing, or ordinary managed classes |
 | Methods | Statically reachable static and struct instance methods, closed generic methods, optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | No virtual dispatch, runtime interface dispatch, arbitrary recursion, exceptions, async methods, iterators, or reflection |
 | Arrays and views | One-dimensional array views, `Span<T>`, `ReadOnlySpan<T>`, indexing, slicing, ranges, fixed local collections, and bounded span operations | No multidimensional or jagged arrays, `Memory<T>`, runtime-sized local allocation, or observable managed array identity |
-| Value types | Ordinary portable structs, closed portable generic structs, device-internal tuples of arity 2–7, and non-generic positional `readonly record struct` types | Tuples and positional records cannot cross a global or external CUDA ABI |
+| Value types | Ordinary portable structs, closed portable generic structs, device-internal tuples of arity 2–7, and record structs | Tuples and record structs cannot cross a global or external CUDA ABI |
 | Functional forms | Nonescaping local functions with portable captures and directly invoked lambdas | No general delegates, escaping closures, events, LINQ, or observable delegate identity |
 | Control flow | Conditional and loop statements, constant and relational/logical patterns, `var` patterns, guards, switch statements, and switch expressions | No type, property, positional, recursive, or list patterns |
 | References | `ref` and `ref readonly` locals, ref reassignment, constrained ref returns, `scoped`, and ref iteration over arrays or spans | A ref cannot outlive its storage or gain write access through a read-only root; ref fields are not supported |
@@ -48,7 +48,7 @@ internal static unsafe class StatisticsGpu
 
 `[CudaGlobal]` parameters use the stable launch ABI. Use supported primitive
 values, pointers, or ABI-approved structures. Arrays, spans, `ref` parameters,
-tuples, and positional record structs are device-internal; construct their
+tuples, and record structs are device-internal; construct their
 views or values after entering the kernel.
 
 ## Scalar framework mappings
@@ -138,9 +138,10 @@ Closed tuples with two through seven portable elements can be local values or
 helper parameters and results. Named element access, nested deconstruction,
 assignment deconstruction, and fieldwise `==`/`!=` are supported.
 
-Non-generic positional `readonly record struct` declarations support
-construction, positional properties, generated `Deconstruct`, fieldwise
-equality, and explicitly written portable members:
+Record structs can be `readonly` or mutable, generic or nested, with or without
+a parameter list. They support construction, property and field initializers,
+object initializers, `with`, generated `Deconstruct`, `==`, `!=` and `Equals`,
+and explicitly written portable members:
 
 ```csharp
 internal readonly record struct Vec2(int X, int Y)
@@ -159,10 +160,16 @@ static int Calculate(int value)
 }
 ```
 
-Tuple layouts and positional-record lowering are private implementation
-details. `CS2CUDA036` rejects either at a global or external CUDA boundary.
-Record classes, mutable or generic record structs, `with`, reachable
-`ToString`, and reachable `GetHashCode` are outside the profile.
+As in C#, a property or field that a record declares in place of a parameter's
+gets the parameter's value only through an initializer, and the generated
+`Equals` compares each field with `EqualityComparer<T>.Default`, so NaN equals
+NaN.
+
+Tuple layouts and record lowering are private implementation details.
+`CS2CUDA036` rejects either at a global or external CUDA boundary. Record
+classes, reachable `ToString`, reachable `GetHashCode`, `Equals(object)`,
+property and positional patterns, and record structs with explicit interfaces
+are outside the profile.
 
 ## Captures, direct lambdas, and references
 

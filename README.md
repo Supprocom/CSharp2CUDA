@@ -77,7 +77,7 @@ toolchain, owns device memory, and launches kernels.
   storage, ABI rules, and external CUDA linkage.
 - [Tool package](docs/tool.md) explains when to use
   `Supprocom.CSharp2CUDA.Tool` instead of the build-integrated package.
-- [Contributing](.github/CONTRIBUTING.md) covers repository builds and tests.
+- [Contributing](.github/CONTRIBUTING.md) states the contribution terms.
 
 CSharp2CUDA fails closed: when a construct cannot be translated with the
 required C# semantics, it reports a diagnostic and returns no partial CUDA
