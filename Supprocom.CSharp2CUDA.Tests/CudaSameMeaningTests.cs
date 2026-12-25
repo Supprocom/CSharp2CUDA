@@ -121,6 +121,24 @@ public sealed class CudaSameMeaningTests
             MisalignedInlineArray,
             CudaTestCompiler.Transpile(ModuleSource(MisalignedInlineArray)));
 
+    private const string ReadonlyMembersName = "readonly_members_that_use_each_other";
+
+    private const string ReadonlyMembersType =
+        "internal readonly struct Own { public readonly int V; public Own(int v) { V = v; } public int P => V + 1; " +
+        "public int Q => P * 2; public int M() => P + Q; public int this[int i] => V + i; public int I() => this[2] + M(); " +
+        "public static int operator +(Own l, int r) => l.P + r; public int O() => this + 3; }";
+
+    private const string ReadonlyMembersBody = "Own s = new Own(a); return s.Q * 1000 + s.M() * 100 + s.I() * 10 + s.O();";
+
+    // Inside a readonly member, this is a pointer to const, and so is what is passed on from it.
+    [Fact]
+    public void TranslatesReadonlyMembersThatUseEachOtherToTheExpectedCuda() =>
+        CudaTranslationPairs.AssertPair(
+            Pairs,
+            ReadonlyMembersName,
+            ReadonlyMembersType + "\n" + ReadonlyMembersBody,
+            CudaTestCompiler.Transpile(ModuleSource(ReadonlyMembersBody, ReadonlyMembersType)));
+
     // Only a kernel declares shared memory, so it declares the array and the case takes it.
     private static string SharedMemoryModuleSource(string body) =>
         body.Contains("Cuda.Atomic", StringComparison.Ordinal)
@@ -161,7 +179,8 @@ public sealed class CudaSameMeaningTests
             Pairs,
             Cases.Select(static item => item.Name)
                 .Concat(SharedMemoryCases().Select(static row => (string)row[0]))
-                .Append(MisalignedInlineArrayName));
+                .Append(MisalignedInlineArrayName)
+                .Append(ReadonlyMembersName));
     }
 
     private static string Body(string name) =>
