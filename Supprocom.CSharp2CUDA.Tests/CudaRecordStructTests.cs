@@ -34,8 +34,8 @@ public sealed class CudaRecordStructTests
     [InlineData("public record struct R(int X);", "R r = new R(a); return r.GetHashCode();", "CS2CUDA006")]
     // An initializer of a property with accessors of its own sets storage that is not translated.
     [InlineData("public record struct R(int X) { public int X { get => field; set => field = value; } = X; }", "R r = new R(a); return r.X;", "CS2CUDA003")]
-    [InlineData("public record struct R { public int X = 5; public R() { } }", "R r = new R(); return r.X;", "CS2CUDA005")]
-    [InlineData("public record struct R(int X) { public R(int x, int y) : this(x + y) { } }", "R r = new R(a, b); return r.X;", "CS2CUDA005")]
+    [InlineData("public struct R { public int X = 5; public R() { } }", "R r = new R(); return r.X;", "CS2CUDA005")]
+    [InlineData("public struct R { public int X; public R(int x) { X = x; } public R(int x, int y) : this(x + y) { } }", "R r = new R(a, b); return r.X;", "CS2CUDA005")]
     // ValueType.Equals of an ordinary struct compares by reflection.
     [InlineData("public struct S { public int V; } public record struct R(S V);", "R r = default; return r == r ? 1 : 0;", "CS2CUDA005")]
     // The record's own Equals takes the address of the left value, and here the packed struct misaligns it.
@@ -477,6 +477,125 @@ public sealed class CudaRecordStructTests
             """,
             """
             H h = default; h.In = new R(a); h.In.Y += b; H j = h; j.In = j.In with { X = 4 }; return h.In.X * 100 + h.In.Y * 10 + j.In.X;
+            """),
+        ("readonly_field_in_place_of_a_parameter",
+            """
+            public readonly record struct R(int X, int Y) { public readonly int X; }
+            """,
+            """
+            R r = new(a, b); return r.X + r.Y;
+            """),
+        ("initializers_without_a_parameter_list",
+            """
+            public record struct R { public int X = 5; public int Y { get; set; } = 7; public R(int y) { Y += y; } }
+            """,
+            """
+            R r = new R(a); R z = default; R n = new R(); return r.X*1000+r.Y*10+z.X+z.Y+n.X+n.Y;
+            """),
+        ("initializers_with_a_declared_parameterless_constructor",
+            """
+            public record struct R { public int X = 5; public int Y { get; } = 2; public R() { } }
+            """,
+            """
+            R r = new R(); R z = default; return r.X*100+r.Y*10+z.X+a;
+            """),
+        ("initializers_run_by_each_constructor",
+            """
+            public record struct R { public static int Twice(int v) => v * 2; public int X = new System.Func<int, int>(v => Twice(v))(3); public int Y = Twice(4) is var t && t > 0 ? t : 0; public int Z; public R(int v) { Z = v; } public R(long w) { Z = (int)w + 1; } }
+            """,
+            """
+            R r = new R(a); R s = new R((long)b); return r.X*1000+r.Y*100+r.Z+s.Z*10000+s.X;
+            """),
+        ("object_initializer_after_a_declared_constructor",
+            """
+            public record struct R { public int X = 5; public int Y; public int Z; public R() { Y = 1; } public R(int v) { Y = v; } }
+            """,
+            """
+            R r = new R { Z = a }; R s = new R(b) { X = a, Z = 2 }; return r.X*10000+r.Y*1000+r.Z*100+s.X*10+s.Y+s.Z;
+            """),
+        ("generic_record_with_initializers_without_a_parameter_list",
+            """
+            public record struct G<T> where T : unmanaged { public int N = 4; public T V; public G(T v) { V = v; } }
+            """,
+            """
+            G<int> g = new G<int>(a); G<long> h = new G<long>(b); return g.N*1000+g.V*10+(int)h.V;
+            """),
+        ("this_calls_the_record_constructor",
+            """
+            public readonly record struct R(int X, int Y) { public R(int x) : this(x, x + 1) { } }
+            """,
+            """
+            R r = new R(a); return r.X*10+r.Y;
+            """),
+        ("this_calls_a_record_constructor_with_initializers",
+            """
+            public record struct R(int X, int Y) { public int Z = X * 10 + Y; public R(int x) : this(x, x + 1) { Z += 1; } public R() : this(2) { Z += 100; } }
+            """,
+            """
+            R r = new R(a); R s = new R(); return r.Z*10000+s.Z+r.X;
+            """),
+        ("this_calls_a_declared_constructor",
+            """
+            public record struct R { public int X = 1; public int Y; public R(int v) { X += v; Y = X; } public R(int v, int w) : this(v + w) { Y += w; } }
+            """,
+            """
+            R r = new R(a, b); return r.X*100+r.Y;
+            """),
+        ("this_with_named_and_ref_arguments",
+            """
+            public record struct R(int X, int Y) { public static int Bump(ref int v) { v++; return v; } public R(int a, int b, int c) : this(Y: Bump(ref a), X: a + b) { X += c; } }
+            """,
+            """
+            R r = new R(a, b, 4); return r.X*100+r.Y;
+            """),
+        ("this_of_the_supplied_constructor_runs_initializers",
+            """
+            public record struct R { public int X = 5; public int Y; public R(int v) : this() { Y = v; } }
+            """,
+            """
+            R r = new R(a); return r.X*100+r.Y;
+            """),
+        ("this_prefers_the_supplied_constructor_to_an_optional_parameter",
+            """
+            public record struct R { public int X = 5; public int Y; public R(int v = 9) { Y = v; } public R(int v, int w) : this() { Y = v + w; } }
+            """,
+            """
+            R r = new R(a, b); R s = new R(); return r.X*1000+r.Y*10+s.X+s.Y;
+            """),
+        ("this_calls_a_declared_parameterless_constructor",
+            """
+            public record struct R { public int X = 5; public int Y; public R() { X += 1; } public R(int v) : this() { Y = v; } }
+            """,
+            """
+            R r = new R(a); return r.X*100+r.Y;
+            """),
+        ("expression_bodied_constructor",
+            """
+            public record struct R { public int X; public R(int v) => X = v + 1; }
+            """,
+            """
+            R r = new R(a); return r.X;
+            """),
+        ("return_in_a_constructor_of_a_record",
+            """
+            public record struct R { public int X = 3; public R(int v) { if (v > 0) return; X = v; } }
+            """,
+            """
+            R r = new R(a); return r.X;
+            """),
+        ("expression_bodied_constructor_of_a_struct",
+            """
+            public struct P { public int X; public P(int v) => X = v + 1; }
+            """,
+            """
+            P r = new P(a); return r.X;
+            """),
+        ("return_in_a_constructor_of_a_struct",
+            """
+            public struct P { public int X; public P(int v) { X = 3; if (v > 0) return; X = v; } }
+            """,
+            """
+            P r = new P(a); return r.X;
             """),
     ];
 }

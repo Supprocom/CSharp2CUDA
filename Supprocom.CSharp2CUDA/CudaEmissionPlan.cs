@@ -1125,7 +1125,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!external)
         {
-            foreach (var designation in (syntax.IsRecordConstructor ? syntax.OperationRoots : [syntax.Node])
+            foreach (var designation in (syntax.IsConstructor ? syntax.OperationRoots : [syntax.Node])
                          .SelectMany(static body => body.DescendantNodes())
                          .OfType<SingleVariableDesignationSyntax>())
             {
@@ -1425,16 +1425,13 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         fieldPlans[symbol] = fieldPlan;
         fieldPlans[definitionField] = fieldPlan;
 
-        // The initializers of a record with a parameter list run in its constructor.
+        // The initializers of a record run in its constructors.
         if (symbol.IsStatic || symbol.IsConst || symbol.IsVolatile ||
-            variable.Initializer is not null && !HasRecordConstructor(structure))
+            variable.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax)
         {
             ReportUnsupportedSyntax(field);
         }
     }
-
-    private static bool HasRecordConstructor(CudaStructPlan structure) =>
-        structure.Syntax is RecordDeclarationSyntax { ParameterList: not null };
 
     private bool IsPlannedFunctionDefinition(IMethodSymbol method)
     {
@@ -1453,7 +1450,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             property.AccessorList.Accessors.Any(static accessor =>
                 accessor.Body is not null || accessor.ExpressionBody is not null) ||
             property.Modifiers.Any(static modifier => modifier.IsKind(SyntaxKind.StaticKeyword)) ||
-            property.Initializer is not null && !HasRecordConstructor(structure) ||
+            property.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax ||
             property.AttributeLists.SelectMany(static list => list.Attributes).Any())
         {
             return false;
@@ -1669,7 +1666,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         if (function.IsConstructor &&
-            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null })
+            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null } &&
+            !function.Symbol.ContainingType.IsRecord)
         {
             ReportUnsupportedSyntax(function.Syntax.Node);
         }
@@ -2685,7 +2683,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     private void ValidateTableUnchanged(IReadOnlyCollection<CudaFunctionPlan> functions)
     {
         var translated = functions
-            .SelectMany(static function => function.Syntax.IsRecordConstructor
+            .SelectMany(static function => function.Syntax.IsConstructor
                 ? function.Syntax.OperationRoots
                 : [function.Syntax.Node])
             .ToHashSet();
@@ -4630,6 +4628,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case IInvocationOperation invocation
                 when invocation.TargetMethod.ContainingType.TypeKind == TypeKind.Delegate:
                 break;
+            // this(...) is an invocation of a constructor, and not every constructor has a function of its own.
+            case IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor } chained } invocation:
+                if (HasConstructorFunction(chained))
+                    yield return new CudaCallSite(chained, invocation.Syntax);
+                break;
             case IInvocationOperation invocation
                 when IsGeneratedRecordMember(invocation.TargetMethod):
                 if (invocation.Instance is { Type: INamedTypeSymbol record })
@@ -4652,8 +4655,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax, invocation.ConstrainedToType);
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
-                when IsGeneratedRecordMember(constructor) && !HasRecordInitializers(constructor) ||
-                    constructor.IsImplicitlyDeclared && constructor.ContainingType.IsValueType:
+                when !HasConstructorFunction(constructor):
                 break;
             case IObjectCreationOperation { Constructor: { } constructor } creation:
                 yield return new CudaCallSite(constructor, creation.Syntax);
@@ -4786,6 +4788,12 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             {
                 ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
             });
+
+    // The parameterless constructor that C# supplies leaves the value zero, and a record without initializers is
+    // constructed where it is constructed.
+    private static bool HasConstructorFunction(IMethodSymbol constructor) =>
+        !(IsGeneratedRecordMember(constructor) && !HasRecordInitializers(constructor) ||
+            constructor.IsImplicitlyDeclared && constructor.ContainingType.IsValueType);
 
     // A record with initializers is constructed by a function of its own; without them, where it is constructed.
     internal static bool HasRecordInitializers(IMethodSymbol constructor) =>

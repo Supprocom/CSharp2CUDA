@@ -22,6 +22,7 @@ internal sealed class CudaOperationLowerer(
     private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
     // The variable that the members of the object initializer being lowered belong to.
     private string? initializedObject;
+    private const string ConstructedName = "csharp2cuda_constructed";
     private int temporaryIndex;
     private int labelIndex;
 
@@ -30,34 +31,8 @@ internal sealed class CudaOperationLowerer(
         if (function.Syntax.Node is RecordDeclarationSyntax record)
             return LowerRecordConstructor(record);
 
-        if (function.IsConstructor && function.Syntax.Body is not null)
-        {
-            var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
-            statements.Add(new CudaVariableDeclarationStatementIr(
-                FormatType(
-                    function.Symbol.ContainingType,
-                    false,
-                    function.Syntax.Identifier.GetLocation()),
-                "csharp2cuda_constructed",
-                new CudaValueIr(
-                    "{}",
-                    function.Symbol.ContainingType,
-                    CudaEffectIr.None,
-                    true,
-                    function.Syntax.Identifier.GetLocation()),
-                false,
-                function.Syntax.Identifier.GetLocation()));
-            statements.AddRange(LowerBlock(function.Syntax.Body).Statements);
-            statements.Add(new CudaReturnStatementIr(
-                ReferenceExpression(
-                    "csharp2cuda_constructed",
-                    function.Symbol.ContainingType,
-                    function.Syntax.Identifier.GetLocation()),
-                function.Syntax.Identifier.GetLocation()));
-            return new CudaFunctionBodyIr(new CudaBlockStatementIr(
-                statements.ToImmutable(),
-                function.Syntax.GetLocation()));
-        }
+        if (function.IsConstructor)
+            return LowerDeclaredConstructor();
 
         if (function.Syntax.Body is not null)
             return new CudaFunctionBodyIr(LowerBlock(function.Syntax.Body));
@@ -88,6 +63,79 @@ internal sealed class CudaOperationLowerer(
         return null;
     }
 
+    // A declared constructor starts from zero, or from what this(...) constructs, then runs the initializers of its
+    // record and its body.
+    private CudaFunctionBodyIr LowerDeclaredConstructor()
+    {
+        var location = function.Syntax.Identifier.GetLocation();
+        var type = function.Symbol.ContainingType;
+        var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var start = new CudaValueIr("{}", type, CudaEffectIr.None, true, location);
+        if (function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: { } chained })
+        {
+            var constructed = LowerThisConstructor(chained);
+            statements.AddRange(constructed.Prefix);
+            start = constructed.Value;
+        }
+        statements.Add(new CudaVariableDeclarationStatementIr(
+            FormatType(type, false, location),
+            ConstructedName,
+            start,
+            false,
+            location));
+        if (function.Syntax.InitializedRecord is { } record)
+            AddRecordInitializers(record, statements);
+        if (function.Syntax.Body is { } body)
+            statements.AddRange(LowerBlock(body).Statements);
+        else if (function.Syntax.ExpressionBodyExpression is { } expression)
+        {
+            statements.Add(new CudaExpressionStatementIr(LowerExpression(expression), expression.GetLocation()));
+        }
+        statements.Add(new CudaReturnStatementIr(ReferenceExpression(ConstructedName, type, location), location));
+        return new CudaFunctionBodyIr(new CudaBlockStatementIr(statements.ToImmutable(), function.Syntax.GetLocation()));
+    }
+
+    private CudaExpressionIr LowerThisConstructor(ConstructorInitializerSyntax syntax)
+    {
+        var operation = semanticModel.GetOperation(syntax);
+        if (operation is IExpressionStatementOperation statement)
+            operation = statement.Operation;
+        if (operation is not IInvocationOperation { TargetMethod: { } constructor } invocation)
+        {
+            ReportUnsupported(syntax);
+            return InvalidExpression(syntax.GetLocation());
+        }
+        var structure = function.Symbol.ContainingType;
+        if (constructor.IsImplicitlyDeclared && invocation.Arguments.IsEmpty)
+            return ValueExpression(new CudaValueIr("{}", structure, CudaEffectIr.None, true, syntax.GetLocation()));
+        if (CudaEmissionPlan.IsGeneratedRecordMember(constructor) &&
+            !CudaEmissionPlan.HasRecordInitializers(constructor) &&
+            plan.TryGetStruct(structure, out var recordPlan))
+        {
+            return LowerPositionalRecordCreation(invocation.Arguments, syntax, structure, constructor, recordPlan);
+        }
+        var target = plan.ResolveMethod(constructor, function);
+        return plan.GetCallPlan(target) is { Kind: CudaCallKind.PlannedFunction } call
+            ? LowerConstructorCall(invocation.Arguments, syntax, structure, target, call)
+            : UnsupportedExpression(invocation);
+    }
+
+    private CudaExpressionIr LowerConstructorCall(
+        ImmutableArray<IArgumentOperation> creationArguments,
+        SyntaxNode syntax,
+        INamedTypeSymbol structure,
+        IMethodSymbol target,
+        CudaCallPlan call)
+    {
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var arguments = LowerConstructorArguments(creationArguments, target, prefix);
+        foreach (ref var argument in arguments.AsSpan())
+            argument ??= "csharp2cuda_invalid";
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr(call.Format(arguments), structure, CudaEffectIr.Call, false, syntax.GetLocation()));
+    }
+
     // The constructor of a record sets the properties C# generates from the parameters first, then runs the
     // initializers in the order written. A parameter whose member the record declares reaches it only through them.
     private CudaFunctionBodyIr? LowerRecordConstructor(RecordDeclarationSyntax record)
@@ -99,7 +147,7 @@ internal sealed class CudaOperationLowerer(
             ReportUnsupported(record);
             return null;
         }
-        const string constructed = "csharp2cuda_constructed";
+        const string constructed = ConstructedName;
         var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
         statements.Add(new CudaVariableDeclarationStatementIr(
             FormatType(type, false, location),
@@ -123,6 +171,15 @@ internal sealed class CudaOperationLowerer(
                     location),
                 location));
         }
+        AddRecordInitializers(record, statements);
+        statements.Add(new CudaReturnStatementIr(ReferenceExpression(constructed, type, location), location));
+        return new CudaFunctionBodyIr(new CudaBlockStatementIr(statements.ToImmutable(), record.GetLocation()));
+    }
+
+    private void AddRecordInitializers(
+        RecordDeclarationSyntax record,
+        ImmutableArray<CudaStatementIr>.Builder statements)
+    {
         foreach (var (member, clause) in CudaFunctionSource.GetInstanceInitializers(record))
         {
             var symbol = semanticModel.GetDeclaredSymbol(member);
@@ -140,12 +197,10 @@ internal sealed class CudaOperationLowerer(
             var lowered = LowerOperation(value);
             statements.AddRange(lowered.Prefix);
             statements.Add(CreateAssignmentStatement(
-                $"({constructed}).{plan.GetIdentifier(symbol)}",
+                $"({ConstructedName}).{plan.GetIdentifier(symbol)}",
                 lowered.Value,
                 clause.GetLocation()));
         }
-        statements.Add(new CudaReturnStatementIr(ReferenceExpression(constructed, type, location), location));
-        return new CudaFunctionBodyIr(new CudaBlockStatementIr(statements.ToImmutable(), record.GetLocation()));
     }
 
     // True when the member is the property that C# generates from a parameter of the record.
@@ -198,7 +253,14 @@ internal sealed class CudaOperationLowerer(
     private CudaReturnStatementIr LowerReturn(ReturnStatementSyntax syntax)
     {
         if (syntax.Expression is null)
-            return new CudaReturnStatementIr(null, syntax.GetLocation());
+        {
+            // A constructor's function returns the value it constructs.
+            return new CudaReturnStatementIr(
+                function.IsConstructor
+                    ? ReferenceExpression(ConstructedName, function.Symbol.ContainingType, syntax.GetLocation())
+                    : null,
+                syntax.GetLocation());
+        }
         var returned = semanticModel.GetOperation(syntax) is IReturnOperation operation
             ? operation.ReturnedValue
             : null;
@@ -2084,7 +2146,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     return LowerInitializedCreation(
                         creation,
                         structure,
-                        LowerPositionalRecordCreation(creation, structure, constructor, recordPlan));
+                        LowerPositionalRecordCreation(
+                            creation.Arguments,
+                            creation.Syntax,
+                            structure,
+                            constructor,
+                            recordPlan));
                 }
                 if (constructor.IsImplicitlyDeclared && creation.Arguments.IsEmpty)
                 {
@@ -2105,22 +2172,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 var target = plan.ResolveMethod(constructor, function);
                 if (plan.GetCallPlan(target) is not { Kind: CudaCallKind.PlannedFunction } call)
                     return UnsupportedExpression(creation);
-                if (creation.Initializer is not null && !isRecordConstructor)
+                if (creation.Initializer is not null && !structure.IsRecord)
                     return UnsupportedExpression(creation);
 
-                var constructorPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-                var arguments = LowerConstructorArguments(creation, target, constructorPrefix);
-                foreach (ref var argument in arguments.AsSpan())
-                    argument ??= "csharp2cuda_invalid";
-                var constructed = new CudaExpressionIr(
-                    constructorPrefix.ToImmutable(),
-                    new CudaValueIr(
-                        call.Format(arguments),
-                        structure,
-                        CudaEffectIr.Call,
-                        false,
-                        creation.Syntax.GetLocation()));
-                return LowerInitializedCreation(creation, structure, constructed);
+                return LowerInitializedCreation(
+                    creation,
+                    structure,
+                    LowerConstructorCall(creation.Arguments, creation.Syntax, structure, target, call));
             }
             return UnsupportedExpression(creation);
         }
@@ -2251,14 +2309,14 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     }
 
     private string?[] LowerConstructorArguments(
-        IObjectCreationOperation creation,
+        ImmutableArray<IArgumentOperation> creationArguments,
         IMethodSymbol target,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         var arguments = new string?[target.Parameters.Length];
         var slots = new List<OperandSlot>();
         var ordinals = new List<int>();
-        foreach (var argument in creation.Arguments.OrderBy(static item => item.Syntax.SpanStart))
+        foreach (var argument in creationArguments.OrderBy(static item => item.Syntax.SpanStart))
         {
             if (argument.Parameter is null)
                 continue;
@@ -2271,7 +2329,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     }
 
     private CudaExpressionIr LowerPositionalRecordCreation(
-        IObjectCreationOperation creation,
+        ImmutableArray<IArgumentOperation> creationArguments,
+        SyntaxNode syntax,
         INamedTypeSymbol structure,
         IMethodSymbol constructor,
         CudaStructPlan recordPlan)
@@ -2280,7 +2339,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var recordArguments = new CudaValueIr?[constructor.Parameters.Length];
         var recordSlots = new List<OperandSlot>();
         var recordOrdinals = new List<int>();
-        foreach (var argument in creation.Arguments
+        foreach (var argument in creationArguments
                      .OrderBy(static item => item.Syntax.SpanStart))
         {
             if (argument.Parameter is null)
@@ -2293,7 +2352,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var recordType = FormatType(
             structure,
             false,
-            creation.Syntax.GetLocation());
+            syntax.GetLocation());
         var recordName = NewTemporaryName();
         recordPrefix.Add(new CudaVariableDeclarationStatementIr(
             recordType,
@@ -2303,12 +2362,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 structure,
                 CudaEffectIr.None,
                 true,
-                creation.Syntax.GetLocation()),
+                syntax.GetLocation()),
             false,
-            creation.Syntax.GetLocation()));
+            syntax.GetLocation()));
         var components = CudaEmissionPlan.GetRecordComponents(structure);
         if (components.Length != recordArguments.Length)
-            return UnsupportedExpression(creation);
+            {
+            ReportUnsupported(syntax);
+            return InvalidExpression(syntax.GetLocation());
+        }
         for (var index = 0; index < recordArguments.Length; index++)
         {
             // The record declares this parameter's member, so the value goes nowhere. It is still evaluated.
@@ -2323,11 +2385,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 constructor.Parameters[index].Type,
                 CudaEffectIr.None,
                 true,
-                creation.Syntax.GetLocation());
+                syntax.GetLocation());
             recordPrefix.Add(CreateAssignmentStatement(
                 $"({recordName}).{plan.GetIdentifier(components[index])}",
                 argument,
-                creation.Syntax.GetLocation()));
+                syntax.GetLocation()));
         }
         return new CudaExpressionIr(
             recordPrefix.ToImmutable(),
@@ -2336,7 +2398,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 structure,
                 CudaEffectIr.None,
                 true,
-                creation.Syntax.GetLocation()));
+                syntax.GetLocation()));
     }
 
     private CudaExpressionIr LowerSliceView(IInvocationOperation invocation)

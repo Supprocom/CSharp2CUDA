@@ -67,12 +67,39 @@ internal sealed class CudaFunctionSource
     // The constructor that C# generates for a record struct with a parameter list. Its body is the initializers.
     public bool IsRecordConstructor => Node is RecordDeclarationSyntax;
 
+    // The record whose initializers this constructor runs: the generated one, a declared one without this(...), and
+    // one whose this() is the parameterless constructor that C# supplies.
+    public RecordDeclarationSyntax? InitializedRecord => Node switch
+    {
+        RecordDeclarationSyntax record => record,
+        ConstructorDeclarationSyntax { Parent: RecordDeclarationSyntax record } constructor
+            when constructor.Initializer is null || IsSuppliedConstructorCall(constructor.Initializer, record) => record,
+        _ => null
+    };
+
+    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, RecordDeclarationSyntax record) =>
+        record.ParameterList is null &&
+        call.ArgumentList.Arguments.Count == 0 &&
+        !record.Members.OfType<ConstructorDeclarationSyntax>().Any(static declared =>
+            declared.ParameterList.Parameters.Count == 0 && !declared.Modifiers.Any(SyntaxKind.StaticKeyword));
+
     // The syntax that has the operations of the function.
-    public IReadOnlyList<SyntaxNode> OperationRoots =>
-        Body is not null ? [Body] :
-        OperationBodyExpression is { } expression ? [expression] :
-        Node is RecordDeclarationSyntax record ? [.. GetInstanceInitializers(record).Select(static item => item.Value)] :
-        [];
+    public IReadOnlyList<SyntaxNode> OperationRoots
+    {
+        get
+        {
+            var roots = new List<SyntaxNode>();
+            if (Node is ConstructorDeclarationSyntax { Initializer: { } chained })
+                roots.Add(chained);
+            if (InitializedRecord is { } record)
+                roots.AddRange(GetInstanceInitializers(record).Select(static item => item.Value));
+            if (Body is not null)
+                roots.Add(Body);
+            else if (OperationBodyExpression is { } expression)
+                roots.Add(expression);
+            return roots;
+        }
+    }
     public bool IsLocalFunction { get; }
     public bool IsAccessor { get; }
     public bool IsAnonymousFunction { get; }
