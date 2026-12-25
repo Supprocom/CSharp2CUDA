@@ -791,7 +791,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
-        ValidateTableUnchanged(functions);
+        ValidateTableUnchanged();
         AnalyzeViewParameters(functions);
         QualifyCollidingFunctions(functions, structures, constants);
 
@@ -1400,13 +1400,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             !structure.IsExternal &&
             symbol.Type is IPointerTypeSymbol pointer &&
             IsSupportedInlineArrayElement(pointer.PointedAtType) &&
-            inlineArray.ConstructorArguments is
-            [
-                {
-                    Kind: TypedConstantKind.Primitive,
-                    Value: int length
-                }
-            ] &&
+            inlineArray.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int length }] &&
             length > 0)
         {
             inlineArrayLength = length;
@@ -2687,11 +2681,14 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     }
 
     // The device holds the values of the initializer, so a table that is not only read is refused.
-    private void ValidateTableUnchanged(IReadOnlyCollection<CudaFunctionPlan> functions)
+    private void ValidateTableUnchanged()
     {
+        if (constantArrayPlans.Count == 0)
+            return;
+        var source = new CudaSourceNames(compilation);
         foreach (var table in constantArrayPlans.Keys)
         {
-            var changes = CudaConstantArrayUses.FindChanges(compilation, table, functions);
+            var changes = CudaConstantArrayUses.FindChanges(source, table);
             foreach (var location in changes.Select(static node => node.GetLocation()).Distinct())
                 diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ConstantWrite, location, table.Name));
         }
@@ -3255,6 +3252,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     RefKind.Ref or RefKind.Out => argument.Value,
                 IReturnOperation returned when function.Symbol.ReturnsByRef =>
                     returned.ReturnedValue,
+                IInvocationOperation { Instance: { } instance } memberCall
+                    when IsWrittenReceiver(instance, memberCall.TargetMethod, function) => instance,
+                IPropertyReferenceOperation { Instance: { } instance, Property.GetMethod: { } getter }
+                    when IsWrittenReceiver(instance, getter, function) => instance,
                 _ => null
             };
             if (writeTarget is not null &&
@@ -3467,6 +3468,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
         return false;
     }
+
+    // A member of a struct that writes changes what it is called on.
+    private bool IsWrittenReceiver(IOperation instance, IMethodSymbol member, CudaFunctionPlan function) =>
+        CudaStorageAnalysis.MayWriteReceiver(instance, member, function) && !OnlyReads(ResolveMethod(member, function));
 
     private bool IsViewWriteTargetDerived(
         IOperation operation,
