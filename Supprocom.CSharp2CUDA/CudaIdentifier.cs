@@ -74,6 +74,10 @@ internal static class CudaIdentifier
         "trunc"
     };
 
+    // CUDA's own name, which only a declaration of CUDA's function takes.
+    public static bool IsForExternalDeclarationsOnly(string name) =>
+        string.Equals(name, "asin", StringComparison.Ordinal);
+
     public static bool IsValid(string name)
     {
         if (name.Length == 0 ||

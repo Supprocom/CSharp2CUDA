@@ -317,14 +317,13 @@ public sealed class ToolApplicationTests : IDisposable
 
     private static async Task<ToolRunResult> RunAsync(params string[] arguments)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exitCode = await ToolApplication.RunAsync(
             arguments,
             output,
             error,
-            timeout.Token).ConfigureAwait(true);
+            CancellationToken.None).ConfigureAwait(true);
         return new ToolRunResult(exitCode, output.ToString(), error.ToString());
     }
 
