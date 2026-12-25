@@ -27,6 +27,14 @@ internal static class CudaProjectLoader
         RegisterMSBuild();
         var model = CudaProjectModel.Load(projectPath);
         ValidateProject(model);
+        // The build warns about the same value; the tool does not run the build's analyzer.
+        if (!string.IsNullOrWhiteSpace(model.TranspileToCuda) &&
+            !bool.TryParse(model.TranspileToCuda, out _))
+        {
+            await error.WriteLineAsync(
+                $"Warning: CS2CUDA051: TranspileToCUDA is '{model.TranspileToCuda}', which is not a boolean. " +
+                "It is read as false: only classes with [TranspileToCUDA] are translated.").ConfigureAwait(false);
+        }
 
         var reported = new ConcurrentQueue<(WorkspaceDiagnosticKind Kind, string Message)>();
         var workspace = MSBuildWorkspace.Create(new Dictionary<string, string>(StringComparer.Ordinal)
