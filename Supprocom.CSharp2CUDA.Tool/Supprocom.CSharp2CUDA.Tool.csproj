@@ -18,20 +18,40 @@
     <ToolCommandName>csharp2cuda</ToolCommandName>
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
     <PackageReleaseNotes>Correctness fixes: these cases gave another result on the GPU than in C#, without an error. Updating is recommended.
-- Reading or writing a field through -&gt; on a struct with explicit layout reaches the struct itself. Before, the write was lost.
-- A struct with explicit layout can change its own fields in its methods and constructors. Before, those writes were lost.
-- An expression that reads a variable and changes it later, such as i + i++ or x + Next(ref x), uses the value from before the change, as in C#.
-- Memory from stackalloc starts at zero, as in C#. To keep it uncleared, put [SkipLocalsInit] on the class.
-- Reading a [CudaConstant] array outside its range stops the kernel. Before, it returned 0 or another value.
-- int.MinValue % -1 and long.MinValue % -1 stop the kernel. Before, they returned 0.
-- Math.ILogB and MathF.ILogB of NaN return int.MaxValue, as in .NET.
-Also fixed: properties through -&gt;, such as p-&gt;Total, and reading a [CudaConstant] array from the end, such as T[^1], compile.
-The csharp2cuda tool creates projects that use the package version of the tool. Before, version 0.3.5 of the tool still used 0.3.4.
+- Fields and auto-properties of a struct have the same order in memory as in C#. Before, all auto-properties came after the fields, so data shared with C# was read from the wrong place.
+- A property called on the result of a ref return or a ref conditional changes the original, not a copy.
+- A method or property that can change a struct works on a copy when it is called on a readonly field, as in C#.
+- A deconstruction finds its targets before it assigns, so (i, s[i]) = (i + 1, 50) writes to the same element as in C#.
+- A local function that captures a variable changed by deconstruction or through a ref uses the variable, not a copy.
+- Named arguments in another order reach the right parameters of Slice, AsSpan and the atomics.
+- &amp;&amp; and || on a type with its own operators are refused with CS2CUDA005. Before, the GPU always evaluated both sides.
+- is double.NaN matches NaN.
+- Constant conversions out of range, such as unchecked((int)1e20), give the value of the C# compiler.
+- A local without a value that is read through a pointer starts at zero.
+- A [CudaConstant] array that other code of its class changes is refused with CS2CUDA020. Before, the GPU kept the values of the initializer.
+- == and != between two [CudaInlineArray] members are refused with CS2CUDA005. Before, the GPU compared the addresses of two separate arrays.
+These cases were refused, didn't compile with NVIDIA's compiler, or stopped the translator or the kernel, and now work:
+- new S { A = a } on a struct without a constructor.
+- ==, != and Equals on a record struct with its own Equals.
+- A Deconstruct method you wrote, and your own implicit conversions in a deconstruction.
+- A property that a record struct declares in place of a parameter's, such as int X =&gt; 7.
+- A method that can change a struct, called on an in parameter.
+- Arrays used only through an index, foreach over a [CudaConstant] array, constant arrays passed as an argument, and named arguments of new Span.
+- Kernels with a struct pointer parameter compile with NVRTC. Before, the generated code included stddef.h, which NVRTC doesn't have.
+- s[T[0]] = 1, where T is a [CudaConstant] array.
+- delegate { ... } without a parameter list, for delegate types with parameters.
+- stackalloc in local functions, and local functions with the same name in different methods.
+- p++, p--, p += n, p -= n and p - n on pointers.
+These cases failed later and are now refused with a clear error:
+- stackalloc used directly as an argument or in a ?: expression (CS2CUDA005).
+- Writing to a [CudaConstant] array through a ref local or a ref argument (CS2CUDA020).
+In the csharp2cuda tool:
+- A package restore may take longer than two minutes. Before, the tool stopped it with CS2CUDA102, so a valid project could fail.
+- scaffold and refresh print a warning for each source file, imported analyzer and item metadata that they leave out. Before, they left them out without a word.
 
 If you compare generated .cu files with saved copies, expect differences.
-
-This version comes with version 4.0 of the Supprocom Commercial License.
-Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.0 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
+This version comes with version 4.1 of the Supprocom Commercial License.
+Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
 Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
     <IncludeSymbols>true</IncludeSymbols>
@@ -95,7 +115,7 @@ Security support until December 2031</PackageReleaseNotes>
       <_SupprocomPackageLicenseText>Commercial or AGPL-3.0
 
 This package is available under your choice of two licenses:
-- the Supprocom Commercial License 4.0, for businesses with a subscription (https://supprocom.mkn8rn.com/)%3B or
+- the Supprocom Commercial License 4.1, for businesses with a subscription (https://supprocom.mkn8rn.com/)%3B or
 - the GNU Affero General Public License, version 3 (AGPL-3.0).
 
 Both texts follow. For each version, the COMMERCIAL-LICENSE file in the project's GitHub repository at the commit this package was built from prevails over this copy.
