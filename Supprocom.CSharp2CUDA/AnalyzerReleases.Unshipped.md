@@ -12,3 +12,4 @@ CS2CUDA037 | Supprocom.CSharp2CUDA | Error | Reports a pattern outside the porta
 CS2CUDA038 | Supprocom.CSharp2CUDA | Error | Reports a user-defined operator or conversion without a portable reachable body.
 CS2CUDA039 | Supprocom.CSharp2CUDA | Error | Reports a range or Span operation whose required semantics cannot be preserved.
 CS2CUDA040 | Supprocom.CSharp2CUDA | Error | Reports fixed local storage that exceeds the deterministic per-declaration element limit.
+CS2CUDA061 | Supprocom.CSharp2CUDA | Error | Reports a method that has no CUDA translation.

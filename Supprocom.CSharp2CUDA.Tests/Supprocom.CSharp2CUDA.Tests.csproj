@@ -29,6 +29,7 @@
     <Compile Update="Golden\*Module.cs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Update="FileInputs\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
     <Compile Update="PortabilityCorpus\**\*.cs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Supprocom.CSharp2CUDA\DotNet\*.cs" Link="DotNet\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Translations\*.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
