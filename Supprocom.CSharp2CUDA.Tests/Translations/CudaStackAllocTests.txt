@@ -1,0 +1,582 @@
+The C# of each local function case is the statement in the kernel of the frame below; the case of stack and new
+arrays is a whole source file.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class LocalModule
+{
+    [CudaGlobal(Name = "k")]
+    private static void K(int* index, int* unused, int* r)
+    {
+        int p0 = index[0];
+        {{statement}}
+    }
+}
+
+=== case stack_alloc_in_a_static_local_function
+--- C#
+static int L(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 7; return read; } r[0] = L(p0) + L(p0);
+--- CUDA
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i);
+
+extern "C" __global__ void k(int* index, int* unused, int* r);
+
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    int* v = csharp2cuda_temp_0_storage;
+    int read = (v)[i];
+    int* csharp2cuda_temp_1 = &((v)[i]);
+    (*(csharp2cuda_temp_1) = 7);
+    return read;
+}
+
+extern "C" __global__ void k(int* index, int* unused, int* r)
+{
+    int p0 = (index)[0];
+    ;
+    int* csharp2cuda_temp_0 = &((r)[0]);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(p0), cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(p0)));
+}
+
+=== case stack_alloc_span_in_a_local_function
+--- C#
+int L(int i) { Span<int> v = stackalloc int[4]; var read = v[i] + v.Length; v[i] = 7; return read; } r[0] = L(p0) + L(p0);
+--- CUDA
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i);
+
+extern "C" __global__ void k(int* index, int* unused, int* r);
+
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> v(csharp2cuda_temp_0_storage, 4, false);
+    int csharp2cuda_temp_1 = (v)[i];
+    int csharp2cuda_temp_2 = (v).get_length();
+    int read = csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    int* csharp2cuda_temp_3 = &((v)[i]);
+    (*(csharp2cuda_temp_3) = 7);
+    return read;
+}
+
+extern "C" __global__ void k(int* index, int* unused, int* r)
+{
+    int p0 = (index)[0];
+    ;
+    int* csharp2cuda_temp_0 = &((r)[0]);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(p0);
+    int csharp2cuda_temp_2 = cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(p0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case stack_alloc_with_initializer_in_a_local_function
+--- C#
+int L(int i) { int* v = stackalloc int[4] { 1, 2, 3, 4 }; return v[i]; } r[0] = L(p0);
+--- CUDA
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i);
+
+extern "C" __global__ void k(int* index, int* unused, int* r);
+
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i)
+{
+    int csharp2cuda_temp_0_storage[4] = { 1, 2, 3, 4 };
+    int* v = csharp2cuda_temp_0_storage;
+    return (v)[i];
+}
+
+extern "C" __global__ void k(int* index, int* unused, int* r)
+{
+    int p0 = (index)[0];
+    ;
+    int* csharp2cuda_temp_0 = &((r)[0]);
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(p0));
+}
+
+=== case stack_alloc_in_a_loop_in_a_local_function
+--- C#
+int L(int i) { var sum = 0; for (var k = 0; k < 3; k++) { int* v = stackalloc int[4]; sum += v[i]; v[i] = 5; } return sum; } r[0] = L(p0);
+--- CUDA
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i);
+
+extern "C" __global__ void k(int* index, int* unused, int* r);
+
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i)
+{
+    int sum = 0;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (3))))
+                break;
+            {
+                int csharp2cuda_temp_1_storage[4] = {};
+                int* v = csharp2cuda_temp_1_storage;
+                int* csharp2cuda_temp_2 = &(sum);
+                int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+                int csharp2cuda_temp_4 = (v)[i];
+                (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_temp_4));
+                int* csharp2cuda_temp_5 = &((v)[i]);
+                (*(csharp2cuda_temp_5) = 5);
+            }
+            int* csharp2cuda_temp_0 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    return sum;
+}
+
+extern "C" __global__ void k(int* index, int* unused, int* r)
+{
+    int p0 = (index)[0];
+    ;
+    int* csharp2cuda_temp_0 = &((r)[0]);
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(p0));
+}
+
+=== case stack_alloc_in_nested_local_functions
+--- C#
+int L(int i) { int M(int j) { Span<int> w = stackalloc int[4]; w[j] += j + 1; return w[j]; } int* v = stackalloc int[4]; v[i] += M(i); return v[i]; } r[0] = L(p0);
+--- CUDA
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i);
+
+__device__ int cs2cuda_global_namespace_LocalModule_M_af64004c860229b8(int j);
+
+extern "C" __global__ void k(int* index, int* unused, int* r);
+
+__device__ int cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(int i)
+{
+    ;
+    int csharp2cuda_temp_0_storage[4] = {};
+    int* v = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((v)[i]);
+    int csharp2cuda_temp_2 = *(csharp2cuda_temp_1);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_LocalModule_M_af64004c860229b8(i);
+    (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3));
+    return (v)[i];
+}
+
+__device__ int cs2cuda_global_namespace_LocalModule_M_af64004c860229b8(int j)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> w(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((w)[j]);
+    int csharp2cuda_temp_2 = *(csharp2cuda_temp_1);
+    (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_i32_add(j, 1)));
+    return (w)[j];
+}
+
+extern "C" __global__ void k(int* index, int* unused, int* r)
+{
+    int p0 = (index)[0];
+    ;
+    int* csharp2cuda_temp_0 = &((r)[0]);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_LocalModule_L_af64014c86022b6b(p0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+=== case stack_and_new_arrays_read_before_they_are_written
+--- C#
+using System;
+using System.Runtime.CompilerServices;
+using Supprocom.CSharp2CUDA;
+
+
+
+internal struct Pair
+{
+    public int A;
+    public double B;
+}
+
+
+[TranspileToCUDA]
+internal static unsafe class StackModule
+{
+    [CudaDevice]
+    private static void FillInts()
+    {
+        int* values = stackalloc int[16];
+        for (int i = 0; i < 16; i++)
+            values[i] = 7;
+    }
+
+    [CudaDevice]
+    private static void FillDoubles()
+    {
+        double* values = stackalloc double[16];
+        for (int i = 0; i < 16; i++)
+            values[i] = 7.5;
+    }
+
+    [CudaDevice]
+    private static void FillPairs()
+    {
+        Pair* values = stackalloc Pair[4];
+        for (int i = 0; i < 4; i++)
+        {
+            values[i].A = 7;
+            values[i].B = 7.5;
+        }
+    }
+    [CudaGlobal(Name = "s_ptr_int")]
+    private static void PointerInt(int* index, int* unused, int* result)
+    {
+        FillInts();
+        int* values = stackalloc int[16];
+        result[0] = values[index[0]];
+    }
+
+    [CudaGlobal(Name = "s_span_int")]
+    private static void SpanInt(int* index, int* unused, int* result)
+    {
+        FillInts();
+        Span<int> values = stackalloc int[16];
+        result[0] = values[index[0]];
+    }
+
+    [CudaGlobal(Name = "s_ptr_double")]
+    private static void PointerDouble(int* index, int* unused, int* result)
+    {
+        FillDoubles();
+        double* values = stackalloc double[16];
+        result[0] = values[index[0]] == 0.0 ? 0 : 1;
+    }
+
+    [CudaGlobal(Name = "s_ptr_struct")]
+    private static void PointerStruct(int* index, int* unused, int* result)
+    {
+        FillPairs();
+        Pair* values = stackalloc Pair[4];
+        result[0] = values[index[0]].A;
+    }
+
+    [CudaGlobal(Name = "s_span_struct")]
+    private static void SpanStruct(int* index, int* unused, int* result)
+    {
+        FillPairs();
+        Span<Pair> values = stackalloc Pair[4];
+        result[0] = values[index[0]].A;
+    }
+    [CudaGlobal(Name = "s_span_write")]
+    private static void SpanWrite(int* index, int* unused, int* result)
+    {
+        FillInts();
+        Span<int> a = stackalloc int[4];
+        a[0] = 9;
+        result[0] = a[index[0]];
+    }
+
+    [CudaGlobal(Name = "s_loop")]
+    private static void Loop(int* index, int* unused, int* result)
+    {
+        int sum = 0;
+        for (int k = 0; k < 3; k++)
+        {
+            int* v = stackalloc int[4];
+            sum += v[0] + v[1];
+            v[0] = 5;
+            v[1] = 10;
+        }
+        result[0] = sum;
+    }
+
+    [CudaGlobal(Name = "s_new_array")]
+    private static void NewArray(int* index, int* unused, int* result)
+    {
+        FillInts();
+        int[] values = new int[18];
+        result[0] = values[index[0]];
+    }
+
+    [CudaGlobal(Name = "s_default_struct")]
+    private static void DefaultStruct(int* index, int* unused, int* result)
+    {
+        FillPairs();
+        Pair value = default;
+        result[0] = value.A;
+    }
+
+    [CudaGlobal(Name = "s_branch")]
+    private static void Branch(int* index, int* unused, int* result)
+    {
+        int x;
+        if (index[0] > 0)
+            x = 5;
+        else
+            x = 6;
+        int y = 0;
+        if (index[0] > 100)
+            y = 3;
+        result[0] = x + y - 6;
+    }
+
+    [CudaGlobal(Name = "s_initialized")]
+    private static void Initialized(int* index, int* unused, int* result)
+    {
+        FillInts();
+        int* values = stackalloc int[4] { 1, 2, 3, 4 };
+        result[0] = values[index[0]];
+    }
+}
+--- CUDA
+struct Pair;
+
+struct Pair
+{
+    int A;
+    double B;
+};
+
+__device__ void FillDoubles();
+
+__device__ void FillInts();
+
+__device__ void FillPairs();
+
+extern "C" __global__ void s_branch(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_default_struct(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_initialized(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_loop(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_new_array(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_ptr_double(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_ptr_int(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_ptr_struct(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_span_int(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_span_struct(int* index, int* unused, int* result);
+
+extern "C" __global__ void s_span_write(int* index, int* unused, int* result);
+
+__device__ void FillDoubles()
+{
+    double csharp2cuda_temp_0_storage[16] = {};
+    double* values = csharp2cuda_temp_0_storage;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (16))))
+                break;
+            double* csharp2cuda_temp_2 = &((values)[i]);
+            (*(csharp2cuda_temp_2) = 7.5);
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+}
+
+__device__ void FillInts()
+{
+    int csharp2cuda_temp_0_storage[16] = {};
+    int* values = csharp2cuda_temp_0_storage;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (16))))
+                break;
+            int* csharp2cuda_temp_2 = &((values)[i]);
+            (*(csharp2cuda_temp_2) = 7);
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+}
+
+__device__ void FillPairs()
+{
+    Pair csharp2cuda_temp_0_storage[4] = {};
+    Pair* values = csharp2cuda_temp_0_storage;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (4))))
+                break;
+            {
+                int* csharp2cuda_temp_2 = &(((values)[i]).A);
+                (*(csharp2cuda_temp_2) = 7);
+                double* csharp2cuda_temp_3 = &(((values)[i]).B);
+                (*(csharp2cuda_temp_3) = 7.5);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+}
+
+extern "C" __global__ void s_branch(int* index, int* unused, int* result)
+{
+    int x;
+    int csharp2cuda_temp_0 = (index)[0];
+    if (((csharp2cuda_temp_0) > (0)))
+    {
+        int* csharp2cuda_temp_1 = &(x);
+        (*(csharp2cuda_temp_1) = 5);
+    }
+    else
+    {
+        int* csharp2cuda_temp_2 = &(x);
+        (*(csharp2cuda_temp_2) = 6);
+    }
+    int y = 0;
+    int csharp2cuda_temp_3 = (index)[0];
+    if (((csharp2cuda_temp_3) > (100)))
+    {
+        int* csharp2cuda_temp_4 = &(y);
+        (*(csharp2cuda_temp_4) = 3);
+    }
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    (*(csharp2cuda_temp_5) = csharp2cuda_i32_sub(csharp2cuda_i32_add(x, y), 6));
+}
+
+extern "C" __global__ void s_default_struct(int* index, int* unused, int* result)
+{
+    FillPairs();
+    Pair value = Pair{};
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (value).A;
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void s_initialized(int* index, int* unused, int* result)
+{
+    FillInts();
+    int csharp2cuda_temp_0_storage[4] = { 1, 2, 3, 4 };
+    int* values = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2 = (index)[0];
+    int csharp2cuda_temp_3 = (values)[csharp2cuda_temp_2];
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void s_loop(int* index, int* unused, int* result)
+{
+    int sum = 0;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (3))))
+                break;
+            {
+                int csharp2cuda_temp_1_storage[4] = {};
+                int* v = csharp2cuda_temp_1_storage;
+                int* csharp2cuda_temp_2 = &(sum);
+                int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+                int csharp2cuda_temp_4 = (v)[0];
+                int csharp2cuda_temp_5 = (v)[1];
+                (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_5)));
+                int* csharp2cuda_temp_6 = &((v)[0]);
+                (*(csharp2cuda_temp_6) = 5);
+                int* csharp2cuda_temp_7 = &((v)[1]);
+                (*(csharp2cuda_temp_7) = 10);
+            }
+            int* csharp2cuda_temp_0 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    int* csharp2cuda_temp_8 = &((result)[0]);
+    (*(csharp2cuda_temp_8) = sum);
+}
+
+extern "C" __global__ void s_new_array(int* index, int* unused, int* result)
+{
+    FillInts();
+    int csharp2cuda_temp_0_storage[18] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 18, false);
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2 = (index)[0];
+    int csharp2cuda_temp_3 = (values)[csharp2cuda_temp_2];
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void s_ptr_double(int* index, int* unused, int* result)
+{
+    FillDoubles();
+    double csharp2cuda_temp_0_storage[16] = {};
+    double* values = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2 = (index)[0];
+    double csharp2cuda_temp_3 = (values)[csharp2cuda_temp_2];
+    int csharp2cuda_temp_4;
+    if (((csharp2cuda_temp_3) == (0.0)))
+    {
+        csharp2cuda_temp_4 = 0;
+    }
+    else
+    {
+        csharp2cuda_temp_4 = 1;
+    }
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_4);
+}
+
+extern "C" __global__ void s_ptr_int(int* index, int* unused, int* result)
+{
+    FillInts();
+    int csharp2cuda_temp_0_storage[16] = {};
+    int* values = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2 = (index)[0];
+    int csharp2cuda_temp_3 = (values)[csharp2cuda_temp_2];
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void s_ptr_struct(int* index, int* unused, int* result)
+{
+    FillPairs();
+    Pair csharp2cuda_temp_0_storage[4] = {};
+    Pair* values = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2 = (index)[0];
+    int csharp2cuda_temp_3 = ((values)[csharp2cuda_temp_2]).A;
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void s_span_int(int* index, int* unused, int* result)
+{
+    FillInts();
+    int csharp2cuda_temp_0_storage[16] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 16, false);
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2 = (index)[0];
+    int csharp2cuda_temp_3 = (values)[csharp2cuda_temp_2];
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void s_span_struct(int* index, int* unused, int* result)
+{
+    FillPairs();
+    Pair csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<Pair> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2 = (index)[0];
+    int csharp2cuda_temp_3 = ((values)[csharp2cuda_temp_2]).A;
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void s_span_write(int* index, int* unused, int* result)
+{
+    FillInts();
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((a)[0]);
+    (*(csharp2cuda_temp_1) = 9);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int csharp2cuda_temp_3 = (index)[0];
+    int csharp2cuda_temp_4 = (a)[csharp2cuda_temp_3];
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+}
