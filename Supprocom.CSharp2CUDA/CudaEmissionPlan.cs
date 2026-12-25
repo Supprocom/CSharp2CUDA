@@ -1400,13 +1400,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             !structure.IsExternal &&
             symbol.Type is IPointerTypeSymbol pointer &&
             IsSupportedInlineArrayElement(pointer.PointedAtType) &&
-            inlineArray.ConstructorArguments is
-            [
-                {
-                    Kind: TypedConstantKind.Primitive,
-                    Value: int length
-                }
-            ] &&
+            inlineArray.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int length }] &&
             length > 0)
         {
             inlineArrayLength = length;
