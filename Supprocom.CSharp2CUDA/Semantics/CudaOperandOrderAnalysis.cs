@@ -64,6 +64,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                 break;
             case IPropertyReferenceOperation property:
                 access.ReadsMemory = true;
+                NoteReceiverWrite(property.Instance, property.Property.GetMethod, access);
                 if (!plan.TryGetProperty(property.Property, out _) &&
                     property.Property.GetMethod is { } getter &&
                     !plan.IsPureCall(getter))
@@ -73,6 +74,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                 break;
             case IInvocationOperation invocation:
                 NoteCall(invocation.TargetMethod, invocation.Arguments, access);
+                NoteReceiverWrite(invocation.Instance, invocation.TargetMethod, access);
                 break;
             case IObjectCreationOperation creation:
                 if (creation.Constructor is { } constructor && !constructor.IsImplicitlyDeclared)
@@ -89,6 +91,19 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
         }
         foreach (var child in operation.ChildOperations)
             Visit(child, access);
+    }
+
+    // A member of a struct that writes changes the variable it is called on, like an assignment to it.
+    private void NoteReceiverWrite(IOperation? instance, IMethodSymbol? member, CudaOperandAccess access)
+    {
+        if (instance is not null &&
+            member is not null &&
+            CudaStorageAnalysis.MayWriteReceiver(instance, member, function) &&
+            // A setter that writes only its own struct counts as one that only reads: the struct is its caller's.
+            (member.MethodKind == MethodKind.PropertySet || !plan.OnlyReads(member)))
+        {
+            NoteWrite(instance, access);
+        }
     }
 
     private void NoteOperatorCalls(IOperation operation, CudaOperandAccess access)
@@ -160,6 +175,16 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                 return;
             case IParenthesizedOperation parenthesized:
                 NoteWrite(parenthesized.Operand, access);
+                return;
+            case IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional:
+                NoteWrite(conditional.WhenTrue, access);
+                NoteWrite(whenFalse, access);
+                return;
+            case IPropertyReferenceOperation property:
+                NoteReceiverWrite(property.Instance, property.Property.SetMethod, access);
+                break;
+            case IFieldReferenceOperation { Instance: { Type.IsValueType: true } holder, Field.IsStatic: false }:
+                NoteWrite(holder, access);
                 return;
         }
         var root = GetRootSymbol(target);
@@ -250,6 +275,14 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
 
     private static void AddRoot(IOperation operation, HashSet<ISymbol> set)
     {
+        while (operation is IFieldReferenceOperation { Instance: { Type.IsValueType: true } holder, Field.IsStatic: false })
+            operation = holder;
+        if (operation is IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional)
+        {
+            AddRoot(conditional.WhenTrue, set);
+            AddRoot(whenFalse, set);
+        }
+
         if (GetRootSymbol(operation) is { } symbol)
             set.Add(symbol);
     }
