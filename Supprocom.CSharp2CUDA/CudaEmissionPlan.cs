@@ -771,6 +771,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             ValidateUnit(unit);
             foreach (var member in unit.Syntax.Members)
             {
+                RegisterUncalledKernels(unit.Model, member, functions);
                 switch (member)
                 {
                     case StructDeclarationSyntax structure:
@@ -918,6 +919,34 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 CudaDiagnostics.InvalidTranslationUnit,
                 syntax.Identifier.GetLocation(),
                 syntax.Identifier.ValueText));
+        }
+    }
+
+    // Device code finds the other methods of a nested type by their calls. Nothing calls a kernel.
+    private void RegisterUncalledKernels(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        List<CudaFunctionPlan> functions)
+    {
+        if (member is TypeDeclarationSyntax type)
+        {
+            foreach (var method in type.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                if (model.GetDeclaredSymbol(method) is { } symbol && HasAttribute(symbol, GlobalAttributeName))
+                    RegisterFunction(model, CudaFunctionSource.Create(method), functions, isInferred: false);
+            }
+        }
+
+        // A local function is no kernel of its own: CUDA has no kernel inside a function.
+        foreach (var local in member.DescendantNodes().OfType<LocalFunctionStatementSyntax>())
+        {
+            if (model.GetDeclaredSymbol(local) is IMethodSymbol symbol && HasAttribute(symbol, GlobalAttributeName))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.UnsupportedMember,
+                    local.Identifier.GetLocation(),
+                    symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+            }
         }
     }
 
