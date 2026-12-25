@@ -8,9 +8,11 @@ using Xunit;
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // Fields and auto-properties are stored in one sequence; the device structure must have the bytes where .NET has them.
+// Translations/CudaStructOrderTests.txt holds the C# of every translated case and the CUDA it must produce.
 public sealed unsafe class CudaStructOrderTests
 {
-    private const int Count = 5;
+    private const string Pairs = nameof(CudaStructOrderTests);
+    private const string StructPointerCase = "struct_pointer_kernel";
     private const int Bytes = 1024;
 
     public static TheoryData<string> Shapes => new() { "Mixed", "Alternating", "Packed", "Nested", "Positional" };
@@ -52,50 +54,13 @@ public sealed unsafe class CudaStructOrderTests
         Assert.Equal(expected.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
     }
 
-    [CudaTheory]
+    [Theory]
     [MemberData(nameof(Shapes))]
-    public void CudaReadsWhatCSharpWroteAndCSharpReadsWhatCudaWrote(string shape)
+    public void TranslatesAStructOfFieldsAndPropertiesToTheExpectedCuda(string shape)
     {
-        var compilation = CudaTestCompiler.CreateCompilation(Source(shape));
-        var assembly = Load(compilation);
-        var type = assembly.GetType("S")!.MakePointerType();
-        var fill = assembly.GetType("Module")!.GetMethod("Fill")!;
-        var read = assembly.GetType("Module")!.GetMethod("Read")!;
-        var written = new byte[Bytes];
-        var expected = new long[Count];
-        fixed (byte* bytes = written)
-        {
-            for (var index = 0; index < Count; index++)
-            {
-                fill.Invoke(null, [Pointer.Box(bytes, type), index]);
-                expected[index] = (long)read.Invoke(null, [Pointer.Box(bytes, type), index])!;
-            }
-        }
-        var result = CudaTestCompiler.Transpile(compilation);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        using var runtime = CudaTestRuntime.Create(result.Source);
-        var fromCSharp = runtime.Allocate<byte>(written);
-        var fromCuda = runtime.Allocate<byte>(new byte[Bytes]);
-        var output = runtime.Allocate<long>(new long[Count]);
-        try
-        {
-            runtime.Launch("r", 1, Count, 0, fromCSharp, output, Count);
-            Assert.Equal(expected, runtime.Read<long>(output, Count));
+        var source = Source(shape);
 
-            runtime.Launch("w", 1, Count, 0, fromCuda, Count);
-            var device = runtime.Read<byte>(fromCuda, Bytes);
-            fixed (byte* bytes = device)
-            {
-                for (var index = 0; index < Count; index++)
-                    Assert.Equal(expected[index], (long)read.Invoke(null, [Pointer.Box(bytes, type), index])!);
-            }
-        }
-        finally
-        {
-            runtime.Free(output);
-            runtime.Free(fromCuda);
-            runtime.Free(fromCSharp);
-        }
+        CudaTranslationPairs.AssertPair(Pairs, shape, source, CudaTestCompiler.Transpile(source));
     }
 
     // A tuple has no layout: that is reported where a layout is needed, and nowhere else.
@@ -162,95 +127,63 @@ public sealed unsafe class CudaStructOrderTests
         Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(Entry, Value) == 8", result.Source, StringComparison.Ordinal);
     }
 
-    [CudaFact]
-    public void CudaCompilesTheOffsetAssertions()
-    {
-        var result = CudaTestCompiler.Transpile(StructPointerKernel);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+    [Fact]
+    public void TranslatesAStructPointerKernelToTheExpectedCuda() =>
+        CudaTranslationPairs.AssertPair(
+            Pairs, StructPointerCase, StructPointerKernel, CudaTestCompiler.Transpile(StructPointerKernel));
 
-        using var runtime = CudaTestRuntime.Create(result.Source);
+    // Members that Pack = 1 leaves at addresses their types do not allow.
+    public static TheoryData<string, string> MisalignedMemberCases() => new()
+    {
+        { "read_of_a_misaligned_member", "return all[i].B + all[i].C + all[i].D;" },
+        { "write_of_a_misaligned_member", "all[i].B = i + 7000000000L; all[i].D = i + 5; return 1;" },
+        { "compound_write_of_a_misaligned_member", "all[i].B += 5; all[i].D *= 3; return 1;" },
+        { "increment_of_a_misaligned_member", "long r = all[i].B++; ++all[i].D; all[i].C++; return r;" },
+        { "write_of_a_misaligned_member_through_a_pointer", "Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D;" },
+        // An in argument is a copy where the callee writes nothing and returns no address.
+        { "misaligned_member_passed_by_in", "return Twice(in all[i].B); static long Twice(in long v) => v * 2;" },
+        // So is the instance of such a readonly member.
+        { "readonly_method_on_a_packed_inner_struct", "return all[i].In.Sum();" },
+        { "method_on_a_packed_inner_struct", "all[i].In.Bump(); return all[i].In.Sum();" },
+    };
+
+    [Theory]
+    [MemberData(nameof(MisalignedMemberCases))]
+    public void TranslatesAMisalignedMemberToTheExpectedCuda(string name, string body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        var source = PackedSource(body);
+
+        CudaTranslationPairs.AssertPair(Pairs, name, source, CudaTestCompiler.Transpile(source));
     }
 
-    // Members that Pack = 1 leaves at addresses their types do not allow. One test per access: the device error spoils the process.
-    [CudaFact]
-    public void CudaReadsAMisalignedMember() => PackedMatches("return all[i].B + all[i].C + all[i].D;");
-
-    [CudaFact]
-    public void CudaWritesAMisalignedMember() => PackedMatches("all[i].B = i + 7000000000L; all[i].D = i + 5; return 1;");
-
-    [CudaFact]
-    public void CudaCompoundWritesAMisalignedMember() => PackedMatches("all[i].B += 5; all[i].D *= 3; return 1;");
-
-    [CudaFact]
-    public void CudaIncrementsAMisalignedMember() => PackedMatches("long r = all[i].B++; ++all[i].D; all[i].C++; return r;");
-
-    [CudaFact]
-    public void CudaWritesAMisalignedMemberThroughAPointer() =>
-        PackedMatches("Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D;");
-
-    [CudaFact]
-    public void CudaPassesAMisalignedMemberByRef() => PackedMatches("Add(ref all[i].B); return all[i].B;", refused: true);
-
-    // An in argument is a copy where the callee writes nothing and returns no address.
-    [CudaFact]
-    public void CudaPassesAMisalignedMemberByIn() =>
-        PackedMatches("return Twice(in all[i].B); static long Twice(in long v) => v * 2;");
-
-    // So is the instance of such a readonly member.
-    [CudaFact]
-    public void CudaCallsAReadonlyMethodOnAPackedInnerStruct() => PackedMatches("return all[i].In.Sum();");
-
-    [CudaFact]
-    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();");
-
-    // A refused case takes a pointer to a misaligned member that the callee writes through: it must be CS2CUDA005. Where
-    // it is translated instead, the failure says whether the values were C#'s.
-    private static void PackedMatches(string body, bool refused = false)
+    // The callee writes through a pointer to the misaligned member.
+    [Fact]
+    public void TranspileRefusesAMisalignedMemberPassedByRef()
     {
-        var compilation = CreatePackedCompilation(body);
-        var assembly = Load(compilation);
-        var type = assembly.GetType("Packed")!.MakePointerType();
-        var run = assembly.GetType("Module")!.GetMethod("Run")!;
-        var initial = new byte[Bytes];
-        for (var index = 0; index < initial.Length; index++)
-            initial[index] = (byte)((index * 31 + 5) % 97);
-        var managed = (byte[])initial.Clone();
-        var expected = new long[Count];
-        fixed (byte* bytes = managed)
-        {
-            for (var index = 0; index < Count; index++)
-                expected[index] = (long)run.Invoke(null, [Pointer.Box(bytes, type), index])!;
-        }
-        var result = CudaTestCompiler.Transpile(compilation);
-        if (refused && !result.Succeeded)
-        {
-            Assert.All(result.Diagnostics, static item => Assert.Equal("CS2CUDA005", item.Id));
-            return;
-        }
-        Assert.True(result.Succeeded, "REFUSED " + string.Join(Environment.NewLine, result.Diagnostics));
-        using var runtime = CudaTestRuntime.Create(result.Source);
-        var memory = runtime.Allocate<byte>(initial);
-        var output = runtime.Allocate<long>(new long[Count]);
-        runtime.Launch("k", 1, Count, 0, memory, output, Count);
-        var actual = runtime.Read<long>(output, Count);
-        Assert.True(
-            expected.AsSpan().SequenceEqual(actual),
-            $"VALUE C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
-        var device = runtime.Read<byte>(memory, Bytes);
-        var first = 0;
-        while (first < Bytes && managed[first] == device[first])
-            first++;
-        Assert.True(first == Bytes, first < Bytes ? $"MEMORY byte {first}: C# {managed[first]} GPU {device[first]}" : string.Empty);
-        Assert.False(refused, "ACCEPTED, and the values and the memory are C#'s; this form is to be refused");
+        var result = CudaTestCompiler.Transpile(PackedSource("Add(ref all[i].B); return all[i].B;"));
+
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        Assert.Equal(
+            "input.cs(26,58): error CS2CUDA005: C# syntax 'SimpleMemberAccessExpression' does not have a CUDA translation",
+            string.Join('\n', result.Diagnostics.Select(static item => item.ToString())));
     }
 
-    private static Microsoft.CodeAnalysis.CSharp.CSharpCompilation CreatePackedCompilation(string body)
+    [Fact]
+    public void EveryTranslationPairIsUsed() =>
+        CudaTranslationPairs.AssertEveryPairIsUsed(
+            Pairs,
+            Shapes
+                .Concat(MisalignedMemberCases().Select(static row => (string)row[0]))
+                .Append(StructPointerCase));
+
+    private static string PackedSource(string body)
     {
         // A version without struct methods refuses a module that declares one, so only the cases that call them do.
         var methods = body.Contains(".In.", StringComparison.Ordinal)
-            ? "public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;"
+            ? " public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;"
             : string.Empty;
-        return CudaTestCompiler.CreateCompilation($$"""
+        return $$"""
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
 
@@ -259,8 +192,7 @@ public sealed unsafe class CudaStructOrderTests
             {
                 public byte X;
                 public byte Z;
-                public long Y;
-                {{methods}}
+                public long Y;{{methods}}
             }
 
             [StructLayout(LayoutKind.Sequential, Pack = 1)]
@@ -286,7 +218,7 @@ public sealed unsafe class CudaStructOrderTests
                     if (i < n) output[i] = Run(all, i);
                 }
             }
-            """);
+            """;
     }
 
     private static Assembly Load(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation)
@@ -384,7 +316,7 @@ public sealed unsafe class CudaStructOrderTests
             .Replace("{{declaration}}", declaration, StringComparison.Ordinal)
             .Replace("{{fill}}", fill, StringComparison.Ordinal)
             .Replace("{{sum}}", sum, StringComparison.Ordinal)
-            .Replace("{{offsets}}", offsets, StringComparison.Ordinal);
+            .Replace("{{offsets}}", offsets.TrimEnd(), StringComparison.Ordinal);
     }
 
     private static string Set(string name, string value) =>

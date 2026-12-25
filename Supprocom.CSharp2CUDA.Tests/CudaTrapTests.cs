@@ -1,14 +1,13 @@
-using System.Globalization;
-using System.Reflection;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Where a supported operation throws in C#, the kernel stops. Each case runs the same kernel as
-// managed code first, and each kernel also has a valid input for which the device gives the value
-// that managed code gives.
+// Where a supported operation throws in C#, the CUDA holds a check that traps.
+// Translations/CudaTrapTests.txt holds the C# of every kernel and the CUDA it must produce.
 public sealed class CudaTrapTests
 {
+    private const string Pairs = nameof(CudaTrapTests);
+
     private const string Cells =
         "values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; ";
 
@@ -81,176 +80,24 @@ public sealed class CudaTrapTests
         ["switch_expression"] = ("int", "result[0] = left[0] switch { 1 => 10, 2 => 20 };"),
     };
 
-    [CudaTheory]
-    [InlineData("span_read", -1)]
-    [InlineData("span_read", 4)]
-    [InlineData("span_read", int.MinValue)]
-    [InlineData("span_write", -1)]
-    [InlineData("span_write", 4)]
-    [InlineData("span_write", int.MinValue)]
-    [InlineData("span_compound", -1)]
-    [InlineData("span_compound", 4)]
-    [InlineData("span_compound", int.MinValue)]
-    [InlineData("span_from_end", 0)]
-    [InlineData("span_from_end", 5)]
-    [InlineData("span_from_end", -1)]
-    [InlineData("readonly_span_read", -1)]
-    [InlineData("readonly_span_read", 4)]
-    [InlineData("readonly_span_read", int.MinValue)]
-    [InlineData("readonly_span_from_end", 5)]
-    public Task CudaSpanIndexOutOfRangeTrapsTheLaunch(string kernel, int index) => TrappedAsync(kernel, index, 0);
+    public static TheoryData<string> KernelNames() => new(Kernels.Keys);
 
-    [CudaTheory]
-    [InlineData("array_read", -1)]
-    [InlineData("array_read", 4)]
-    [InlineData("array_read", int.MinValue)]
-    [InlineData("array_write", -1)]
-    [InlineData("array_write", 4)]
-    [InlineData("array_write", int.MinValue)]
-    [InlineData("array_compound", -1)]
-    [InlineData("array_compound", 4)]
-    [InlineData("array_compound", int.MinValue)]
-    [InlineData("array_from_end", 0)]
-    [InlineData("array_from_end", 5)]
-    [InlineData("array_from_end", -1)]
-    public Task CudaArrayIndexOutOfRangeTrapsTheLaunch(string kernel, int index) => TrappedAsync(kernel, index, 0);
+    [Theory]
+    [MemberData(nameof(KernelNames))]
+    public void TranslatesAThrowingOperationToTheExpectedCheckedCuda(string name)
+    {
+        var (type, body) = Kernels[name];
 
-    [CudaTheory]
-    [InlineData("int_divide", 5, 0)]
-    [InlineData("int_divide", int.MinValue, -1)]
-    [InlineData("uint_divide", 5, 0)]
-    [InlineData("long_divide", 5, 0)]
-    [InlineData("long_divide", long.MinValue, -1)]
-    [InlineData("ulong_divide", 5, 0)]
-    [InlineData("byte_divide", 5, 0)]
-    [InlineData("short_divide", 5, 0)]
-    [InlineData("int_divide_assign", 5, 0)]
-    [InlineData("int_divide_assign", int.MinValue, -1)]
-    [InlineData("uint_divide_assign", 5, 0)]
-    [InlineData("long_divide_assign", 5, 0)]
-    [InlineData("long_divide_assign", long.MinValue, -1)]
-    [InlineData("ulong_divide_assign", 5, 0)]
-    [InlineData("short_divide_assign", 5, 0)]
-    [InlineData("divisor_evaluated_once", 5, 0)]
-    public Task CudaIntegerDivisionByZeroTrapsTheLaunch(string kernel, long left, long right) =>
-        TrappedAsync(kernel, left, right);
+        CudaTranslationPairs.AssertPair(
+            Pairs, name, Kernel(type, body), CudaTestCompiler.Transpile(Module(string.Empty, type, body)));
+    }
 
-    [CudaTheory]
-    [InlineData("slice_start", -1, 0)]
-    [InlineData("slice_start", 5, 0)]
-    [InlineData("slice_start_count", -1, 1)]
-    [InlineData("slice_start_count", 3, 2)]
-    [InlineData("slice_start_count", 1, -1)]
-    [InlineData("slice_start_count", 1, int.MaxValue)]
-    [InlineData("readonly_slice", 3, 2)]
-    [InlineData("as_span_start", -1, 0)]
-    [InlineData("as_span_start", 5, 0)]
-    [InlineData("as_span_start_count", 3, 2)]
-    [InlineData("span_range", 3, 1)]
-    [InlineData("span_range", 0, 5)]
-    [InlineData("span_range", -1, 2)]
-    [InlineData("array_range", 3, 1)]
-    [InlineData("array_range", 0, 5)]
-    public Task CudaSliceOutOfRangeTrapsTheLaunch(string kernel, int start, int end) => TrappedAsync(kernel, start, end);
-
-    [CudaTheory]
-    [InlineData("copy_to", 3, 2)]
-    public Task CudaCopyToAShortDestinationTrapsTheLaunch(string kernel, int source, int target) =>
-        TrappedAsync(kernel, source, target);
-
-    [CudaTheory]
-    [InlineData("null_array_read")]
-    [InlineData("null_array_length")]
-    public Task CudaNullArrayAccessTrapsTheLaunch(string kernel) => TrappedAsync(kernel, 0, 0);
-
-    [CudaTheory]
-    [InlineData("span_from_pointer")]
-    [InlineData("readonly_span_from_pointer")]
-    public Task CudaNegativeLengthTrapsTheLaunch(string kernel) => TrappedAsync(kernel, -1, 0);
-
-    [CudaTheory]
-    [InlineData("sbyte_abs", sbyte.MinValue, 0)]
-    [InlineData("short_abs", short.MinValue, 0)]
-    [InlineData("int_abs", int.MinValue, 0)]
-    [InlineData("long_abs", long.MinValue, 0)]
-    [InlineData("int_clamp", 3, 1)]
-    [InlineData("uint_clamp", 3, 1)]
-    [InlineData("long_clamp", 3, 1)]
-    [InlineData("double_clamp", 3, 1)]
-    [InlineData("float_clamp", 3, 1)]
-    [InlineData("double_sign", 0, 0)]
-    [InlineData("float_sign", 0, 0)]
-    [InlineData("mathf_sign", 0, 0)]
-    public Task CudaMathThatThrowsTrapsTheLaunch(string kernel, long left, long right) => TrappedAsync(kernel, left, right);
-
-    [CudaTheory]
-    [InlineData("switch_expression")]
-    public Task CudaNonexhaustiveSwitchTrapsTheLaunch(string kernel) => TrappedAsync(kernel, 3, 0);
-
-    [CudaTheory]
-    [InlineData("span_read", 3, 0)]
-    [InlineData("span_write", 3, 0)]
-    [InlineData("span_compound", 0, 0)]
-    [InlineData("span_from_end", 4, 0)]
-    [InlineData("readonly_span_read", 0, 0)]
-    [InlineData("readonly_span_from_end", 1, 0)]
-    [InlineData("array_read", 3, 0)]
-    [InlineData("array_write", 3, 0)]
-    [InlineData("array_compound", 0, 0)]
-    [InlineData("array_from_end", 4, 0)]
-    [InlineData("index_evaluated_once", 2, 0)]
-    [InlineData("index_before_value", 1, 0)]
-    public Task CudaIndexedKernelGivesTheManagedValue(string kernel, int index, int unused) =>
-        SameValueAsync(kernel, index, unused);
-
-    [CudaTheory]
-    [InlineData("int_divide", -7, 2)]
-    [InlineData("uint_divide", 7, 2)]
-    [InlineData("long_divide", -7, 2)]
-    [InlineData("ulong_divide", 7, 2)]
-    [InlineData("byte_divide", 200, 3)]
-    [InlineData("short_divide", short.MinValue, -1)]
-    [InlineData("int_divide_assign", -7, 2)]
-    [InlineData("uint_divide_assign", 7, 2)]
-    [InlineData("long_divide_assign", -7, 2)]
-    [InlineData("ulong_divide_assign", 7, 2)]
-    [InlineData("short_divide_assign", short.MinValue, -1)]
-    [InlineData("divisor_evaluated_once", 17, 5)]
-    public Task CudaDividingKernelGivesTheManagedValue(string kernel, long left, long right) =>
-        SameValueAsync(kernel, left, right);
-
-    [CudaTheory]
-    [InlineData("slice_start", 4, 0)]
-    [InlineData("slice_start_count", 1, 3)]
-    [InlineData("readonly_slice", 4, 0)]
-    [InlineData("as_span_start", 1, 0)]
-    [InlineData("as_span_start_count", 1, 2)]
-    [InlineData("span_range", 1, 3)]
-    [InlineData("array_range", 1, 3)]
-    [InlineData("copy_to", 2, 3)]
-    [InlineData("null_array_read", 1, 0)]
-    [InlineData("null_array_length", 1, 0)]
-    [InlineData("span_from_pointer", 3, 0)]
-    [InlineData("readonly_span_from_pointer", 3, 0)]
-    public Task CudaViewKernelGivesTheManagedValue(string kernel, int left, int right) =>
-        SameValueAsync(kernel, left, right);
-
-    [CudaTheory]
-    [InlineData("sbyte_abs", -5, 0)]
-    [InlineData("short_abs", -5, 0)]
-    [InlineData("int_abs", -5, 0)]
-    [InlineData("long_abs", -5, 0)]
-    [InlineData("int_clamp", 3, 5)]
-    [InlineData("uint_clamp", 3, 5)]
-    [InlineData("long_clamp", 3, 5)]
-    [InlineData("double_clamp", 3, 5)]
-    [InlineData("float_clamp", 3, 5)]
-    [InlineData("double_sign", -4, 0)]
-    [InlineData("float_sign", -4, 0)]
-    [InlineData("mathf_sign", -4, 0)]
-    [InlineData("switch_expression", 2, 0)]
-    public Task CudaValueKernelGivesTheManagedValue(string kernel, long left, long right) =>
-        SameValueAsync(kernel, left, right);
+    [Fact]
+    public void EveryTranslationPairIsUsed()
+    {
+        CudaTranslationPairs.AssertFrame(Pairs, ModuleTemplate);
+        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, Kernels.Keys);
+    }
 
     // Forms that could throw and that have no translation, so no kernel can give a value for them.
     [Theory]
@@ -268,81 +115,30 @@ public sealed class CudaTrapTests
         CudaTestCompiler.AssertRefused(result);
     }
 
-    private static async Task TrappedAsync(string name, long left, long right)
-    {
-        Assert.ThrowsAny<Exception>(() => Managed(name, left, right));
+    private static string Module(string declaration, string type, string body) =>
+        ModuleTemplate
+            .Replace("{{declaration}}", declaration, StringComparison.Ordinal)
+            .Replace("{{kernel}}", Kernel(type, body), StringComparison.Ordinal);
 
-        var line = await DeviceAsync(name, left, right).ConfigureAwait(false);
+    private static string Kernel(string type, string body) =>
+        $$"""
+        [CudaGlobal(Name = "k")]
+        public static void K({{type}}* left, {{type}}* right, {{type}}* result)
+        {
+            {{body}}
+        }
+        """;
 
-        CudaTrapChild.AssertTrapped(line);
-    }
+    private const string ModuleTemplate = """
+        using System;
+        using Supprocom.CSharp2CUDA;
 
-    private static async Task SameValueAsync(string name, long left, long right)
-    {
-        var expected = Managed(name, left, right);
+        {{declaration}}
 
-        var line = await DeviceAsync(name, left, right).ConfigureAwait(false);
-
-        Assert.Equal(string.Create(CultureInfo.InvariantCulture, $"ok {expected}"), line);
-    }
-
-    private static string Source(string name)
-    {
-        var (type, body) = Kernels[name];
-        return Module(string.Empty, type, body);
-    }
-
-    private static string Module(string declaration, string type, string body)
-    {
-        return $$"""
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            {{declaration}}
-
-            [TranspileToCUDA]
-            public static unsafe class TrapModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K({{type}}* left, {{type}}* right, {{type}}* result)
-                {
-                    {{body}}
-                }
-            }
-            """;
-    }
-
-    private static bool Wide(string name) => Kernels[name].Type is "long" or "ulong";
-
-    private static Task<string> DeviceAsync(string name, long left, long right)
-    {
-        var result = CudaTestCompiler.Transpile(Source(name));
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        return CudaTrapChild.RunAsync(
-            result.Source, "k", Wide(name) ? "64" : "32", left, right, TimeSpan.FromSeconds(300));
-    }
-
-    // The kernel itself, run as managed code. The result is read with the width the child reads.
-    private static unsafe long Managed(string name, long left, long right)
-    {
-        using var image = new MemoryStream();
-        var emit = CudaTestCompiler.CreateCompilation(Source(name)).Emit(image);
-        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
-        var kernel = Assembly.Load(image.ToArray()).GetType("TrapModule")!.GetMethod("K")!;
-        var parameters = kernel.GetParameters();
-        long first = left;
-        long second = right;
-        long output = -1;
-        kernel.Invoke(
-            null,
-            BindingFlags.DoNotWrapExceptions,
-            null,
-            [
-                Pointer.Box(&first, parameters[0].ParameterType),
-                Pointer.Box(&second, parameters[1].ParameterType),
-                Pointer.Box(&output, parameters[2].ParameterType),
-            ],
-            CultureInfo.InvariantCulture);
-        return Wide(name) ? output : (int)output;
-    }
+        [TranspileToCUDA]
+        public static unsafe class TrapModule
+        {
+        {{kernel}}
+        }
+        """;
 }

@@ -1,0 +1,95 @@
+The C# of each case is the kernel of RemainderModule in the frame below.
+
+=== frame
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class RemainderModule
+{
+{{kernel}}
+}
+
+=== case rem_i32
+--- C#
+[CudaGlobal(Name = "rem_i32")]
+private static void RemI32(int* left, int* right, int* result)
+{
+    result[0] = left[0] % right[0];
+}
+--- CUDA
+extern "C" __global__ void rem_i32(int* left, int* right, int* result);
+
+extern "C" __global__ void rem_i32(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    int csharp2cuda_temp_2 = (right)[0];
+    int csharp2cuda_temp_3 = csharp2cuda_i32_rem(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case remas_i32
+--- C#
+[CudaGlobal(Name = "remas_i32")]
+private static void RemAssignI32(int* left, int* right, int* result)
+{
+    int value = left[0];
+    value %= right[0];
+    result[0] = value;
+}
+--- CUDA
+extern "C" __global__ void remas_i32(int* left, int* right, int* result);
+
+extern "C" __global__ void remas_i32(int* left, int* right, int* result)
+{
+    int value = (left)[0];
+    int* csharp2cuda_temp_0 = &(value);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    int csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_rem(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = value);
+}
+
+=== case rem_i64
+--- C#
+[CudaGlobal(Name = "rem_i64")]
+private static void RemI64(long* left, long* right, long* result)
+{
+    result[0] = left[0] % right[0];
+}
+--- CUDA
+extern "C" __global__ void rem_i64(long long* left, long long* right, long long* result);
+
+extern "C" __global__ void rem_i64(long long* left, long long* right, long long* result)
+{
+    long long* csharp2cuda_temp_0 = &((result)[0]);
+    long long csharp2cuda_temp_1 = (left)[0];
+    long long csharp2cuda_temp_2 = (right)[0];
+    long long csharp2cuda_temp_3 = csharp2cuda_i64_rem(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case remas_i64
+--- C#
+[CudaGlobal(Name = "remas_i64")]
+private static void RemAssignI64(long* left, long* right, long* result)
+{
+    long value = left[0];
+    value %= right[0];
+    result[0] = value;
+}
+--- CUDA
+extern "C" __global__ void remas_i64(long long* left, long long* right, long long* result);
+
+extern "C" __global__ void remas_i64(long long* left, long long* right, long long* result)
+{
+    long long value = (left)[0];
+    long long* csharp2cuda_temp_0 = &(value);
+    long long csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    long long csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_i64_rem(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    long long* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = value);
+}

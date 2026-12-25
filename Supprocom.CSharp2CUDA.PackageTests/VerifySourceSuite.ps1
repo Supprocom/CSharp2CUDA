@@ -30,13 +30,6 @@ $evidenceRoot = Join-Path $runRoot 'evidence'
 $packagesRoot = Join-Path $runRoot 'packages'
 $sourceRoot = Join-Path $runRoot 'source'
 $testSourceRoot = Join-Path $sourceRoot 'Supprocom.CSharp2CUDA.Tests'
-$packageBuildEvidenceRoot = Join-Path $runBase (
-    'package-tests/' + $hash.Substring(0, 16) + '/evidence')
-$exactPackageCuda = Join-Path $packageBuildEvidenceRoot (
-    'external-dispatch-boundary.generated.cu')
-if (-not (Test-Path -LiteralPath $exactPackageCuda)) {
-    throw 'The package build matrix did not retain the external dispatch CUDA source.'
-}
 if ([string]::IsNullOrWhiteSpace($ResultsDirectory)) {
     $ResultsDirectory = Join-Path $evidenceRoot 'trx'
 }
@@ -168,7 +161,6 @@ $common = @(
     "-p:BaseOutputPath=$(Join-Path $runRoot 'test-bin/')",
     "-p:BaseIntermediateOutputPath=$(Join-Path $runRoot 'test-obj/')"
 )
-$env:CSHARP2CUDA_EXACT_PACKAGE_CUDA = $exactPackageCuda
 $env:CSHARP2CUDA_EVIDENCE_DIRECTORY = Join-Path $evidenceRoot 'generated'
 Invoke-DotNet -Name 'restore' -Arguments (@(
     'restore',

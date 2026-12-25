@@ -1,0 +1,3223 @@
+The C# of each case is the body of PointerModule.Case in the frame below.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+internal struct Tri
+{
+    public int A;
+    public int B;
+    public int C;
+}
+
+internal unsafe struct Holder
+{
+    public int* P;
+    public int* Field;
+    public int* Auto { get; set; }
+    public int* Wrapped { get => Field; set => Field = value; }
+
+    public void Advance(int n)
+    {
+        this.P += n;
+        P++;
+        --this.Auto;
+        Auto += n;
+        Wrapped -= 1;
+        ++this.Wrapped;
+        this.Wrapped += n;
+    }
+}
+
+[TranspileToCUDA]
+internal static unsafe class PointerModule
+{
+    [CudaDevice]
+    private static int** Next(int** items, ref int k) => items + k++;
+
+    [CudaDevice]
+    private static int Move(ref int* p)
+    {
+        p = p + 5;
+        return 2;
+    }
+
+    [CudaDevice]
+    private static int Step([CudaReadOnly] ref int* p)
+    {
+        p += 1;
+        return 3;
+    }
+
+    [CudaDevice]
+    private static int First([CudaReadOnly] int* x, int d) => *x * 10 + d;
+
+    [CudaDevice]
+    private static int Sum([CudaReadOnly] int* p, [CudaReadOnly] int* end)
+    {
+        int sum = 0;
+        while (p != end)
+            sum = sum * 31 + *p++;
+        return sum;
+    }
+
+    [CudaDevice]
+    private static int Walk([CudaReadOnly] int* p)
+    {
+        p++;
+        ++p;
+        p += 3;
+        p--;
+        --p;
+        p -= 1;
+        int r = *p;
+        r = r * 31 + *p++;
+        r = r * 31 + *++p;
+        r = r * 31 + *p--;
+        r = r * 31 + *--p;
+        r = r * 31 + *(p += 4);
+        r = r * 31 + *(p -= 2);
+        r = r * 31 + *(p - 1);
+        r = r * 31 + *(p = p + 1);
+        r = r * 31 + First(p++, Step(ref p));
+        r = r * 31 + First(p, Step(ref p));
+        return r * 31 + *p;
+    }
+
+    public static int Case(int a, int b)
+    {
+{{body}}
+    }
+
+    [CudaGlobal(Name = "k")]
+    private static void K(int* input, int* result)
+    {
+        result[0] = Case(input[0], input[1]);
+    }
+}
+
+=== case forms_byte
+--- C#
+byte* s = stackalloc byte[64];
+for (int k = 0; k < 64; k++) { s[k] = (byte)(k * 3 + 1); }
+byte* p = s + 20;
+int n = b;
+uint u = (uint)(a & 3);
+long l = b - 1;
+ulong w = unchecked((ulong)(long)b);
+int r = a;
+r = r * 31 + (int)(*(p++)); r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(++p)); r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(p--)); r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(--p)); r = r * 31 + (int)(*p);
+p++; ++p; p--; --p; r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(p += n)); r = r * 31 + (int)(*(p -= n));
+p += u; r = r * 31 + (int)(*p); p -= u; r = r * 31 + (int)(*p);
+p += l; r = r * 31 + (int)(*p); p -= l; r = r * 31 + (int)(*p);
+p += w; r = r * 31 + (int)(*p); p -= w; r = r * 31 + (int)(*p);
+p += 0; p -= 0; p += -3; p -= -2; r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(p + n)) + (int)(*(n + p)) * 3 + (int)(*(p - n)) * 5;
+r = r * 31 + (int)(*(p + u)) + (int)(*(u + p)) * 3 + (int)(*(p - u)) * 5;
+r = r * 31 + (int)(*(p + l)) + (int)(*(l + p)) * 3 + (int)(*(p - l)) * 5;
+r = r * 31 + (int)(*(p + w)) + (int)(*(w + p)) * 3 + (int)(*(p - w)) * 5;
+int count = 0;
+byte* end = p + (a & 7);
+while (p != end) { count = count * 31 + (int)(*(p++)); }
+return r * 31 + count;
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    unsigned char csharp2cuda_temp_0_storage[64] = {};
+    unsigned char* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            {
+                unsigned char* csharp2cuda_temp_2 = &((s)[k]);
+                (*(csharp2cuda_temp_2) = ((unsigned char)(csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1))));
+            }
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    unsigned char* p = csharp2cuda_pointer_add(s, 20);
+    int n = b;
+    unsigned int u = ((unsigned int)(csharp2cuda_i32_and(a, 3)));
+    long long l = ((long long)(csharp2cuda_i32_sub(b, 1)));
+    unsigned long long w = ((unsigned long long)(((long long)(b))));
+    int r = a;
+    int* csharp2cuda_temp_3 = &(r);
+    unsigned char** csharp2cuda_temp_4 = &(p);
+    unsigned char* csharp2cuda_temp_5 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_4));
+    unsigned char csharp2cuda_temp_6 = *(csharp2cuda_temp_5);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_6))));
+    int* csharp2cuda_temp_7 = &(r);
+    unsigned char csharp2cuda_temp_8 = *(p);
+    (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_8))));
+    int* csharp2cuda_temp_9 = &(r);
+    unsigned char** csharp2cuda_temp_10 = &(p);
+    unsigned char* csharp2cuda_temp_11 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_10));
+    unsigned char csharp2cuda_temp_12 = *(csharp2cuda_temp_11);
+    (*(csharp2cuda_temp_9) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_12))));
+    int* csharp2cuda_temp_13 = &(r);
+    unsigned char csharp2cuda_temp_14 = *(p);
+    (*(csharp2cuda_temp_13) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_14))));
+    int* csharp2cuda_temp_15 = &(r);
+    unsigned char** csharp2cuda_temp_16 = &(p);
+    unsigned char* csharp2cuda_temp_17 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_16));
+    unsigned char csharp2cuda_temp_18 = *(csharp2cuda_temp_17);
+    (*(csharp2cuda_temp_15) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_18))));
+    int* csharp2cuda_temp_19 = &(r);
+    unsigned char csharp2cuda_temp_20 = *(p);
+    (*(csharp2cuda_temp_19) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_20))));
+    int* csharp2cuda_temp_21 = &(r);
+    unsigned char** csharp2cuda_temp_22 = &(p);
+    unsigned char* csharp2cuda_temp_23 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_22));
+    unsigned char csharp2cuda_temp_24 = *(csharp2cuda_temp_23);
+    (*(csharp2cuda_temp_21) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_24))));
+    int* csharp2cuda_temp_25 = &(r);
+    unsigned char csharp2cuda_temp_26 = *(p);
+    (*(csharp2cuda_temp_25) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_26))));
+    unsigned char** csharp2cuda_temp_27 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_27));
+    unsigned char** csharp2cuda_temp_28 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_28));
+    unsigned char** csharp2cuda_temp_29 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_29));
+    unsigned char** csharp2cuda_temp_30 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_30));
+    int* csharp2cuda_temp_31 = &(r);
+    unsigned char csharp2cuda_temp_32 = *(p);
+    (*(csharp2cuda_temp_31) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_32))));
+    int* csharp2cuda_temp_33 = &(r);
+    unsigned char** csharp2cuda_temp_34 = &(p);
+    unsigned char* csharp2cuda_temp_35 = *(csharp2cuda_temp_34);
+    unsigned char* csharp2cuda_temp_36 = (*(csharp2cuda_temp_34) = csharp2cuda_pointer_add(csharp2cuda_temp_35, n));
+    unsigned char csharp2cuda_temp_37 = *(csharp2cuda_temp_36);
+    (*(csharp2cuda_temp_33) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_37))));
+    int* csharp2cuda_temp_38 = &(r);
+    unsigned char** csharp2cuda_temp_39 = &(p);
+    unsigned char* csharp2cuda_temp_40 = *(csharp2cuda_temp_39);
+    unsigned char* csharp2cuda_temp_41 = (*(csharp2cuda_temp_39) = csharp2cuda_pointer_sub(csharp2cuda_temp_40, n));
+    unsigned char csharp2cuda_temp_42 = *(csharp2cuda_temp_41);
+    (*(csharp2cuda_temp_38) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_42))));
+    unsigned char** csharp2cuda_temp_43 = &(p);
+    unsigned char* csharp2cuda_temp_44 = *(csharp2cuda_temp_43);
+    (*(csharp2cuda_temp_43) = csharp2cuda_pointer_add(csharp2cuda_temp_44, u));
+    int* csharp2cuda_temp_45 = &(r);
+    unsigned char csharp2cuda_temp_46 = *(p);
+    (*(csharp2cuda_temp_45) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_46))));
+    unsigned char** csharp2cuda_temp_47 = &(p);
+    unsigned char* csharp2cuda_temp_48 = *(csharp2cuda_temp_47);
+    (*(csharp2cuda_temp_47) = csharp2cuda_pointer_sub(csharp2cuda_temp_48, u));
+    int* csharp2cuda_temp_49 = &(r);
+    unsigned char csharp2cuda_temp_50 = *(p);
+    (*(csharp2cuda_temp_49) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_50))));
+    unsigned char** csharp2cuda_temp_51 = &(p);
+    unsigned char* csharp2cuda_temp_52 = *(csharp2cuda_temp_51);
+    (*(csharp2cuda_temp_51) = csharp2cuda_pointer_add(csharp2cuda_temp_52, l));
+    int* csharp2cuda_temp_53 = &(r);
+    unsigned char csharp2cuda_temp_54 = *(p);
+    (*(csharp2cuda_temp_53) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_54))));
+    unsigned char** csharp2cuda_temp_55 = &(p);
+    unsigned char* csharp2cuda_temp_56 = *(csharp2cuda_temp_55);
+    (*(csharp2cuda_temp_55) = csharp2cuda_pointer_sub(csharp2cuda_temp_56, l));
+    int* csharp2cuda_temp_57 = &(r);
+    unsigned char csharp2cuda_temp_58 = *(p);
+    (*(csharp2cuda_temp_57) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_58))));
+    unsigned char** csharp2cuda_temp_59 = &(p);
+    unsigned char* csharp2cuda_temp_60 = *(csharp2cuda_temp_59);
+    (*(csharp2cuda_temp_59) = csharp2cuda_pointer_add(csharp2cuda_temp_60, w));
+    int* csharp2cuda_temp_61 = &(r);
+    unsigned char csharp2cuda_temp_62 = *(p);
+    (*(csharp2cuda_temp_61) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_62))));
+    unsigned char** csharp2cuda_temp_63 = &(p);
+    unsigned char* csharp2cuda_temp_64 = *(csharp2cuda_temp_63);
+    (*(csharp2cuda_temp_63) = csharp2cuda_pointer_sub(csharp2cuda_temp_64, w));
+    int* csharp2cuda_temp_65 = &(r);
+    unsigned char csharp2cuda_temp_66 = *(p);
+    (*(csharp2cuda_temp_65) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_66))));
+    unsigned char** csharp2cuda_temp_67 = &(p);
+    unsigned char* csharp2cuda_temp_68 = *(csharp2cuda_temp_67);
+    (*(csharp2cuda_temp_67) = csharp2cuda_pointer_add(csharp2cuda_temp_68, 0));
+    unsigned char** csharp2cuda_temp_69 = &(p);
+    unsigned char* csharp2cuda_temp_70 = *(csharp2cuda_temp_69);
+    (*(csharp2cuda_temp_69) = csharp2cuda_pointer_sub(csharp2cuda_temp_70, 0));
+    unsigned char** csharp2cuda_temp_71 = &(p);
+    unsigned char* csharp2cuda_temp_72 = *(csharp2cuda_temp_71);
+    (*(csharp2cuda_temp_71) = csharp2cuda_pointer_add(csharp2cuda_temp_72, csharp2cuda_i32_neg(3)));
+    unsigned char** csharp2cuda_temp_73 = &(p);
+    unsigned char* csharp2cuda_temp_74 = *(csharp2cuda_temp_73);
+    (*(csharp2cuda_temp_73) = csharp2cuda_pointer_sub(csharp2cuda_temp_74, csharp2cuda_i32_neg(2)));
+    int* csharp2cuda_temp_75 = &(r);
+    unsigned char csharp2cuda_temp_76 = *(p);
+    (*(csharp2cuda_temp_75) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_76))));
+    int* csharp2cuda_temp_77 = &(r);
+    unsigned char csharp2cuda_temp_78 = *(csharp2cuda_pointer_add(p, n));
+    unsigned char csharp2cuda_temp_79 = *(csharp2cuda_pointer_add_reverse(n, p));
+    unsigned char csharp2cuda_temp_80 = *(csharp2cuda_pointer_sub(p, n));
+    (*(csharp2cuda_temp_77) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_78))), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_79)), 3)), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_80)), 5)));
+    int* csharp2cuda_temp_81 = &(r);
+    unsigned char csharp2cuda_temp_82 = *(csharp2cuda_pointer_add(p, u));
+    unsigned char csharp2cuda_temp_83 = *(csharp2cuda_pointer_add_reverse(u, p));
+    unsigned char csharp2cuda_temp_84 = *(csharp2cuda_pointer_sub(p, u));
+    (*(csharp2cuda_temp_81) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_82))), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_83)), 3)), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_84)), 5)));
+    int* csharp2cuda_temp_85 = &(r);
+    unsigned char csharp2cuda_temp_86 = *(csharp2cuda_pointer_add(p, l));
+    unsigned char csharp2cuda_temp_87 = *(csharp2cuda_pointer_add_reverse(l, p));
+    unsigned char csharp2cuda_temp_88 = *(csharp2cuda_pointer_sub(p, l));
+    (*(csharp2cuda_temp_85) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_86))), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_87)), 3)), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_88)), 5)));
+    int* csharp2cuda_temp_89 = &(r);
+    unsigned char csharp2cuda_temp_90 = *(csharp2cuda_pointer_add(p, w));
+    unsigned char csharp2cuda_temp_91 = *(csharp2cuda_pointer_add_reverse(w, p));
+    unsigned char csharp2cuda_temp_92 = *(csharp2cuda_pointer_sub(p, w));
+    (*(csharp2cuda_temp_89) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), ((int)(csharp2cuda_temp_90))), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_91)), 3)), csharp2cuda_i32_mul(((int)(csharp2cuda_temp_92)), 5)));
+    int count = 0;
+    unsigned char* end = csharp2cuda_pointer_add(p, csharp2cuda_i32_and(a, 7));
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        {
+            int* csharp2cuda_temp_93 = &(count);
+            unsigned char** csharp2cuda_temp_94 = &(p);
+            unsigned char* csharp2cuda_temp_95 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_94));
+            unsigned char csharp2cuda_temp_96 = *(csharp2cuda_temp_95);
+            (*(csharp2cuda_temp_93) = csharp2cuda_i32_add(csharp2cuda_i32_mul(count, 31), ((int)(csharp2cuda_temp_96))));
+        }
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), count);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case forms_int
+--- C#
+int* s = stackalloc int[64];
+for (int k = 0; k < 64; k++) { s[k] = k * 3 + 1; }
+int* p = s + 20;
+int n = b;
+uint u = (uint)(a & 3);
+long l = b - 1;
+ulong w = unchecked((ulong)(long)b);
+int r = a;
+r = r * 31 + (*(p++)); r = r * 31 + (*p);
+r = r * 31 + (*(++p)); r = r * 31 + (*p);
+r = r * 31 + (*(p--)); r = r * 31 + (*p);
+r = r * 31 + (*(--p)); r = r * 31 + (*p);
+p++; ++p; p--; --p; r = r * 31 + (*p);
+r = r * 31 + (*(p += n)); r = r * 31 + (*(p -= n));
+p += u; r = r * 31 + (*p); p -= u; r = r * 31 + (*p);
+p += l; r = r * 31 + (*p); p -= l; r = r * 31 + (*p);
+p += w; r = r * 31 + (*p); p -= w; r = r * 31 + (*p);
+p += 0; p -= 0; p += -3; p -= -2; r = r * 31 + (*p);
+r = r * 31 + (*(p + n)) + (*(n + p)) * 3 + (*(p - n)) * 5;
+r = r * 31 + (*(p + u)) + (*(u + p)) * 3 + (*(p - u)) * 5;
+r = r * 31 + (*(p + l)) + (*(l + p)) * 3 + (*(p - l)) * 5;
+r = r * 31 + (*(p + w)) + (*(w + p)) * 3 + (*(p - w)) * 5;
+int count = 0;
+int* end = p + (a & 7);
+while (p != end) { count = count * 31 + (*(p++)); }
+return r * 31 + count;
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[64] = {};
+    int* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            {
+                int* csharp2cuda_temp_2 = &((s)[k]);
+                (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1));
+            }
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int* p = csharp2cuda_pointer_add(s, 20);
+    int n = b;
+    unsigned int u = ((unsigned int)(csharp2cuda_i32_and(a, 3)));
+    long long l = ((long long)(csharp2cuda_i32_sub(b, 1)));
+    unsigned long long w = ((unsigned long long)(((long long)(b))));
+    int r = a;
+    int* csharp2cuda_temp_3 = &(r);
+    int** csharp2cuda_temp_4 = &(p);
+    int* csharp2cuda_temp_5 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_4));
+    int csharp2cuda_temp_6 = *(csharp2cuda_temp_5);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_6));
+    int* csharp2cuda_temp_7 = &(r);
+    int csharp2cuda_temp_8 = *(p);
+    (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_8));
+    int* csharp2cuda_temp_9 = &(r);
+    int** csharp2cuda_temp_10 = &(p);
+    int* csharp2cuda_temp_11 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_10));
+    int csharp2cuda_temp_12 = *(csharp2cuda_temp_11);
+    (*(csharp2cuda_temp_9) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_12));
+    int* csharp2cuda_temp_13 = &(r);
+    int csharp2cuda_temp_14 = *(p);
+    (*(csharp2cuda_temp_13) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_14));
+    int* csharp2cuda_temp_15 = &(r);
+    int** csharp2cuda_temp_16 = &(p);
+    int* csharp2cuda_temp_17 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_16));
+    int csharp2cuda_temp_18 = *(csharp2cuda_temp_17);
+    (*(csharp2cuda_temp_15) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_18));
+    int* csharp2cuda_temp_19 = &(r);
+    int csharp2cuda_temp_20 = *(p);
+    (*(csharp2cuda_temp_19) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_20));
+    int* csharp2cuda_temp_21 = &(r);
+    int** csharp2cuda_temp_22 = &(p);
+    int* csharp2cuda_temp_23 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_22));
+    int csharp2cuda_temp_24 = *(csharp2cuda_temp_23);
+    (*(csharp2cuda_temp_21) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_24));
+    int* csharp2cuda_temp_25 = &(r);
+    int csharp2cuda_temp_26 = *(p);
+    (*(csharp2cuda_temp_25) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_26));
+    int** csharp2cuda_temp_27 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_27));
+    int** csharp2cuda_temp_28 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_28));
+    int** csharp2cuda_temp_29 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_29));
+    int** csharp2cuda_temp_30 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_30));
+    int* csharp2cuda_temp_31 = &(r);
+    int csharp2cuda_temp_32 = *(p);
+    (*(csharp2cuda_temp_31) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_32));
+    int* csharp2cuda_temp_33 = &(r);
+    int** csharp2cuda_temp_34 = &(p);
+    int* csharp2cuda_temp_35 = *(csharp2cuda_temp_34);
+    int* csharp2cuda_temp_36 = (*(csharp2cuda_temp_34) = csharp2cuda_pointer_add(csharp2cuda_temp_35, n));
+    int csharp2cuda_temp_37 = *(csharp2cuda_temp_36);
+    (*(csharp2cuda_temp_33) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_37));
+    int* csharp2cuda_temp_38 = &(r);
+    int** csharp2cuda_temp_39 = &(p);
+    int* csharp2cuda_temp_40 = *(csharp2cuda_temp_39);
+    int* csharp2cuda_temp_41 = (*(csharp2cuda_temp_39) = csharp2cuda_pointer_sub(csharp2cuda_temp_40, n));
+    int csharp2cuda_temp_42 = *(csharp2cuda_temp_41);
+    (*(csharp2cuda_temp_38) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_42));
+    int** csharp2cuda_temp_43 = &(p);
+    int* csharp2cuda_temp_44 = *(csharp2cuda_temp_43);
+    (*(csharp2cuda_temp_43) = csharp2cuda_pointer_add(csharp2cuda_temp_44, u));
+    int* csharp2cuda_temp_45 = &(r);
+    int csharp2cuda_temp_46 = *(p);
+    (*(csharp2cuda_temp_45) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_46));
+    int** csharp2cuda_temp_47 = &(p);
+    int* csharp2cuda_temp_48 = *(csharp2cuda_temp_47);
+    (*(csharp2cuda_temp_47) = csharp2cuda_pointer_sub(csharp2cuda_temp_48, u));
+    int* csharp2cuda_temp_49 = &(r);
+    int csharp2cuda_temp_50 = *(p);
+    (*(csharp2cuda_temp_49) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int** csharp2cuda_temp_51 = &(p);
+    int* csharp2cuda_temp_52 = *(csharp2cuda_temp_51);
+    (*(csharp2cuda_temp_51) = csharp2cuda_pointer_add(csharp2cuda_temp_52, l));
+    int* csharp2cuda_temp_53 = &(r);
+    int csharp2cuda_temp_54 = *(p);
+    (*(csharp2cuda_temp_53) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_54));
+    int** csharp2cuda_temp_55 = &(p);
+    int* csharp2cuda_temp_56 = *(csharp2cuda_temp_55);
+    (*(csharp2cuda_temp_55) = csharp2cuda_pointer_sub(csharp2cuda_temp_56, l));
+    int* csharp2cuda_temp_57 = &(r);
+    int csharp2cuda_temp_58 = *(p);
+    (*(csharp2cuda_temp_57) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_58));
+    int** csharp2cuda_temp_59 = &(p);
+    int* csharp2cuda_temp_60 = *(csharp2cuda_temp_59);
+    (*(csharp2cuda_temp_59) = csharp2cuda_pointer_add(csharp2cuda_temp_60, w));
+    int* csharp2cuda_temp_61 = &(r);
+    int csharp2cuda_temp_62 = *(p);
+    (*(csharp2cuda_temp_61) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_62));
+    int** csharp2cuda_temp_63 = &(p);
+    int* csharp2cuda_temp_64 = *(csharp2cuda_temp_63);
+    (*(csharp2cuda_temp_63) = csharp2cuda_pointer_sub(csharp2cuda_temp_64, w));
+    int* csharp2cuda_temp_65 = &(r);
+    int csharp2cuda_temp_66 = *(p);
+    (*(csharp2cuda_temp_65) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_66));
+    int** csharp2cuda_temp_67 = &(p);
+    int* csharp2cuda_temp_68 = *(csharp2cuda_temp_67);
+    (*(csharp2cuda_temp_67) = csharp2cuda_pointer_add(csharp2cuda_temp_68, 0));
+    int** csharp2cuda_temp_69 = &(p);
+    int* csharp2cuda_temp_70 = *(csharp2cuda_temp_69);
+    (*(csharp2cuda_temp_69) = csharp2cuda_pointer_sub(csharp2cuda_temp_70, 0));
+    int** csharp2cuda_temp_71 = &(p);
+    int* csharp2cuda_temp_72 = *(csharp2cuda_temp_71);
+    (*(csharp2cuda_temp_71) = csharp2cuda_pointer_add(csharp2cuda_temp_72, csharp2cuda_i32_neg(3)));
+    int** csharp2cuda_temp_73 = &(p);
+    int* csharp2cuda_temp_74 = *(csharp2cuda_temp_73);
+    (*(csharp2cuda_temp_73) = csharp2cuda_pointer_sub(csharp2cuda_temp_74, csharp2cuda_i32_neg(2)));
+    int* csharp2cuda_temp_75 = &(r);
+    int csharp2cuda_temp_76 = *(p);
+    (*(csharp2cuda_temp_75) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_76));
+    int* csharp2cuda_temp_77 = &(r);
+    int csharp2cuda_temp_78 = *(csharp2cuda_pointer_add(p, n));
+    int csharp2cuda_temp_79 = *(csharp2cuda_pointer_add_reverse(n, p));
+    int csharp2cuda_temp_80 = *(csharp2cuda_pointer_sub(p, n));
+    (*(csharp2cuda_temp_77) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_78), csharp2cuda_i32_mul(csharp2cuda_temp_79, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_80, 5)));
+    int* csharp2cuda_temp_81 = &(r);
+    int csharp2cuda_temp_82 = *(csharp2cuda_pointer_add(p, u));
+    int csharp2cuda_temp_83 = *(csharp2cuda_pointer_add_reverse(u, p));
+    int csharp2cuda_temp_84 = *(csharp2cuda_pointer_sub(p, u));
+    (*(csharp2cuda_temp_81) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_82), csharp2cuda_i32_mul(csharp2cuda_temp_83, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_84, 5)));
+    int* csharp2cuda_temp_85 = &(r);
+    int csharp2cuda_temp_86 = *(csharp2cuda_pointer_add(p, l));
+    int csharp2cuda_temp_87 = *(csharp2cuda_pointer_add_reverse(l, p));
+    int csharp2cuda_temp_88 = *(csharp2cuda_pointer_sub(p, l));
+    (*(csharp2cuda_temp_85) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_86), csharp2cuda_i32_mul(csharp2cuda_temp_87, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_88, 5)));
+    int* csharp2cuda_temp_89 = &(r);
+    int csharp2cuda_temp_90 = *(csharp2cuda_pointer_add(p, w));
+    int csharp2cuda_temp_91 = *(csharp2cuda_pointer_add_reverse(w, p));
+    int csharp2cuda_temp_92 = *(csharp2cuda_pointer_sub(p, w));
+    (*(csharp2cuda_temp_89) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_90), csharp2cuda_i32_mul(csharp2cuda_temp_91, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_92, 5)));
+    int count = 0;
+    int* end = csharp2cuda_pointer_add(p, csharp2cuda_i32_and(a, 7));
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        {
+            int* csharp2cuda_temp_93 = &(count);
+            int** csharp2cuda_temp_94 = &(p);
+            int* csharp2cuda_temp_95 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_94));
+            int csharp2cuda_temp_96 = *(csharp2cuda_temp_95);
+            (*(csharp2cuda_temp_93) = csharp2cuda_i32_add(csharp2cuda_i32_mul(count, 31), csharp2cuda_temp_96));
+        }
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), count);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case forms_long
+--- C#
+long* s = stackalloc long[64];
+for (int k = 0; k < 64; k++) { s[k] = k * 3 + 1; }
+long* p = s + 20;
+int n = b;
+uint u = (uint)(a & 3);
+long l = b - 1;
+ulong w = unchecked((ulong)(long)b);
+int r = a;
+r = r * 31 + (int)(*(p++)); r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(++p)); r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(p--)); r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(--p)); r = r * 31 + (int)(*p);
+p++; ++p; p--; --p; r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(p += n)); r = r * 31 + (int)(*(p -= n));
+p += u; r = r * 31 + (int)(*p); p -= u; r = r * 31 + (int)(*p);
+p += l; r = r * 31 + (int)(*p); p -= l; r = r * 31 + (int)(*p);
+p += w; r = r * 31 + (int)(*p); p -= w; r = r * 31 + (int)(*p);
+p += 0; p -= 0; p += -3; p -= -2; r = r * 31 + (int)(*p);
+r = r * 31 + (int)(*(p + n)) + (int)(*(n + p)) * 3 + (int)(*(p - n)) * 5;
+r = r * 31 + (int)(*(p + u)) + (int)(*(u + p)) * 3 + (int)(*(p - u)) * 5;
+r = r * 31 + (int)(*(p + l)) + (int)(*(l + p)) * 3 + (int)(*(p - l)) * 5;
+r = r * 31 + (int)(*(p + w)) + (int)(*(w + p)) * 3 + (int)(*(p - w)) * 5;
+int count = 0;
+long* end = p + (a & 7);
+while (p != end) { count = count * 31 + (int)(*(p++)); }
+return r * 31 + count;
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    long long csharp2cuda_temp_0_storage[64] = {};
+    long long* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            {
+                long long* csharp2cuda_temp_2 = &((s)[k]);
+                (*(csharp2cuda_temp_2) = ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1))));
+            }
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    long long* p = csharp2cuda_pointer_add(s, 20);
+    int n = b;
+    unsigned int u = ((unsigned int)(csharp2cuda_i32_and(a, 3)));
+    long long l = ((long long)(csharp2cuda_i32_sub(b, 1)));
+    unsigned long long w = ((unsigned long long)(((long long)(b))));
+    int r = a;
+    int* csharp2cuda_temp_3 = &(r);
+    long long** csharp2cuda_temp_4 = &(p);
+    long long* csharp2cuda_temp_5 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_4));
+    long long csharp2cuda_temp_6 = *(csharp2cuda_temp_5);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_6)));
+    int* csharp2cuda_temp_7 = &(r);
+    long long csharp2cuda_temp_8 = *(p);
+    (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_8)));
+    int* csharp2cuda_temp_9 = &(r);
+    long long** csharp2cuda_temp_10 = &(p);
+    long long* csharp2cuda_temp_11 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_10));
+    long long csharp2cuda_temp_12 = *(csharp2cuda_temp_11);
+    (*(csharp2cuda_temp_9) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_12)));
+    int* csharp2cuda_temp_13 = &(r);
+    long long csharp2cuda_temp_14 = *(p);
+    (*(csharp2cuda_temp_13) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_14)));
+    int* csharp2cuda_temp_15 = &(r);
+    long long** csharp2cuda_temp_16 = &(p);
+    long long* csharp2cuda_temp_17 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_16));
+    long long csharp2cuda_temp_18 = *(csharp2cuda_temp_17);
+    (*(csharp2cuda_temp_15) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_18)));
+    int* csharp2cuda_temp_19 = &(r);
+    long long csharp2cuda_temp_20 = *(p);
+    (*(csharp2cuda_temp_19) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_20)));
+    int* csharp2cuda_temp_21 = &(r);
+    long long** csharp2cuda_temp_22 = &(p);
+    long long* csharp2cuda_temp_23 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_22));
+    long long csharp2cuda_temp_24 = *(csharp2cuda_temp_23);
+    (*(csharp2cuda_temp_21) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_24)));
+    int* csharp2cuda_temp_25 = &(r);
+    long long csharp2cuda_temp_26 = *(p);
+    (*(csharp2cuda_temp_25) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_26)));
+    long long** csharp2cuda_temp_27 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_27));
+    long long** csharp2cuda_temp_28 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_28));
+    long long** csharp2cuda_temp_29 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_29));
+    long long** csharp2cuda_temp_30 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_30));
+    int* csharp2cuda_temp_31 = &(r);
+    long long csharp2cuda_temp_32 = *(p);
+    (*(csharp2cuda_temp_31) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_32)));
+    int* csharp2cuda_temp_33 = &(r);
+    long long** csharp2cuda_temp_34 = &(p);
+    long long* csharp2cuda_temp_35 = *(csharp2cuda_temp_34);
+    long long* csharp2cuda_temp_36 = (*(csharp2cuda_temp_34) = csharp2cuda_pointer_add(csharp2cuda_temp_35, n));
+    long long csharp2cuda_temp_37 = *(csharp2cuda_temp_36);
+    (*(csharp2cuda_temp_33) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_37)));
+    int* csharp2cuda_temp_38 = &(r);
+    long long** csharp2cuda_temp_39 = &(p);
+    long long* csharp2cuda_temp_40 = *(csharp2cuda_temp_39);
+    long long* csharp2cuda_temp_41 = (*(csharp2cuda_temp_39) = csharp2cuda_pointer_sub(csharp2cuda_temp_40, n));
+    long long csharp2cuda_temp_42 = *(csharp2cuda_temp_41);
+    (*(csharp2cuda_temp_38) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_42)));
+    long long** csharp2cuda_temp_43 = &(p);
+    long long* csharp2cuda_temp_44 = *(csharp2cuda_temp_43);
+    (*(csharp2cuda_temp_43) = csharp2cuda_pointer_add(csharp2cuda_temp_44, u));
+    int* csharp2cuda_temp_45 = &(r);
+    long long csharp2cuda_temp_46 = *(p);
+    (*(csharp2cuda_temp_45) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_46)));
+    long long** csharp2cuda_temp_47 = &(p);
+    long long* csharp2cuda_temp_48 = *(csharp2cuda_temp_47);
+    (*(csharp2cuda_temp_47) = csharp2cuda_pointer_sub(csharp2cuda_temp_48, u));
+    int* csharp2cuda_temp_49 = &(r);
+    long long csharp2cuda_temp_50 = *(p);
+    (*(csharp2cuda_temp_49) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_50)));
+    long long** csharp2cuda_temp_51 = &(p);
+    long long* csharp2cuda_temp_52 = *(csharp2cuda_temp_51);
+    (*(csharp2cuda_temp_51) = csharp2cuda_pointer_add(csharp2cuda_temp_52, l));
+    int* csharp2cuda_temp_53 = &(r);
+    long long csharp2cuda_temp_54 = *(p);
+    (*(csharp2cuda_temp_53) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_54)));
+    long long** csharp2cuda_temp_55 = &(p);
+    long long* csharp2cuda_temp_56 = *(csharp2cuda_temp_55);
+    (*(csharp2cuda_temp_55) = csharp2cuda_pointer_sub(csharp2cuda_temp_56, l));
+    int* csharp2cuda_temp_57 = &(r);
+    long long csharp2cuda_temp_58 = *(p);
+    (*(csharp2cuda_temp_57) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_58)));
+    long long** csharp2cuda_temp_59 = &(p);
+    long long* csharp2cuda_temp_60 = *(csharp2cuda_temp_59);
+    (*(csharp2cuda_temp_59) = csharp2cuda_pointer_add(csharp2cuda_temp_60, w));
+    int* csharp2cuda_temp_61 = &(r);
+    long long csharp2cuda_temp_62 = *(p);
+    (*(csharp2cuda_temp_61) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_62)));
+    long long** csharp2cuda_temp_63 = &(p);
+    long long* csharp2cuda_temp_64 = *(csharp2cuda_temp_63);
+    (*(csharp2cuda_temp_63) = csharp2cuda_pointer_sub(csharp2cuda_temp_64, w));
+    int* csharp2cuda_temp_65 = &(r);
+    long long csharp2cuda_temp_66 = *(p);
+    (*(csharp2cuda_temp_65) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_66)));
+    long long** csharp2cuda_temp_67 = &(p);
+    long long* csharp2cuda_temp_68 = *(csharp2cuda_temp_67);
+    (*(csharp2cuda_temp_67) = csharp2cuda_pointer_add(csharp2cuda_temp_68, 0));
+    long long** csharp2cuda_temp_69 = &(p);
+    long long* csharp2cuda_temp_70 = *(csharp2cuda_temp_69);
+    (*(csharp2cuda_temp_69) = csharp2cuda_pointer_sub(csharp2cuda_temp_70, 0));
+    long long** csharp2cuda_temp_71 = &(p);
+    long long* csharp2cuda_temp_72 = *(csharp2cuda_temp_71);
+    (*(csharp2cuda_temp_71) = csharp2cuda_pointer_add(csharp2cuda_temp_72, csharp2cuda_i32_neg(3)));
+    long long** csharp2cuda_temp_73 = &(p);
+    long long* csharp2cuda_temp_74 = *(csharp2cuda_temp_73);
+    (*(csharp2cuda_temp_73) = csharp2cuda_pointer_sub(csharp2cuda_temp_74, csharp2cuda_i32_neg(2)));
+    int* csharp2cuda_temp_75 = &(r);
+    long long csharp2cuda_temp_76 = *(p);
+    (*(csharp2cuda_temp_75) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_76)));
+    int* csharp2cuda_temp_77 = &(r);
+    long long csharp2cuda_temp_78 = *(csharp2cuda_pointer_add(p, n));
+    long long csharp2cuda_temp_79 = *(csharp2cuda_pointer_add_reverse(n, p));
+    long long csharp2cuda_temp_80 = *(csharp2cuda_pointer_sub(p, n));
+    (*(csharp2cuda_temp_77) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_78)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_79), 3)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_80), 5)));
+    int* csharp2cuda_temp_81 = &(r);
+    long long csharp2cuda_temp_82 = *(csharp2cuda_pointer_add(p, u));
+    long long csharp2cuda_temp_83 = *(csharp2cuda_pointer_add_reverse(u, p));
+    long long csharp2cuda_temp_84 = *(csharp2cuda_pointer_sub(p, u));
+    (*(csharp2cuda_temp_81) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_82)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_83), 3)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_84), 5)));
+    int* csharp2cuda_temp_85 = &(r);
+    long long csharp2cuda_temp_86 = *(csharp2cuda_pointer_add(p, l));
+    long long csharp2cuda_temp_87 = *(csharp2cuda_pointer_add_reverse(l, p));
+    long long csharp2cuda_temp_88 = *(csharp2cuda_pointer_sub(p, l));
+    (*(csharp2cuda_temp_85) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_86)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_87), 3)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_88), 5)));
+    int* csharp2cuda_temp_89 = &(r);
+    long long csharp2cuda_temp_90 = *(csharp2cuda_pointer_add(p, w));
+    long long csharp2cuda_temp_91 = *(csharp2cuda_pointer_add_reverse(w, p));
+    long long csharp2cuda_temp_92 = *(csharp2cuda_pointer_sub(p, w));
+    (*(csharp2cuda_temp_89) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_90)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_91), 3)), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_92), 5)));
+    int count = 0;
+    long long* end = csharp2cuda_pointer_add(p, csharp2cuda_i32_and(a, 7));
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        {
+            int* csharp2cuda_temp_93 = &(count);
+            long long** csharp2cuda_temp_94 = &(p);
+            long long* csharp2cuda_temp_95 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_94));
+            long long csharp2cuda_temp_96 = *(csharp2cuda_temp_95);
+            (*(csharp2cuda_temp_93) = csharp2cuda_i32_add(csharp2cuda_i32_mul(count, 31), csharp2cuda_i32_from_bits(csharp2cuda_temp_96)));
+        }
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), count);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case forms_twelve_byte_struct
+--- C#
+Tri* s = stackalloc Tri[64];
+for (int k = 0; k < 64; k++) { s[k].A = k * 3 + 1; s[k].B = k; s[k].C = -k; }
+Tri* p = s + 20;
+int n = b;
+uint u = (uint)(a & 3);
+long l = b - 1;
+ulong w = unchecked((ulong)(long)b);
+int r = a;
+r = r * 31 + ((p++)->A); r = r * 31 + (p->A);
+r = r * 31 + ((++p)->A); r = r * 31 + (p->A);
+r = r * 31 + ((p--)->A); r = r * 31 + (p->A);
+r = r * 31 + ((--p)->A); r = r * 31 + (p->A);
+p++; ++p; p--; --p; r = r * 31 + (p->A);
+r = r * 31 + ((p += n)->A); r = r * 31 + ((p -= n)->A);
+p += u; r = r * 31 + (p->A); p -= u; r = r * 31 + (p->A);
+p += l; r = r * 31 + (p->A); p -= l; r = r * 31 + (p->A);
+p += w; r = r * 31 + (p->A); p -= w; r = r * 31 + (p->A);
+p += 0; p -= 0; p += -3; p -= -2; r = r * 31 + (p->A);
+r = r * 31 + ((p + n)->A) + ((n + p)->A) * 3 + ((p - n)->A) * 5;
+r = r * 31 + ((p + u)->A) + ((u + p)->A) * 3 + ((p - u)->A) * 5;
+r = r * 31 + ((p + l)->A) + ((l + p)->A) * 3 + ((p - l)->A) * 5;
+r = r * 31 + ((p + w)->A) + ((w + p)->A) * 3 + ((p - w)->A) * 5;
+int count = 0;
+Tri* end = p + (a & 7);
+while (p != end) { count = count * 31 + ((p++)->A); }
+return r * 31 + count;
+--- CUDA
+struct Tri;
+
+struct Tri
+{
+    int A;
+    int B;
+    int C;
+};
+
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    Tri csharp2cuda_temp_0_storage[64] = {};
+    Tri* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            {
+                int* csharp2cuda_temp_2 = &(((s)[k]).A);
+                (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1));
+                int* csharp2cuda_temp_3 = &(((s)[k]).B);
+                (*(csharp2cuda_temp_3) = k);
+                int* csharp2cuda_temp_4 = &(((s)[k]).C);
+                (*(csharp2cuda_temp_4) = csharp2cuda_i32_neg(k));
+            }
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    Tri* p = csharp2cuda_pointer_add(s, 20);
+    int n = b;
+    unsigned int u = ((unsigned int)(csharp2cuda_i32_and(a, 3)));
+    long long l = ((long long)(csharp2cuda_i32_sub(b, 1)));
+    unsigned long long w = ((unsigned long long)(((long long)(b))));
+    int r = a;
+    int* csharp2cuda_temp_5 = &(r);
+    Tri** csharp2cuda_temp_6 = &(p);
+    Tri* csharp2cuda_temp_7 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_6));
+    int csharp2cuda_temp_8 = (csharp2cuda_temp_7)->A;
+    (*(csharp2cuda_temp_5) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_8));
+    int* csharp2cuda_temp_9 = &(r);
+    int csharp2cuda_temp_10 = (p)->A;
+    (*(csharp2cuda_temp_9) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_10));
+    int* csharp2cuda_temp_11 = &(r);
+    Tri** csharp2cuda_temp_12 = &(p);
+    Tri* csharp2cuda_temp_13 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_12));
+    int csharp2cuda_temp_14 = (csharp2cuda_temp_13)->A;
+    (*(csharp2cuda_temp_11) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_14));
+    int* csharp2cuda_temp_15 = &(r);
+    int csharp2cuda_temp_16 = (p)->A;
+    (*(csharp2cuda_temp_15) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_16));
+    int* csharp2cuda_temp_17 = &(r);
+    Tri** csharp2cuda_temp_18 = &(p);
+    Tri* csharp2cuda_temp_19 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_18));
+    int csharp2cuda_temp_20 = (csharp2cuda_temp_19)->A;
+    (*(csharp2cuda_temp_17) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_20));
+    int* csharp2cuda_temp_21 = &(r);
+    int csharp2cuda_temp_22 = (p)->A;
+    (*(csharp2cuda_temp_21) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_22));
+    int* csharp2cuda_temp_23 = &(r);
+    Tri** csharp2cuda_temp_24 = &(p);
+    Tri* csharp2cuda_temp_25 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_24));
+    int csharp2cuda_temp_26 = (csharp2cuda_temp_25)->A;
+    (*(csharp2cuda_temp_23) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_26));
+    int* csharp2cuda_temp_27 = &(r);
+    int csharp2cuda_temp_28 = (p)->A;
+    (*(csharp2cuda_temp_27) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    Tri** csharp2cuda_temp_29 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_29));
+    Tri** csharp2cuda_temp_30 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_30));
+    Tri** csharp2cuda_temp_31 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_31));
+    Tri** csharp2cuda_temp_32 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_32));
+    int* csharp2cuda_temp_33 = &(r);
+    int csharp2cuda_temp_34 = (p)->A;
+    (*(csharp2cuda_temp_33) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_34));
+    int* csharp2cuda_temp_35 = &(r);
+    Tri** csharp2cuda_temp_36 = &(p);
+    Tri* csharp2cuda_temp_37 = *(csharp2cuda_temp_36);
+    Tri* csharp2cuda_temp_38 = (*(csharp2cuda_temp_36) = csharp2cuda_pointer_add(csharp2cuda_temp_37, n));
+    int csharp2cuda_temp_39 = (csharp2cuda_temp_38)->A;
+    (*(csharp2cuda_temp_35) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    Tri** csharp2cuda_temp_41 = &(p);
+    Tri* csharp2cuda_temp_42 = *(csharp2cuda_temp_41);
+    Tri* csharp2cuda_temp_43 = (*(csharp2cuda_temp_41) = csharp2cuda_pointer_sub(csharp2cuda_temp_42, n));
+    int csharp2cuda_temp_44 = (csharp2cuda_temp_43)->A;
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_44));
+    Tri** csharp2cuda_temp_45 = &(p);
+    Tri* csharp2cuda_temp_46 = *(csharp2cuda_temp_45);
+    (*(csharp2cuda_temp_45) = csharp2cuda_pointer_add(csharp2cuda_temp_46, u));
+    int* csharp2cuda_temp_47 = &(r);
+    int csharp2cuda_temp_48 = (p)->A;
+    (*(csharp2cuda_temp_47) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_48));
+    Tri** csharp2cuda_temp_49 = &(p);
+    Tri* csharp2cuda_temp_50 = *(csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_49) = csharp2cuda_pointer_sub(csharp2cuda_temp_50, u));
+    int* csharp2cuda_temp_51 = &(r);
+    int csharp2cuda_temp_52 = (p)->A;
+    (*(csharp2cuda_temp_51) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_52));
+    Tri** csharp2cuda_temp_53 = &(p);
+    Tri* csharp2cuda_temp_54 = *(csharp2cuda_temp_53);
+    (*(csharp2cuda_temp_53) = csharp2cuda_pointer_add(csharp2cuda_temp_54, l));
+    int* csharp2cuda_temp_55 = &(r);
+    int csharp2cuda_temp_56 = (p)->A;
+    (*(csharp2cuda_temp_55) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_56));
+    Tri** csharp2cuda_temp_57 = &(p);
+    Tri* csharp2cuda_temp_58 = *(csharp2cuda_temp_57);
+    (*(csharp2cuda_temp_57) = csharp2cuda_pointer_sub(csharp2cuda_temp_58, l));
+    int* csharp2cuda_temp_59 = &(r);
+    int csharp2cuda_temp_60 = (p)->A;
+    (*(csharp2cuda_temp_59) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_60));
+    Tri** csharp2cuda_temp_61 = &(p);
+    Tri* csharp2cuda_temp_62 = *(csharp2cuda_temp_61);
+    (*(csharp2cuda_temp_61) = csharp2cuda_pointer_add(csharp2cuda_temp_62, w));
+    int* csharp2cuda_temp_63 = &(r);
+    int csharp2cuda_temp_64 = (p)->A;
+    (*(csharp2cuda_temp_63) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_64));
+    Tri** csharp2cuda_temp_65 = &(p);
+    Tri* csharp2cuda_temp_66 = *(csharp2cuda_temp_65);
+    (*(csharp2cuda_temp_65) = csharp2cuda_pointer_sub(csharp2cuda_temp_66, w));
+    int* csharp2cuda_temp_67 = &(r);
+    int csharp2cuda_temp_68 = (p)->A;
+    (*(csharp2cuda_temp_67) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_68));
+    Tri** csharp2cuda_temp_69 = &(p);
+    Tri* csharp2cuda_temp_70 = *(csharp2cuda_temp_69);
+    (*(csharp2cuda_temp_69) = csharp2cuda_pointer_add(csharp2cuda_temp_70, 0));
+    Tri** csharp2cuda_temp_71 = &(p);
+    Tri* csharp2cuda_temp_72 = *(csharp2cuda_temp_71);
+    (*(csharp2cuda_temp_71) = csharp2cuda_pointer_sub(csharp2cuda_temp_72, 0));
+    Tri** csharp2cuda_temp_73 = &(p);
+    Tri* csharp2cuda_temp_74 = *(csharp2cuda_temp_73);
+    (*(csharp2cuda_temp_73) = csharp2cuda_pointer_add(csharp2cuda_temp_74, csharp2cuda_i32_neg(3)));
+    Tri** csharp2cuda_temp_75 = &(p);
+    Tri* csharp2cuda_temp_76 = *(csharp2cuda_temp_75);
+    (*(csharp2cuda_temp_75) = csharp2cuda_pointer_sub(csharp2cuda_temp_76, csharp2cuda_i32_neg(2)));
+    int* csharp2cuda_temp_77 = &(r);
+    int csharp2cuda_temp_78 = (p)->A;
+    (*(csharp2cuda_temp_77) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_78));
+    int* csharp2cuda_temp_79 = &(r);
+    int csharp2cuda_temp_80 = (csharp2cuda_pointer_add(p, n))->A;
+    int csharp2cuda_temp_81 = (csharp2cuda_pointer_add_reverse(n, p))->A;
+    int csharp2cuda_temp_82 = (csharp2cuda_pointer_sub(p, n))->A;
+    (*(csharp2cuda_temp_79) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_80), csharp2cuda_i32_mul(csharp2cuda_temp_81, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_82, 5)));
+    int* csharp2cuda_temp_83 = &(r);
+    int csharp2cuda_temp_84 = (csharp2cuda_pointer_add(p, u))->A;
+    int csharp2cuda_temp_85 = (csharp2cuda_pointer_add_reverse(u, p))->A;
+    int csharp2cuda_temp_86 = (csharp2cuda_pointer_sub(p, u))->A;
+    (*(csharp2cuda_temp_83) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_84), csharp2cuda_i32_mul(csharp2cuda_temp_85, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_86, 5)));
+    int* csharp2cuda_temp_87 = &(r);
+    int csharp2cuda_temp_88 = (csharp2cuda_pointer_add(p, l))->A;
+    int csharp2cuda_temp_89 = (csharp2cuda_pointer_add_reverse(l, p))->A;
+    int csharp2cuda_temp_90 = (csharp2cuda_pointer_sub(p, l))->A;
+    (*(csharp2cuda_temp_87) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_88), csharp2cuda_i32_mul(csharp2cuda_temp_89, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_90, 5)));
+    int* csharp2cuda_temp_91 = &(r);
+    int csharp2cuda_temp_92 = (csharp2cuda_pointer_add(p, w))->A;
+    int csharp2cuda_temp_93 = (csharp2cuda_pointer_add_reverse(w, p))->A;
+    int csharp2cuda_temp_94 = (csharp2cuda_pointer_sub(p, w))->A;
+    (*(csharp2cuda_temp_91) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_92), csharp2cuda_i32_mul(csharp2cuda_temp_93, 3)), csharp2cuda_i32_mul(csharp2cuda_temp_94, 5)));
+    int count = 0;
+    Tri* end = csharp2cuda_pointer_add(p, csharp2cuda_i32_and(a, 7));
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        {
+            int* csharp2cuda_temp_95 = &(count);
+            Tri** csharp2cuda_temp_96 = &(p);
+            Tri* csharp2cuda_temp_97 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_96));
+            int csharp2cuda_temp_98 = (csharp2cuda_temp_97)->A;
+            (*(csharp2cuda_temp_95) = csharp2cuda_i32_add(csharp2cuda_i32_mul(count, 31), csharp2cuda_temp_98));
+        }
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), count);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case distances_byte
+--- C#
+byte* s = stackalloc byte[4];
+s[0] = 0;
+uint u = 0x90000000u + (uint)(a & 3);
+long l = b * 0x100000000L;
+ulong w = unchecked((ulong)(long)(b - 2));
+int n = b - 1;
+byte* q = s;
+long r = 0;
+q = s + u; r = r * 31 + ((long)q - (long)s);
+q = u + s; r = r * 31 + ((long)q - (long)s);
+q = s - u; r = r * 31 + ((long)q - (long)s);
+q = s; q += u; r = r * 31 + ((long)q - (long)s);
+q -= u; r = r * 31 + ((long)q - (long)s);
+q = s + l; r = r * 31 + ((long)q - (long)s);
+q = s - l; r = r * 31 + ((long)q - (long)s);
+q = s + w; r = r * 31 + ((long)q - (long)s);
+q = s - w; r = r * 31 + ((long)q - (long)s);
+q = s + n; r = r * 31 + ((long)q - (long)s);
+q = s - n; r = r * 31 + ((long)q - (long)s);
+q = s + int.MinValue; r = r * 31 + ((long)q - (long)s);
+q = s - int.MinValue; r = r * 31 + ((long)q - (long)s);
+return unchecked((int)r) ^ unchecked((int)(r >> 32));
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    unsigned char csharp2cuda_temp_0_storage[4] = {};
+    unsigned char* s = csharp2cuda_temp_0_storage;
+    unsigned char* csharp2cuda_temp_1 = &((s)[0]);
+    (*(csharp2cuda_temp_1) = ((unsigned char)(0)));
+    unsigned int u = ((2415919104u) + (((unsigned int)(csharp2cuda_i32_and(a, 3)))));
+    long long l = csharp2cuda_i64_mul(((long long)(b)), 4294967296LL);
+    unsigned long long w = ((unsigned long long)(((long long)(csharp2cuda_i32_sub(b, 2)))));
+    int n = csharp2cuda_i32_sub(b, 1);
+    unsigned char* q = s;
+    long long r = ((long long)(0));
+    unsigned char** csharp2cuda_temp_2 = &(q);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(s, u));
+    long long* csharp2cuda_temp_3 = &(r);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_4 = &(q);
+    (*(csharp2cuda_temp_4) = csharp2cuda_pointer_add_reverse(u, s));
+    long long* csharp2cuda_temp_5 = &(r);
+    (*(csharp2cuda_temp_5) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_6 = &(q);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(s, u));
+    long long* csharp2cuda_temp_7 = &(r);
+    (*(csharp2cuda_temp_7) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_8 = &(q);
+    (*(csharp2cuda_temp_8) = s);
+    unsigned char** csharp2cuda_temp_9 = &(q);
+    unsigned char* csharp2cuda_temp_10 = *(csharp2cuda_temp_9);
+    (*(csharp2cuda_temp_9) = csharp2cuda_pointer_add(csharp2cuda_temp_10, u));
+    long long* csharp2cuda_temp_11 = &(r);
+    (*(csharp2cuda_temp_11) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_12 = &(q);
+    unsigned char* csharp2cuda_temp_13 = *(csharp2cuda_temp_12);
+    (*(csharp2cuda_temp_12) = csharp2cuda_pointer_sub(csharp2cuda_temp_13, u));
+    long long* csharp2cuda_temp_14 = &(r);
+    (*(csharp2cuda_temp_14) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_15 = &(q);
+    (*(csharp2cuda_temp_15) = csharp2cuda_pointer_add(s, l));
+    long long* csharp2cuda_temp_16 = &(r);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_17 = &(q);
+    (*(csharp2cuda_temp_17) = csharp2cuda_pointer_sub(s, l));
+    long long* csharp2cuda_temp_18 = &(r);
+    (*(csharp2cuda_temp_18) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_19 = &(q);
+    (*(csharp2cuda_temp_19) = csharp2cuda_pointer_add(s, w));
+    long long* csharp2cuda_temp_20 = &(r);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_21 = &(q);
+    (*(csharp2cuda_temp_21) = csharp2cuda_pointer_sub(s, w));
+    long long* csharp2cuda_temp_22 = &(r);
+    (*(csharp2cuda_temp_22) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_23 = &(q);
+    (*(csharp2cuda_temp_23) = csharp2cuda_pointer_add(s, n));
+    long long* csharp2cuda_temp_24 = &(r);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_25 = &(q);
+    (*(csharp2cuda_temp_25) = csharp2cuda_pointer_sub(s, n));
+    long long* csharp2cuda_temp_26 = &(r);
+    (*(csharp2cuda_temp_26) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_27 = &(q);
+    (*(csharp2cuda_temp_27) = csharp2cuda_pointer_add(s, (-2147483647 - 1)));
+    long long* csharp2cuda_temp_28 = &(r);
+    (*(csharp2cuda_temp_28) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    unsigned char** csharp2cuda_temp_29 = &(q);
+    (*(csharp2cuda_temp_29) = csharp2cuda_pointer_sub(s, (-2147483647 - 1)));
+    long long* csharp2cuda_temp_30 = &(r);
+    (*(csharp2cuda_temp_30) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    return csharp2cuda_i32_xor(csharp2cuda_i32_from_bits(r), csharp2cuda_i32_from_bits(csharp2cuda_i64_shr(r, 32)));
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case distances_int
+--- C#
+int* s = stackalloc int[4];
+s[0] = 0;
+uint u = 0x90000000u + (uint)(a & 3);
+long l = b * 0x100000000L;
+ulong w = unchecked((ulong)(long)(b - 2));
+int n = b - 1;
+int* q = s;
+long r = 0;
+q = s + u; r = r * 31 + ((long)q - (long)s);
+q = u + s; r = r * 31 + ((long)q - (long)s);
+q = s - u; r = r * 31 + ((long)q - (long)s);
+q = s; q += u; r = r * 31 + ((long)q - (long)s);
+q -= u; r = r * 31 + ((long)q - (long)s);
+q = s + l; r = r * 31 + ((long)q - (long)s);
+q = s - l; r = r * 31 + ((long)q - (long)s);
+q = s + w; r = r * 31 + ((long)q - (long)s);
+q = s - w; r = r * 31 + ((long)q - (long)s);
+q = s + n; r = r * 31 + ((long)q - (long)s);
+q = s - n; r = r * 31 + ((long)q - (long)s);
+q = s + int.MinValue; r = r * 31 + ((long)q - (long)s);
+q = s - int.MinValue; r = r * 31 + ((long)q - (long)s);
+return unchecked((int)r) ^ unchecked((int)(r >> 32));
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    int* s = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((s)[0]);
+    (*(csharp2cuda_temp_1) = 0);
+    unsigned int u = ((2415919104u) + (((unsigned int)(csharp2cuda_i32_and(a, 3)))));
+    long long l = csharp2cuda_i64_mul(((long long)(b)), 4294967296LL);
+    unsigned long long w = ((unsigned long long)(((long long)(csharp2cuda_i32_sub(b, 2)))));
+    int n = csharp2cuda_i32_sub(b, 1);
+    int* q = s;
+    long long r = ((long long)(0));
+    int** csharp2cuda_temp_2 = &(q);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(s, u));
+    long long* csharp2cuda_temp_3 = &(r);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_4 = &(q);
+    (*(csharp2cuda_temp_4) = csharp2cuda_pointer_add_reverse(u, s));
+    long long* csharp2cuda_temp_5 = &(r);
+    (*(csharp2cuda_temp_5) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_6 = &(q);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(s, u));
+    long long* csharp2cuda_temp_7 = &(r);
+    (*(csharp2cuda_temp_7) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_8 = &(q);
+    (*(csharp2cuda_temp_8) = s);
+    int** csharp2cuda_temp_9 = &(q);
+    int* csharp2cuda_temp_10 = *(csharp2cuda_temp_9);
+    (*(csharp2cuda_temp_9) = csharp2cuda_pointer_add(csharp2cuda_temp_10, u));
+    long long* csharp2cuda_temp_11 = &(r);
+    (*(csharp2cuda_temp_11) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_12 = &(q);
+    int* csharp2cuda_temp_13 = *(csharp2cuda_temp_12);
+    (*(csharp2cuda_temp_12) = csharp2cuda_pointer_sub(csharp2cuda_temp_13, u));
+    long long* csharp2cuda_temp_14 = &(r);
+    (*(csharp2cuda_temp_14) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_15 = &(q);
+    (*(csharp2cuda_temp_15) = csharp2cuda_pointer_add(s, l));
+    long long* csharp2cuda_temp_16 = &(r);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_17 = &(q);
+    (*(csharp2cuda_temp_17) = csharp2cuda_pointer_sub(s, l));
+    long long* csharp2cuda_temp_18 = &(r);
+    (*(csharp2cuda_temp_18) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_19 = &(q);
+    (*(csharp2cuda_temp_19) = csharp2cuda_pointer_add(s, w));
+    long long* csharp2cuda_temp_20 = &(r);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_21 = &(q);
+    (*(csharp2cuda_temp_21) = csharp2cuda_pointer_sub(s, w));
+    long long* csharp2cuda_temp_22 = &(r);
+    (*(csharp2cuda_temp_22) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_23 = &(q);
+    (*(csharp2cuda_temp_23) = csharp2cuda_pointer_add(s, n));
+    long long* csharp2cuda_temp_24 = &(r);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_25 = &(q);
+    (*(csharp2cuda_temp_25) = csharp2cuda_pointer_sub(s, n));
+    long long* csharp2cuda_temp_26 = &(r);
+    (*(csharp2cuda_temp_26) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_27 = &(q);
+    (*(csharp2cuda_temp_27) = csharp2cuda_pointer_add(s, (-2147483647 - 1)));
+    long long* csharp2cuda_temp_28 = &(r);
+    (*(csharp2cuda_temp_28) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    int** csharp2cuda_temp_29 = &(q);
+    (*(csharp2cuda_temp_29) = csharp2cuda_pointer_sub(s, (-2147483647 - 1)));
+    long long* csharp2cuda_temp_30 = &(r);
+    (*(csharp2cuda_temp_30) = csharp2cuda_i64_add(csharp2cuda_i64_mul(r, ((long long)(31))), csharp2cuda_i64_sub(((long long)(q)), ((long long)(s)))));
+    return csharp2cuda_i32_xor(csharp2cuda_i32_from_bits(r), csharp2cuda_i32_from_bits(csharp2cuda_i64_shr(r, 32)));
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case p_is_read_before_the_offset_is_evaluated
+--- C#
+int* s = stackalloc int[64]; for (int k = 0; k < 64; k++) s[k] = k * 3 + 1;
+int* p = s + 4;
+p += Move(ref p);
+int r = *p;
+p -= Move(ref p);
+r = r * 31 + *p;
+int* q = p + Move(ref p);
+return r * 31 * 31 + *q * 31 + *p;
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[64] = {};
+    int* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            int* csharp2cuda_temp_2 = &((s)[k]);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1));
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int* p = csharp2cuda_pointer_add(s, 4);
+    int** csharp2cuda_temp_3 = &(p);
+    int* csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+    int** csharp2cuda_temp_5 = &(p);
+    int csharp2cuda_temp_6 = Move(csharp2cuda_temp_5);
+    (*(csharp2cuda_temp_3) = csharp2cuda_pointer_add(csharp2cuda_temp_4, csharp2cuda_temp_6));
+    int r = *(p);
+    int** csharp2cuda_temp_7 = &(p);
+    int* csharp2cuda_temp_8 = *(csharp2cuda_temp_7);
+    int** csharp2cuda_temp_9 = &(p);
+    int csharp2cuda_temp_10 = Move(csharp2cuda_temp_9);
+    (*(csharp2cuda_temp_7) = csharp2cuda_pointer_sub(csharp2cuda_temp_8, csharp2cuda_temp_10));
+    int* csharp2cuda_temp_11 = &(r);
+    int csharp2cuda_temp_12 = *(p);
+    (*(csharp2cuda_temp_11) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_12));
+    int* csharp2cuda_temp_13 = p;
+    int** csharp2cuda_temp_14 = &(p);
+    int csharp2cuda_temp_15 = Move(csharp2cuda_temp_14);
+    int* q = csharp2cuda_pointer_add(csharp2cuda_temp_13, csharp2cuda_temp_15);
+    int csharp2cuda_temp_16 = *(q);
+    int csharp2cuda_temp_17 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_i32_mul(r, 31), 31), csharp2cuda_i32_mul(csharp2cuda_temp_16, 31)), csharp2cuda_temp_17);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case target_is_evaluated_once_through_an_index
+--- C#
+int* s = stackalloc int[64]; for (int k = 0; k < 64; k++) s[k] = k * 3 + 1;
+Holder* h = stackalloc Holder[4];
+for (int k = 0; k < 4; k++) { int** slot = &h[k].Field; *slot = s + 12 + k * 8; h[k].Auto = h[k].Field + 4; h[k].P = h[k].Field - 4; }
+h[0].Advance(0);
+int i = a & 1;
+int r = *h[i++].P++;
+r = r * 31 + i;
+r = r * 31 + *++h[i++].P;
+r = r * 31 + i;
+h[i++].P += b;
+r = r * 31 + i;
+for (int k = 0; k < 4; k++) r = r * 31 + *h[k].P;
+return r;
+--- CUDA
+struct Holder;
+
+struct Holder
+{
+    int* P;
+    int* Field;
+    int* Auto;
+};
+
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ void cs2cuda_global_namespace_Holder_Advance_4e03fb68e290ec5d(Holder* csharp2cuda_this, int n);
+
+__device__ int* cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(Holder* csharp2cuda_this);
+
+__device__ void cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(Holder* csharp2cuda_this, int* value);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ void cs2cuda_global_namespace_Holder_Advance_4e03fb68e290ec5d(Holder* csharp2cuda_this, int n)
+{
+    int** csharp2cuda_temp_0 = &((*(csharp2cuda_this)).P);
+    int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, n));
+    int** csharp2cuda_temp_2 = &((*(csharp2cuda_this)).P);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_2));
+    int** csharp2cuda_temp_3 = &((*(csharp2cuda_this)).Auto);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_3));
+    int** csharp2cuda_temp_4 = &((*(csharp2cuda_this)).Auto);
+    int* csharp2cuda_temp_5 = *(csharp2cuda_temp_4);
+    (*(csharp2cuda_temp_4) = csharp2cuda_pointer_add(csharp2cuda_temp_5, n));
+    Holder* csharp2cuda_temp_6 = csharp2cuda_this;
+    int* csharp2cuda_temp_7 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_6);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(csharp2cuda_temp_6, csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1);
+    Holder* csharp2cuda_temp_8 = csharp2cuda_this;
+    int* csharp2cuda_temp_9 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_8);
+    int* csharp2cuda_temp_10 = csharp2cuda_pointer_pre_increment(csharp2cuda_temp_9);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(csharp2cuda_temp_8, csharp2cuda_temp_9);
+    csharp2cuda_temp_10;
+    Holder* csharp2cuda_temp_11 = csharp2cuda_this;
+    int* csharp2cuda_temp_12 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_11);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(csharp2cuda_temp_11, csharp2cuda_pointer_add(csharp2cuda_temp_12, n));
+    csharp2cuda_pointer_add(csharp2cuda_temp_12, n);
+}
+
+__device__ int* cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(Holder* csharp2cuda_this)
+{
+    return (*(csharp2cuda_this)).Field;
+}
+
+__device__ void cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(Holder* csharp2cuda_this, int* value)
+{
+    int** csharp2cuda_temp_0 = &((*(csharp2cuda_this)).Field);
+    (*(csharp2cuda_temp_0) = value);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[64] = {};
+    int* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            int* csharp2cuda_temp_2 = &((s)[k]);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1));
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    Holder csharp2cuda_temp_3_storage[4] = {};
+    Holder* h = csharp2cuda_temp_3_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (4))))
+                break;
+            {
+                int** slot = &(((h)[k]).Field);
+                int** csharp2cuda_temp_5 = slot;
+                (*(csharp2cuda_temp_5) = csharp2cuda_pointer_add(csharp2cuda_pointer_add(s, 12), csharp2cuda_i32_mul(k, 8)));
+                int** csharp2cuda_temp_6 = &(((h)[k]).Auto);
+                int* csharp2cuda_temp_7 = ((h)[k]).Field;
+                (*(csharp2cuda_temp_6) = csharp2cuda_pointer_add(csharp2cuda_temp_7, 4));
+                int** csharp2cuda_temp_8 = &(((h)[k]).P);
+                int* csharp2cuda_temp_9 = ((h)[k]).Field;
+                (*(csharp2cuda_temp_8) = csharp2cuda_pointer_sub(csharp2cuda_temp_9, 4));
+            }
+            int* csharp2cuda_temp_4 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_4));
+        }
+    }
+    Holder* csharp2cuda_temp_10 = &((h)[0]);
+    cs2cuda_global_namespace_Holder_Advance_4e03fb68e290ec5d(csharp2cuda_temp_10, 0);
+    int i = csharp2cuda_i32_and(a, 1);
+    int* csharp2cuda_temp_11 = &(i);
+    int csharp2cuda_temp_12 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_11));
+    int** csharp2cuda_temp_13 = &(((h)[csharp2cuda_temp_12]).P);
+    int* csharp2cuda_temp_14 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_13));
+    int r = *(csharp2cuda_temp_14);
+    int* csharp2cuda_temp_15 = &(r);
+    (*(csharp2cuda_temp_15) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), i));
+    int* csharp2cuda_temp_16 = &(r);
+    int* csharp2cuda_temp_17 = &(i);
+    int csharp2cuda_temp_18 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_17));
+    int** csharp2cuda_temp_19 = &(((h)[csharp2cuda_temp_18]).P);
+    int* csharp2cuda_temp_20 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_19));
+    int csharp2cuda_temp_21 = *(csharp2cuda_temp_20);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_21));
+    int* csharp2cuda_temp_22 = &(r);
+    (*(csharp2cuda_temp_22) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), i));
+    int* csharp2cuda_temp_23 = &(i);
+    int csharp2cuda_temp_24 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_23));
+    int** csharp2cuda_temp_25 = &(((h)[csharp2cuda_temp_24]).P);
+    int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, b));
+    int* csharp2cuda_temp_27 = &(r);
+    (*(csharp2cuda_temp_27) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), i));
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (4))))
+                break;
+            int* csharp2cuda_temp_29 = &(r);
+            int* csharp2cuda_temp_30 = ((h)[k]).P;
+            int csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+            (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_31));
+            int* csharp2cuda_temp_28 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_28));
+        }
+    }
+    return r;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case target_is_evaluated_once_through_a_pointer_to_pointer
+--- C#
+int* s = stackalloc int[64]; for (int k = 0; k < 64; k++) s[k] = k * 3 + 1;
+int** items = stackalloc int*[4];
+for (int k = 0; k < 4; k++) items[k] = s + 10 * k + 10;
+int j = a & 1;
+*Next(items, ref j) += 2;
+int r = j;
+(*Next(items, ref j))++;
+r = r * 31 + j;
+r = r * 31 + *items[j++]--;
+r = r * 31 + j;
+for (int k = 0; k < 4; k++) r = r * 31 + *items[k];
+return r;
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[64] = {};
+    int* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            int* csharp2cuda_temp_2 = &((s)[k]);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1));
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int* csharp2cuda_temp_3_storage[4] = {};
+    int** items = csharp2cuda_temp_3_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (4))))
+                break;
+            int** csharp2cuda_temp_5 = &((items)[k]);
+            (*(csharp2cuda_temp_5) = csharp2cuda_pointer_add(csharp2cuda_pointer_add(s, csharp2cuda_i32_mul(10, k)), 10));
+            int* csharp2cuda_temp_4 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_4));
+        }
+    }
+    int j = csharp2cuda_i32_and(a, 1);
+    int* csharp2cuda_temp_6 = &(j);
+    int** csharp2cuda_temp_7 = Next(items, csharp2cuda_temp_6);
+    int** csharp2cuda_temp_8 = csharp2cuda_temp_7;
+    int* csharp2cuda_temp_9 = *(csharp2cuda_temp_8);
+    (*(csharp2cuda_temp_8) = csharp2cuda_pointer_add(csharp2cuda_temp_9, 2));
+    int r = j;
+    int* csharp2cuda_temp_10 = &(j);
+    int** csharp2cuda_temp_11 = Next(items, csharp2cuda_temp_10);
+    int** csharp2cuda_temp_12 = csharp2cuda_temp_11;
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_12));
+    int* csharp2cuda_temp_13 = &(r);
+    (*(csharp2cuda_temp_13) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), j));
+    int* csharp2cuda_temp_14 = &(r);
+    int* csharp2cuda_temp_15 = &(j);
+    int csharp2cuda_temp_16 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_15));
+    int** csharp2cuda_temp_17 = &((items)[csharp2cuda_temp_16]);
+    int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_14) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), j));
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (4))))
+                break;
+            int* csharp2cuda_temp_22 = &(r);
+            int* csharp2cuda_temp_23 = (items)[k];
+            int csharp2cuda_temp_24 = *(csharp2cuda_temp_23);
+            (*(csharp2cuda_temp_22) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_24));
+            int* csharp2cuda_temp_21 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_21));
+        }
+    }
+    return r;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case fields_and_properties
+--- C#
+int* s = stackalloc int[64]; for (int k = 0; k < 64; k++) s[k] = k * 3 + 1;
+Holder* h = stackalloc Holder[4];
+for (int k = 0; k < 4; k++) { int** slot = &h[k].Field; *slot = s + 12 + k * 8; h[k].Auto = h[k].Field + 4; h[k].P = h[k].Field - 4; }
+Holder* q = h + 1;
+int r = a;
+r = r * 31 + *q->P++; r = r * 31 + *++q->P; r = r * 31 + *q->P--; r = r * 31 + *--q->P;
+q->P += b; r = r * 31 + *q->P; q->P -= b; r = r * 31 + *q->P;
+r = r * 31 + *q->Auto++; r = r * 31 + *++q->Auto; r = r * 31 + *q->Auto--; r = r * 31 + *--q->Auto;
+q->Auto += b; r = r * 31 + *q->Auto; q->Auto -= b; r = r * 31 + *q->Auto;
+r = r * 31 + *q->Wrapped++; r = r * 31 + *++q->Wrapped; r = r * 31 + *q->Wrapped--; r = r * 31 + *--q->Wrapped;
+q->Wrapped += b; r = r * 31 + *q->Wrapped; q->Wrapped -= b; r = r * 31 + *q->Wrapped;
+(*q).Advance(b);
+r = r * 31 + *q->P; r = r * 31 + *q->Auto; r = r * 31 + *q->Wrapped;
+Holder v = *q;
+v.P++; v.P += b; v.Auto--; v.Wrapped += 2;
+return ((r * 31 + *v.P) * 31 + *v.Auto) * 31 + *v.Wrapped;
+--- CUDA
+struct Holder;
+
+struct Holder
+{
+    int* P;
+    int* Field;
+    int* Auto;
+};
+
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ void cs2cuda_global_namespace_Holder_Advance_4e03fb68e290ec5d(Holder* csharp2cuda_this, int n);
+
+__device__ int* cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(Holder* csharp2cuda_this);
+
+__device__ void cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(Holder* csharp2cuda_this, int* value);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ void cs2cuda_global_namespace_Holder_Advance_4e03fb68e290ec5d(Holder* csharp2cuda_this, int n)
+{
+    int** csharp2cuda_temp_0 = &((*(csharp2cuda_this)).P);
+    int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, n));
+    int** csharp2cuda_temp_2 = &((*(csharp2cuda_this)).P);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_2));
+    int** csharp2cuda_temp_3 = &((*(csharp2cuda_this)).Auto);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_3));
+    int** csharp2cuda_temp_4 = &((*(csharp2cuda_this)).Auto);
+    int* csharp2cuda_temp_5 = *(csharp2cuda_temp_4);
+    (*(csharp2cuda_temp_4) = csharp2cuda_pointer_add(csharp2cuda_temp_5, n));
+    Holder* csharp2cuda_temp_6 = csharp2cuda_this;
+    int* csharp2cuda_temp_7 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_6);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(csharp2cuda_temp_6, csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1);
+    Holder* csharp2cuda_temp_8 = csharp2cuda_this;
+    int* csharp2cuda_temp_9 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_8);
+    int* csharp2cuda_temp_10 = csharp2cuda_pointer_pre_increment(csharp2cuda_temp_9);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(csharp2cuda_temp_8, csharp2cuda_temp_9);
+    csharp2cuda_temp_10;
+    Holder* csharp2cuda_temp_11 = csharp2cuda_this;
+    int* csharp2cuda_temp_12 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_11);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(csharp2cuda_temp_11, csharp2cuda_pointer_add(csharp2cuda_temp_12, n));
+    csharp2cuda_pointer_add(csharp2cuda_temp_12, n);
+}
+
+__device__ int* cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(Holder* csharp2cuda_this)
+{
+    return (*(csharp2cuda_this)).Field;
+}
+
+__device__ void cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(Holder* csharp2cuda_this, int* value)
+{
+    int** csharp2cuda_temp_0 = &((*(csharp2cuda_this)).Field);
+    (*(csharp2cuda_temp_0) = value);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[64] = {};
+    int* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            int* csharp2cuda_temp_2 = &((s)[k]);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1));
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    Holder csharp2cuda_temp_3_storage[4] = {};
+    Holder* h = csharp2cuda_temp_3_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (4))))
+                break;
+            {
+                int** slot = &(((h)[k]).Field);
+                int** csharp2cuda_temp_5 = slot;
+                (*(csharp2cuda_temp_5) = csharp2cuda_pointer_add(csharp2cuda_pointer_add(s, 12), csharp2cuda_i32_mul(k, 8)));
+                int** csharp2cuda_temp_6 = &(((h)[k]).Auto);
+                int* csharp2cuda_temp_7 = ((h)[k]).Field;
+                (*(csharp2cuda_temp_6) = csharp2cuda_pointer_add(csharp2cuda_temp_7, 4));
+                int** csharp2cuda_temp_8 = &(((h)[k]).P);
+                int* csharp2cuda_temp_9 = ((h)[k]).Field;
+                (*(csharp2cuda_temp_8) = csharp2cuda_pointer_sub(csharp2cuda_temp_9, 4));
+            }
+            int* csharp2cuda_temp_4 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_4));
+        }
+    }
+    Holder* q = csharp2cuda_pointer_add(h, 1);
+    int r = a;
+    int* csharp2cuda_temp_10 = &(r);
+    int** csharp2cuda_temp_11 = &((q)->P);
+    int* csharp2cuda_temp_12 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_11));
+    int csharp2cuda_temp_13 = *(csharp2cuda_temp_12);
+    (*(csharp2cuda_temp_10) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_13));
+    int* csharp2cuda_temp_14 = &(r);
+    int** csharp2cuda_temp_15 = &((q)->P);
+    int* csharp2cuda_temp_16 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_15));
+    int csharp2cuda_temp_17 = *(csharp2cuda_temp_16);
+    (*(csharp2cuda_temp_14) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_17));
+    int* csharp2cuda_temp_18 = &(r);
+    int** csharp2cuda_temp_19 = &((q)->P);
+    int* csharp2cuda_temp_20 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_19));
+    int csharp2cuda_temp_21 = *(csharp2cuda_temp_20);
+    (*(csharp2cuda_temp_18) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_21));
+    int* csharp2cuda_temp_22 = &(r);
+    int** csharp2cuda_temp_23 = &((q)->P);
+    int* csharp2cuda_temp_24 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_23));
+    int csharp2cuda_temp_25 = *(csharp2cuda_temp_24);
+    (*(csharp2cuda_temp_22) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_25));
+    int** csharp2cuda_temp_26 = &((q)->P);
+    int* csharp2cuda_temp_27 = *(csharp2cuda_temp_26);
+    (*(csharp2cuda_temp_26) = csharp2cuda_pointer_add(csharp2cuda_temp_27, b));
+    int* csharp2cuda_temp_28 = &(r);
+    int* csharp2cuda_temp_29 = (q)->P;
+    int csharp2cuda_temp_30 = *(csharp2cuda_temp_29);
+    (*(csharp2cuda_temp_28) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_30));
+    int** csharp2cuda_temp_31 = &((q)->P);
+    int* csharp2cuda_temp_32 = *(csharp2cuda_temp_31);
+    (*(csharp2cuda_temp_31) = csharp2cuda_pointer_sub(csharp2cuda_temp_32, b));
+    int* csharp2cuda_temp_33 = &(r);
+    int* csharp2cuda_temp_34 = (q)->P;
+    int csharp2cuda_temp_35 = *(csharp2cuda_temp_34);
+    (*(csharp2cuda_temp_33) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    int** csharp2cuda_temp_37 = &((q)->Auto);
+    int* csharp2cuda_temp_38 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_37));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    int** csharp2cuda_temp_41 = &((q)->Auto);
+    int* csharp2cuda_temp_42 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_41));
+    int csharp2cuda_temp_43 = *(csharp2cuda_temp_42);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_43));
+    int* csharp2cuda_temp_44 = &(r);
+    int** csharp2cuda_temp_45 = &((q)->Auto);
+    int* csharp2cuda_temp_46 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_45));
+    int csharp2cuda_temp_47 = *(csharp2cuda_temp_46);
+    (*(csharp2cuda_temp_44) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_47));
+    int* csharp2cuda_temp_48 = &(r);
+    int** csharp2cuda_temp_49 = &((q)->Auto);
+    int* csharp2cuda_temp_50 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_49));
+    int csharp2cuda_temp_51 = *(csharp2cuda_temp_50);
+    (*(csharp2cuda_temp_48) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51));
+    int** csharp2cuda_temp_52 = &((q)->Auto);
+    int* csharp2cuda_temp_53 = *(csharp2cuda_temp_52);
+    (*(csharp2cuda_temp_52) = csharp2cuda_pointer_add(csharp2cuda_temp_53, b));
+    int* csharp2cuda_temp_54 = &(r);
+    int* csharp2cuda_temp_55 = (q)->Auto;
+    int csharp2cuda_temp_56 = *(csharp2cuda_temp_55);
+    (*(csharp2cuda_temp_54) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_56));
+    int** csharp2cuda_temp_57 = &((q)->Auto);
+    int* csharp2cuda_temp_58 = *(csharp2cuda_temp_57);
+    (*(csharp2cuda_temp_57) = csharp2cuda_pointer_sub(csharp2cuda_temp_58, b));
+    int* csharp2cuda_temp_59 = &(r);
+    int* csharp2cuda_temp_60 = (q)->Auto;
+    int csharp2cuda_temp_61 = *(csharp2cuda_temp_60);
+    (*(csharp2cuda_temp_59) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_61));
+    int* csharp2cuda_temp_62 = &(r);
+    int* csharp2cuda_temp_63 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    int* csharp2cuda_temp_64 = csharp2cuda_pointer_post_increment(csharp2cuda_temp_63);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(q, csharp2cuda_temp_63);
+    int csharp2cuda_temp_65 = *(csharp2cuda_temp_64);
+    (*(csharp2cuda_temp_62) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_65));
+    int* csharp2cuda_temp_66 = &(r);
+    int* csharp2cuda_temp_67 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    int* csharp2cuda_temp_68 = csharp2cuda_pointer_pre_increment(csharp2cuda_temp_67);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(q, csharp2cuda_temp_67);
+    int csharp2cuda_temp_69 = *(csharp2cuda_temp_68);
+    (*(csharp2cuda_temp_66) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_69));
+    int* csharp2cuda_temp_70 = &(r);
+    int* csharp2cuda_temp_71 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    int* csharp2cuda_temp_72 = csharp2cuda_pointer_post_decrement(csharp2cuda_temp_71);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(q, csharp2cuda_temp_71);
+    int csharp2cuda_temp_73 = *(csharp2cuda_temp_72);
+    (*(csharp2cuda_temp_70) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_73));
+    int* csharp2cuda_temp_74 = &(r);
+    int* csharp2cuda_temp_75 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    int* csharp2cuda_temp_76 = csharp2cuda_pointer_pre_decrement(csharp2cuda_temp_75);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(q, csharp2cuda_temp_75);
+    int csharp2cuda_temp_77 = *(csharp2cuda_temp_76);
+    (*(csharp2cuda_temp_74) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_77));
+    int* csharp2cuda_temp_78 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(q, csharp2cuda_pointer_add(csharp2cuda_temp_78, b));
+    csharp2cuda_pointer_add(csharp2cuda_temp_78, b);
+    int* csharp2cuda_temp_79 = &(r);
+    int* csharp2cuda_temp_80 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    int csharp2cuda_temp_81 = *(csharp2cuda_temp_80);
+    (*(csharp2cuda_temp_79) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_81));
+    int* csharp2cuda_temp_82 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(q, csharp2cuda_pointer_sub(csharp2cuda_temp_82, b));
+    csharp2cuda_pointer_sub(csharp2cuda_temp_82, b);
+    int* csharp2cuda_temp_83 = &(r);
+    int* csharp2cuda_temp_84 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    int csharp2cuda_temp_85 = *(csharp2cuda_temp_84);
+    (*(csharp2cuda_temp_83) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_85));
+    Holder* csharp2cuda_temp_86 = q;
+    cs2cuda_global_namespace_Holder_Advance_4e03fb68e290ec5d(csharp2cuda_temp_86, b);
+    int* csharp2cuda_temp_87 = &(r);
+    int* csharp2cuda_temp_88 = (q)->P;
+    int csharp2cuda_temp_89 = *(csharp2cuda_temp_88);
+    (*(csharp2cuda_temp_87) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_89));
+    int* csharp2cuda_temp_90 = &(r);
+    int* csharp2cuda_temp_91 = (q)->Auto;
+    int csharp2cuda_temp_92 = *(csharp2cuda_temp_91);
+    (*(csharp2cuda_temp_90) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_92));
+    int* csharp2cuda_temp_93 = &(r);
+    int* csharp2cuda_temp_94 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(q);
+    int csharp2cuda_temp_95 = *(csharp2cuda_temp_94);
+    (*(csharp2cuda_temp_93) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_95));
+    Holder v = *(q);
+    int** csharp2cuda_temp_96 = &((v).P);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_96));
+    int** csharp2cuda_temp_97 = &((v).P);
+    int* csharp2cuda_temp_98 = *(csharp2cuda_temp_97);
+    (*(csharp2cuda_temp_97) = csharp2cuda_pointer_add(csharp2cuda_temp_98, b));
+    int** csharp2cuda_temp_99 = &((v).Auto);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_99));
+    Holder* csharp2cuda_temp_100 = &(v);
+    int* csharp2cuda_temp_101 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_100);
+    cs2cuda_global_namespace_Holder_set_Wrapped_bbf2b676632ddf30(csharp2cuda_temp_100, csharp2cuda_pointer_add(csharp2cuda_temp_101, 2));
+    csharp2cuda_pointer_add(csharp2cuda_temp_101, 2);
+    int* csharp2cuda_temp_102 = (v).P;
+    int csharp2cuda_temp_103 = *(csharp2cuda_temp_102);
+    int* csharp2cuda_temp_104 = (v).Auto;
+    int csharp2cuda_temp_105 = *(csharp2cuda_temp_104);
+    int csharp2cuda_temp_106 = csharp2cuda_i32_mul(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_103), 31), csharp2cuda_temp_105), 31);
+    Holder* csharp2cuda_temp_107 = &(v);
+    int* csharp2cuda_temp_108 = cs2cuda_global_namespace_Holder_get_Wrapped_5672ca762a621bbc(csharp2cuda_temp_107);
+    int csharp2cuda_temp_109 = *(csharp2cuda_temp_108);
+    return csharp2cuda_i32_add(csharp2cuda_temp_106, csharp2cuda_temp_109);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case read_only_pointers
+--- C#
+int* s = stackalloc int[64]; for (int k = 0; k < 64; k++) s[k] = k * 3 + 1;
+return Walk(s + (a & 7)) * 31 + Sum(s, s + (a & 7));
+--- CUDA
+__device__ int First(const int* x, int d);
+
+__device__ int Move(int** p);
+
+__device__ int** Next(int** items, int* k);
+
+__device__ int Step(const int** p);
+
+__device__ int Sum(const int* p, const int* end);
+
+__device__ int Walk(const int* p);
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int First(const int* x, int d)
+{
+    int csharp2cuda_temp_0 = *(x);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), d);
+}
+
+__device__ int Move(int** p)
+{
+    int** csharp2cuda_temp_0 = p;
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(*(p), 5));
+    return 2;
+}
+
+__device__ int** Next(int** items, int* k)
+{
+    int* csharp2cuda_temp_0 = k;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_pointer_add(items, csharp2cuda_temp_1);
+}
+
+__device__ int Step(const int** p)
+{
+    const int** csharp2cuda_temp_0 = p;
+    const int* csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1));
+    return 3;
+}
+
+__device__ int Sum(const int* p, const int* end)
+{
+    int sum = 0;
+    while (true)
+    {
+        if (!(((((void*)(p))) != (((void*)(end))))))
+            break;
+        int* csharp2cuda_temp_0 = &(sum);
+        const int** csharp2cuda_temp_1 = &(p);
+        const int* csharp2cuda_temp_2 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+        (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_i32_mul(sum, 31), csharp2cuda_temp_3));
+    }
+    return sum;
+}
+
+__device__ int Walk(const int* p)
+{
+    const int** csharp2cuda_temp_0 = &(p);
+    csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+    const int** csharp2cuda_temp_1 = &(p);
+    csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_1));
+    const int** csharp2cuda_temp_2 = &(p);
+    const int* csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(csharp2cuda_temp_3, 3));
+    const int** csharp2cuda_temp_4 = &(p);
+    csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_4));
+    const int** csharp2cuda_temp_5 = &(p);
+    csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_5));
+    const int** csharp2cuda_temp_6 = &(p);
+    const int* csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_pointer_sub(csharp2cuda_temp_7, 1));
+    int r = *(p);
+    int* csharp2cuda_temp_8 = &(r);
+    const int** csharp2cuda_temp_9 = &(p);
+    const int* csharp2cuda_temp_10 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_9));
+    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_11));
+    int* csharp2cuda_temp_12 = &(r);
+    const int** csharp2cuda_temp_13 = &(p);
+    const int* csharp2cuda_temp_14 = csharp2cuda_pointer_pre_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_15 = *(csharp2cuda_temp_14);
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_15));
+    int* csharp2cuda_temp_16 = &(r);
+    const int** csharp2cuda_temp_17 = &(p);
+    const int* csharp2cuda_temp_18 = csharp2cuda_pointer_post_decrement(*(csharp2cuda_temp_17));
+    int csharp2cuda_temp_19 = *(csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_16) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_19));
+    int* csharp2cuda_temp_20 = &(r);
+    const int** csharp2cuda_temp_21 = &(p);
+    const int* csharp2cuda_temp_22 = csharp2cuda_pointer_pre_decrement(*(csharp2cuda_temp_21));
+    int csharp2cuda_temp_23 = *(csharp2cuda_temp_22);
+    (*(csharp2cuda_temp_20) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_23));
+    int* csharp2cuda_temp_24 = &(r);
+    const int** csharp2cuda_temp_25 = &(p);
+    const int* csharp2cuda_temp_26 = *(csharp2cuda_temp_25);
+    const int* csharp2cuda_temp_27 = (*(csharp2cuda_temp_25) = csharp2cuda_pointer_add(csharp2cuda_temp_26, 4));
+    int csharp2cuda_temp_28 = *(csharp2cuda_temp_27);
+    (*(csharp2cuda_temp_24) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_28));
+    int* csharp2cuda_temp_29 = &(r);
+    const int** csharp2cuda_temp_30 = &(p);
+    const int* csharp2cuda_temp_31 = *(csharp2cuda_temp_30);
+    const int* csharp2cuda_temp_32 = (*(csharp2cuda_temp_30) = csharp2cuda_pointer_sub(csharp2cuda_temp_31, 2));
+    int csharp2cuda_temp_33 = *(csharp2cuda_temp_32);
+    (*(csharp2cuda_temp_29) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_33));
+    int* csharp2cuda_temp_34 = &(r);
+    int csharp2cuda_temp_35 = *(csharp2cuda_pointer_sub(p, 1));
+    (*(csharp2cuda_temp_34) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_35));
+    int* csharp2cuda_temp_36 = &(r);
+    const int** csharp2cuda_temp_37 = &(p);
+    const int* csharp2cuda_temp_38 = (*(csharp2cuda_temp_37) = csharp2cuda_pointer_add(p, 1));
+    int csharp2cuda_temp_39 = *(csharp2cuda_temp_38);
+    (*(csharp2cuda_temp_36) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_39));
+    int* csharp2cuda_temp_40 = &(r);
+    const int** csharp2cuda_temp_41 = &(p);
+    const int* csharp2cuda_temp_42 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_41));
+    const int** csharp2cuda_temp_43 = &(p);
+    int csharp2cuda_temp_44 = Step(csharp2cuda_temp_43);
+    int csharp2cuda_temp_45 = First(csharp2cuda_temp_42, csharp2cuda_temp_44);
+    (*(csharp2cuda_temp_40) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_45));
+    int* csharp2cuda_temp_46 = &(r);
+    const int* csharp2cuda_temp_47 = p;
+    const int** csharp2cuda_temp_48 = &(p);
+    int csharp2cuda_temp_49 = Step(csharp2cuda_temp_48);
+    int csharp2cuda_temp_50 = First(csharp2cuda_temp_47, csharp2cuda_temp_49);
+    (*(csharp2cuda_temp_46) = csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_50));
+    int csharp2cuda_temp_51 = *(p);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 31), csharp2cuda_temp_51);
+}
+
+__device__ int cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[64] = {};
+    int* s = csharp2cuda_temp_0_storage;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (64))))
+                break;
+            int* csharp2cuda_temp_2 = &((s)[k]);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(k, 3), 1));
+            int* csharp2cuda_temp_1 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int csharp2cuda_temp_3 = Walk(csharp2cuda_pointer_add(s, csharp2cuda_i32_and(a, 7)));
+    int csharp2cuda_temp_4 = Sum(s, csharp2cuda_pointer_add(s, csharp2cuda_i32_and(a, 7)));
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 31), csharp2cuda_temp_4);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_PointerModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}

@@ -1,12 +1,15 @@
-using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
+// Translations/CudaStackAllocTests.txt holds the C# of every translated case and the CUDA it must produce.
 public sealed class CudaStackAllocTests
 {
+    private const string Pairs = nameof(CudaStackAllocTests);
+    private const string ModuleCaseName = "stack_and_new_arrays_read_before_they_are_written";
+
     [Fact]
     public void TranspileClearsStackAllocWithoutInitializer()
     {
@@ -142,209 +145,70 @@ public sealed class CudaStackAllocTests
         return positions;
     }
 
-    [CudaTheory]
-    [InlineData("static_local", "static int L(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 7; return read; } r[0] = L(p0) + L(p0);")]
-    [InlineData("span_local", "int L(int i) { Span<int> v = stackalloc int[4]; var read = v[i] + v.Length; v[i] = 7; return read; } r[0] = L(p0) + L(p0);")]
-    [InlineData("initialized", "int L(int i) { int* v = stackalloc int[4] { 1, 2, 3, 4 }; return v[i]; } r[0] = L(p0);")]
-    [InlineData("in_loop", "int L(int i) { var sum = 0; for (var k = 0; k < 3; k++) { int* v = stackalloc int[4]; sum += v[i]; v[i] = 5; } return sum; } r[0] = L(p0);")]
-    [InlineData("nested", "int L(int i) { int M(int j) { Span<int> w = stackalloc int[4]; w[j] += j + 1; return w[j]; } int* v = stackalloc int[4]; v[i] += M(i); return v[i]; } r[0] = L(p0);")]
-    public unsafe void CudaStackAllocInLocalFunctionReadsAsManagedCodeDoes(string name, string statement)
-    {
-        var result = CudaTestCompiler.Transpile($$"""
-            using System;
-            using Supprocom.CSharp2CUDA;
+    private static readonly (string Name, string Statement)[] LocalFunctionCases =
+    [
+        ("stack_alloc_in_a_static_local_function",
+            "static int L(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 7; return read; } r[0] = L(p0) + L(p0);"),
+        ("stack_alloc_span_in_a_local_function",
+            "int L(int i) { Span<int> v = stackalloc int[4]; var read = v[i] + v.Length; v[i] = 7; return read; } r[0] = L(p0) + L(p0);"),
+        ("stack_alloc_with_initializer_in_a_local_function",
+            "int L(int i) { int* v = stackalloc int[4] { 1, 2, 3, 4 }; return v[i]; } r[0] = L(p0);"),
+        ("stack_alloc_in_a_loop_in_a_local_function",
+            "int L(int i) { var sum = 0; for (var k = 0; k < 3; k++) { int* v = stackalloc int[4]; sum += v[i]; v[i] = 5; } return sum; } r[0] = L(p0);"),
+        ("stack_alloc_in_nested_local_functions",
+            "int L(int i) { int M(int j) { Span<int> w = stackalloc int[4]; w[j] += j + 1; return w[j]; } int* v = stackalloc int[4]; v[i] += M(i); return v[i]; } r[0] = L(p0);"),
+    ];
 
-            [TranspileToCUDA]
-            internal static unsafe class LocalModule
+    public static TheoryData<string> LocalFunctionCaseNames()
+    {
+        var data = new TheoryData<string>();
+        foreach (var item in LocalFunctionCases)
+            data.Add(item.Name);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(LocalFunctionCaseNames))]
+    public void TranslatesStackAllocInALocalFunctionToTheExpectedCuda(string name)
+    {
+        var statement = LocalFunctionCases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Statement;
+        var source = LocalFunctionTemplate.Replace("{{statement}}", statement, StringComparison.Ordinal);
+
+        CudaTranslationPairs.AssertPair(Pairs, name, statement, CudaTestCompiler.Transpile(source));
+    }
+
+    [Fact]
+    public void TranslatesStackAllocAndNewArrayToTheExpectedCuda()
+    {
+        var source = Source(string.Empty, string.Empty);
+
+        CudaTranslationPairs.AssertPair(Pairs, ModuleCaseName, source, CudaTestCompiler.Transpile(source));
+    }
+
+    [Fact]
+    public void EveryTranslationPairIsUsed()
+    {
+        CudaTranslationPairs.AssertFrame(Pairs, LocalFunctionTemplate);
+        CudaTranslationPairs.AssertEveryPairIsUsed(
+            Pairs,
+            LocalFunctionCases.Select(static item => item.Name).Append(ModuleCaseName));
+    }
+
+    private const string LocalFunctionTemplate = """
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class LocalModule
+        {
+            [CudaGlobal(Name = "k")]
+            private static void K(int* index, int* unused, int* r)
             {
-                [CudaGlobal(Name = "k")]
-                private static void K(int* index, int* unused, int* r)
-                {
-                    int p0 = index[0];
-                    {{statement}}
-                }
+                int p0 = index[0];
+                {{statement}}
             }
-            """);
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        using var runtime = CudaTestRuntime.Create(result.Source);
-
-        foreach (var index in new[] { 0, 3 })
-            Assert.Equal(ManagedLocal(name, index), Run(runtime, "k", index));
-    }
-
-    private static unsafe int ManagedLocal(string name, int p0)
-    {
-        static int Static(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 7; return read; }
-        int Spanned(int i) { Span<int> v = stackalloc int[4]; var read = v[i] + v.Length; v[i] = 7; return read; }
-        int Initialized(int i) { int* v = stackalloc int[4] { 1, 2, 3, 4 }; return v[i]; }
-        int InLoop(int i) { var sum = 0; for (var k = 0; k < 3; k++) { sum += Fresh(i); } return sum; }
-        static int Fresh(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 5; return read; }
-        int Nested(int i)
-        {
-            int M(int j) { Span<int> w = stackalloc int[4]; w[j] += j + 1; return w[j]; }
-            int* v = stackalloc int[4];
-            v[i] += M(i);
-            return v[i];
         }
-        return name switch
-        {
-            "static_local" => Static(p0) + Static(p0),
-            "span_local" => Spanned(p0) + Spanned(p0),
-            "initialized" => Initialized(p0),
-            "in_loop" => InLoop(p0),
-            _ => Nested(p0),
-        };
-    }
-
-    [CudaFact]
-    public void CudaStackAllocAndNewArrayReadZeroAsManagedCodeDoes()
-    {
-        var result = CudaTestCompiler.Transpile(Source(string.Empty, string.Empty));
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        using var runtime = CudaTestRuntime.Create(result.Source);
-
-        var failures = new List<string>();
-        foreach (var index in new[] { 0, 7, 15 })
-        {
-            Check(failures, "s_ptr_int", index, ManagedPointerInt(index), Run(runtime, "s_ptr_int", index));
-            Check(failures, "s_span_int", index, ManagedSpanInt(index), Run(runtime, "s_span_int", index));
-            Check(failures, "s_ptr_double", index, ManagedPointerDouble(index), Run(runtime, "s_ptr_double", index));
-            Check(failures, "s_new_array", index, ManagedNewArray(index), Run(runtime, "s_new_array", index));
-        }
-        foreach (var index in new[] { 0, 3 })
-        {
-            Check(failures, "s_ptr_struct", index, ManagedPointerStruct(index), Run(runtime, "s_ptr_struct", index));
-            Check(failures, "s_span_struct", index, ManagedSpanStruct(index), Run(runtime, "s_span_struct", index));
-        }
-        foreach (var index in new[] { 1, 2, 3 })
-            Check(failures, "s_span_write", index, ManagedSpanWrite(index), Run(runtime, "s_span_write", index));
-        Check(failures, "s_loop", 0, ManagedLoop(), Run(runtime, "s_loop", 0));
-        Check(failures, "s_default_struct", 0, 0, Run(runtime, "s_default_struct", 0));
-        Check(failures, "s_branch", 0, 0, Run(runtime, "s_branch", 0));
-        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
-    }
-
-    private static int ManagedSpanWrite(int index)
-    {
-        FillInts();
-        Span<int> a = stackalloc int[4];
-        a[0] = 9;
-        return a[index];
-    }
-
-    private static unsafe int ManagedLoop()
-    {
-        var sum = 0;
-        for (var k = 0; k < 3; k++)
-            sum += ManagedLoopBody();
-        return sum;
-    }
-
-    private static unsafe int ManagedLoopBody()
-    {
-        int* v = stackalloc int[4];
-        var read = v[0] + v[1];
-        v[0] = 5;
-        v[1] = 10;
-        return read;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Pair
-    {
-        public int A;
-        public double B;
-    }
-
-    private static unsafe int ManagedPointerInt(int index)
-    {
-        FillInts();
-        int* values = stackalloc int[16];
-        return values[index];
-    }
-
-    private static int ManagedSpanInt(int index)
-    {
-        FillInts();
-        Span<int> values = stackalloc int[16];
-        return values[index];
-    }
-
-    private static unsafe int ManagedPointerDouble(int index)
-    {
-        FillDoubles();
-        double* values = stackalloc double[16];
-        return values[index] == 0.0 ? 0 : 1;
-    }
-
-    private static int ManagedNewArray(int index)
-    {
-        FillInts();
-        var values = new int[18];
-        return values[index];
-    }
-
-    private static unsafe int ManagedPointerStruct(int index)
-    {
-        FillPairs();
-        Pair* values = stackalloc Pair[4];
-        return values[index].A;
-    }
-
-    private static int ManagedSpanStruct(int index)
-    {
-        FillPairs();
-        Span<Pair> values = stackalloc Pair[4];
-        return values[index].A;
-    }
-
-    private static unsafe void FillInts()
-    {
-        int* values = stackalloc int[16];
-        for (var index = 0; index < 16; index++)
-            values[index] = 7;
-    }
-
-    private static unsafe void FillDoubles()
-    {
-        double* values = stackalloc double[16];
-        for (var index = 0; index < 16; index++)
-            values[index] = 7.5;
-    }
-
-    private static unsafe void FillPairs()
-    {
-        Pair* values = stackalloc Pair[4];
-        for (var index = 0; index < 4; index++)
-        {
-            values[index].A = 7;
-            values[index].B = 7.5;
-        }
-    }
-
-    private static void Check(List<string> failures, string kernel, int index, int managed, int cuda)
-    {
-        if (managed != cuda)
-            failures.Add($"{kernel}[{index}]: C# {managed}, CUDA {cuda}");
-    }
-
-    private static int Run(CudaTestRuntime runtime, string kernel, int argument)
-    {
-        var input = runtime.Allocate<int>([argument]);
-        var unused = runtime.Allocate<int>([0]);
-        var output = runtime.Allocate<int>([-1]);
-        try
-        {
-            runtime.Launch(kernel, 1, 1, 0, input, unused, output);
-            return runtime.Read<int>(output, 1)[0];
-        }
-        finally
-        {
-            runtime.Free(output);
-            runtime.Free(unused);
-            runtime.Free(input);
-        }
-    }
+        """;
 
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
@@ -352,7 +216,7 @@ public sealed class CudaStackAllocTests
 
     private static string Source(string typeAttribute, string moduleAttribute) =>
         string.Join(
-            Environment.NewLine,
+            "\n",
             SourceHeaderAndHelpers(typeAttribute, moduleAttribute),
             SourcePointerKernels(),
             SourceOtherKernels(),

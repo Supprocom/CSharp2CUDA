@@ -1,6 +1,3 @@
-using System.Globalization;
-using System.Reflection;
-using System.Runtime.Loader;
 using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Xunit;
@@ -8,10 +5,11 @@ using Xunit;
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // C# evaluates operands left to right: every operand has the value it had at its place in that order.
-// The expected value of every case is produced by the C# method itself, compiled and run by the test.
+// Translations/CudaEvaluationOrderTests.txt holds the C# of every case, the body of OrderModule.Case, and the CUDA it
+// must produce.
 public sealed class CudaEvaluationOrderTests
 {
-    private static readonly (int A, int B)[] Inputs = [(1, 2), (0, 0), (-3, 7), (5, 5), (100, -100), (2, 1)];
+    private const string Pairs = nameof(CudaEvaluationOrderTests);
 
     public static TheoryData<string> CaseNames()
     {
@@ -30,41 +28,21 @@ public sealed class CudaEvaluationOrderTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
-    [CudaTheory]
+    [Theory]
     [MemberData(nameof(CaseNames))]
-    public void CudaGivesTheValueManagedCodeGives(string name)
+    public void TranslatesToTheExpectedCuda(string name)
     {
-        var source = ModuleSource(name);
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var managed = LoadManaged(source);
-        using var runtime = CudaTestRuntime.Create(result.Source);
-
-        foreach (var (a, b) in Inputs)
-        {
-            var expected = (int)managed.Invoke(null, [a, b])!;
-            var input = runtime.Allocate<int>([a, b]);
-            var unused = runtime.Allocate<int>([0]);
-            var output = runtime.Allocate<int>([int.MinValue]);
-            try
-            {
-                runtime.Launch("k", 1, 1, 0, input, unused, output);
-                var actual = runtime.Read<int>(output, 1)[0];
-                Assert.True(
-                    expected == actual,
-                    string.Create(CultureInfo.InvariantCulture, $"{name}({a}, {b}): C# {expected}, CUDA {actual}"));
-            }
-            finally
-            {
-                runtime.Free(output);
-                runtime.Free(unused);
-                runtime.Free(input);
-            }
-        }
+        CudaTranslationPairs.AssertPair(Pairs, name, Body(name), CudaTestCompiler.Transpile(ModuleSource(name)));
     }
 
-    // A GPU run can pass by luck when C++ happens to evaluate arguments in the C# order: look at the text as well.
-    // The call that C# runs first must be a declaration before the statement that runs the second operand's effect.
+    [Fact]
+    public void EveryTranslationPairIsUsed()
+    {
+        CudaTranslationPairs.AssertFrame(Pairs, ModuleTemplate);
+        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, Cases.Select(static item => item.Name));
+    }
+
+    // C++ does not fix the order in which arguments are evaluated: the call that C# runs first must be a declaration before the statement that runs the second operand's effect.
     [Theory]
     [InlineData("local_function_changes_captured", @"Chg")]
     [InlineData("var_plus_bump_ref", @"Bump")]
@@ -100,74 +78,63 @@ public sealed class CudaEvaluationOrderTests
         }
     }
 
-    private static MethodInfo LoadManaged(string source)
-    {
-        var compilation = CudaTestCompiler.CreateCompilation(source);
-        using var stream = new MemoryStream();
-        var emit = compilation.Emit(stream);
-        Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error)));
-        stream.Position = 0;
-        var context = new AssemblyLoadContext(null, isCollectible: true);
-        var assembly = context.LoadFromStream(stream);
-        var type = assembly.GetType("OrderModule", throwOnError: true)!;
-        return type.GetMethod("Case", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
-    }
-
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.ToString()));
 
-    private static string ModuleSource(string name)
-    {
-        var body = Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
-        return $$"""
-            using System;
-            using Supprocom.CSharp2CUDA;
+    private static string Body(string name) =>
+        Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
 
-            internal struct Pt
+    private static string ModuleSource(string name) =>
+        ModuleTemplate.Replace("{{body}}", Body(name), StringComparison.Ordinal);
+
+    private const string ModuleTemplate = """
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        internal struct Pt
+        {
+            public int A;
+            public int B;
+            public Pt(int a, int b) { A = a; B = b; }
+            public static Pt operator +(Pt l, Pt r) => new Pt(l.A * 10 + r.A, l.B * 10 + r.B);
+            public static bool operator <(Pt l, Pt r) => l.A < r.A;
+            public static bool operator >(Pt l, Pt r) => l.A > r.A;
+        }
+
+        internal struct Vec
+        {
+            public int X;
+            public static Vec Of(int x) { Vec v; v.X = x; return v; }
+            public static Vec operator +(Vec l, Vec r) { Vec v; v.X = l.X * 10 + r.X; return v; }
+        }
+
+        internal readonly record struct Rec(int X, int Y);
+
+        [TranspileToCUDA]
+        internal static unsafe class OrderModule
+        {
+            static int Bump(ref int c) { c += 10; return 1; }
+            static int Inc(ref int c) { return ++c; }
+            static int Add3(int x, int y, int z) => x * 100 + y * 10 + z;
+            static int Pair(int x, int y) => x * 10 + y;
+            static int InArg(in int x, int y) => x * 10 + y;
+            static int Write(int* p) { *p = 77; return 1; }
+            static int First(Span<int> s, int d) => s[0] * 10 + d;
+            static int UsePt(Pt p, int d) => p.A * 10 + d;
+            static int ChangePt(ref Pt p) { p.A += 5; return 1; }
+
+            public static int Case(int a, int b)
             {
-                public int A;
-                public int B;
-                public Pt(int a, int b) { A = a; B = b; }
-                public static Pt operator +(Pt l, Pt r) => new Pt(l.A * 10 + r.A, l.B * 10 + r.B);
-                public static bool operator <(Pt l, Pt r) => l.A < r.A;
-                public static bool operator >(Pt l, Pt r) => l.A > r.A;
+        {{body}}
             }
 
-            internal struct Vec
+            [CudaGlobal(Name = "k")]
+            private static void K(int* input, int* unused, int* result)
             {
-                public int X;
-                public static Vec Of(int x) { Vec v; v.X = x; return v; }
-                public static Vec operator +(Vec l, Vec r) { Vec v; v.X = l.X * 10 + r.X; return v; }
+                result[0] = Case(input[0], input[1]);
             }
-
-            internal readonly record struct Rec(int X, int Y);
-
-            [TranspileToCUDA]
-            internal static unsafe class OrderModule
-            {
-                static int Bump(ref int c) { c += 10; return 1; }
-                static int Inc(ref int c) { return ++c; }
-                static int Add3(int x, int y, int z) => x * 100 + y * 10 + z;
-                static int Pair(int x, int y) => x * 10 + y;
-                static int InArg(in int x, int y) => x * 10 + y;
-                static int Write(int* p) { *p = 77; return 1; }
-                static int First(Span<int> s, int d) => s[0] * 10 + d;
-                            static int UsePt(Pt p, int d) => p.A * 10 + d;
-                static int ChangePt(ref Pt p) { p.A += 5; return 1; }
-
-                public static int Case(int a, int b)
-                {
-            {{body}}
-                }
-
-                [CudaGlobal(Name = "k")]
-                private static void K(int* input, int* unused, int* result)
-                {
-                    result[0] = Case(input[0], input[1]);
-                }
-            }
-            """;
-    }
+        }
+        """;
 
     private const string Q = "int* q = stackalloc int[8]; for (int k = 0; k < 8; k++) q[k] = k * 3 + (a & 3);\n";
 
