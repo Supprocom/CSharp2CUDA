@@ -8,9 +8,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $PackageVersion,
 
-    [string] $ExpectedCommit,
-
-    [string] $ExpectedBranch
+    [string] $ExpectedCommit
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,12 +25,6 @@ if ([string]::IsNullOrWhiteSpace($ExpectedCommit)) {
 }
 if ($ExpectedCommit -notmatch '^[0-9a-fA-F]{40}$') {
     throw 'The expected repository commit is invalid.'
-}
-if ([string]::IsNullOrWhiteSpace($ExpectedBranch)) {
-    $ExpectedBranch = (& git -C $repositoryRoot branch --show-current).Trim()
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ExpectedBranch)) {
-        throw 'Cannot read the repository branch.'
-    }
 }
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package.FullName).Hash
 $runBase = [System.IO.Path]::GetFullPath($RunDirectory)
@@ -284,7 +276,6 @@ function Test-AuditChain {
         $packageRoot,
         $repositoryRoot,
         $ExpectedCommit,
-        $ExpectedBranch,
         $PackageVersion
     )) | Out-Null
 }
@@ -766,7 +757,7 @@ foreach ($function in Get-ChildItem -Path 'function:' | Where-Object {
 }
 $variables = @{}
 foreach ($name in @(
-        'ExpectedBranch', 'ExpectedCommit', 'PackageVersion', 'evidenceRoot',
+        'ExpectedCommit', 'PackageVersion', 'evidenceRoot',
         'generatorAssembly', 'generatorOutput', 'hash', 'lookalikeAssembly', 'lookalikeOutput',
         'nugetPath', 'packageRoot', 'packagesRoot', 'repositoryRoot', 'runRoot', 'testsRoot')) {
     $variables[$name] = Get-Variable -Name $name -ValueOnly

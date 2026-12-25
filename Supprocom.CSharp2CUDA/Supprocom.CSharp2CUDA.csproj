@@ -99,7 +99,13 @@ Security support until December 2031</PackageReleaseNotes>
 
   <Target Name="ValidatePackageProvenance" BeforeTargets="_IntermediatePack">
     <Error Condition="'$(RepositoryCommit)' == ''" Text="RepositoryCommit is required for package creation." />
-    <Error Condition="'$(RepositoryBranch)' == ''" Text="RepositoryBranch is required for package creation." />
+  </Target>
+
+  <!-- The package names its commit and no branch, also when the SDK or the caller sets one. -->
+  <Target Name="RemoveRepositoryBranch" BeforeTargets="GenerateNuspec" DependsOnTargets="_InitializeNuspecRepositoryInformationProperties">
+    <PropertyGroup>
+      <RepositoryBranch></RepositoryBranch>
+    </PropertyGroup>
   </Target>
 
   <Target Name="BuildPackageTools" BeforeTargets="_GetPackageFiles">
@@ -107,14 +113,14 @@ Security support until December 2031</PackageReleaseNotes>
              Targets="Build"
              BuildInParallel="false"
              Condition="'$(NoBuild)' != 'true'"
-             Properties="Configuration=$(Configuration);BuildProjectReferences=false;Version=$(Version);PackageVersion=$(PackageVersion);RepositoryCommit=$(RepositoryCommit);RepositoryBranch=$(RepositoryBranch);ContinuousIntegrationBuild=$(ContinuousIntegrationBuild)">
+             Properties="Configuration=$(Configuration);BuildProjectReferences=false;Version=$(Version);PackageVersion=$(PackageVersion);RepositoryCommit=$(RepositoryCommit);ContinuousIntegrationBuild=$(ContinuousIntegrationBuild)">
       <Output TaskParameter="TargetOutputs" ItemName="_CudaBuildAssembly" />
     </MSBuild>
     <MSBuild Projects="..\Supprocom.CSharp2CUDA.Compiler\Supprocom.CSharp2CUDA.Compiler.csproj"
              Targets="Build"
              BuildInParallel="false"
              Condition="'$(NoBuild)' != 'true'"
-             Properties="Configuration=$(Configuration);BuildProjectReferences=false;Version=$(Version);PackageVersion=$(PackageVersion);RepositoryCommit=$(RepositoryCommit);RepositoryBranch=$(RepositoryBranch);ContinuousIntegrationBuild=$(ContinuousIntegrationBuild)">
+             Properties="Configuration=$(Configuration);BuildProjectReferences=false;Version=$(Version);PackageVersion=$(PackageVersion);RepositoryCommit=$(RepositoryCommit);ContinuousIntegrationBuild=$(ContinuousIntegrationBuild)">
       <Output TaskParameter="TargetOutputs" ItemName="_CudaCompilerAssembly" />
     </MSBuild>
     <ItemGroup>

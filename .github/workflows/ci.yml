@@ -48,13 +48,11 @@ jobs:
             --configuration Release --no-restore \
             --output artifacts/package \
             -p:RepositoryCommit=$GITHUB_SHA \
-            -p:RepositoryBranch=$GITHUB_REF_NAME \
             -p:ContinuousIntegrationBuild=true
           dotnet pack Supprocom.CSharp2CUDA.Tool/Supprocom.CSharp2CUDA.Tool.csproj \
             --configuration Release --no-restore \
             --output artifacts/package \
             -p:RepositoryCommit=$GITHUB_SHA \
-            -p:RepositoryBranch=$GITHUB_REF_NAME \
             -p:ContinuousIntegrationBuild=true
 
       - name: Verify exact packages
@@ -68,7 +66,6 @@ jobs:
           -RunDirectory $env:CSHARP2CUDA_RUN_DIRECTORY
           -PackageVersion $env:CSHARP2CUDA_PACKAGE_VERSION
           -ExpectedCommit $env:GITHUB_SHA
-          -ExpectedBranch $env:GITHUB_REF_NAME
 
       - name: Retain exact packages and verification evidence
         uses: actions/upload-artifact@v4
