@@ -8,6 +8,7 @@ using Microsoft.Build.Locator;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.MSBuild;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Supprocom.CSharp2CUDA.Tool;
 
@@ -56,6 +57,8 @@ internal static class CudaProjectLoader
                     "Roslyn did not create a C# compilation for the project.");
             }
 
+            await RefuseUnreadableSourcesAsync(project.Solution, cancellationToken).ConfigureAwait(false);
+
             compilation = ReplaceCoreReference(compilation);
             var compilationErrors = compilation.GetDiagnostics(cancellationToken)
                 .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
@@ -73,6 +76,33 @@ internal static class CudaProjectLoader
             workspace.Dispose();
             throw;
         }
+    }
+
+    // Roslyn gives a source file that it cannot read an empty text and no workspace diagnostic,
+    // so every empty text is read here to tell an empty file from a lost one.
+    private static async Task RefuseUnreadableSourcesAsync(
+        Solution solution,
+        CancellationToken cancellationToken)
+    {
+        var unreadable = new List<string>();
+        foreach (var document in solution.Projects.SelectMany(static project => project.Documents))
+        {
+            var text = await document.GetTextAsync(cancellationToken).ConfigureAwait(false);
+            if (text.Length != 0 || document.FilePath is not { } path)
+                continue;
+            try
+            {
+                using var stream = File.OpenRead(path);
+                _ = SourceText.From(stream, throwIfBinaryDetected: true);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                unreadable.Add($"Source file '{path}' cannot be read: {exception.Message}");
+            }
+        }
+        if (unreadable.Count > 0)
+            throw new ToolException("CS2CUDA102", string.Join(Environment.NewLine, unreadable));
     }
 
     private static string ValidateProjectPath(string projectPath)
