@@ -114,6 +114,7 @@ internal sealed class CudaEmissionPlan
     private readonly HashSet<IParameterSymbol> writableViewParameters =
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<string> reportedTypes = new(StringComparer.Ordinal);
+    private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
 
     private CudaEmissionPlan(
         CSharpCompilation compilation,
@@ -125,7 +126,7 @@ internal sealed class CudaEmissionPlan
         symbols = new CudaSymbolCatalog(compilation);
         Units = units.Select(unit => new CudaUnitPlan(
             unit,
-            compilation.GetSemanticModel(unit.SyntaxTree, ignoreAccessibility: true)))
+            GetSemanticModel(unit)))
             .ToImmutableArray();
     }
 
@@ -155,8 +156,17 @@ internal sealed class CudaEmissionPlan
         return plan;
     }
 
-    public SemanticModel GetSemanticModel(SyntaxNode node) =>
-        compilation.GetSemanticModel(node.SyntaxTree, ignoreAccessibility: true);
+    // One model for each file: a model keeps what it has bound, a new one binds the whole member again.
+    public SemanticModel GetSemanticModel(SyntaxNode node)
+    {
+        if (!semanticModels.TryGetValue(node.SyntaxTree, out var model))
+        {
+            model = compilation.GetSemanticModel(node.SyntaxTree, ignoreAccessibility: true);
+            semanticModels.Add(node.SyntaxTree, model);
+        }
+
+        return model;
+    }
 
     public string GetIdentifier(ISymbol symbol) =>
         identifierNames.TryGetValue(symbol, out var name) ? name : symbol.Name;
