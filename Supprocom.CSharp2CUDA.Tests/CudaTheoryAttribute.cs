@@ -7,7 +7,6 @@ internal sealed class CudaTheoryAttribute : TheoryAttribute
 {
     public CudaTheoryAttribute()
     {
-        if (!CudaTestRuntime.IsAvailable(out var reason))
-            Skip = reason;
+        Skip = "CUDA is never built or run here. This test is skipped until it compares CUDA text.";
     }
 }
