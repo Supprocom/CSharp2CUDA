@@ -3255,6 +3255,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     RefKind.Ref or RefKind.Out => argument.Value,
                 IReturnOperation returned when function.Symbol.ReturnsByRef =>
                     returned.ReturnedValue,
+                IInvocationOperation { Instance: { } instance } memberCall
+                    when IsWrittenReceiver(instance, memberCall.TargetMethod, function) => instance,
+                IPropertyReferenceOperation { Instance: { } instance, Property.GetMethod: { } getter }
+                    when IsWrittenReceiver(instance, getter, function) => instance,
                 _ => null
             };
             if (writeTarget is not null &&
@@ -3467,6 +3471,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
         return false;
     }
+
+    // A member of a struct that writes changes what it is called on.
+    private bool IsWrittenReceiver(IOperation instance, IMethodSymbol member, CudaFunctionPlan function) =>
+        CudaStorageAnalysis.MayWriteReceiver(instance, member, function) && !OnlyReads(ResolveMethod(member, function));
 
     private bool IsViewWriteTargetDerived(
         IOperation operation,
