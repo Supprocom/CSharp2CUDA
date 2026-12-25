@@ -207,11 +207,50 @@ public sealed unsafe class CudaStructOrderTests
     // it is translated instead, the failure says whether the values were C#'s.
     private static void PackedMatches(string body, bool refused = false)
     {
+        var compilation = CreatePackedCompilation(body);
+        var assembly = Load(compilation);
+        var type = assembly.GetType("Packed")!.MakePointerType();
+        var run = assembly.GetType("Module")!.GetMethod("Run")!;
+        var initial = new byte[Bytes];
+        for (var index = 0; index < initial.Length; index++)
+            initial[index] = (byte)((index * 31 + 5) % 97);
+        var managed = (byte[])initial.Clone();
+        var expected = new long[Count];
+        fixed (byte* bytes = managed)
+        {
+            for (var index = 0; index < Count; index++)
+                expected[index] = (long)run.Invoke(null, [Pointer.Box(bytes, type), index])!;
+        }
+        var result = CudaTestCompiler.Transpile(compilation);
+        if (refused && !result.Succeeded)
+        {
+            Assert.All(result.Diagnostics, static item => Assert.Equal("CS2CUDA005", item.Id));
+            return;
+        }
+        Assert.True(result.Succeeded, "REFUSED " + string.Join(Environment.NewLine, result.Diagnostics));
+        using var runtime = CudaTestRuntime.Create(result.Source);
+        var memory = runtime.Allocate<byte>(initial);
+        var output = runtime.Allocate<long>(new long[Count]);
+        runtime.Launch("k", 1, Count, 0, memory, output, Count);
+        var actual = runtime.Read<long>(output, Count);
+        Assert.True(
+            expected.AsSpan().SequenceEqual(actual),
+            $"VALUE C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
+        var device = runtime.Read<byte>(memory, Bytes);
+        var first = 0;
+        while (first < Bytes && managed[first] == device[first])
+            first++;
+        Assert.True(first == Bytes, first < Bytes ? $"MEMORY byte {first}: C# {managed[first]} GPU {device[first]}" : string.Empty);
+        Assert.False(refused, "ACCEPTED, and the values and the memory are C#'s; this form is to be refused");
+    }
+
+    private static Microsoft.CodeAnalysis.CSharp.CSharpCompilation CreatePackedCompilation(string body)
+    {
         // A version without struct methods refuses a module that declares one, so only the cases that call them do.
         var methods = body.Contains(".In.", StringComparison.Ordinal)
             ? "public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;"
             : string.Empty;
-        var compilation = CudaTestCompiler.CreateCompilation($$"""
+        return CudaTestCompiler.CreateCompilation($$"""
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
 
@@ -248,40 +287,6 @@ public sealed unsafe class CudaStructOrderTests
                 }
             }
             """);
-        var assembly = Load(compilation);
-        var type = assembly.GetType("Packed")!.MakePointerType();
-        var run = assembly.GetType("Module")!.GetMethod("Run")!;
-        var initial = new byte[Bytes];
-        for (var index = 0; index < initial.Length; index++)
-            initial[index] = (byte)((index * 31 + 5) % 97);
-        var managed = (byte[])initial.Clone();
-        var expected = new long[Count];
-        fixed (byte* bytes = managed)
-        {
-            for (var index = 0; index < Count; index++)
-                expected[index] = (long)run.Invoke(null, [Pointer.Box(bytes, type), index])!;
-        }
-        var result = CudaTestCompiler.Transpile(compilation);
-        if (refused && !result.Succeeded)
-        {
-            Assert.All(result.Diagnostics, static item => Assert.Equal("CS2CUDA005", item.Id));
-            return;
-        }
-        Assert.True(result.Succeeded, "REFUSED " + string.Join(Environment.NewLine, result.Diagnostics));
-        using var runtime = CudaTestRuntime.Create(result.Source);
-        var memory = runtime.Allocate<byte>(initial);
-        var output = runtime.Allocate<long>(new long[Count]);
-        runtime.Launch("k", 1, Count, 0, memory, output, Count);
-        var actual = runtime.Read<long>(output, Count);
-        Assert.True(
-            expected.AsSpan().SequenceEqual(actual),
-            $"VALUE C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
-        var device = runtime.Read<byte>(memory, Bytes);
-        var first = 0;
-        while (first < Bytes && managed[first] == device[first])
-            first++;
-        Assert.True(first == Bytes, first < Bytes ? $"MEMORY byte {first}: C# {managed[first]} GPU {device[first]}" : string.Empty);
-        Assert.False(refused, "ACCEPTED, and the values and the memory are C#'s; this form is to be refused");
     }
 
     private static Assembly Load(Microsoft.CodeAnalysis.CSharp.CSharpCompilation compilation)

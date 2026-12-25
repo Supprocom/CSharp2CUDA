@@ -53,14 +53,16 @@ internal static class CudaTrapChild
             error = child.StandardError.ReadToEndAsync(timeout.Token);
             await child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (timeout.IsCancellationRequested)
         {
             // A child that runs on keeps holding the GPU.
             child.Kill(entireProcessTree: true);
             await child.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
-            throw new TimeoutException(string.Create(
-                CultureInfo.InvariantCulture,
-                $"The child process of kernel {kernel} ran longer than {limit.TotalSeconds} s and was killed."));
+            throw new TimeoutException(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"The child process of kernel {kernel} ran longer than {limit.TotalSeconds} s and was killed."),
+                exception);
         }
         var errorText = await error.ConfigureAwait(false);
         Assert.True(

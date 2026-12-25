@@ -100,7 +100,7 @@ public sealed class CudaTrapTests
     [InlineData("readonly_span_read", 4)]
     [InlineData("readonly_span_read", int.MinValue)]
     [InlineData("readonly_span_from_end", 5)]
-    public Task CudaSpanIndexOutOfRangeTrapsTheLaunch(string kernel, int index) => Trapped(kernel, index, 0);
+    public Task CudaSpanIndexOutOfRangeTrapsTheLaunch(string kernel, int index) => TrappedAsync(kernel, index, 0);
 
     [CudaTheory]
     [InlineData("array_read", -1)]
@@ -115,7 +115,7 @@ public sealed class CudaTrapTests
     [InlineData("array_from_end", 0)]
     [InlineData("array_from_end", 5)]
     [InlineData("array_from_end", -1)]
-    public Task CudaArrayIndexOutOfRangeTrapsTheLaunch(string kernel, int index) => Trapped(kernel, index, 0);
+    public Task CudaArrayIndexOutOfRangeTrapsTheLaunch(string kernel, int index) => TrappedAsync(kernel, index, 0);
 
     [CudaTheory]
     [InlineData("int_divide", 5, 0)]
@@ -135,7 +135,7 @@ public sealed class CudaTrapTests
     [InlineData("short_divide_assign", 5, 0)]
     [InlineData("divisor_evaluated_once", 5, 0)]
     public Task CudaIntegerDivisionByZeroTrapsTheLaunch(string kernel, long left, long right) =>
-        Trapped(kernel, left, right);
+        TrappedAsync(kernel, left, right);
 
     [CudaTheory]
     [InlineData("slice_start", -1, 0)]
@@ -153,23 +153,23 @@ public sealed class CudaTrapTests
     [InlineData("span_range", -1, 2)]
     [InlineData("array_range", 3, 1)]
     [InlineData("array_range", 0, 5)]
-    public Task CudaSliceOutOfRangeTrapsTheLaunch(string kernel, int start, int end) => Trapped(kernel, start, end);
+    public Task CudaSliceOutOfRangeTrapsTheLaunch(string kernel, int start, int end) => TrappedAsync(kernel, start, end);
 
     [CudaTheory]
     [InlineData("copy_to", 3, 2)]
     public Task CudaCopyToAShortDestinationTrapsTheLaunch(string kernel, int source, int target) =>
-        Trapped(kernel, source, target);
+        TrappedAsync(kernel, source, target);
 
     [CudaTheory]
     [InlineData("null_array_read")]
     [InlineData("null_array_length")]
-    public Task CudaNullArrayAccessTrapsTheLaunch(string kernel) => Trapped(kernel, 0, 0);
+    public Task CudaNullArrayAccessTrapsTheLaunch(string kernel) => TrappedAsync(kernel, 0, 0);
 
     [CudaTheory]
     [InlineData("new_array_length")]
     [InlineData("stackalloc_length")]
     [InlineData("span_from_pointer")]
-    public Task CudaNegativeLengthTrapsTheLaunch(string kernel) => Trapped(kernel, -1, 0);
+    public Task CudaNegativeLengthTrapsTheLaunch(string kernel) => TrappedAsync(kernel, -1, 0);
 
     [CudaTheory]
     [InlineData("sbyte_abs", sbyte.MinValue, 0)]
@@ -185,11 +185,11 @@ public sealed class CudaTrapTests
     [InlineData("double_sign", 0, 0)]
     [InlineData("float_sign", 0, 0)]
     [InlineData("mathf_sign", 0, 0)]
-    public Task CudaMathThatThrowsTrapsTheLaunch(string kernel, long left, long right) => Trapped(kernel, left, right);
+    public Task CudaMathThatThrowsTrapsTheLaunch(string kernel, long left, long right) => TrappedAsync(kernel, left, right);
 
     [CudaTheory]
     [InlineData("switch_expression")]
-    public Task CudaNonexhaustiveSwitchTrapsTheLaunch(string kernel) => Trapped(kernel, 3, 0);
+    public Task CudaNonexhaustiveSwitchTrapsTheLaunch(string kernel) => TrappedAsync(kernel, 3, 0);
 
     [CudaTheory]
     [InlineData("span_read", 3, 0)]
@@ -205,7 +205,7 @@ public sealed class CudaTrapTests
     [InlineData("index_evaluated_once", 2, 0)]
     [InlineData("index_before_value", 1, 0)]
     public Task CudaIndexedKernelGivesTheManagedValue(string kernel, int index, int unused) =>
-        SameValue(kernel, index, unused);
+        SameValueAsync(kernel, index, unused);
 
     [CudaTheory]
     [InlineData("int_divide", -7, 2)]
@@ -221,7 +221,7 @@ public sealed class CudaTrapTests
     [InlineData("short_divide_assign", short.MinValue, -1)]
     [InlineData("divisor_evaluated_once", 17, 5)]
     public Task CudaDividingKernelGivesTheManagedValue(string kernel, long left, long right) =>
-        SameValue(kernel, left, right);
+        SameValueAsync(kernel, left, right);
 
     [CudaTheory]
     [InlineData("slice_start", 4, 0)]
@@ -237,7 +237,8 @@ public sealed class CudaTrapTests
     [InlineData("new_array_length", 3, 0)]
     [InlineData("stackalloc_length", 3, 0)]
     [InlineData("span_from_pointer", 3, 0)]
-    public Task CudaViewKernelGivesTheManagedValue(string kernel, int left, int right) => SameValue(kernel, left, right);
+    public Task CudaViewKernelGivesTheManagedValue(string kernel, int left, int right) =>
+        SameValueAsync(kernel, left, right);
 
     [CudaTheory]
     [InlineData("sbyte_abs", -5, 0)]
@@ -255,7 +256,7 @@ public sealed class CudaTrapTests
     [InlineData("mathf_sign", -4, 0)]
     [InlineData("switch_expression", 2, 0)]
     public Task CudaValueKernelGivesTheManagedValue(string kernel, long left, long right) =>
-        SameValue(kernel, left, right);
+        SameValueAsync(kernel, left, right);
 
     // Forms that could throw and that have no translation, so no kernel can give a value for them.
     [Theory]
@@ -271,7 +272,7 @@ public sealed class CudaTrapTests
         CudaTestCompiler.AssertRefused(result);
     }
 
-    private static async Task Trapped(string name, long left, long right)
+    private static async Task TrappedAsync(string name, long left, long right)
     {
         Assert.ThrowsAny<Exception>(() => Managed(name, left, right));
 
@@ -280,7 +281,7 @@ public sealed class CudaTrapTests
         CudaTrapChild.AssertTrapped(line);
     }
 
-    private static async Task SameValue(string name, long left, long right)
+    private static async Task SameValueAsync(string name, long left, long right)
     {
         var expected = Managed(name, left, right);
 
