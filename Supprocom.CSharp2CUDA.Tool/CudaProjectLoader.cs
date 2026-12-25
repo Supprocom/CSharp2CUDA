@@ -27,22 +27,7 @@ internal static class CudaProjectLoader
         RegisterMSBuild();
         var model = CudaProjectModel.Load(projectPath);
         ValidateProject(model);
-        // The build warns about the same value; the tool does not run the build's analyzer.
-        if (!string.IsNullOrWhiteSpace(model.TranspileToCuda) &&
-            !bool.TryParse(model.TranspileToCuda, out _))
-        {
-            await error.WriteLineAsync(
-                $"Warning: CS2CUDA051: TranspileToCUDA is '{model.TranspileToCuda}', which is not a boolean. " +
-                "It is read as false: only classes with [TranspileToCUDA] are translated.").ConfigureAwait(false);
-        }
-        if (!string.IsNullOrWhiteSpace(model.TranspileToCudaOutputPath) &&
-            !(bool.TryParse(model.TranspileToCuda, out var entireProject) && entireProject))
-        {
-            await error.WriteLineAsync(
-                $"Warning: CS2CUDA052: TranspileToCUDAOutputPath is '{model.TranspileToCudaOutputPath}', but TranspileToCUDA " +
-                "is not true. The path is not used: a [TranspileToCUDA] path, or else the assembly name, names the output.")
-                .ConfigureAwait(false);
-        }
+        await WarnAboutUnusedPropertiesAsync(model, error).ConfigureAwait(false);
 
         var reported = new ConcurrentQueue<(WorkspaceDiagnosticKind Kind, string Message)>();
         var workspace = MSBuildWorkspace.Create(new Dictionary<string, string>(StringComparer.Ordinal)
@@ -149,6 +134,26 @@ internal static class CudaProjectLoader
         }
 
         return failures;
+    }
+
+    // The build warns about the same values; the tool does not run the build's analyzer.
+    private static async Task WarnAboutUnusedPropertiesAsync(CudaProjectModel model, TextWriter error)
+    {
+        if (!string.IsNullOrWhiteSpace(model.TranspileToCuda) &&
+            !bool.TryParse(model.TranspileToCuda, out _))
+        {
+            await error.WriteLineAsync(
+                $"Warning: CS2CUDA051: TranspileToCUDA is '{model.TranspileToCuda}', which is not a boolean. " +
+                "It is read as false: only classes with [TranspileToCUDA] are translated.").ConfigureAwait(false);
+        }
+        if (!string.IsNullOrWhiteSpace(model.TranspileToCudaOutputPath) &&
+            !(bool.TryParse(model.TranspileToCuda, out var entireProject) && entireProject))
+        {
+            await error.WriteLineAsync(
+                $"Warning: CS2CUDA052: TranspileToCUDAOutputPath is '{model.TranspileToCudaOutputPath}', but TranspileToCUDA " +
+                "is not true. The path is not used: a [TranspileToCUDA] path, or else the assembly name, names the output.")
+                .ConfigureAwait(false);
+        }
     }
 
     private static string ValidateProjectPath(string projectPath)

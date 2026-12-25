@@ -56,16 +56,7 @@ internal sealed record CudaProjectModel(
             var sourceFiles = GetSourceFiles(project, projectDirectory, intermediateRoot, leftOut);
             var analyzerFiles = GetProjectAnalyzers(project, projectPath, projectDirectory, intermediateRoot, leftOut);
             leftOut.AddRange(DescribeUncopiedItems(project));
-            if (bool.TryParse(project.GetPropertyValue("TranspileToCUDA"), out var entireProject) && entireProject)
-            {
-                leftOut.Add("The property TranspileToCUDA is not copied: " +
-                    "the scaffold translates only classes with [TranspileToCUDA].");
-                if (!string.IsNullOrWhiteSpace(project.GetPropertyValue("TranspileToCUDAOutputPath")))
-                {
-                    leftOut.Add("The property TranspileToCUDAOutputPath is not copied: " +
-                        "the output path of the scaffold is in its adapter.");
-                }
-            }
+            leftOut.AddRange(DescribeUncopiedProperties(project));
 
             return new CudaProjectModel(
                 projectPath,
@@ -140,6 +131,19 @@ internal sealed record CudaProjectModel(
                 !providers.Any(root => IsBelow(item.Xml.ContainingProject.FullPath, root)))
             .Select(item => $"{itemType} '{item.EvaluatedInclude}' is not in the scaffold: " +
                 "the scaffold copies only package and project references, additional files and analyzers."));
+    }
+
+    private static IEnumerable<string> DescribeUncopiedProperties(Microsoft.Build.Evaluation.Project project)
+    {
+        if (!bool.TryParse(project.GetPropertyValue("TranspileToCUDA"), out var entireProject) || !entireProject)
+            yield break;
+        yield return "The property TranspileToCUDA is not copied: " +
+            "the scaffold translates only classes with [TranspileToCUDA].";
+        if (!string.IsNullOrWhiteSpace(project.GetPropertyValue("TranspileToCUDAOutputPath")))
+        {
+            yield return "The property TranspileToCUDAOutputPath is not copied: " +
+                "the output path of the scaffold is in its adapter.";
+        }
     }
 
     private static ImmutableArray<CudaProjectItem> GetProjectAnalyzers(
