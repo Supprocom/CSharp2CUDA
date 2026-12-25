@@ -144,6 +144,7 @@ internal sealed class CudaEmissionPlan
 
     private bool usesAtomics;
     private bool usesReadOnly;
+    private bool usesInlineArrays;
 
     public bool UsesDotNetHelper(string name) => dotNetHelpers.Contains(name);
 
@@ -849,7 +850,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         // Where an address comes from is followed only in a module that the lowering accepts and that asks for it.
-        if ((usesAtomics || usesReadOnly) && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
+        if ((usesAtomics || usesReadOnly || usesInlineArrays) && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
             new CudaAddressAnalysis(this, diagnostics).Analyze();
     }
 
@@ -1426,6 +1427,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             length > 0)
         {
             inlineArrayLength = length;
+            usesInlineArrays = true;
             FormatType(pointer.PointedAtType, false, field.Declaration.Type.GetLocation());
         }
         else if (inlineArray is null)

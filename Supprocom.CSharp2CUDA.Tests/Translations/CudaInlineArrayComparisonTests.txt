@@ -1,0 +1,719 @@
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+internal unsafe struct P { [CudaInlineArray(4)] public int* V; public int N; public void Clear() { for (int* p = this.V; p != this.V + 4; p++) *p = 0; } }
+
+[TranspileToCUDA]
+public static unsafe class MeaningModule
+{
+    [CudaGlobal(Name = "k")]
+    private static void K([CudaReadOnly] int* input, int* result)
+    {
+        int a = input[0];
+        {{body}}
+    }
+}
+
+=== case other_memory_compared
+--- C#
+P x = default; x.N = a; P y = x; x.V[0] = a; int* p = result; result[0] = p == result + 1 ? x.V[0] : y.N;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* csharp2cuda_temp_1 = (x).V;
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_1)[0]);
+    (*(csharp2cuda_temp_2) = a);
+    int* p = result;
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    int csharp2cuda_temp_4;
+    if (((((void*)(p))) == (((void*)(csharp2cuda_pointer_add(result, 1))))))
+    {
+        int* csharp2cuda_temp_5 = (x).V;
+        csharp2cuda_temp_4 = (csharp2cuda_temp_5)[0];
+    }
+    else
+    {
+        csharp2cuda_temp_4 = (y).N;
+    }
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_4);
+}
+
+=== case inline_array_against_null
+--- C#
+P x = default; x.N = a; P y = x; int* p = x.V; result[0] = p == null ? y.N : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* p = (x).V;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2;
+    if (((((void*)(p))) == (((void*)(nullptr)))))
+    {
+        csharp2cuda_temp_2 = (y).N;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
+}
+
+=== case element_addresses_of_one_array
+--- C#
+P x = default; x.N = a; P y = x; result[0] = &x.V[0] != &x.V[1] ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int* csharp2cuda_temp_2 = (x).V;
+    int* csharp2cuda_temp_3 = &((csharp2cuda_temp_2)[0]);
+    int* csharp2cuda_temp_4 = (x).V;
+    int* csharp2cuda_temp_5 = &((csharp2cuda_temp_4)[1]);
+    int csharp2cuda_temp_6;
+    if (((((void*)(csharp2cuda_temp_3))) != (((void*)(csharp2cuda_temp_5)))))
+    {
+        csharp2cuda_temp_6 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_6 = 0;
+    }
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_6);
+}
+
+=== case one_array_given_to_a_method
+--- C#
+P x = default; x.N = a; P y = x; result[0] = Same(x.V, x.V + 1); static int Same(int* p, int* q) => p == q ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(int* p, int* q);
+
+extern "C" __global__ void k(const int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(int* p, int* q)
+{
+    int csharp2cuda_temp_0;
+    if (((((void*)(p))) == (((void*)(q)))))
+    {
+        csharp2cuda_temp_0 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_0 = 0;
+    }
+    return csharp2cuda_temp_0;
+}
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int* csharp2cuda_temp_2 = (x).V;
+    int* csharp2cuda_temp_3 = (x).V;
+    int csharp2cuda_temp_4 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_2, csharp2cuda_pointer_add(csharp2cuda_temp_3, 1));
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_4);
+    ;
+}
+
+=== case walk_an_array_of_a_local
+--- C#
+P x = default; x.N = a; P y = x; for (int* p = x.V; p != x.V + 4; p++) *p = a; result[0] = x.V[1];
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    {
+        int* p = (x).V;
+        while (true)
+        {
+            int* csharp2cuda_temp_2 = (x).V;
+            if (!(((((void*)(p))) != (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_2, 4)))))))
+                break;
+            int* csharp2cuda_temp_3 = p;
+            (*(csharp2cuda_temp_3) = a);
+            int** csharp2cuda_temp_1 = &(p);
+            csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int* csharp2cuda_temp_4 = &((result)[0]);
+    int* csharp2cuda_temp_5 = (x).V;
+    int csharp2cuda_temp_6 = (csharp2cuda_temp_5)[1];
+    (*(csharp2cuda_temp_4) = csharp2cuda_temp_6);
+}
+
+=== case walk_an_array_of_this
+--- C#
+P x = default; x.N = a; P y = x; x.Clear(); result[0] = x.V[0];
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+__device__ void cs2cuda_global_namespace_P_Clear_b4f1dffbb6be6302(P* csharp2cuda_this);
+
+extern "C" __global__ void k(const int* input, int* result);
+
+__device__ void cs2cuda_global_namespace_P_Clear_b4f1dffbb6be6302(P* csharp2cuda_this)
+{
+    {
+        int* p = (*(csharp2cuda_this)).V;
+        while (true)
+        {
+            int* csharp2cuda_temp_1 = (*(csharp2cuda_this)).V;
+            if (!(((((void*)(p))) != (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_1, 4)))))))
+                break;
+            int* csharp2cuda_temp_2 = p;
+            (*(csharp2cuda_temp_2) = 0);
+            int** csharp2cuda_temp_0 = &(p);
+            csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+}
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    P* csharp2cuda_temp_1 = &(x);
+    cs2cuda_global_namespace_P_Clear_b4f1dffbb6be6302(csharp2cuda_temp_1);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int* csharp2cuda_temp_3 = (x).V;
+    int csharp2cuda_temp_4 = (csharp2cuda_temp_3)[0];
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+}
+
+=== case walk_an_array_of_a_parameter
+--- C#
+P x = default; x.N = a; P y = x; Fill(x, a); static void Fill(P v, int a) { for (int* p = v.V; p != v.V + 4; p++) *p = a; }
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+__device__ void cs2cuda_global_namespace_MeaningModule_Fill_d1f81984eeb7c0e8(P v, int a);
+
+extern "C" __global__ void k(const int* input, int* result);
+
+__device__ void cs2cuda_global_namespace_MeaningModule_Fill_d1f81984eeb7c0e8(P v, int a)
+{
+    {
+        int* p = (v).V;
+        while (true)
+        {
+            int* csharp2cuda_temp_1 = (v).V;
+            if (!(((((void*)(p))) != (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_1, 4)))))))
+                break;
+            int* csharp2cuda_temp_2 = p;
+            (*(csharp2cuda_temp_2) = a);
+            int** csharp2cuda_temp_0 = &(p);
+            csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+}
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    cs2cuda_global_namespace_MeaningModule_Fill_d1f81984eeb7c0e8(x, a);
+    ;
+}
+
+=== case elements_compared
+--- C#
+P x = default; x.N = a; P y = x; result[0] = x.V[0] == y.V[0] ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int* csharp2cuda_temp_2 = (x).V;
+    int csharp2cuda_temp_3 = (csharp2cuda_temp_2)[0];
+    int* csharp2cuda_temp_4 = (y).V;
+    int csharp2cuda_temp_5 = (csharp2cuda_temp_4)[0];
+    int csharp2cuda_temp_6;
+    if (((csharp2cuda_temp_3) == (csharp2cuda_temp_5)))
+    {
+        csharp2cuda_temp_6 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_6 = 0;
+    }
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_6);
+}
+
+=== case order_within_one_array
+--- C#
+P x = default; x.N = a; P y = x; int* p = x.V + 1; result[0] = p > x.V && x.V <= p && p >= x.V ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* csharp2cuda_temp_1 = (x).V;
+    int* p = csharp2cuda_pointer_add(csharp2cuda_temp_1, 1);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int* csharp2cuda_temp_3 = (x).V;
+    bool csharp2cuda_temp_4;
+    if (((((void*)(p))) > (((void*)(csharp2cuda_temp_3)))))
+    {
+        int* csharp2cuda_temp_5 = (x).V;
+        csharp2cuda_temp_4 = ((((void*)(csharp2cuda_temp_5))) <= (((void*)(p))));
+    }
+    else
+    {
+        csharp2cuda_temp_4 = false;
+    }
+    bool csharp2cuda_temp_6;
+    if (csharp2cuda_temp_4)
+    {
+        int* csharp2cuda_temp_7 = (x).V;
+        csharp2cuda_temp_6 = ((((void*)(p))) >= (((void*)(csharp2cuda_temp_7))));
+    }
+    else
+    {
+        csharp2cuda_temp_6 = false;
+    }
+    int csharp2cuda_temp_8;
+    if (csharp2cuda_temp_6)
+    {
+        csharp2cuda_temp_8 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_8 = 0;
+    }
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_8);
+}
+
+=== case array_of_a_struct_behind_a_pointer
+--- C#
+P x = default; x.N = a; P y = x; P* s = &y; int* p = s->V; int* end = p + 4; result[0] = p < end ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    P* s = &(y);
+    int* p = (s)->V;
+    int* end = csharp2cuda_pointer_add(p, 4);
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2;
+    if (((((void*)(p))) < (((void*)(end)))))
+    {
+        csharp2cuda_temp_2 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
+}
+
+=== case walk_an_array_of_an_element
+--- C#
+P x = default; x.N = a; P y = x; P* cells = (P*)result; int i = a; int* p = cells[i].V; while (p < cells[i].V + 4) *p++ = 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    P* cells = ((P*)(result));
+    int i = a;
+    int* p = ((cells)[i]).V;
+    while (true)
+    {
+        int* csharp2cuda_temp_1 = ((cells)[i]).V;
+        if (!(((((void*)(p))) < (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_1, 4)))))))
+            break;
+        int** csharp2cuda_temp_2 = &(p);
+        int* csharp2cuda_temp_3 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_2));
+        int* csharp2cuda_temp_4 = csharp2cuda_temp_3;
+        (*(csharp2cuda_temp_4) = 0);
+    }
+}
+
+=== case array_against_itself
+--- C#
+P x = default; x.N = a; P y = x; result[0] = x.V == x.V ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int* csharp2cuda_temp_2 = (x).V;
+    int* csharp2cuda_temp_3 = (x).V;
+    int csharp2cuda_temp_4;
+    if (((((void*)(csharp2cuda_temp_2))) == (((void*)(csharp2cuda_temp_3)))))
+    {
+        csharp2cuda_temp_4 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_4 = 0;
+    }
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_4);
+}
+
+=== case walk_to_the_end_written_again
+--- C#
+P x = default; x.N = a; P y = x; P* s = &y; int* p = s->V; while (p < s->V + 4) p++; result[0] = p == s->V + 4 ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    P* s = &(y);
+    int* p = (s)->V;
+    while (true)
+    {
+        int* csharp2cuda_temp_1 = (s)->V;
+        if (!(((((void*)(p))) < (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_1, 4)))))))
+            break;
+        int** csharp2cuda_temp_2 = &(p);
+        csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_2));
+    }
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    int* csharp2cuda_temp_4 = (s)->V;
+    int csharp2cuda_temp_5;
+    if (((((void*)(p))) == (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_4, 4))))))
+    {
+        csharp2cuda_temp_5 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_5 = 0;
+    }
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_5);
+}
+
+=== case two_addresses_in_one_array
+--- C#
+P x = default; x.N = a; P y = x; int* p = x.V; int* end = x.V + 4; while (p < end) *p++ = a; result[0] = x.V[3];
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* p = (x).V;
+    int* csharp2cuda_temp_1 = (x).V;
+    int* end = csharp2cuda_pointer_add(csharp2cuda_temp_1, 4);
+    while (true)
+    {
+        if (!(((((void*)(p))) < (((void*)(end))))))
+            break;
+        int** csharp2cuda_temp_2 = &(p);
+        int* csharp2cuda_temp_3 = csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_2));
+        int* csharp2cuda_temp_4 = csharp2cuda_temp_3;
+        (*(csharp2cuda_temp_4) = a);
+    }
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    int* csharp2cuda_temp_6 = (x).V;
+    int csharp2cuda_temp_7 = (csharp2cuda_temp_6)[3];
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
+}
+
+=== case walk_an_array_through_a_ref_local
+--- C#
+P x = default; x.N = a; P y = x; ref P r = ref x; for (int* p = r.V; p < r.V + 4; p++) *p = a; result[0] = x.V[1];
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    P* r = &(x);
+    {
+        int* p = (*(r)).V;
+        while (true)
+        {
+            int* csharp2cuda_temp_2 = (*(r)).V;
+            if (!(((((void*)(p))) < (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_2, 4)))))))
+                break;
+            int* csharp2cuda_temp_3 = p;
+            (*(csharp2cuda_temp_3) = a);
+            int** csharp2cuda_temp_1 = &(p);
+            csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int* csharp2cuda_temp_4 = &((result)[0]);
+    int* csharp2cuda_temp_5 = (x).V;
+    int csharp2cuda_temp_6 = (csharp2cuda_temp_5)[1];
+    (*(csharp2cuda_temp_4) = csharp2cuda_temp_6);
+}
+
+=== case order_of_other_addresses
+--- C#
+P x = default; x.N = a; P y = x; int* p = result; result[0] = p < result + 1 ? 1 : 0;
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* p = result;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    int csharp2cuda_temp_2;
+    if (((((void*)(p))) < (((void*)(csharp2cuda_pointer_add(result, 1))))))
+    {
+        csharp2cuda_temp_2 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
+}
+
+=== case walk_an_array_of_an_in_parameter
+--- C#
+P x = default; x.N = a; P y = x; result[0] = Count(in x); static int Count(in P v) { int n = 0; int* p = v.V; while (p < v.V + 4) { p++; n++; } return n; }
+--- CUDA
+struct P;
+
+struct P
+{
+    int V[4];
+    int N;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Count_71a5c9f4b68ef4d4(const P* v);
+
+extern "C" __global__ void k(const int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Count_71a5c9f4b68ef4d4(const P* v)
+{
+    int n = 0;
+    int* p = const_cast<int*>((*(v)).V);
+    while (true)
+    {
+        int* csharp2cuda_temp_0 = const_cast<int*>((*(v)).V);
+        if (!(((((void*)(p))) < (((void*)(csharp2cuda_pointer_add(csharp2cuda_temp_0, 4)))))))
+            break;
+        {
+            int** csharp2cuda_temp_1 = &(p);
+            csharp2cuda_pointer_post_increment(*(csharp2cuda_temp_1));
+            int* csharp2cuda_temp_2 = &(n);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+        }
+    }
+    return n;
+}
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int a = (input)[0];
+    P x = P{};
+    int* csharp2cuda_temp_0 = &((x).N);
+    (*(csharp2cuda_temp_0) = a);
+    P y = x;
+    int* csharp2cuda_temp_1 = &((result)[0]);
+    P* csharp2cuda_temp_2 = &(x);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Count_71a5c9f4b68ef4d4(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_3);
+    ;
+}

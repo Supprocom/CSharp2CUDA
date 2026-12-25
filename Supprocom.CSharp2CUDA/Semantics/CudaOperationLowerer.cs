@@ -1076,6 +1076,12 @@ internal sealed class CudaOperationLowerer(
             var saved = Materialize(instance, prefix);
             code = $"({saved.Code}).{name}";
         }
+        // C# gives the pointer that is stored; an array of a const struct gives a pointer to const in C++.
+        if (IsInlineArrayMember(field) && !(field.Parent is { } parent && IsPointerElement(parent)) &&
+            CudaStorageAnalysis.IsConstInCuda(fieldInstance, function))
+        {
+            code = $"const_cast<{FormatType(field.Type!, false, field.Syntax.GetLocation())}>({code})";
+        }
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -2845,12 +2851,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             TryLowerViewNullComparison(binary, out var viewNullComparison))
         {
             return viewNullComparison;
-        }
-        // C# compares the two pointers that are stored, the device the addresses of two separate arrays.
-        if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
-            IsInlineArrayMember(binary.LeftOperand) && IsInlineArrayMember(binary.RightOperand))
-        {
-            return UnsupportedExpression(binary);
         }
         if (binary.OperatorMethod is { } recordOperator &&
             CudaEmissionPlan.IsGeneratedRecordMember(recordOperator) &&
@@ -6330,10 +6330,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             helper = "csharp2cuda_pointer_sub";
             return true;
         }
-        return operation.OperatorKind is BinaryOperatorKind.Equals or
-                BinaryOperatorKind.NotEquals &&
-            (leftType is IPointerTypeSymbol || leftType is null) &&
-            (rightType is IPointerTypeSymbol || rightType is null);
+        if (operation.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
+        {
+            return (leftType is IPointerTypeSymbol || leftType is null) &&
+                (rightType is IPointerTypeSymbol || rightType is null);
+        }
+        // Both languages order two addresses of one array alike; null has no order in C++.
+        return operation.OperatorKind is BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
+                BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual &&
+            leftType is IPointerTypeSymbol &&
+            rightType is IPointerTypeSymbol;
     }
 
     private bool TryPlanUnary(IUnaryOperation operation, out string? helper)
