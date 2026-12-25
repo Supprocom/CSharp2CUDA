@@ -27,7 +27,7 @@
 - is double.NaN matches NaN.
 - Constant conversions out of range, such as unchecked((int)1e20), give the value of the C# compiler.
 - A local without a value that is read through a pointer starts at zero.
-- A [CudaConstant] array that the code of its class changes, or hands to code that may change it, is refused with CS2CUDA020. Before, the GPU kept the values of the initializer.
+- A [CudaConstant] array that other code of its class changes is refused with CS2CUDA020. Before, the GPU kept the values of the initializer.
 - == and != between two [CudaInlineArray] members are refused with CS2CUDA005. Before, the GPU compared the addresses of two separate arrays.
 These cases were refused, emitted invalid CUDA C++, or stopped the translator, and now work:
 - new S { A = a } on a struct without a constructor.

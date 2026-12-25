@@ -120,7 +120,7 @@ function Invoke-Process {
     $standardOutputTask = $process.StandardOutput.ReadToEndAsync()
     $standardErrorTask = $process.StandardError.ReadToEndAsync()
     # No time limit: a loaded machine makes a valid check slow. The wait is in steps so that Ctrl+C
-    # or a CI job that cancels the script can stop it, and the process tree then ends with it.
+    # can stop it.
     try {
         while (-not $process.WaitForExit(1000)) {
         }

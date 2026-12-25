@@ -247,9 +247,7 @@ private static readonly int[] Thresholds = [2, 4, 8, 16];
 
 Each constant array needs a nonempty compile-time initializer. CSharp2CUDA emits `__device__ __constant__` storage with the exact values.
 
-Only read a device constant array. The CUDA holds the values of the initializer, so the transpiler follows each use of the array through its class. It reports `CS2CUDA020` and returns empty CUDA source when a use is not surely a read.
-
-These are reads: an element, `Length`, `foreach` by value, `in` and `ref readonly`, a `ReadOnlySpan<int>` or another read-only type, and the .NET methods that only read, such as `Array.IndexOf`. To give the array to other code that takes an `int[]`, give it a copy.
+Do not write to a device constant array. The transpiler reports `CS2CUDA020` and returns empty CUDA source.
 
 Use `CudaInlineArrayAttribute` on a structure pointer field for exact fixed CUDA storage.
 
