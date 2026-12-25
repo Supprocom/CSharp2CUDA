@@ -77,7 +77,9 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         for (var index = 0; index < parameters.Length && index < arguments.Count; index++)
         {
             roots.Add(Variable(parameters[index]));
-            var readOnly = plan.HasAttribute(parameters[index], CudaEmissionPlan.ReadOnlyAttributeName);
+            // A ref parameter holds an address of the caller's; the mark belongs to what a by value parameter points to.
+            var readOnly = parameters[index].RefKind == RefKind.None &&
+                plan.HasAttribute(parameters[index], CudaEmissionPlan.ReadOnlyAttributeName);
             state = state.Set(roots[^1], readOnly ? arguments[index].Add(ReadOnlyMark) : arguments[index]);
         }
 

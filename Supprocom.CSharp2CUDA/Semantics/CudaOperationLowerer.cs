@@ -1767,6 +1767,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     continue;
                 }
                 PinEarlierOperands(slotOperands, argument.Value, prefix);
+                RejectReadOnlyArgument(argument.Value, targetParameter);
                 var lowered = LowerOperation(argument.Value);
                 if (plan.IsViewParameterWritable(targetParameter) &&
                     lowered.Value.ViewMutability == CudaViewMutability.ReadOnly)
@@ -1950,6 +1951,22 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         operation.ConstantValue is { HasValue: true, Value: null } ||
         operation is IConversionOperation conversion && IsNullConstant(conversion.Operand);
 
+    // C++ cannot pass a pointer to const to a parameter that is a plain pointer.
+    private void RejectReadOnlyArgument(IOperation operation, IParameterSymbol parameter)
+    {
+        if (parameter.Type is not IPointerTypeSymbol || !IsReadOnlyPointerExpression(operation) ||
+            plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName))
+        {
+            return;
+        }
+
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.ReadOnlyArgument,
+            operation.Syntax.GetLocation(),
+            operation.Syntax.ToString(),
+            parameter.Name));
+    }
+
     private string LowerCallArgument(
         IOperation operation,
         IParameterSymbol parameter,
@@ -1957,15 +1974,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         if (parameter.RefKind == RefKind.None)
         {
-            if (parameter.Type is IPointerTypeSymbol && IsReadOnlyPointerExpression(operation) &&
-                !plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName))
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.ReadOnlyArgument,
-                    operation.Syntax.GetLocation(),
-                    operation.Syntax.ToString(),
-                    parameter.Name));
-            }
+            RejectReadOnlyArgument(operation, parameter);
             return Materialize(LowerOperation(operation), prefix).Code;
         }
 
@@ -3878,8 +3887,18 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (!IsVariable(instance) && !IsFieldOfFreshValue(instance))
             return LowerCopyAddress(instance, prefix);
         var place = LowerPlace(instance);
+        // Behind a pointer to const only a readonly member has a C++ function that can be called, on a const address.
+        if (member is not null && IsReadOnlyPlace(instance))
+        {
+            if (member.IsReadOnly)
+                return PinAddress(place with { IsConst = true }, prefix);
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                instance.Syntax.GetLocation(),
+                instance.Syntax.ToString()));
+        }
         // A read-only view and a constant table cannot be changed through a member either.
-        if (member is not null &&
+        else if (member is not null &&
             CudaStorageAnalysis.MayWriteReceiver(instance, member, function) &&
             !plan.OnlyReads(member))
         {
@@ -5830,6 +5849,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         PinEarlierOperands(earlier, operation, prefix);
+        if (parameter.RefKind == RefKind.None)
+            RejectReadOnlyArgument(operation, parameter);
         var slot = parameter.RefKind == RefKind.None
             ? new OperandSlot(operation, Materialize(LowerOperation(operation), prefix))
             : new OperandSlot(operation, LowerCallArgument(operation, parameter, prefix));
