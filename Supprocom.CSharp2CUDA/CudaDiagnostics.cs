@@ -327,6 +327,14 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor UnreadEntireProjectValue = new(
+        "CS2CUDA051",
+        "TranspileToCUDA is not a boolean",
+        "TranspileToCUDA is '{0}', which is not a boolean. It is read as false: only classes with [TranspileToCUDA] are translated.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor NoTranslation = new(
         "CS2CUDA061",
         "Method has no CUDA translation",
@@ -377,6 +385,7 @@ internal static class CudaDiagnostics
         UnsupportedOperator,
         UnsupportedRangeOperation,
         FixedLocalStorageLimit,
+        UnreadEntireProjectValue,
         NoTranslation
     ];
 }

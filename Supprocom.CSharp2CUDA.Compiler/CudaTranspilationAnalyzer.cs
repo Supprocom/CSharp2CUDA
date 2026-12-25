@@ -49,6 +49,16 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
 
         try
         {
+            // As in earlier 0.3 releases a value that is not a boolean reads as false; the warning names it.
+            var requested = GetProperty(globalOptions, EntireProjectProperty);
+            if (!string.IsNullOrWhiteSpace(requested) && !bool.TryParse(requested, out _))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.UnreadEntireProjectValue,
+                    Location.None,
+                    requested));
+            }
+
             var entireProject = GetBoolean(globalOptions, EntireProjectProperty);
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
                 return;
