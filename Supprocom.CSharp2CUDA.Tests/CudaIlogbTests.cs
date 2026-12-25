@@ -1,9 +1,14 @@
+using Supprocom.CSharp2CUDA.DotNet;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
+// Translations/CudaIlogbTests.txt holds the C# of the ILogB module and the CUDA it must produce.
 public sealed class CudaIlogbTests
 {
+    private const string Pairs = nameof(CudaIlogbTests);
+    private const string PairName = "ilogb_of_double_and_float";
+
     [Fact]
     public void ILogBMapsToTheHelpersTranslatedFromDotNet()
     {
@@ -18,34 +23,23 @@ public sealed class CudaIlogbTests
             StringComparison.Ordinal);
     }
 
-    [CudaFact]
-    public void CudaILogBMatchesManagedBitsIncludingNaNPayloads()
-    {
-        var result = CudaTestCompiler.Transpile(Source);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        using var runtime = CudaTestRuntime.Create(result.Source);
+    [Fact]
+    public void TranslatesILogBOfDoubleAndFloatToTheExpectedCuda() =>
+        CudaTranslationPairs.AssertPair(Pairs, PairName, Source, CudaTestCompiler.Transpile(Source));
 
+    [Fact]
+    public void EveryTranslationPairIsUsed() =>
+        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, [PairName]);
+
+    // C# against C#: the source the helpers are translated from, on every power of two and its neighbors.
+    [Fact]
+    public void ILogBOfTheTranslatedSourceMatchesDotNetAtEveryExponent()
+    {
         var doubles = DoubleBits().Select(BitConverter.UInt64BitsToDouble).ToArray();
         var singles = SingleBits().Select(BitConverter.UInt32BitsToSingle).ToArray();
-        var doubleInput = runtime.Allocate<double>(doubles);
-        var doubleOutput = runtime.Allocate<int>(new int[doubles.Length]);
-        var singleInput = runtime.Allocate<float>(singles);
-        var singleOutput = runtime.Allocate<int>(new int[singles.Length]);
-        try
-        {
-            runtime.Launch("ilogb64", 1, 1, 0, doubleInput, doubleOutput, (ulong)doubles.Length);
-            runtime.Launch("ilogb32", 1, 1, 0, singleInput, singleOutput, (ulong)singles.Length);
 
-            Assert.Equal(doubles.Select(Math.ILogB).ToArray(), runtime.Read<int>(doubleOutput, doubles.Length));
-            Assert.Equal(singles.Select(MathF.ILogB).ToArray(), runtime.Read<int>(singleOutput, singles.Length));
-        }
-        finally
-        {
-            runtime.Free(singleOutput);
-            runtime.Free(singleInput);
-            runtime.Free(doubleOutput);
-            runtime.Free(doubleInput);
-        }
+        Assert.Equal(doubles.Select(Math.ILogB).ToArray(), doubles.Select(DotNetMath.ILogB).ToArray());
+        Assert.Equal(singles.Select(MathF.ILogB).ToArray(), singles.Select(DotNetMathF.ILogB).ToArray());
     }
 
     private static SortedSet<ulong> DoubleBits()

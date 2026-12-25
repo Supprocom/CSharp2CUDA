@@ -4306,7 +4306,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private string RegisterIdentifier(ISymbol symbol, string name, Location location)
     {
-        if (!CudaIdentifier.IsValid(name))
+        if (!CudaIdentifier.IsValid(name) ||
+            (CudaIdentifier.IsForExternalDeclarationsOnly(name) && !IsExternalDeclaration(symbol)))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidIdentifier,
@@ -4317,6 +4318,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         identifierNames[symbol] = name;
         return name;
     }
+
+    private bool IsExternalDeclaration(ISymbol symbol) =>
+        GetAttribute(symbol, ExternalAttributeName) is not null ||
+        GetAttribute(symbol, ExternalDeviceAttributeName) is not null;
 
     private string ReportUnsupportedType(ITypeSymbol type, Location location)
     {

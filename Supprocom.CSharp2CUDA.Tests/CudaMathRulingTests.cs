@@ -166,6 +166,29 @@ public sealed class CudaMathRulingTests
     public void DoesNotOpenWhatTheHelpersCallToTheDeveloper(string body) =>
         CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(Module(body)), "CS2CUDA026");
 
+    // asin is CUDA's name: a declaration of CUDA's function may have it, and nothing of the developer's own.
+    [Theory]
+    [InlineData("a[0] = asin(a[1]);", "[CudaDevice] private static double asin(double x) => x;")]
+    [InlineData("a[0] = Own(a[1]);", "[CudaDevice(Name = \"asin\")] private static double Own(double x) => x;")]
+    [InlineData("double asin = a[1]; a[0] = asin;", "")]
+    [InlineData("a[0] = Own(a[1]);", "[CudaDevice] private static double Own(double asin) => asin;")]
+    [InlineData("asin x = default; a[0] = x.Value;", "private struct asin { public double Value; }")]
+    [InlineData("Holder x = default; a[0] = x.asin;", "private struct Holder { public double asin; }")]
+    public void RefusesTheNameAsinForTheDevelopersOwn(string body, string members) =>
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(Module(body, members)), "CS2CUDA010");
+
+    [Theory]
+    [InlineData("[CudaExternal] private static double asin(double x) => throw new NotSupportedException();", "a[0] = asin(a[1]);")]
+    [InlineData("[CudaExternalDevice] private static void asin(double* x) => throw new NotSupportedException();", "asin(a);")]
+    [InlineData("[CudaExternalDevice(Name = \"asin\")] private static double Own(double x) => throw new NotSupportedException();", "a[0] = Own(a[1]);")]
+    public void GivesTheNameAsinToADeclarationOfCudasFunction(string members, string body)
+    {
+        var result = CudaTestCompiler.Transpile(Module(body, members));
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("asin(", result.Source, StringComparison.Ordinal);
+    }
+
     // Every System.Math, System.MathF, System.Double and System.Single entry of the catalogue has a ruling here.
     [Fact]
     public void EveryCatalogueEntryHasARuling()

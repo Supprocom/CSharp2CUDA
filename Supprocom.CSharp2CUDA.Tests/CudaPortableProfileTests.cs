@@ -5,6 +5,9 @@ namespace Supprocom.CSharp2CUDA.Tests;
 
 public sealed class CudaPortableProfileTests
 {
+    // Translations/CudaPortableProfileTests.txt holds the C# of the translated cases and the CUDA they must produce.
+    private const string Pairs = nameof(CudaPortableProfileTests);
+
     [Fact]
     public void TranspileFollowsOrdinaryArrayAlgorithm()
     {
@@ -1657,62 +1660,28 @@ public sealed class CudaPortableProfileTests
         Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
     }
 
-    [CudaFact]
-    public void CudaPointerMemberAccessMatchesCSharp() => AssertPointerMembersMatchCSharp(PointerMemberCases);
+    private static readonly string[] PointerModules = ["pointer_members", "pointer_properties", "pointer_methods"];
 
-    [CudaFact]
-    public void CudaPropertiesThroughPointersMatchCSharp() => AssertPointerMembersMatchCSharp(PointerPropertyCases);
-
-    [CudaFact]
-    public void CudaMethodCallsOnDereferencedPointersMatchCSharp() => AssertPointerMembersMatchCSharp(PointerMethodCases);
-
-    private static unsafe long InvokeOnRecords(System.Reflection.MethodInfo method, Type recordPointer, int x)
+    public static TheoryData<string> PointerModuleNames()
     {
-        var records = new byte[192];
-        fixed (byte* memory = records)
-            return (long)method.Invoke(null, [System.Reflection.Pointer.Box(memory, recordPointer), x])!;
+        var data = new TheoryData<string>();
+        foreach (var name in PointerModules)
+            data.Add(name);
+        return data;
     }
 
-    private static void AssertPointerMembersMatchCSharp((string Name, string Body)[] cases)
+    [Theory]
+    [MemberData(nameof(PointerModuleNames))]
+    public void TranslatesMembersThroughPointersToTheExpectedCuda(string name)
     {
-        int[] inputs = [0, 1, 2, 3, -1, 100, 12345, -70000];
-        var source = PointerMemberSource(cases);
-        var compilation = CudaTestCompiler.CreateCompilation(source);
-        using var image = new MemoryStream();
-        var emit = compilation.Emit(image);
-        Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics));
-        var probe = System.Reflection.Assembly.Load(image.ToArray()).GetType("ArrowProbe")!;
-        var result = CudaTestCompiler.Transpile(compilation);
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        using var runtime = CudaTestRuntime.Create(result.Source);
-        var input = runtime.Allocate<int>(inputs);
-        var output = runtime.Allocate<long>(new long[inputs.Length]);
-        var memory = runtime.Allocate<byte>(new byte[inputs.Length * 192]);
-        var failures = new List<string>();
-        try
+        var source = PointerMemberSource(name switch
         {
-            foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
-            {
-                foreach (var (name, _) in cases)
-                {
-                    var method = probe.GetMethod($"Case_{name}_{type}")!;
-                    var recordPointer = probe.Assembly.GetType(type)!.MakePointerType();
-                    var expected = inputs.Select(x => InvokeOnRecords(method, recordPointer, x)).ToArray();
-                    runtime.Launch($"k_{name}_{type}", 1, (uint)inputs.Length, 0, input, output, memory, (ulong)inputs.Length);
-                    var actual = runtime.Read<long>(output, inputs.Length);
-                    if (!expected.AsSpan().SequenceEqual(actual))
-                        failures.Add($"{name} {type}: C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
-                }
-            }
-        }
-        finally
-        {
-            runtime.Free(memory);
-            runtime.Free(output);
-            runtime.Free(input);
-        }
+            "pointer_members" => PointerMemberCases,
+            "pointer_properties" => PointerPropertyCases,
+            _ => PointerMethodCases,
+        });
 
-        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+        CudaTranslationPairs.AssertPair(Pairs, name, source, CudaTestCompiler.Transpile(source));
     }
 
     private const string ThisProp = "public int Prop { get => A + 1; set => A = value * 2; }";
@@ -1847,56 +1816,29 @@ public sealed class CudaPortableProfileTests
         return builder.ToString();
     }
 
-    [CudaFact]
-    public void CudaStructInstanceKindsMatchCSharp()
+    public static TheoryData<string> StructInstanceCaseNames()
     {
-        int[] inputs = [0, 1, 2, 3, -1, 100, 12345, -70000];
-        var failures = new List<string>();
+        var data = new TheoryData<string>();
         foreach (var item in StructInstanceCases)
-        {
-            var compilation = CudaTestCompiler.CreateCompilation(StructInstanceSource(item));
-            using var image = new MemoryStream();
-            var emit = compilation.Emit(image);
-            if (!emit.Success)
-            {
-                failures.Add($"{item.Name} C#-ERROR {FormatDiagnostics(emit.Diagnostics)}");
-                continue;
-            }
-            var probe = System.Reflection.Assembly.Load(image.ToArray()).GetType("ArrowProbe")!;
-            var result = CudaTestCompiler.Transpile(compilation);
-            if (!result.Succeeded)
-            {
-                failures.Add($"{item.Name} REFUSED {result.Diagnostics.FirstOrDefault(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)}");
-                continue;
-            }
-            try
-            {
-                using var runtime = CudaTestRuntime.Create(result.Source);
-                var input = runtime.Allocate<int>(inputs);
-                var output = runtime.Allocate<long>(new long[inputs.Length]);
-                var memory = runtime.Allocate<byte>(new byte[inputs.Length * 192]);
-                foreach (var type in new[] { "ArrowExplicit", "ArrowSequential" })
-                {
-                    var method = probe.GetMethod($"Case_{type}")!;
-                    var recordPointer = probe.Assembly.GetType(type)!.MakePointerType();
-                    var expected = inputs.Select(x => InvokeOnRecords(method, recordPointer, x)).ToArray();
-                    runtime.Launch($"k_{type}", 1, (uint)inputs.Length, 0, input, output, memory, (ulong)inputs.Length);
-                    var actual = runtime.Read<long>(output, inputs.Length);
-                    if (!expected.AsSpan().SequenceEqual(actual))
-                        failures.Add($"{item.Name} {type}: C# {string.Join(",", expected)} GPU {string.Join(",", actual)}");
-                }
-                runtime.Free(memory);
-                runtime.Free(output);
-                runtime.Free(input);
-            }
-            catch (InvalidOperationException exception)
-            {
-                failures.Add($"{item.Name} NVRTC {exception.Message.Split('\n')[0]}");
-            }
-        }
-
-        Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
+            data.Add(item.Name);
+        return data;
     }
+
+    [Theory]
+    [MemberData(nameof(StructInstanceCaseNames))]
+    public void TranslatesStructInstanceKindsToTheExpectedCuda(string name)
+    {
+        var source = StructInstanceSource(
+            StructInstanceCases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)));
+
+        CudaTranslationPairs.AssertPair(Pairs, name, source, CudaTestCompiler.Transpile(source));
+    }
+
+    [Fact]
+    public void EveryTranslationPairIsUsed() =>
+        CudaTranslationPairs.AssertEveryPairIsUsed(
+            Pairs,
+            PointerModules.Concat(StructInstanceCases.Select(static item => item.Name)));
 
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
