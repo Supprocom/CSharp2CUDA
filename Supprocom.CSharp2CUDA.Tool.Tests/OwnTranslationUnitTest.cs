@@ -3,20 +3,12 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tool.Tests;
 
-[Collection(ToolSuite.Name)]
-public sealed class ToolOwnTranslationUnitTests : IDisposable
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "CA1515:Consider making public types internal", Justification = "A base of public test classes must be public.")]
+public abstract class OwnTranslationUnitTest : ToolProjectTest
 {
-    // Real files needed: the Tool loads a project through MSBuild and scaffold writes project files; one test-owned directory, deleted in Dispose.
-    private readonly string testRoot = Path.Combine(
-        Path.GetTempPath(),
-        "csharp2cuda-tool-unit-tests-" + Guid.NewGuid().ToString("N"));
-
-    [Theory]
-    [InlineData("[TranspileToCUDA]")]
-    [InlineData("[TranspileToCUDA(\"cuda/own.cu\")]")]
-    public async Task CheckTakesTheAdapterEntryPointBesideTheProjectsOwn(string marker)
+    private protected async Task CheckTakesAsync(string marker)
     {
-        var project = CreateProject(marker);
+        var project = CreateMarkedProject(marker);
 
         var result = await RunAsync(
             "check",
@@ -31,13 +23,10 @@ public sealed class ToolOwnTranslationUnitTests : IDisposable
         Assert.Contains("cs2cuda_Arithmetic_Twice_elementwise", result.Output, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("[TranspileToCUDA]", "cuda/Algorithms.cu")]
-    [InlineData("[TranspileToCUDA(\"cuda/own.cu\")]", "cuda/own.cu")]
-    public async Task ScaffoldAndRefreshAcceptTheProjectsOwnTranslationUnit(string marker, string outputPath)
+    private protected async Task ScaffoldAndRefreshAsync(string marker, string outputPath)
     {
-        var project = CreateProject(marker);
-        var output = Path.Combine(testRoot, "scaffold");
+        var project = CreateMarkedProject(marker);
+        var output = Path.Combine(TestRoot, "scaffold");
 
         var scaffold = await RunAsync(
             "scaffold",
@@ -56,43 +45,9 @@ public sealed class ToolOwnTranslationUnitTests : IDisposable
         Assert.Equal(0, refresh.ExitCode);
     }
 
-    [Fact]
-    public async Task CheckTakesAProjectWithItsOwnClassNamedTranspileToCuda()
+    private protected string CreateMarkedProject(string marker)
     {
-        var project = CreateProject("public static class TranspileToCUDA { }\n\n[Supprocom.CSharp2CUDA.TranspileToCUDA]");
-
-        var result = await RunAsync(
-            "check",
-            "--project",
-            project,
-            "--method",
-            "Algorithms.Arithmetic.Twice(int)").ConfigureAwait(true);
-
-        Assert.Equal(0, result.ExitCode);
-        Assert.Contains("elementwise   Compatible", result.Output, StringComparison.Ordinal);
-    }
-
-    public void Dispose()
-    {
-        if (Directory.Exists(testRoot))
-            Directory.Delete(testRoot, recursive: true);
-    }
-
-    private static async Task<ToolRunResult> RunAsync(params string[] arguments)
-    {
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        var exitCode = await ToolApplication.RunAsync(
-            arguments,
-            output,
-            error,
-            CancellationToken.None).ConfigureAwait(true);
-        return new ToolRunResult(exitCode, output.ToString(), error.ToString());
-    }
-
-    private string CreateProject(string marker)
-    {
-        var directory = Path.Combine(testRoot, "source");
+        var directory = Path.Combine(TestRoot, "source");
         Directory.CreateDirectory(directory);
         var projectPath = Path.Combine(directory, "Algorithms.csproj");
         File.WriteAllText(

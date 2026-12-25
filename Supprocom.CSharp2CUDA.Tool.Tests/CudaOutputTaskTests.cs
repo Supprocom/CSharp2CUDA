@@ -7,13 +7,8 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tool.Tests;
 
-[Collection(ToolSuite.Name)]
-public sealed class CudaOutputTaskTests : IDisposable
+public sealed class CudaOutputTaskTests : ToolProjectTest
 {
-    private readonly string testRoot = Path.Combine(
-        Path.GetTempPath(),
-        "csharp2cuda-output-task-tests-" + Guid.NewGuid().ToString("N"));
-
     [Fact]
     public void TrackedOutputOutsideCurrentOutputDirectoryStaysAndIsLogged()
     {
@@ -38,21 +33,15 @@ public sealed class CudaOutputTaskTests : IDisposable
         VerifyUnreachableTrackedOutput();
     }
 
-    public void Dispose()
-    {
-        if (Directory.Exists(testRoot))
-            Directory.Delete(testRoot, recursive: true);
-    }
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void VerifyOutsideOutputDirectory()
     {
-        var previousDirectory = Path.Combine(testRoot, "previous");
-        var movedDirectory = Path.Combine(testRoot, "moved");
+        var previousDirectory = Path.Combine(TestRoot, "previous");
+        var movedDirectory = Path.Combine(TestRoot, "moved");
         Directory.CreateDirectory(previousDirectory);
         Directory.CreateDirectory(movedDirectory);
         var staleCuda = Path.Combine(previousDirectory, "StaleOutput.cu");
-        var manifest = Path.Combine(testRoot, "Supprocom.CSharp2CUDA.outputs");
+        var manifest = Path.Combine(TestRoot, "Supprocom.CSharp2CUDA.outputs");
         File.WriteAllText(staleCuda, "// earlier build\n", new UTF8Encoding(false));
         File.WriteAllText(manifest, staleCuda + Environment.NewLine, new UTF8Encoding(false));
 
@@ -68,11 +57,11 @@ public sealed class CudaOutputTaskTests : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void VerifyLinkedTrackedOutput()
     {
-        var outputDirectory = Path.Combine(testRoot, "out");
+        var outputDirectory = Path.Combine(TestRoot, "out");
         Directory.CreateDirectory(outputDirectory);
         var staleCuda = Path.Combine(outputDirectory, "StaleOutput.cu");
         var linkTarget = staleCuda + ".target";
-        var manifest = Path.Combine(testRoot, "Supprocom.CSharp2CUDA.outputs");
+        var manifest = Path.Combine(TestRoot, "Supprocom.CSharp2CUDA.outputs");
         File.WriteAllText(linkTarget, "// target\n", new UTF8Encoding(false));
         File.CreateSymbolicLink(staleCuda, linkTarget);
         File.WriteAllText(manifest, staleCuda + Environment.NewLine, new UTF8Encoding(false));
@@ -100,11 +89,11 @@ public sealed class CudaOutputTaskTests : IDisposable
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     private void VerifyUnreachableTrackedOutput()
     {
-        var outputDirectory = Path.Combine(testRoot, "out");
+        var outputDirectory = Path.Combine(TestRoot, "out");
         var closed = Path.Combine(outputDirectory, "closed");
         Directory.CreateDirectory(closed);
         var staleCuda = Path.Combine(closed, "StaleOutput.cu");
-        var manifest = Path.Combine(testRoot, "Supprocom.CSharp2CUDA.outputs");
+        var manifest = Path.Combine(TestRoot, "Supprocom.CSharp2CUDA.outputs");
         File.WriteAllText(staleCuda, "// earlier build\n", new UTF8Encoding(false));
         File.WriteAllText(manifest, staleCuda + Environment.NewLine, new UTF8Encoding(false));
         File.SetUnixFileMode(closed, UnixFileMode.None);
@@ -132,7 +121,7 @@ public sealed class CudaOutputTaskTests : IDisposable
             BuildEngine = engine,
             OutputDirectory = outputDirectory,
             ManifestPath = manifestPath,
-            IntermediatePayloadPath = Path.Combine(testRoot, "Supprocom.CSharp2CUDA.payload")
+            IntermediatePayloadPath = Path.Combine(TestRoot, "Supprocom.CSharp2CUDA.payload")
         };
         var succeeded = task.Execute();
         return (succeeded, engine.Messages, engine.Errors);

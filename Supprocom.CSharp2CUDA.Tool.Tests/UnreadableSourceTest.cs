@@ -3,29 +3,20 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tool.Tests;
 
-[Collection(ToolSuite.Name)]
-public sealed class ToolUnreadableSourceTests : IDisposable
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Maintainability", "CA1515:Consider making public types internal", Justification = "A base of public test classes must be public.")]
+public abstract class UnreadableSourceTest : ToolProjectTest
 {
-    // Real files needed: the Tool loads a project through MSBuild; one test-owned directory, deleted in Dispose.
-    private readonly string testRoot = Path.Combine(
-        Path.GetTempPath(),
-        "csharp2cuda-tool-source-tests-" + Guid.NewGuid().ToString("N"));
-
-    [Theory]
-    [InlineData("missing")]
-    [InlineData("denied")]
-    [InlineData("missing in a referenced project")]
-    public async Task ASourceFileThatCannotBeReadRefusesTheProject(string fault)
+    private protected async Task RefusesAsync(string fault)
     {
         // Windows has no file mode that denies the owner a read.
         if (OperatingSystem.IsWindows() && string.Equals(fault, "denied", StringComparison.Ordinal))
             return;
-        var project = Path.Combine(testRoot, "source", "Algorithms.csproj");
+        var project = Path.Combine(TestRoot, "source", "Algorithms.csproj");
         var reference = string.Empty;
         if (string.Equals(fault, "missing in a referenced project", StringComparison.Ordinal))
         {
             await WriteProjectAsync(
-                Path.Combine(testRoot, "library", "Library.csproj"),
+                Path.Combine(TestRoot, "library", "Library.csproj"),
                 "<Compile Include=\"Gone.cs\" />").ConfigureAwait(true);
             reference = "<ProjectReference Include=\"../library/Library.csproj\" />";
         }
@@ -36,7 +27,7 @@ public sealed class ToolUnreadableSourceTests : IDisposable
         await WriteProjectAsync(project, reference).ConfigureAwait(true);
         if (!OperatingSystem.IsWindows() && string.Equals(fault, "denied", StringComparison.Ordinal))
         {
-            var denied = Path.Combine(testRoot, "source", "Gone.cs");
+            var denied = Path.Combine(TestRoot, "source", "Gone.cs");
             await File.WriteAllTextAsync(denied, "public static class Gone { }").ConfigureAwait(true);
             // An SDK project includes the file by itself.
             await WriteProjectAsync(project, string.Empty).ConfigureAwait(true);
@@ -72,11 +63,5 @@ public sealed class ToolUnreadableSourceTests : IDisposable
             </Project>
             """,
             new UTF8Encoding(false)).ConfigureAwait(true);
-    }
-
-    public void Dispose()
-    {
-        if (Directory.Exists(testRoot))
-            Directory.Delete(testRoot, recursive: true);
     }
 }
