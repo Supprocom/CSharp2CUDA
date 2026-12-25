@@ -1,0 +1,1460 @@
+The C# of each case is the whole module.
+
+=== case Mixed
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+public struct S { public int A { get; set; } public long B; public byte C { get; set; } public int D; }
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static long M(long a, long v) => a * 1000003 + v;
+
+    public static void Fill(S* all, int i) { S* p = all + i; p->A = i + 1; p->B = i * 100000000000L + 2; p->C = (byte)(i + 3); p->D = i + 4; }
+
+    public static long Read(S* all, int i) { S* p = all + i; return M(M(M(p->A, p->B), p->C), p->D); }
+
+    [CudaGlobal(Name = "w")]
+    static void Write(byte* memory, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) Fill((S*)memory, i);
+    }
+
+    [CudaGlobal(Name = "r")]
+    static void Load(byte* memory, long* output, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Read((S*)memory, i);
+    }
+}
+
+public static unsafe class Cpu
+{
+    static int First(S* p)
+    {
+        byte* bytes = (byte*)p;
+        int offset = 0;
+        while (bytes[offset] == 0) offset++;
+        return offset;
+    }
+
+    public static int Offset_A(S* p) { p->A = -1; return First(p); } public static int Offset_B(S* p) => (int)((byte*)&p->B - (byte*)p); public static int Offset_C(S* p) { p->C = 255; return First(p); } public static int Offset_D(S* p) => (int)((byte*)&p->D - (byte*)p);
+}
+--- CUDA
+struct S;
+
+struct S
+{
+    int A;
+    long long B;
+    unsigned char C;
+    int D;
+};
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i);
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v);
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i);
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n);
+
+extern "C" __global__ void w(unsigned char* memory, int n);
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    int* csharp2cuda_temp_0 = &((p)->A);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(i, 1));
+    long long* csharp2cuda_temp_1 = &((p)->B);
+    (*(csharp2cuda_temp_1) = csharp2cuda_i64_add(csharp2cuda_i64_mul(((long long)(i)), 100000000000LL), ((long long)(2))));
+    unsigned char* csharp2cuda_temp_2 = &((p)->C);
+    (*(csharp2cuda_temp_2) = ((unsigned char)(csharp2cuda_i32_add(i, 3))));
+    int* csharp2cuda_temp_3 = &((p)->D);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(i, 4));
+}
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v)
+{
+    return csharp2cuda_i64_add(csharp2cuda_i64_mul(a, ((long long)(1000003))), v);
+}
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    int csharp2cuda_temp_0 = (p)->A;
+    long long csharp2cuda_temp_1 = (p)->B;
+    long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_M_af64004c860229b8(((long long)(csharp2cuda_temp_0)), csharp2cuda_temp_1);
+    unsigned char csharp2cuda_temp_3 = (p)->C;
+    long long csharp2cuda_temp_4 = cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_2, ((long long)(csharp2cuda_temp_3)));
+    int csharp2cuda_temp_5 = (p)->D;
+    return cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_4, ((long long)(csharp2cuda_temp_5)));
+}
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_2 = &((output)[i]);
+        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+    }
+}
+
+extern "C" __global__ void w(unsigned char* memory, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
+    }
+}
+
+=== case Alternating
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+public struct S { public byte A; public long B { get; set; } public short C; public double D { get; set; } public byte E { get; set; } }
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static long M(long a, long v) => a * 1000003 + v;
+
+    public static void Fill(S* all, int i) { S* p = all + i; p->A = (byte)(i + 1); p->B = i + 2; p->C = (short)(i + 3); p->D = i + 4.5; p->E = (byte)(i + 5); }
+
+    public static long Read(S* all, int i) { S* p = all + i; return M(M(M(M(p->A, p->B), p->C), (long)(p->D * 2)), p->E); }
+
+    [CudaGlobal(Name = "w")]
+    static void Write(byte* memory, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) Fill((S*)memory, i);
+    }
+
+    [CudaGlobal(Name = "r")]
+    static void Load(byte* memory, long* output, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Read((S*)memory, i);
+    }
+}
+
+public static unsafe class Cpu
+{
+    static int First(S* p)
+    {
+        byte* bytes = (byte*)p;
+        int offset = 0;
+        while (bytes[offset] == 0) offset++;
+        return offset;
+    }
+
+    public static int Offset_A(S* p) => (int)((byte*)&p->A - (byte*)p); public static int Offset_B(S* p) { p->B = -1; return First(p); } public static int Offset_C(S* p) => (int)((byte*)&p->C - (byte*)p); public static int Offset_D(S* p) { p->D = System.BitConverter.Int64BitsToDouble(-1); return First(p); } public static int Offset_E(S* p) { p->E = 255; return First(p); }
+}
+--- CUDA
+struct S;
+
+struct S
+{
+    unsigned char A;
+    long long B;
+    short C;
+    double D;
+    unsigned char E;
+};
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i);
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v);
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i);
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n);
+
+extern "C" __global__ void w(unsigned char* memory, int n);
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    unsigned char* csharp2cuda_temp_0 = &((p)->A);
+    (*(csharp2cuda_temp_0) = ((unsigned char)(csharp2cuda_i32_add(i, 1))));
+    long long* csharp2cuda_temp_1 = &((p)->B);
+    (*(csharp2cuda_temp_1) = ((long long)(csharp2cuda_i32_add(i, 2))));
+    short* csharp2cuda_temp_2 = &((p)->C);
+    (*(csharp2cuda_temp_2) = csharp2cuda_i16_from_bits(csharp2cuda_i32_add(i, 3)));
+    double* csharp2cuda_temp_3 = &((p)->D);
+    (*(csharp2cuda_temp_3) = __dadd_rn(((double)(i)), 4.5));
+    unsigned char* csharp2cuda_temp_4 = &((p)->E);
+    (*(csharp2cuda_temp_4) = ((unsigned char)(csharp2cuda_i32_add(i, 5))));
+}
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v)
+{
+    return csharp2cuda_i64_add(csharp2cuda_i64_mul(a, ((long long)(1000003))), v);
+}
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    unsigned char csharp2cuda_temp_0 = (p)->A;
+    long long csharp2cuda_temp_1 = (p)->B;
+    long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_M_af64004c860229b8(((long long)(csharp2cuda_temp_0)), csharp2cuda_temp_1);
+    short csharp2cuda_temp_3 = (p)->C;
+    long long csharp2cuda_temp_4 = cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_2, ((long long)(csharp2cuda_temp_3)));
+    double csharp2cuda_temp_5 = (p)->D;
+    long long csharp2cuda_temp_6 = cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_4, csharp2cuda_f64_to_i64(__dmul_rn(csharp2cuda_temp_5, ((double)(2)))));
+    unsigned char csharp2cuda_temp_7 = (p)->E;
+    return cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_6, ((long long)(csharp2cuda_temp_7)));
+}
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_2 = &((output)[i]);
+        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+    }
+}
+
+extern "C" __global__ void w(unsigned char* memory, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
+    }
+}
+
+=== case Packed
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)] public struct S { public byte A { get; set; } public long B; public short C { get; set; } }
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static long M(long a, long v) => a * 1000003 + v;
+
+    public static void Fill(S* all, int i) { S* p = all + i; p->A = (byte)(i + 1); p->B = i * 100000000000L + 2; p->C = (short)(i + 3); }
+
+    public static long Read(S* all, int i) { S* p = all + i; return M(M(p->A, p->B), p->C); }
+
+    [CudaGlobal(Name = "w")]
+    static void Write(byte* memory, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) Fill((S*)memory, i);
+    }
+
+    [CudaGlobal(Name = "r")]
+    static void Load(byte* memory, long* output, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Read((S*)memory, i);
+    }
+}
+
+public static unsafe class Cpu
+{
+    static int First(S* p)
+    {
+        byte* bytes = (byte*)p;
+        int offset = 0;
+        while (bytes[offset] == 0) offset++;
+        return offset;
+    }
+
+    public static int Offset_A(S* p) { p->A = 255; return First(p); } public static int Offset_B(S* p) => (int)((byte*)&p->B - (byte*)p); public static int Offset_C(S* p) { p->C = -1; return First(p); }
+}
+--- CUDA
+struct S;
+
+#pragma pack(push, 1)
+struct S
+{
+    unsigned char A;
+    long long B;
+    short C;
+};
+#pragma pack(pop)
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i);
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v);
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i);
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n);
+
+extern "C" __global__ void w(unsigned char* memory, int n);
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    unsigned char* csharp2cuda_temp_0 = &((p)->A);
+    (*(csharp2cuda_temp_0) = ((unsigned char)(csharp2cuda_i32_add(i, 1))));
+    ((p)->B = csharp2cuda_i64_add(csharp2cuda_i64_mul(((long long)(i)), 100000000000LL), ((long long)(2))));
+    ((p)->C = csharp2cuda_i16_from_bits(csharp2cuda_i32_add(i, 3)));
+}
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v)
+{
+    return csharp2cuda_i64_add(csharp2cuda_i64_mul(a, ((long long)(1000003))), v);
+}
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    unsigned char csharp2cuda_temp_0 = (p)->A;
+    long long csharp2cuda_temp_1 = (p)->B;
+    long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_M_af64004c860229b8(((long long)(csharp2cuda_temp_0)), csharp2cuda_temp_1);
+    short csharp2cuda_temp_3 = (p)->C;
+    return cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_2, ((long long)(csharp2cuda_temp_3)));
+}
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_2 = &((output)[i]);
+        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+    }
+}
+
+extern "C" __global__ void w(unsigned char* memory, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
+    }
+}
+
+=== case Nested
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+public struct Inner { public byte X; public long Y { get; set; } } public struct S { public byte A { get; set; } public Inner In { get; set; } public int D; }
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static long M(long a, long v) => a * 1000003 + v;
+
+    public static void Fill(S* all, int i) { S* p = all + i; p->A = (byte)(i + 1); Inner v = default; v.X = (byte)(i + 2); v.Y = i + 3; p->In = v; p->D = i + 4; }
+
+    public static long Read(S* all, int i) { S* p = all + i; return M(M(M(p->A, p->In.X), p->In.Y), p->D); }
+
+    [CudaGlobal(Name = "w")]
+    static void Write(byte* memory, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) Fill((S*)memory, i);
+    }
+
+    [CudaGlobal(Name = "r")]
+    static void Load(byte* memory, long* output, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Read((S*)memory, i);
+    }
+}
+
+public static unsafe class Cpu
+{
+    static int First(S* p)
+    {
+        byte* bytes = (byte*)p;
+        int offset = 0;
+        while (bytes[offset] == 0) offset++;
+        return offset;
+    }
+
+    public static int Offset_A(S* p) { p->A = 255; return First(p); } public static int Offset_In(S* p) { p->In = new Inner { X = 255 }; return First(p); } public static int Offset_D(S* p) => (int)((byte*)&p->D - (byte*)p);
+}
+--- CUDA
+struct Inner;
+struct S;
+
+struct Inner
+{
+    unsigned char X;
+    long long Y;
+};
+
+struct S
+{
+    unsigned char A;
+    Inner In;
+    int D;
+};
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i);
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v);
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i);
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n);
+
+extern "C" __global__ void w(unsigned char* memory, int n);
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    unsigned char* csharp2cuda_temp_0 = &((p)->A);
+    (*(csharp2cuda_temp_0) = ((unsigned char)(csharp2cuda_i32_add(i, 1))));
+    Inner v = Inner{};
+    unsigned char* csharp2cuda_temp_1 = &((v).X);
+    (*(csharp2cuda_temp_1) = ((unsigned char)(csharp2cuda_i32_add(i, 2))));
+    long long* csharp2cuda_temp_2 = &((v).Y);
+    (*(csharp2cuda_temp_2) = ((long long)(csharp2cuda_i32_add(i, 3))));
+    Inner* csharp2cuda_temp_3 = &((p)->In);
+    (*(csharp2cuda_temp_3) = v);
+    int* csharp2cuda_temp_4 = &((p)->D);
+    (*(csharp2cuda_temp_4) = csharp2cuda_i32_add(i, 4));
+}
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v)
+{
+    return csharp2cuda_i64_add(csharp2cuda_i64_mul(a, ((long long)(1000003))), v);
+}
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    unsigned char csharp2cuda_temp_0 = (p)->A;
+    Inner csharp2cuda_temp_1 = (p)->In;
+    unsigned char csharp2cuda_temp_2 = (csharp2cuda_temp_1).X;
+    long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_M_af64004c860229b8(((long long)(csharp2cuda_temp_0)), ((long long)(csharp2cuda_temp_2)));
+    Inner csharp2cuda_temp_4 = (p)->In;
+    long long csharp2cuda_temp_5 = (csharp2cuda_temp_4).Y;
+    long long csharp2cuda_temp_6 = cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_3, csharp2cuda_temp_5);
+    int csharp2cuda_temp_7 = (p)->D;
+    return cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_6, ((long long)(csharp2cuda_temp_7)));
+}
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_2 = &((output)[i]);
+        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+    }
+}
+
+extern "C" __global__ void w(unsigned char* memory, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
+    }
+}
+
+=== case Positional
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+public readonly record struct S(int P, long Q) { public readonly byte F; }
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static long M(long a, long v) => a * 1000003 + v;
+
+    public static void Fill(S* all, int i) { S* p = all + i; *p = new S(i + 1, i * 100000000000L + 2); }
+
+    public static long Read(S* all, int i) { S* p = all + i; return M(M(p->P, p->Q), p->F); }
+
+    [CudaGlobal(Name = "w")]
+    static void Write(byte* memory, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) Fill((S*)memory, i);
+    }
+
+    [CudaGlobal(Name = "r")]
+    static void Load(byte* memory, long* output, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Read((S*)memory, i);
+    }
+}
+
+public static unsafe class Cpu
+{
+    static int First(S* p)
+    {
+        byte* bytes = (byte*)p;
+        int offset = 0;
+        while (bytes[offset] == 0) offset++;
+        return offset;
+    }
+
+    public static int Offset_P(S* p) { *p = new S(-1, 0); return First(p); } public static int Offset_Q(S* p) { *p = new S(0, -1); return First(p); } public static int Offset_F(S* p) => (int)((byte*)System.Runtime.CompilerServices.Unsafe.AsPointer(ref System.Runtime.CompilerServices.Unsafe.AsRef(in p->F)) - (byte*)p);
+}
+--- CUDA
+struct S;
+
+struct S
+{
+    int P;
+    long long Q;
+    unsigned char F;
+};
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i);
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v);
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i);
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n);
+
+extern "C" __global__ void w(unsigned char* memory, int n);
+
+__device__ void cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    S* csharp2cuda_temp_0 = p;
+    S csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).P = csharp2cuda_i32_add(i, 1);
+    (csharp2cuda_temp_1).Q = csharp2cuda_i64_add(csharp2cuda_i64_mul(((long long)(i)), 100000000000LL), ((long long)(2)));
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+__device__ long long cs2cuda_global_namespace_Module_M_af64004c860229b8(long long a, long long v)
+{
+    return csharp2cuda_i64_add(csharp2cuda_i64_mul(a, ((long long)(1000003))), v);
+}
+
+__device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* all, int i)
+{
+    S* p = csharp2cuda_pointer_add(all, i);
+    int csharp2cuda_temp_0 = (p)->P;
+    long long csharp2cuda_temp_1 = (p)->Q;
+    long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_M_af64004c860229b8(((long long)(csharp2cuda_temp_0)), csharp2cuda_temp_1);
+    unsigned char csharp2cuda_temp_3 = (p)->F;
+    return cs2cuda_global_namespace_Module_M_af64004c860229b8(csharp2cuda_temp_2, ((long long)(csharp2cuda_temp_3)));
+}
+
+extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_2 = &((output)[i]);
+        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+    }
+}
+
+extern "C" __global__ void w(unsigned char* memory, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
+    }
+}
+
+=== case struct_pointer_kernel
+--- C#
+using Supprocom.CSharp2CUDA;
+
+public struct Entry { public int Kind; public long Value; }
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    [CudaGlobal(Name = "k")]
+    static void K(Entry* entry, long* output) { output[0] = entry->Value + entry->Kind; }
+}
+--- CUDA
+struct Entry;
+
+struct Entry
+{
+    int Kind;
+    long long Value;
+};
+static_assert(sizeof(Entry) == 16, "CUDA structure size mismatch");
+static_assert(alignof(Entry) == 8, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Entry, Kind) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Entry, Value) == 8, "CUDA structure field offset mismatch");
+
+
+extern "C" __global__ void k(Entry* entry, long long* output);
+
+extern "C" __global__ void k(Entry* entry, long long* output)
+{
+    long long* csharp2cuda_temp_0 = &((output)[0]);
+    long long csharp2cuda_temp_1 = (entry)->Value;
+    int csharp2cuda_temp_2 = (entry)->Kind;
+    (*(csharp2cuda_temp_0) = csharp2cuda_i64_add(csharp2cuda_temp_1, ((long long)(csharp2cuda_temp_2))));
+}
+
+=== case read_of_a_misaligned_member
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { return all[i].B + all[i].C + all[i].D; }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    long long csharp2cuda_temp_0 = ((all)[i]).B;
+    short csharp2cuda_temp_1 = ((all)[i]).C;
+    int csharp2cuda_temp_2 = ((all)[i]).D;
+    return csharp2cuda_i64_add(csharp2cuda_i64_add(csharp2cuda_temp_0, ((long long)(csharp2cuda_temp_1))), ((long long)(csharp2cuda_temp_2)));
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+=== case write_of_a_misaligned_member
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { all[i].B = i + 7000000000L; all[i].D = i + 5; return 1; }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    Packed* csharp2cuda_temp_0 = &((all)[i]);
+    ((csharp2cuda_temp_0)->B = csharp2cuda_i64_add(((long long)(i)), 7000000000LL));
+    Packed* csharp2cuda_temp_1 = &((all)[i]);
+    ((csharp2cuda_temp_1)->D = csharp2cuda_i32_add(i, 5));
+    return ((long long)(1));
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+=== case compound_write_of_a_misaligned_member
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { all[i].B += 5; all[i].D *= 3; return 1; }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    Packed* csharp2cuda_temp_0 = &((all)[i]);
+    long long csharp2cuda_temp_1 = (csharp2cuda_temp_0)->B;
+    ((csharp2cuda_temp_0)->B = csharp2cuda_i64_add(csharp2cuda_temp_1, ((long long)(5))));
+    Packed* csharp2cuda_temp_2 = &((all)[i]);
+    int csharp2cuda_temp_3 = (csharp2cuda_temp_2)->D;
+    ((csharp2cuda_temp_2)->D = csharp2cuda_i32_mul(csharp2cuda_temp_3, 3));
+    return ((long long)(1));
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+=== case increment_of_a_misaligned_member
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { long r = all[i].B++; ++all[i].D; all[i].C++; return r; }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    Packed* csharp2cuda_temp_0 = &((all)[i]);
+    long long csharp2cuda_temp_1 = (csharp2cuda_temp_0)->B;
+    long long csharp2cuda_temp_2 = csharp2cuda_i64_post_increment(csharp2cuda_temp_1);
+    (csharp2cuda_temp_0)->B = csharp2cuda_temp_1;
+    long long r = csharp2cuda_temp_2;
+    Packed* csharp2cuda_temp_3 = &((all)[i]);
+    int csharp2cuda_temp_4 = (csharp2cuda_temp_3)->D;
+    int csharp2cuda_temp_5 = csharp2cuda_i32_pre_increment(csharp2cuda_temp_4);
+    (csharp2cuda_temp_3)->D = csharp2cuda_temp_4;
+    csharp2cuda_temp_5;
+    Packed* csharp2cuda_temp_6 = &((all)[i]);
+    short csharp2cuda_temp_7 = (csharp2cuda_temp_6)->C;
+    short csharp2cuda_temp_8 = csharp2cuda_i16_post_increment(csharp2cuda_temp_7);
+    (csharp2cuda_temp_6)->C = csharp2cuda_temp_7;
+    csharp2cuda_temp_8;
+    return r;
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+=== case write_of_a_misaligned_member_through_a_pointer
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D; }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    Packed* p = csharp2cuda_pointer_add(all, i);
+    long long csharp2cuda_temp_0 = (p)->B;
+    ((p)->B = csharp2cuda_i64_add(csharp2cuda_temp_0, ((long long)(9))));
+    ((p)->D = 4);
+    long long csharp2cuda_temp_1 = (p)->B;
+    int csharp2cuda_temp_2 = (p)->D;
+    return csharp2cuda_i64_add(csharp2cuda_temp_1, ((long long)(csharp2cuda_temp_2)));
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+=== case misaligned_member_passed_by_in
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { return Twice(in all[i].B); static long Twice(in long v) => v * 2; }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+__device__ long long cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(const long long* v);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    long long csharp2cuda_temp_0 = ((all)[i]).B;
+    long long csharp2cuda_temp_1 = csharp2cuda_temp_0;
+    return cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(&(csharp2cuda_temp_1));
+    ;
+}
+
+__device__ long long cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(const long long* v)
+{
+    return csharp2cuda_i64_mul(*(v), ((long long)(2)));
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+=== case readonly_method_on_a_packed_inner_struct
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y; public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { return all[i].In.Sum(); }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+__device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(const PackedInner* csharp2cuda_this);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    PackedInner* csharp2cuda_temp_0 = &(((all)[i]).In);
+    return cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(csharp2cuda_temp_0);
+}
+
+__device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(const PackedInner* csharp2cuda_this)
+{
+    unsigned char csharp2cuda_temp_0 = (*(csharp2cuda_this)).X;
+    long long csharp2cuda_temp_1 = (*(csharp2cuda_this)).Y;
+    return csharp2cuda_i64_add(((long long)(csharp2cuda_temp_0)), csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+=== case method_on_a_packed_inner_struct
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y; public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { all[i].In.Bump(); return all[i].In.Sum(); }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = Cuda.ThreadIdx.X;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+--- CUDA
+struct PackedInner;
+struct Packed;
+
+#pragma pack(push, 1)
+struct PackedInner
+{
+    unsigned char X;
+    unsigned char Z;
+    long long Y;
+};
+#pragma pack(pop)
+static_assert(sizeof(PackedInner) == 10, "CUDA structure size mismatch");
+static_assert(alignof(PackedInner) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, X) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Z) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedInner, Y) == 2, "CUDA structure field offset mismatch");
+
+
+#pragma pack(push, 1)
+struct Packed
+{
+    unsigned char A;
+    long long B;
+    short C;
+    int D;
+    PackedInner In;
+};
+#pragma pack(pop)
+static_assert(sizeof(Packed) == 25, "CUDA structure size mismatch");
+static_assert(alignof(Packed) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, A) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, B) == 1, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, C) == 9, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, D) == 11, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Packed, In) == 15, "CUDA structure field offset mismatch");
+
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i);
+
+__device__ void cs2cuda_global_namespace_PackedInner_Bump_2a5bd7a7e4699855(PackedInner* csharp2cuda_this);
+
+__device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(const PackedInner* csharp2cuda_this);
+
+extern "C" __global__ void k(Packed* all, long long* output, int n);
+
+__device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed* all, int i)
+{
+    PackedInner* csharp2cuda_temp_0 = &(((all)[i]).In);
+    cs2cuda_global_namespace_PackedInner_Bump_2a5bd7a7e4699855(csharp2cuda_temp_0);
+    PackedInner* csharp2cuda_temp_1 = &(((all)[i]).In);
+    return cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(csharp2cuda_temp_1);
+}
+
+__device__ void cs2cuda_global_namespace_PackedInner_Bump_2a5bd7a7e4699855(PackedInner* csharp2cuda_this)
+{
+    unsigned char* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).X);
+    (*(csharp2cuda_temp_0))++;
+    long long csharp2cuda_temp_1 = (*(csharp2cuda_this)).Y;
+    ((*(csharp2cuda_this)).Y = csharp2cuda_i64_add(csharp2cuda_temp_1, ((long long)(3))));
+}
+
+__device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(const PackedInner* csharp2cuda_this)
+{
+    unsigned char csharp2cuda_temp_0 = (*(csharp2cuda_this)).X;
+    long long csharp2cuda_temp_1 = (*(csharp2cuda_this)).Y;
+    return csharp2cuda_i64_add(((long long)(csharp2cuda_temp_0)), csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void k(Packed* all, long long* output, int n)
+{
+    int i = threadIdx.x;
+    if (((i) < (n)))
+    {
+        long long* csharp2cuda_temp_0 = &((output)[i]);
+        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}

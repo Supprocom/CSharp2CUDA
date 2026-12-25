@@ -569,7 +569,7 @@ public sealed class CudaPortableProfileTests
             {
                 public static double Scalar(double value)
                 {
-                    return Math.Sin(value) + Math.PI +
+                    return Math.Floor(value) + Math.PI +
                         Math.Max(value, double.NegativeZero);
                 }
 
@@ -609,7 +609,7 @@ public sealed class CudaPortableProfileTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         string[] mappings =
         [
-            "sin(",
+            "floor(",
             "csharp2cuda_f64_maximum(",
             "sqrtf(",
             "csharp2cuda_f32_minimum(",

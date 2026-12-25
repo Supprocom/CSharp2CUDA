@@ -327,6 +327,14 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor NoTranslation = new(
+        "CS2CUDA061",
+        "Method has no CUDA translation",
+        "'{0}' has no CUDA translation: {1}. {2}.",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -368,6 +376,7 @@ internal static class CudaDiagnostics
         UnsupportedPattern,
         UnsupportedOperator,
         UnsupportedRangeOperation,
-        FixedLocalStorageLimit
+        FixedLocalStorageLimit,
+        NoTranslation
     ];
 }
