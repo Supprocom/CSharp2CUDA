@@ -1671,7 +1671,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     {
         var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
         return attribute is not null &&
-            (attribute.ConstructorArguments is [{ Value: 2 }] ||
+            (CudaLayoutEngine.GetLayoutKind(attribute) == LayoutKind.Explicit ||
              attribute.NamedArguments.Any(static argument => argument.Key is "Pack" or "Size"));
     }
 
