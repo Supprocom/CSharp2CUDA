@@ -142,6 +142,36 @@ function Invoke-Process {
     return $standardOutput + $standardError
 }
 
+# Starts a step that runs beside the steps after it. Receive-Job returns its output or its error.
+function Start-Step {
+    param(
+        [string] $Name,
+        [string] $FileName,
+        [string[]] $Arguments
+    )
+
+    Start-ThreadJob -ArgumentList @(
+        ${function:Invoke-Process}.ToString(), $evidenceRoot, $runRoot, $Name, $FileName,
+        $Arguments) -ScriptBlock {
+        param($definition, $evidenceRoot, $runRoot, $name, $fileName, $arguments)
+
+        $ErrorActionPreference = 'Stop'
+        Set-Item -Path 'function:Invoke-Process' -Value $definition
+        Invoke-Process -Name $name -FileName $fileName -Arguments $arguments
+    }
+}
+
+$inputRestore = Start-Step -Name 'input-restore' -FileName 'dotnet' -Arguments @(
+    'restore',
+    $inputProject,
+    '--configfile',
+    $nugetPath,
+    '--packages',
+    $packagesRoot,
+    '--force',
+    '--no-cache'
+)
+
 Invoke-Process -Name 'tool-install' -FileName 'dotnet' -Arguments @(
     'tool',
     'install',
@@ -165,104 +195,103 @@ if ([string]::IsNullOrWhiteSpace($toolExecutable)) {
     throw 'The installed csharp2cuda command is missing.'
 }
 
-Invoke-Process -Name 'input-restore' -FileName 'dotnet' -Arguments @(
-    'restore',
-    $inputProject,
-    '--configfile',
-    $nugetPath,
-    '--packages',
-    $packagesRoot,
-    '--force',
-    '--no-cache'
-) | Out-Null
+Receive-Job -Job $inputRestore -Wait -AutoRemoveJob | Out-Null
 
 $method = 'ExistingAlgorithms.DistanceTransform.Calculate(double)'
-$checkOutput = Invoke-Process -Name 'tool-check' -FileName $toolExecutable -Arguments @(
+$toolCheck = Start-Step -Name 'tool-check' -FileName $toolExecutable -Arguments @(
     'check',
     '--project',
     $inputProject,
     '--method',
     $method
 )
-if ($checkOutput -notmatch 'elementwise\s+Compatible' -or
-    $checkOutput -notmatch 'single-thread\s+Compatible') {
-    throw 'The installed tool did not report both supported mappings.'
-}
+try {
+    Invoke-Process -Name 'tool-scaffold' -FileName $toolExecutable -Arguments @(
+        'scaffold',
+        '--project',
+        $inputProject,
+        '--method',
+        $method,
+        '--mapping',
+        'elementwise',
+        '--output',
+        $scaffoldRoot
+    ) | Out-Null
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $inputSource).Hash -ne $inputHashBefore) {
+        throw 'The scaffold command changed the existing algorithm source.'
+    }
 
-Invoke-Process -Name 'tool-scaffold' -FileName $toolExecutable -Arguments @(
-    'scaffold',
-    '--project',
-    $inputProject,
-    '--method',
-    $method,
-    '--mapping',
-    'elementwise',
-    '--output',
-    $scaffoldRoot
-) | Out-Null
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $inputSource).Hash -ne $inputHashBefore) {
-    throw 'The scaffold command changed the existing algorithm source.'
-}
+    $scaffoldProject = @(Get-ChildItem -LiteralPath $scaffoldRoot -File -Filter '*.csproj')
+    if ($scaffoldProject.Count -ne 1) {
+        throw 'The scaffold does not contain exactly one project.'
+    }
+    $scaffoldProjectPath = $scaffoldProject[0].FullName
+    $projectSource = Get-Content -Raw -LiteralPath $scaffoldProjectPath
+    if ($projectSource -notmatch
+        ('PackageReference Include="Supprocom.CSharp2CUDA" Version="' +
+            [regex]::Escape($PackageVersion) + '"')) {
+        throw 'The scaffold does not use the exact core package version.'
+    }
 
-$scaffoldProject = @(Get-ChildItem -LiteralPath $scaffoldRoot -File -Filter '*.csproj')
-if ($scaffoldProject.Count -ne 1) {
-    throw 'The scaffold does not contain exactly one project.'
-}
-$scaffoldProjectPath = $scaffoldProject[0].FullName
-$projectSource = Get-Content -Raw -LiteralPath $scaffoldProjectPath
-if ($projectSource -notmatch
-    ('PackageReference Include="Supprocom.CSharp2CUDA" Version="' +
-        [regex]::Escape($PackageVersion) + '"')) {
-    throw 'The scaffold does not use the exact core package version.'
-}
+    Invoke-Process -Name 'scaffold-restore' -FileName 'dotnet' -Arguments @(
+        'restore',
+        $scaffoldProjectPath,
+        '--configfile',
+        $nugetPath,
+        '--packages',
+        $packagesRoot,
+        '--force',
+        '--no-cache'
+    ) | Out-Null
+    Invoke-Process -Name 'scaffold-build' -FileName 'dotnet' -Arguments @(
+        'build',
+        $scaffoldProjectPath,
+        '--configuration',
+        'Release',
+        '--no-restore'
+    ) | Out-Null
 
-Invoke-Process -Name 'scaffold-restore' -FileName 'dotnet' -Arguments @(
-    'restore',
-    $scaffoldProjectPath,
-    '--configfile',
-    $nugetPath,
-    '--packages',
-    $packagesRoot,
-    '--force',
-    '--no-cache'
-) | Out-Null
-Invoke-Process -Name 'scaffold-build' -FileName 'dotnet' -Arguments @(
-    'build',
-    $scaffoldProjectPath,
-    '--configuration',
-    'Release',
-    '--no-restore'
-) | Out-Null
+    $cudaFiles = @(Get-ChildItem -LiteralPath $scaffoldRoot -Recurse -File -Filter '*.cu')
+    if ($cudaFiles.Count -ne 1) {
+        throw 'The scaffold build did not create exactly one CUDA file.'
+    }
+    $cudaSource = Get-Content -Raw -LiteralPath $cudaFiles[0].FullName
+    if ($cudaSource -notmatch 'extern "C" __global__ void cs2cuda_DistanceTransform_Calculate_elementwise_' -or
+        $cudaSource -notmatch 'sqrt\(') {
+        throw 'The scaffold CUDA source does not contain the selected algorithm.'
+    }
+    $firstCudaHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cudaFiles[0].FullName).Hash
 
-$cudaFiles = @(Get-ChildItem -LiteralPath $scaffoldRoot -Recurse -File -Filter '*.cu')
-if ($cudaFiles.Count -ne 1) {
-    throw 'The scaffold build did not create exactly one CUDA file.'
-}
-$cudaSource = Get-Content -Raw -LiteralPath $cudaFiles[0].FullName
-if ($cudaSource -notmatch 'extern "C" __global__ void cs2cuda_DistanceTransform_Calculate_elementwise_' -or
-    $cudaSource -notmatch 'sqrt\(') {
-    throw 'The scaffold CUDA source does not contain the selected algorithm.'
-}
-$firstCudaHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $cudaFiles[0].FullName).Hash
+    Invoke-Process -Name 'tool-refresh' -FileName $toolExecutable -Arguments @(
+        'refresh',
+        '--output',
+        $scaffoldRoot
+    ) | Out-Null
+    Invoke-Process -Name 'scaffold-rebuild' -FileName 'dotnet' -Arguments @(
+        'build',
+        $scaffoldProjectPath,
+        '--configuration',
+        'Release',
+        '--no-restore',
+        '-t:Rebuild'
+    ) | Out-Null
+    $cudaFiles = @(Get-ChildItem -LiteralPath $scaffoldRoot -Recurse -File -Filter '*.cu')
+    if ($cudaFiles.Count -ne 1 -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $cudaFiles[0].FullName).Hash -ne
+            $firstCudaHash) {
+        throw 'The refreshed scaffold did not reproduce the same CUDA bytes.'
+    }
 
-Invoke-Process -Name 'tool-refresh' -FileName $toolExecutable -Arguments @(
-    'refresh',
-    '--output',
-    $scaffoldRoot
-) | Out-Null
-Invoke-Process -Name 'scaffold-rebuild' -FileName 'dotnet' -Arguments @(
-    'build',
-    $scaffoldProjectPath,
-    '--configuration',
-    'Release',
-    '--no-restore',
-    '-t:Rebuild'
-) | Out-Null
-$cudaFiles = @(Get-ChildItem -LiteralPath $scaffoldRoot -Recurse -File -Filter '*.cu')
-if ($cudaFiles.Count -ne 1 -or
-    (Get-FileHash -Algorithm SHA256 -LiteralPath $cudaFiles[0].FullName).Hash -ne
-        $firstCudaHash) {
-    throw 'The refreshed scaffold did not reproduce the same CUDA bytes.'
+    $checkOutput = (Receive-Job -Job $toolCheck -Wait) -join ''
+    if ($checkOutput -notmatch 'elementwise\s+Compatible' -or
+        $checkOutput -notmatch 'single-thread\s+Compatible') {
+        throw 'The installed tool did not report both supported mappings.'
+    }
+}
+finally {
+    # Stopping the job ends its process.
+    Stop-Job -Job $toolCheck
+    Remove-Job -Job $toolCheck -Force
 }
 
 $summary = @"

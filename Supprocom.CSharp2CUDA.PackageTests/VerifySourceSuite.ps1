@@ -59,6 +59,12 @@ if (Test-Path -LiteralPath $sourcePath) {
 }
 New-Item -ItemType Directory -Force -Path $testSourceRoot | Out-Null
 
+# The tests also read the C# files that the package translates its helpers from.
+$helperSourceRoot = Join-Path $sourceRoot 'Supprocom.CSharp2CUDA/DotNet'
+New-Item -ItemType Directory -Force -Path $helperSourceRoot | Out-Null
+Copy-Item -Path (Join-Path $repositoryRoot 'Supprocom.CSharp2CUDA/DotNet/*.cs') `
+    -Destination $helperSourceRoot -Force
+
 $originalTestRoot = Join-Path $repositoryRoot 'Supprocom.CSharp2CUDA.Tests'
 Get-ChildItem -LiteralPath $originalTestRoot -Force |
     Where-Object { $_.Name -notin @('bin', 'obj', 'TestResults') } |
