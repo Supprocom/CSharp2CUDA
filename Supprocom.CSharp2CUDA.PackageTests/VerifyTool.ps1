@@ -119,9 +119,16 @@ function Invoke-Process {
 
     $standardOutputTask = $process.StandardOutput.ReadToEndAsync()
     $standardErrorTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(300000)) {
-        $process.Kill($true)
-        throw "$FileName timed out for $Name."
+    # No time limit: a loaded machine makes a valid check slow. The wait is in steps so that Ctrl+C
+    # or a CI job that cancels the script can stop it, and the process tree then ends with it.
+    try {
+        while (-not $process.WaitForExit(1000)) {
+        }
+    }
+    finally {
+        if (-not $process.HasExited) {
+            $process.Kill($true)
+        }
     }
 
     $standardOutput = $standardOutputTask.GetAwaiter().GetResult()

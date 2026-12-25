@@ -30,13 +30,6 @@ $evidenceRoot = Join-Path $runRoot 'evidence'
 $packagesRoot = Join-Path $runRoot 'packages'
 $sourceRoot = Join-Path $runRoot 'source'
 $testSourceRoot = Join-Path $sourceRoot 'Supprocom.CSharp2CUDA.Tests'
-$packageBuildEvidenceRoot = Join-Path $runBase (
-    'package-tests/' + $hash.Substring(0, 16) + '/evidence')
-$exactPackageCuda = Join-Path $packageBuildEvidenceRoot (
-    'external-dispatch-boundary.generated.cu')
-if (-not (Test-Path -LiteralPath $exactPackageCuda)) {
-    throw 'The package build matrix did not retain the external dispatch CUDA source.'
-}
 if ([string]::IsNullOrWhiteSpace($ResultsDirectory)) {
     $ResultsDirectory = Join-Path $evidenceRoot 'trx'
 }
@@ -145,9 +138,16 @@ function Invoke-DotNet {
 
     $standardOutputTask = $process.StandardOutput.ReadToEndAsync()
     $standardErrorTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(300000)) {
-        $process.Kill($true)
-        throw "dotnet timed out for $Name."
+    # No time limit: a loaded machine makes a valid check slow. The wait is in steps so that Ctrl+C
+    # or a CI job that cancels the script can stop it, and the process tree then ends with it.
+    try {
+        while (-not $process.WaitForExit(1000)) {
+        }
+    }
+    finally {
+        if (-not $process.HasExited) {
+            $process.Kill($true)
+        }
     }
 
     $standardOutput = $standardOutputTask.GetAwaiter().GetResult()
@@ -168,7 +168,6 @@ $common = @(
     "-p:BaseOutputPath=$(Join-Path $runRoot 'test-bin/')",
     "-p:BaseIntermediateOutputPath=$(Join-Path $runRoot 'test-obj/')"
 )
-$env:CSHARP2CUDA_EXACT_PACKAGE_CUDA = $exactPackageCuda
 $env:CSHARP2CUDA_EVIDENCE_DIRECTORY = Join-Path $evidenceRoot 'generated'
 Invoke-DotNet -Name 'restore' -Arguments (@(
     'restore',

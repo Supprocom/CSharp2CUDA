@@ -1,0 +1,868 @@
+The C# of the case is a whole source file.
+
+=== case shared_atomic_fence_warp_math_constant_and_view_kernels
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+internal readonly record struct PortableScore(int Value)
+{
+    public static PortableScore operator +(PortableScore left, int right) =>
+        new(left.Value + right);
+
+    public static implicit operator PortableScore(int value) => new(value);
+
+    public static explicit operator int(PortableScore value) => value.Value;
+}
+
+internal static class PortableAlgorithm
+{
+    private static int Sum(params ReadOnlySpan<int> values)
+    {
+        int result = 0;
+        foreach (int value in values)
+            result += value;
+        return result;
+    }
+
+    private static int Relay(ReadOnlySpan<int> values) => Sum(values);
+
+    public static int Calculate(int seed)
+    {
+        int[] values = [seed, 2, 3, 4];
+        int captured = 0;
+
+        void Add(ref int value)
+        {
+            captured += value;
+            value++;
+        }
+
+        foreach (ref int value in values.AsSpan()[1..^1])
+            Add(ref value);
+
+        Span<int> source = values.AsSpan()[1..];
+        source.CopyTo(values.AsSpan()[..source.Length]);
+        int sum = Relay(values.AsSpan()[..]);
+        PortableScore score = seed;
+        score += 2;
+        bool sameScore = score == new PortableScore(seed + 2);
+        (PortableScore Score, (int Captured, int Sum)) result =
+            (score, (captured, sum));
+        var (selectedScore, (selectedCaptured, selectedSum)) = result;
+        int selected = seed switch
+        {
+            var value when value > 0 => (int)selectedScore,
+            _ => 0
+        };
+        ref int alias = ref values[0];
+        alias++;
+        alias = ref values[1];
+        alias++;
+        ref readonly int observed = ref values[2];
+        int[] copy = values[1..3];
+        copy[0] = 10;
+        return selected + selectedCaptured + selectedSum + copy[0] +
+            values[1] + observed + (sameScore ? 1 : 0);
+    }
+}
+
+internal static class ParameterViewAlgorithm
+{
+    public static int Update(int[] values, int replacement)
+    {
+        Span<int> all = values.AsSpan();
+        Span<int> middle = all[1..^1];
+        middle.Fill(replacement);
+        Span<int> destination = all[..middle.Length];
+        middle.CopyTo(destination);
+        bool copied = middle.TryCopyTo(destination);
+        all[^1] = copied ? all[^2] : -1;
+        all[0..1].Clear();
+        return all[^1];
+    }
+
+    public static int CopyAndMutate(int[] values)
+    {
+        int[] copy = values[1..^1];
+        copy[0] += 10;
+        return values[1] * 100 + copy[0];
+    }
+}
+
+internal static class CapturedViewAlgorithm
+{
+    public static int Update(int[] values)
+    {
+        void MutateDirect() => values[0]++;
+        MutateDirect();
+
+        int[] alias = values;
+
+        void MutateAlias()
+        {
+            Span<int> view = alias.AsSpan();
+            view[1] += 2;
+        }
+
+        void Relay() => MutateAlias();
+        Relay();
+
+        ((Action)(() =>
+        {
+            Span<int> view = alias.AsSpan();
+            view[2] += 3;
+        }))();
+
+        return values[0] + alias[1] + alias[2] + values[3];
+    }
+
+    public static int ReadOnly(int[] values)
+    {
+        int Read() => values[3];
+        return Read();
+    }
+}
+
+[TranspileToCUDA]
+internal static unsafe class RuntimeModule
+{
+    [CudaConstant]
+    private static readonly int[] ConstantValues = [11, 22, 33];
+
+    [CudaGlobal(Name = "fixed_shared")]
+    private static void FixedShared(int* output)
+    {
+        int lane = Cuda.ThreadIdx.X;
+        int sharedTotal = Cuda.Shared<int>();
+        int* sharedValues = Cuda.SharedArray<int>(8);
+        sharedValues[lane] = lane + 1;
+        if (lane == 0)
+            sharedTotal = 0;
+        Cuda.SyncThreads();
+        if (lane == 0)
+        {
+            for (int index = 0; index < 8; index++)
+                sharedTotal += sharedValues[index];
+            output[0] = sharedTotal + ConstantValues[0];
+        }
+    }
+
+    [CudaGlobal(Name = "dynamic_shared")]
+    private static void DynamicShared(double* output)
+    {
+        int lane = Cuda.ThreadIdx.X;
+        byte* storage = Cuda.DynamicSharedBytes(8);
+        double* doubles = Cuda.DynamicSharedView<double>(storage, 0UL);
+        int* integers = Cuda.DynamicSharedView<int>(storage, 16UL);
+        doubles[lane] = lane + 0.5;
+        integers[lane] = lane * 2;
+        Cuda.SyncThreads();
+        if (lane == 0)
+        {
+            double doubleTotal = 0.0;
+            int integerTotal = 0;
+            for (int index = 0; index < 8; index++)
+            {
+                doubleTotal += doubles[index];
+                integerTotal += integers[index];
+            }
+            output[0] = doubleTotal;
+            output[1] = integerTotal;
+        }
+    }
+
+    [CudaGlobal(Name = "atomic_contention")]
+    private static void AtomicContention(
+        int* signed32,
+        uint* unsigned32,
+        long* signed64,
+        ulong* unsigned64)
+    {
+        int lane = Cuda.ThreadIdx.X;
+        Cuda.AtomicAdd(ref signed32[0], 1);
+        Cuda.AtomicExchange(ref signed32[1], 7);
+        Cuda.AtomicCompareExchange(ref signed32[2], 0, 9);
+        Cuda.AtomicXor(ref signed32[3], 1);
+        Cuda.AtomicMin(ref signed32[4], lane);
+
+        Cuda.AtomicAdd(ref unsigned32[0], 1u);
+        Cuda.AtomicExchange(ref unsigned32[1], 7u);
+        Cuda.AtomicCompareExchange(ref unsigned32[2], 0u, 9u);
+        Cuda.AtomicXor(ref unsigned32[3], 1u);
+        Cuda.AtomicMin(ref unsigned32[4], (uint)lane);
+
+        Cuda.AtomicAdd(ref signed64[0], 1L);
+        Cuda.AtomicExchange(ref signed64[1], 7L);
+        Cuda.AtomicCompareExchange(ref signed64[2], 0L, 9L);
+        Cuda.AtomicXor(ref signed64[3], 1L);
+        Cuda.AtomicMin(ref signed64[4], (long)lane);
+
+        Cuda.AtomicAdd(ref unsigned64[0], 1UL);
+        Cuda.AtomicExchange(ref unsigned64[1], 7UL);
+        Cuda.AtomicCompareExchange(ref unsigned64[2], 0UL, 9UL);
+        Cuda.AtomicXor(ref unsigned64[3], 1UL);
+        Cuda.AtomicMin(ref unsigned64[4], (ulong)(uint)lane);
+    }
+
+    [CudaGlobal(Name = "device_checkpoint")]
+    private static void DeviceCheckpoint(int* output)
+    {
+        output[0] = 42;
+        Cuda.ThreadFence();
+        output[1] = 1;
+        Cuda.NanoSleep(32u);
+    }
+
+    [CudaGlobal(Name = "system_checkpoint")]
+    private static void SystemCheckpoint(int* output)
+    {
+        output[0] = 84;
+        Cuda.ThreadFenceSystem();
+        output[1] = 1;
+        Cuda.NanoSleep(32u);
+    }
+
+    [CudaGlobal(Name = "partial_warp")]
+    private static void PartialWarp(int* output)
+    {
+        int lane = Cuda.ThreadIdx.X;
+        if (lane < 16)
+        {
+            Cuda.SyncWarp(0x0000ffffu);
+            output[lane] = Cuda.ShuffleDownSync(
+                0x0000ffffu,
+                lane + 1,
+                1u,
+                16);
+        }
+        else
+        {
+            output[lane] = -1;
+        }
+    }
+
+    [CudaGlobal(Name = "exact_double")]
+    private static void ExactDouble(
+        double left,
+        double right,
+        double third,
+        double* output)
+    {
+        output[0] = Cuda.DoubleAddRoundNearest(left, right);
+        output[1] = Cuda.DoubleSubtractRoundNearest(left, right);
+        output[2] = Cuda.DoubleMultiplyRoundNearest(left, right);
+        output[3] = Cuda.DoubleDivideRoundNearest(left, right);
+        output[4] = Cuda.DoubleAddRoundNearest(
+            Cuda.DoubleMultiplyRoundNearest(left, right),
+            third);
+    }
+
+    [CudaGlobal(Name = "named_math")]
+    private static void NamedMath(double value, double* output)
+    {
+        output[0] = Cuda.Log1p(value);
+        output[1] = Cuda.Sqrt(value);
+        output[2] = Cuda.Exp(value);
+        output[3] = Cuda.Pow(value, 3.0);
+        output[4] = Cuda.NaN();
+    }
+
+    [CudaGlobal(Name = "constant_array")]
+    private static void ConstantArray(int* output)
+    {
+        int lane = Cuda.ThreadIdx.X;
+        if (lane < 3)
+            output[lane] = ConstantValues[lane];
+    }
+
+    [CudaGlobal(Name = "portable_profile_expansion")]
+    private static void PortableProfileExpansion(int seed, int* output)
+    {
+        output[0] = PortableAlgorithm.Calculate(seed);
+    }
+
+    [CudaGlobal(Name = "parameter_span_update")]
+    private static void ParameterSpanUpdate(
+        int* values,
+        int count,
+        int replacement,
+        int* output)
+    {
+        output[0] = ParameterViewAlgorithm.Update(
+            Cuda.Array(values, count),
+            replacement);
+    }
+
+    [CudaGlobal(Name = "parameter_range_copy")]
+    private static void ParameterRangeCopy(int* values, int count, int* output)
+    {
+        output[0] = ParameterViewAlgorithm.CopyAndMutate(
+            Cuda.Array(values, count));
+    }
+
+    [CudaGlobal(Name = "closure_view_captures")]
+    private static void ClosureViewCaptures(int* values, int count, int* output)
+    {
+        int[] view = Cuda.Array(values, count);
+        output[0] = CapturedViewAlgorithm.Update(view);
+        output[1] = CapturedViewAlgorithm.ReadOnly(view);
+    }
+}
+--- CUDA
+__device__ __constant__ int ConstantValues[3] = { 11, 22, 33 };
+
+struct PortableScore;
+
+struct PortableScore
+{
+    int Value;
+};
+
+extern "C" __global__ void atomic_contention(
+    int* signed32,
+    unsigned int* unsigned32,
+    long long* signed64,
+    unsigned long long* unsigned64);
+
+extern "C" __global__ void closure_view_captures(int* values, int count, int* output);
+
+extern "C" __global__ void constant_array(int* output);
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_40dbfb654d06a1dc(csharp2cuda_array_view<int>* csharp2cuda_capture_alias_0);
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_MutateAlias_47028bc5492d4dfd(csharp2cuda_array_view<int> csharp2cuda_capture_alias_0);
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_MutateDirect_4a79f28b39337552(csharp2cuda_array_view<int>* csharp2cuda_capture_values_0);
+
+__device__ int cs2cuda_global_namespace_CapturedViewAlgorithm_ReadOnly_8e5b4f9635fa3257(csharp2cuda_readonly_array_view<int> values);
+
+__device__ int cs2cuda_global_namespace_CapturedViewAlgorithm_Read_740d542bbe696de5(csharp2cuda_readonly_array_view<int> csharp2cuda_capture_values_0);
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_Relay_fdde6954c53f3842(csharp2cuda_array_view<int> csharp2cuda_capture_alias_0);
+
+__device__ int cs2cuda_global_namespace_CapturedViewAlgorithm_Update_8b0432eecbd8b034(csharp2cuda_array_view<int> values);
+
+__device__ int cs2cuda_global_namespace_ParameterViewAlgorithm_CopyAndMutate_499fe570f87fbba3(csharp2cuda_readonly_array_view<int> values);
+
+__device__ int cs2cuda_global_namespace_ParameterViewAlgorithm_Update_8b0432eecbd8b034(csharp2cuda_array_view<int> values, int replacement);
+
+__device__ void cs2cuda_global_namespace_PortableAlgorithm_Add_f9aee319a006c9b4(int* value, int* csharp2cuda_capture_captured_0);
+
+__device__ int cs2cuda_global_namespace_PortableAlgorithm_Calculate_fe81d5d73a35a2cf(int seed);
+
+__device__ int cs2cuda_global_namespace_PortableAlgorithm_Relay_fdde6954c53f3842(csharp2cuda_readonly_array_view<int> values);
+
+__device__ int cs2cuda_global_namespace_PortableAlgorithm_Sum_987abe19fac8d108(csharp2cuda_readonly_array_view<int> values);
+
+__device__ PortableScore cs2cuda_global_namespace_PortableScore_op_Addition_e4072f5c7d098924(PortableScore left, int right);
+
+__device__ int cs2cuda_global_namespace_PortableScore_op_Explicit_a4198b222a0eea52(PortableScore value);
+
+__device__ PortableScore cs2cuda_global_namespace_PortableScore_op_Implicit_db42d2afad413a64(int value);
+
+extern "C" __global__ void device_checkpoint(int* output);
+
+extern "C" __global__ void dynamic_shared(double* output);
+
+extern "C" __global__ void exact_double(
+    double left,
+    double right,
+    double third,
+    double* output);
+
+extern "C" __global__ void fixed_shared(int* output);
+
+extern "C" __global__ void named_math(double value, double* output);
+
+extern "C" __global__ void parameter_range_copy(int* values, int count, int* output);
+
+extern "C" __global__ void parameter_span_update(
+    int* values,
+    int count,
+    int replacement,
+    int* output);
+
+extern "C" __global__ void partial_warp(int* output);
+
+extern "C" __global__ void portable_profile_expansion(int seed, int* output);
+
+extern "C" __global__ void system_checkpoint(int* output);
+
+extern "C" __global__ void atomic_contention(
+    int* signed32,
+    unsigned int* unsigned32,
+    long long* signed64,
+    unsigned long long* unsigned64)
+{
+    int lane = threadIdx.x;
+    atomicAdd(&((signed32)[0]), 1);
+    atomicExch(&((signed32)[1]), 7);
+    atomicCAS(&((signed32)[2]), 0, 9);
+    atomicXor(&((signed32)[3]), 1);
+    atomicMin(&((signed32)[4]), lane);
+    atomicAdd(&((unsigned32)[0]), 1u);
+    atomicExch(&((unsigned32)[1]), 7u);
+    atomicCAS(&((unsigned32)[2]), 0u, 9u);
+    atomicXor(&((unsigned32)[3]), 1u);
+    atomicMin(&((unsigned32)[4]), ((unsigned int)(lane)));
+    csharp2cuda_i64_from_bits(atomicAdd((unsigned long long*)(&((signed64)[0])), (unsigned long long)(1LL)));
+    csharp2cuda_i64_from_bits(atomicExch((unsigned long long*)(&((signed64)[1])), (unsigned long long)(7LL)));
+    csharp2cuda_i64_from_bits(atomicCAS((unsigned long long*)(&((signed64)[2])), (unsigned long long)(0LL), (unsigned long long)(9LL)));
+    csharp2cuda_i64_from_bits(atomicXor((unsigned long long*)(&((signed64)[3])), (unsigned long long)(1LL)));
+    atomicMin(&((signed64)[4]), ((long long)(lane)));
+    atomicAdd(&((unsigned64)[0]), 1ull);
+    atomicExch(&((unsigned64)[1]), 7ull);
+    atomicCAS(&((unsigned64)[2]), 0ull, 9ull);
+    atomicXor(&((unsigned64)[3]), 1ull);
+    atomicMin(&((unsigned64)[4]), ((unsigned long long)(((unsigned int)(lane)))));
+}
+
+extern "C" __global__ void closure_view_captures(int* values, int count, int* output)
+{
+    csharp2cuda_array_view<int> view = csharp2cuda_array_view<int>(values, count, (values == nullptr));
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_CapturedViewAlgorithm_Update_8b0432eecbd8b034(view);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    int* csharp2cuda_temp_2 = &((output)[1]);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_CapturedViewAlgorithm_ReadOnly_8e5b4f9635fa3257(view);
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void constant_array(int* output)
+{
+    int lane = threadIdx.x;
+    if (((lane) < (3)))
+    {
+        int* csharp2cuda_temp_0 = &((output)[lane]);
+        if ((unsigned long long)(lane) >= 3ULL)
+        {
+            asm volatile("trap;");
+        }
+        int csharp2cuda_temp_1 = (ConstantValues)[lane];
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+}
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_40dbfb654d06a1dc(csharp2cuda_array_view<int>* csharp2cuda_capture_alias_0)
+{
+    csharp2cuda_array_view<int> view = (*(csharp2cuda_capture_alias_0)).as_span();
+    int* csharp2cuda_temp_0 = &((view)[2]);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 3));
+}
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_MutateAlias_47028bc5492d4dfd(csharp2cuda_array_view<int> csharp2cuda_capture_alias_0)
+{
+    csharp2cuda_array_view<int> view = (csharp2cuda_capture_alias_0).as_span();
+    int* csharp2cuda_temp_0 = &((view)[1]);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 2));
+}
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_MutateDirect_4a79f28b39337552(csharp2cuda_array_view<int>* csharp2cuda_capture_values_0)
+{
+    int* csharp2cuda_temp_0 = &((*(csharp2cuda_capture_values_0))[0]);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+}
+
+__device__ int cs2cuda_global_namespace_CapturedViewAlgorithm_ReadOnly_8e5b4f9635fa3257(csharp2cuda_readonly_array_view<int> values)
+{
+    ;
+    return cs2cuda_global_namespace_CapturedViewAlgorithm_Read_740d542bbe696de5(values);
+}
+
+__device__ int cs2cuda_global_namespace_CapturedViewAlgorithm_Read_740d542bbe696de5(csharp2cuda_readonly_array_view<int> csharp2cuda_capture_values_0)
+{
+    return (csharp2cuda_capture_values_0)[3];
+}
+
+__device__ void cs2cuda_global_namespace_CapturedViewAlgorithm_Relay_fdde6954c53f3842(csharp2cuda_array_view<int> csharp2cuda_capture_alias_0)
+{
+    cs2cuda_global_namespace_CapturedViewAlgorithm_MutateAlias_47028bc5492d4dfd(csharp2cuda_capture_alias_0);
+}
+
+__device__ int cs2cuda_global_namespace_CapturedViewAlgorithm_Update_8b0432eecbd8b034(csharp2cuda_array_view<int> values)
+{
+    ;
+    cs2cuda_global_namespace_CapturedViewAlgorithm_MutateDirect_4a79f28b39337552(&(values));
+    csharp2cuda_array_view<int> alias = values;
+    ;
+    ;
+    cs2cuda_global_namespace_CapturedViewAlgorithm_Relay_fdde6954c53f3842(alias);
+    cs2cuda_global_namespace_CapturedViewAlgorithm_40dbfb654d06a1dc(&(alias));
+    int csharp2cuda_temp_0 = (values)[0];
+    int csharp2cuda_temp_1 = (alias)[1];
+    int csharp2cuda_temp_2 = (alias)[2];
+    int csharp2cuda_temp_3 = (values)[3];
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1), csharp2cuda_temp_2), csharp2cuda_temp_3);
+}
+
+__device__ int cs2cuda_global_namespace_ParameterViewAlgorithm_CopyAndMutate_499fe570f87fbba3(csharp2cuda_readonly_array_view<int> values)
+{
+    int csharp2cuda_temp_0 = (values).get_length();
+    int csharp2cuda_temp_1 = csharp2cuda_index_from_end(csharp2cuda_temp_0, 1);
+    int csharp2cuda_temp_2_range_storage[1024];
+    csharp2cuda_array_view<int> copy = csharp2cuda_copy_array((values).slice(1, (csharp2cuda_temp_1) - (1)), csharp2cuda_temp_2_range_storage, 1024);
+    int* csharp2cuda_temp_3 = &((copy)[0]);
+    int csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_temp_4, 10));
+    int csharp2cuda_temp_5 = (values)[1];
+    int csharp2cuda_temp_6 = (copy)[0];
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_5, 100), csharp2cuda_temp_6);
+}
+
+__device__ int cs2cuda_global_namespace_ParameterViewAlgorithm_Update_8b0432eecbd8b034(csharp2cuda_array_view<int> values, int replacement)
+{
+    csharp2cuda_array_view<int> all = (values).as_span();
+    int csharp2cuda_temp_0 = (all).get_length();
+    int csharp2cuda_temp_1 = csharp2cuda_index_from_end(csharp2cuda_temp_0, 1);
+    csharp2cuda_array_view<int> middle = (all).slice(1, (csharp2cuda_temp_1) - (1));
+    (middle).fill(replacement);
+    int csharp2cuda_temp_2 = (middle).get_length();
+    int csharp2cuda_temp_3 = (all).get_length();
+    csharp2cuda_array_view<int> destination = (all).slice(0, (csharp2cuda_temp_2) - (0));
+    (middle).copy_to(destination);
+    bool copied = (middle).try_copy_to(destination);
+    int csharp2cuda_temp_4 = (all).get_length();
+    int* csharp2cuda_temp_5 = &((all)[csharp2cuda_index_from_end(csharp2cuda_temp_4, 1)]);
+    int csharp2cuda_temp_6;
+    if (copied)
+    {
+        int csharp2cuda_temp_7 = (all).get_length();
+        csharp2cuda_temp_6 = (all)[csharp2cuda_index_from_end(csharp2cuda_temp_7, 2)];
+    }
+    else
+    {
+        csharp2cuda_temp_6 = csharp2cuda_i32_neg(1);
+    }
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_6);
+    int csharp2cuda_temp_8 = (all).get_length();
+    csharp2cuda_array_view<int> csharp2cuda_temp_9 = (all).slice(0, (1) - (0));
+    (csharp2cuda_temp_9).clear();
+    int csharp2cuda_temp_10 = (all).get_length();
+    return (all)[csharp2cuda_index_from_end(csharp2cuda_temp_10, 1)];
+}
+
+__device__ void cs2cuda_global_namespace_PortableAlgorithm_Add_f9aee319a006c9b4(int* value, int* csharp2cuda_capture_captured_0)
+{
+    int* csharp2cuda_temp_0 = csharp2cuda_capture_captured_0;
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, *(value)));
+    int* csharp2cuda_temp_2 = value;
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+}
+
+__device__ int cs2cuda_global_namespace_PortableAlgorithm_Calculate_fe81d5d73a35a2cf(int seed)
+{
+    int csharp2cuda_temp_0_storage[4] = { seed, 2, 3, 4 };
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int captured = 0;
+    ;
+    {
+        csharp2cuda_array_view<int> csharp2cuda_temp_1 = (values).as_span();
+        int csharp2cuda_temp_2 = (csharp2cuda_temp_1).get_length();
+        int csharp2cuda_temp_3 = csharp2cuda_index_from_end(csharp2cuda_temp_2, 1);
+        csharp2cuda_array_view<int> csharp2cuda_temp_4 = (csharp2cuda_temp_1).slice(1, (csharp2cuda_temp_3) - (1));
+        int csharp2cuda_temp_5 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_5 < csharp2cuda_temp_4.get_length())))
+                break;
+            int* value = &((csharp2cuda_temp_4)[csharp2cuda_temp_5]);
+            int* csharp2cuda_temp_6 = value;
+            cs2cuda_global_namespace_PortableAlgorithm_Add_f9aee319a006c9b4(csharp2cuda_temp_6, &(captured));
+            ++csharp2cuda_temp_5;
+        }
+    }
+    csharp2cuda_array_view<int> csharp2cuda_temp_7 = (values).as_span();
+    int csharp2cuda_temp_8 = (csharp2cuda_temp_7).get_length();
+    csharp2cuda_array_view<int> source = (csharp2cuda_temp_7).slice(1, (csharp2cuda_temp_8) - (1));
+    csharp2cuda_array_view<int> csharp2cuda_temp_9 = (values).as_span();
+    int csharp2cuda_temp_10 = (source).get_length();
+    int csharp2cuda_temp_11 = (csharp2cuda_temp_9).get_length();
+    csharp2cuda_array_view<int> csharp2cuda_temp_12 = (csharp2cuda_temp_9).slice(0, (csharp2cuda_temp_10) - (0));
+    (source).copy_to(csharp2cuda_temp_12);
+    csharp2cuda_array_view<int> csharp2cuda_temp_13 = (values).as_span();
+    int csharp2cuda_temp_14 = (csharp2cuda_temp_13).get_length();
+    csharp2cuda_readonly_array_view<int> csharp2cuda_temp_15 = (csharp2cuda_temp_13).slice(0, (csharp2cuda_temp_14) - (0));
+    int sum = cs2cuda_global_namespace_PortableAlgorithm_Relay_fdde6954c53f3842(csharp2cuda_temp_15);
+    PortableScore score = cs2cuda_global_namespace_PortableScore_op_Implicit_db42d2afad413a64(seed);
+    PortableScore* csharp2cuda_temp_16 = &(score);
+    PortableScore csharp2cuda_temp_17 = *(csharp2cuda_temp_16);
+    PortableScore csharp2cuda_temp_18 = cs2cuda_global_namespace_PortableScore_op_Addition_e4072f5c7d098924(csharp2cuda_temp_17, 2);
+    (*(csharp2cuda_temp_16) = csharp2cuda_temp_18);
+    PortableScore csharp2cuda_temp_19 = score;
+    PortableScore csharp2cuda_temp_20 = {};
+    (csharp2cuda_temp_20).Value = csharp2cuda_i32_add(seed, 2);
+    PortableScore csharp2cuda_temp_21 = csharp2cuda_temp_20;
+    bool sameScore = ((((csharp2cuda_temp_19).Value) == ((csharp2cuda_temp_21).Value)));
+    csharp2cuda_tuple2<PortableScore, csharp2cuda_tuple2<int, int>> result = csharp2cuda_tuple2<PortableScore, csharp2cuda_tuple2<int, int>>{score, csharp2cuda_tuple2<int, int>{captured, sum}};
+    csharp2cuda_tuple2<PortableScore, csharp2cuda_tuple2<int, int>> csharp2cuda_temp_22 = result;
+    PortableScore selectedScore = (csharp2cuda_temp_22).item1;
+    int selectedCaptured = ((csharp2cuda_temp_22).item2).item1;
+    int selectedSum = ((csharp2cuda_temp_22).item2).item2;
+    csharp2cuda_temp_22;
+    int csharp2cuda_temp_23 = seed;
+    int csharp2cuda_temp_24;
+    bool csharp2cuda_temp_25 = false;
+    if ((!(csharp2cuda_temp_25) && (true)))
+    {
+        int value = csharp2cuda_temp_23;
+        if (((value) > (0)))
+        {
+            csharp2cuda_temp_25 = true;
+            csharp2cuda_temp_24 = cs2cuda_global_namespace_PortableScore_op_Explicit_a4198b222a0eea52(selectedScore);
+        }
+    }
+    if ((!(csharp2cuda_temp_25) && (true)))
+    {
+        csharp2cuda_temp_25 = true;
+        csharp2cuda_temp_24 = 0;
+    }
+    if (!(csharp2cuda_temp_25))
+    {
+        asm volatile("trap;");
+    }
+    int selected = csharp2cuda_temp_24;
+    int* alias = &((values)[0]);
+    int* csharp2cuda_temp_26 = alias;
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_26));
+    *(alias = &((values)[1]));
+    int* csharp2cuda_temp_27 = alias;
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_27));
+    const int* observed = &((values)[2]);
+    int csharp2cuda_temp_28 = (values).get_length();
+    int csharp2cuda_temp_29_range_storage[1024];
+    csharp2cuda_array_view<int> copy = csharp2cuda_copy_array((values).slice(1, (3) - (1)), csharp2cuda_temp_29_range_storage, 1024);
+    int* csharp2cuda_temp_30 = &((copy)[0]);
+    (*(csharp2cuda_temp_30) = 10);
+    int csharp2cuda_temp_31 = (copy)[0];
+    int csharp2cuda_temp_32 = (values)[1];
+    int csharp2cuda_temp_33;
+    if (sameScore)
+    {
+        csharp2cuda_temp_33 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_33 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(selected, selectedCaptured), selectedSum), csharp2cuda_temp_31), csharp2cuda_temp_32), *(observed)), csharp2cuda_temp_33);
+}
+
+__device__ int cs2cuda_global_namespace_PortableAlgorithm_Relay_fdde6954c53f3842(csharp2cuda_readonly_array_view<int> values)
+{
+    return cs2cuda_global_namespace_PortableAlgorithm_Sum_987abe19fac8d108(values);
+}
+
+__device__ int cs2cuda_global_namespace_PortableAlgorithm_Sum_987abe19fac8d108(csharp2cuda_readonly_array_view<int> values)
+{
+    int result = 0;
+    {
+        csharp2cuda_readonly_array_view<int> csharp2cuda_temp_0 = values;
+        int csharp2cuda_temp_1 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_1 < csharp2cuda_temp_0.get_length())))
+                break;
+            int value = (csharp2cuda_temp_0)[csharp2cuda_temp_1];
+            int* csharp2cuda_temp_2 = &(result);
+            int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, value));
+            ++csharp2cuda_temp_1;
+        }
+    }
+    return result;
+}
+
+__device__ PortableScore cs2cuda_global_namespace_PortableScore_op_Addition_e4072f5c7d098924(PortableScore left, int right)
+{
+    int csharp2cuda_temp_0 = (left).Value;
+    PortableScore csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).Value = csharp2cuda_i32_add(csharp2cuda_temp_0, right);
+    return csharp2cuda_temp_1;
+}
+
+__device__ int cs2cuda_global_namespace_PortableScore_op_Explicit_a4198b222a0eea52(PortableScore value)
+{
+    return (value).Value;
+}
+
+__device__ PortableScore cs2cuda_global_namespace_PortableScore_op_Implicit_db42d2afad413a64(int value)
+{
+    PortableScore csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).Value = value;
+    return csharp2cuda_temp_0;
+}
+
+extern "C" __global__ void device_checkpoint(int* output)
+{
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = 42);
+    __threadfence();
+    int* csharp2cuda_temp_1 = &((output)[1]);
+    (*(csharp2cuda_temp_1) = 1);
+    __nanosleep(32u);
+}
+
+extern "C" __global__ void dynamic_shared(double* output)
+{
+    int lane = threadIdx.x;
+    extern __shared__ __align__(8) unsigned char storage[];
+    double* doubles = ((double*)(storage) + (0ull));
+    int* integers = ((int*)(storage) + (16ull));
+    double* csharp2cuda_temp_0 = &((doubles)[lane]);
+    (*(csharp2cuda_temp_0) = __dadd_rn(((double)(lane)), 0.5));
+    int* csharp2cuda_temp_1 = &((integers)[lane]);
+    (*(csharp2cuda_temp_1) = csharp2cuda_i32_mul(lane, 2));
+    __syncthreads();
+    if (((lane) == (0)))
+    {
+        double doubleTotal = 0.0;
+        int integerTotal = 0;
+        {
+            int index = 0;
+            while (true)
+            {
+                if (!(((index) < (8))))
+                    break;
+                {
+                    double* csharp2cuda_temp_3 = &(doubleTotal);
+                    double csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+                    double csharp2cuda_temp_5 = (doubles)[index];
+                    (*(csharp2cuda_temp_3) = __dadd_rn(csharp2cuda_temp_4, csharp2cuda_temp_5));
+                    int* csharp2cuda_temp_6 = &(integerTotal);
+                    int csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+                    int csharp2cuda_temp_8 = (integers)[index];
+                    (*(csharp2cuda_temp_6) = csharp2cuda_i32_add(csharp2cuda_temp_7, csharp2cuda_temp_8));
+                }
+                int* csharp2cuda_temp_2 = &(index);
+                csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+            }
+        }
+        double* csharp2cuda_temp_9 = &((output)[0]);
+        (*(csharp2cuda_temp_9) = doubleTotal);
+        double* csharp2cuda_temp_10 = &((output)[1]);
+        (*(csharp2cuda_temp_10) = ((double)(integerTotal)));
+    }
+}
+
+extern "C" __global__ void exact_double(
+    double left,
+    double right,
+    double third,
+    double* output)
+{
+    double* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = __dadd_rn(left, right));
+    double* csharp2cuda_temp_1 = &((output)[1]);
+    (*(csharp2cuda_temp_1) = __dsub_rn(left, right));
+    double* csharp2cuda_temp_2 = &((output)[2]);
+    (*(csharp2cuda_temp_2) = __dmul_rn(left, right));
+    double* csharp2cuda_temp_3 = &((output)[3]);
+    (*(csharp2cuda_temp_3) = __ddiv_rn(left, right));
+    double* csharp2cuda_temp_4 = &((output)[4]);
+    (*(csharp2cuda_temp_4) = __dadd_rn(__dmul_rn(left, right), third));
+}
+
+extern "C" __global__ void fixed_shared(int* output)
+{
+    int lane = threadIdx.x;
+    __shared__ int sharedTotal;
+    __shared__ int sharedValues[8];
+    int* csharp2cuda_temp_0 = &((sharedValues)[lane]);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(lane, 1));
+    if (((lane) == (0)))
+    {
+        int* csharp2cuda_temp_1 = &(sharedTotal);
+        (*(csharp2cuda_temp_1) = 0);
+    }
+    __syncthreads();
+    if (((lane) == (0)))
+    {
+        {
+            int index = 0;
+            while (true)
+            {
+                if (!(((index) < (8))))
+                    break;
+                int* csharp2cuda_temp_3 = &(sharedTotal);
+                int csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+                int csharp2cuda_temp_5 = (sharedValues)[index];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_5));
+                int* csharp2cuda_temp_2 = &(index);
+                csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+            }
+        }
+        int* csharp2cuda_temp_6 = &((output)[0]);
+        int csharp2cuda_temp_7 = (ConstantValues)[0];
+        (*(csharp2cuda_temp_6) = csharp2cuda_i32_add(sharedTotal, csharp2cuda_temp_7));
+    }
+}
+
+extern "C" __global__ void named_math(double value, double* output)
+{
+    double* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = log1p(value));
+    double* csharp2cuda_temp_1 = &((output)[1]);
+    (*(csharp2cuda_temp_1) = sqrt(value));
+    double* csharp2cuda_temp_2 = &((output)[2]);
+    (*(csharp2cuda_temp_2) = exp(value));
+    double* csharp2cuda_temp_3 = &((output)[3]);
+    (*(csharp2cuda_temp_3) = pow(value, 3.0));
+    double* csharp2cuda_temp_4 = &((output)[4]);
+    (*(csharp2cuda_temp_4) = nan(""));
+}
+
+extern "C" __global__ void parameter_range_copy(int* values, int count, int* output)
+{
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_ParameterViewAlgorithm_CopyAndMutate_499fe570f87fbba3(csharp2cuda_array_view<int>(values, count, (values == nullptr)));
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void parameter_span_update(
+    int* values,
+    int count,
+    int replacement,
+    int* output)
+{
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_ParameterViewAlgorithm_Update_8b0432eecbd8b034(csharp2cuda_array_view<int>(values, count, (values == nullptr)), replacement);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void partial_warp(int* output)
+{
+    int lane = threadIdx.x;
+    if (((lane) < (16)))
+    {
+        __syncwarp(65535u);
+        int* csharp2cuda_temp_0 = &((output)[lane]);
+        int csharp2cuda_temp_1 = __shfl_down_sync(65535u, csharp2cuda_i32_add(lane, 1), 1u, 16);
+        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    }
+    else
+    {
+        int* csharp2cuda_temp_2 = &((output)[lane]);
+        (*(csharp2cuda_temp_2) = csharp2cuda_i32_neg(1));
+    }
+}
+
+extern "C" __global__ void portable_profile_expansion(int seed, int* output)
+{
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_PortableAlgorithm_Calculate_fe81d5d73a35a2cf(seed);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void system_checkpoint(int* output)
+{
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = 84);
+    __threadfence_system();
+    int* csharp2cuda_temp_1 = &((output)[1]);
+    (*(csharp2cuda_temp_1) = 1);
+    __nanosleep(32u);
+}

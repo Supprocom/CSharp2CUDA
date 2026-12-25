@@ -5,15 +5,17 @@ namespace Supprocom.CSharp2CUDA.Tests;
 public sealed class CudaIlogbTests
 {
     [Fact]
-    public void ILogBMapsToHelpersThatReturnIntMaxForNaN()
+    public void ILogBMapsToTheHelpersTranslatedFromDotNet()
     {
         var result = CudaTestCompiler.Transpile(Source);
 
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("= csharp2cuda_f64_ilogb(csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= csharp2cuda_f32_ilogb(csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("return isnan(value) ? 2147483647 : ilogb(value);", result.Source, StringComparison.Ordinal);
-        Assert.Contains("return isnan(value) ? 2147483647 : ilogbf(value);", result.Source, StringComparison.Ordinal);
+        Assert.Contains("= csharp2cuda_net_f64_ilogb(csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("= csharp2cuda_net_f32_ilogb(csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
+        Assert.Contains(
+            CudaTranslationPairs.Read("Helpers")["helper ILogBHelpers"]["CUDA"],
+            result.Source,
+            StringComparison.Ordinal);
     }
 
     [CudaFact]

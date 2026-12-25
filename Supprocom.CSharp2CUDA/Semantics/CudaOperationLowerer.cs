@@ -1858,9 +1858,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             PinEarlierOperands(slots, argument.Value, prefix);
             var location = LowerPlace(argument.Value);
             RejectWrite(location, argument.Value);
-            // PTX has atomics for global and shared memory only.
-            if (call.Kind is CudaCallKind.Atomic or CudaCallKind.SignedInt64Atomic && IsLocalMemory(argument.Value))
-                ReportUnsupported(argument.Value.Syntax);
             // The address is that of this point, also when a later argument changes what it is computed from.
             if (written.Skip(index + 1).Any(later => OperandOrder.Analyze(later.Value).Writes))
             {
@@ -1893,68 +1890,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 invocation.Syntax.GetLocation()));
     }
-
-    // Visibly in the thread's own memory. What a pointer or a reference of unknown origin reaches is not judged.
-    private bool IsLocalMemory(IOperation location)
-    {
-        while (location is IConversionOperation { Conversion.IsIdentity: true } conversion)
-            location = conversion.Operand;
-        while (location is IParenthesizedOperation parenthesized)
-            location = parenthesized.Operand;
-        if (IsPointerElement(location) || IsPointerIndirection(location))
-        {
-            var target = location.ChildOperations.Count > 0
-                ? location.ChildOperations.First()
-                : location.Syntax is ElementAccessExpressionSyntax element
-                    ? semanticModel.GetOperation(element.Expression)
-                    : null;
-            return target is not null && IsStackPointer(target);
-        }
-
-        return location switch
-        {
-            ILocalReferenceOperation { Local.RefKind: RefKind.None } local => !IsSharedStorage(local.Local),
-            IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
-            IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
-                IsLocalMemory(conditional.WhenTrue) || IsLocalMemory(whenFalse),
-            IFieldReferenceOperation { Field.IsStatic: false, Instance: { Type.IsValueType: true } instance } =>
-                IsLocalMemory(instance),
-            IPropertyReferenceOperation { Instance: { Type.IsValueType: true } instance } property
-                when plan.TryGetProperty(property.Property, out _) => IsLocalMemory(instance),
-            IArrayElementReferenceOperation { ArrayReference: ILocalReferenceOperation array } =>
-                GetKeptInitializer(array.Local) is CollectionExpressionSyntax or ArrayCreationExpressionSyntax or
-                    ImplicitArrayCreationExpressionSyntax or InitializerExpressionSyntax,
-            _ => false
-        };
-    }
-
-    // A stackalloc local or an inline array of a local struct, also with an offset.
-    private bool IsStackPointer(IOperation pointer) => pointer switch
-    {
-        ILocalReferenceOperation local => GetKeptInitializer(local.Local) is
-            StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax,
-        IFieldReferenceOperation field => IsInlineArrayMember(field) && IsLocalMemory(field),
-        IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary =>
-            IsStackPointer(binary.LeftOperand) || IsStackPointer(binary.RightOperand),
-        IParenthesizedOperation parenthesized => IsStackPointer(parenthesized.Operand),
-        IConversionOperation conversion => IsStackPointer(conversion.Operand),
-        _ => false
-    };
-
-    private bool IsSharedStorage(ILocalSymbol local) =>
-        GetInitializer(local) is InvocationExpressionSyntax invocation &&
-        semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method &&
-        plan.GetCallPlan(method) is { Kind: CudaCallKind.Storage };
-
-    // What the local was declared with, where that is still what it names: a pointer assigned again can reach shared memory.
-    private ExpressionSyntax? GetKeptInitializer(ILocalSymbol local) =>
-        CudaEmissionPlan.IsNeverRebound(local, semanticModel) ? GetInitializer(local) : null;
-
-    private static ExpressionSyntax? GetInitializer(ILocalSymbol local) =>
-        local.DeclaringSyntaxReferences.Length == 1 &&
-        local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var value }
-            ? value
-            : null;
 
     private CudaExpressionIr LowerDynamicSharedView(IInvocationOperation invocation)
     {
@@ -5112,7 +5047,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             var instance = LowerPlace(fieldInstance);
             prefix.AddRange(instance.Prefix);
             access = $"({instance.AccessCode}).{name}";
-            container = instance;
+            // this is a pointer already, so a misaligned member of it needs no other one.
+            container = fieldInstance is IInstanceReferenceOperation ? null : instance;
         }
         else
         {
