@@ -443,6 +443,13 @@ public sealed class CudaRecordStructTests
             """
             R r = new R(a); return r.Is(new R(b)) ? 1 : 0;
             """),
+        ("equality_with_this_that_the_argument_changes",
+            """
+            public record struct R(int X) { public bool Is(int n) => this.Equals(Set(ref this, n)); static R Set(ref R v, int n) { v.X = n; return new R(n); } }
+            """,
+            """
+            R r = new R(a); return (r.Is(b) ? 1 : 0) * 100 + r.X;
+            """),
         ("records_from_conditionals",
             """
             public record struct R(int X, int Y) { public int Z = X - Y; }
