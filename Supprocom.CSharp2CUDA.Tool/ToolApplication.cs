@@ -5,6 +5,8 @@ namespace Supprocom.CSharp2CUDA.Tool;
 
 internal static class ToolApplication
 {
+    private const string AdapterEntryPointPrefix = "Supprocom.CSharp2CUDA.Generated.CudaAdapter.Run(";
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "The CLI boundary renders unexpected failures and returns a nonzero exit code instead of crashing the host.")]
     public static async Task<int> RunAsync(
         IReadOnlyList<string> arguments,
@@ -100,7 +102,8 @@ internal static class ToolApplication
                 project.Compilation,
                 method,
                 mapping,
-                "cuda/check.cu");
+                // check writes no file; an empty path cannot conflict with one the project names.
+                string.Empty);
             var result = CudaAdapterGenerator.Transpile(
                 project.Compilation,
                 adapter,
@@ -117,9 +120,9 @@ internal static class ToolApplication
                     "Not supported",
                     GetFirstError(result));
             }
-#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
-            var entryPoint = result.EntryPoints.Single();
-#pragma warning restore HLQ005
+            // The project's own kernels are translated too; the adapter adds exactly one.
+            var entryPoint = result.EntryPoints.First(static entry =>
+                entry.ManagedName.StartsWith(AdapterEntryPointPrefix, StringComparison.Ordinal));
             return new CudaCompatibilityRow(
                 mapping,
                 true,
@@ -147,7 +150,8 @@ internal static class ToolApplication
             command.ProjectPath!,
             cancellationToken).ConfigureAwait(false);
         var method = CudaMethodSelector.Select(project.Compilation, command.Method!);
-        var cudaOutputPath = "cuda/" + NormalizeFileName(project.Model.ProjectName) + ".cu";
+        var cudaOutputPath = GetProjectOutputPath(project) ??
+            "cuda/" + NormalizeFileName(project.Model.ProjectName) + ".cu";
         var adapter = CudaAdapterGenerator.Generate(
             project.Compilation,
             method,
@@ -192,7 +196,7 @@ internal static class ToolApplication
             project.Compilation,
             method,
             mapping,
-            previous.CudaOutputPath);
+            GetProjectOutputPath(project) ?? previous.CudaOutputPath);
         ValidateTranslation(project, adapter);
         var plan = CudaScaffoldBuilder.Build(
             project.Model,
@@ -214,6 +218,16 @@ internal static class ToolApplication
             await error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
     }
 
+    // One translation has one output, so the adapter takes the path the project's classes name.
+    private static string? GetProjectOutputPath(CudaProjectContext project) =>
+        CudaTranspiler.Transpile(
+            project.Compilation,
+            new CudaTranspilationOptions
+            {
+                SourceRoot = project.Model.ProjectDirectory,
+                TranspileAttributedClassesOnly = true
+            }).RequestedOutputPath;
+
     private static void ValidateTranslation(
         CudaProjectContext project,
         CudaAdapterSource adapter)
@@ -226,7 +240,7 @@ internal static class ToolApplication
                 project.Model.ProjectDirectory,
                 ".csharp2cuda",
                 "CudaAdapter.g.cs"));
-        if (!result.Succeeded || result.EntryPoints.Length != 1)
+        if (!result.Succeeded)
         {
             throw new ToolException(
                 "CS2CUDA116",
