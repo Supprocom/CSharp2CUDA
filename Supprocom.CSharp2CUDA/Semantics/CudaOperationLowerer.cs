@@ -1515,7 +1515,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var argumentOffset = hasInstance ? 1 : 0;
         if (hasInstance)
         {
-            if (invocation.Instance is null)
+            if (invocation.Instance is null || IsPointerMethodAccess(invocation))
                 return UnsupportedExpression(invocation);
             arguments[0] = LowerInstanceAddress(invocation.Instance, prefix, invocation.TargetMethod);
         }
@@ -1575,6 +1575,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 invocation.Syntax.GetLocation()));
     }
+
+    private static bool IsPointerMethodAccess(IInvocationOperation invocation) =>
+        invocation.Syntax is InvocationExpressionSyntax
+        {
+            Expression: MemberAccessExpressionSyntax
+            {
+                RawKind: (int)SyntaxKind.PointerMemberAccessExpression
+            }
+        };
 
     private void PopulateInvocationArguments(
         IInvocationOperation invocation,
