@@ -201,7 +201,7 @@ public sealed unsafe class CudaStructOrderTests
     public void CudaCallsAReadonlyMethodOnAPackedInnerStruct() => PackedMatches("return all[i].In.Sum();");
 
     [CudaFact]
-    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();", refused: true);
+    public void CudaCallsAMethodOnAPackedInnerStruct() => PackedMatches("all[i].In.Bump(); return all[i].In.Sum();");
 
     // A refused case takes a pointer to a misaligned member that the callee writes through: it must be CS2CUDA005. Where
     // it is translated instead, the failure says whether the values were C#'s.

@@ -595,14 +595,14 @@ public sealed class CudaReleaseShapeTests
         ["record_equals_default"] = """
             using System;
             using Supprocom.CSharp2CUDA;
-            public record struct K(int X, int Y) { public bool Equals(K o) => X == o.X; }
+            public readonly record struct K(int X, int Y) { public bool Equals(K o) => X == o.X; }
             [TranspileToCUDA]
             public static unsafe class MeaningModule
             {
 
                 public static int Case(int a, int b)
                 {
-                    K x = default; K y = default; x.Y = a; return (x == y ? 1 : 0) * 10 + (x != y ? 1 : 0);
+                    K x = default; K y = new K(0, a); return (x == y ? 1 : 0) * 10 + (x != y ? 1 : 0);
                 }
 
                 [CudaGlobal(Name = "k")]
@@ -675,7 +675,7 @@ public sealed class CudaReleaseShapeTests
         ["record_property_default"] = """
             using System;
             using Supprocom.CSharp2CUDA;
-            public record struct R(int X, int Y) { public int X => 7; }
+            public readonly record struct R(int X, int Y) { public int X => 7; }
             [TranspileToCUDA]
             public static unsafe class MeaningModule
             {

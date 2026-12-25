@@ -1317,26 +1317,25 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     private void ValidateStructMember(CudaStructPlan structure, MemberDeclarationSyntax member)
     {
-        if (member is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax)
+        if (member is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax or IndexerDeclarationSyntax)
             return;
 
         if (member is BaseMethodDeclarationSyntax method &&
-            structure.Model.GetDeclaredSymbol(method) is IMethodSymbol methodSymbol &&
-            IsPlannedFunctionDefinition(methodSymbol))
+            structure.Model.GetDeclaredSymbol(method) is IMethodSymbol { MethodKind: not MethodKind.StaticConstructor })
         {
             return;
         }
 
-        if (member is PropertyDeclarationSyntax property &&
-            (TryRegisterAutoProperty(structure, property) ||
-             structure.Model.GetDeclaredSymbol(property) is IPropertySymbol propertySymbol &&
-             IsPlannedProperty(propertySymbol)))
-            return;
-
-        if (member is IndexerDeclarationSyntax sourceIndexer &&
-            structure.Model.GetDeclaredSymbol(sourceIndexer) is IPropertySymbol indexerSymbol &&
-            IsPlannedProperty(indexerSymbol))
-            return;
+        if (member is PropertyDeclarationSyntax property)
+        {
+            if (TryRegisterAutoProperty(structure, property))
+                return;
+            if (structure.Model.GetDeclaredSymbol(property) is IPropertySymbol propertySymbol &&
+                (IsPlannedProperty(propertySymbol) || !HasBackingField(structure, propertySymbol)))
+            {
+                return;
+            }
+        }
 
         if (member is not FieldDeclarationSyntax field ||
             field.Declaration.Variables.Count != 1)
@@ -1350,6 +1349,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         RegisterStructField(structure, field);
     }
+
+    private static bool HasBackingField(CudaStructPlan structure, IPropertySymbol property) =>
+        structure.DefinitionSymbol.GetMembers()
+            .OfType<IFieldSymbol>()
+            .Any(field => SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property));
 
     private void RegisterStructField(CudaStructPlan structure, FieldDeclarationSyntax field)
     {
@@ -1380,10 +1384,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             IsSupportedInlineArrayElement(pointer.PointedAtType) &&
             inlineArray.ConstructorArguments is
             [
-                {
-                    Kind: TypedConstantKind.Primitive,
-                    Value: int length
-                }
+            {
+                Kind: TypedConstantKind.Primitive,
+                Value: int length
+            }
             ] &&
             length > 0)
         {
@@ -2327,6 +2331,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         CudaFunctionPlan caller,
         bool allowUnknownExternal = false)
     {
+        if (argument.Parent is IObjectCreationOperation creation && IsSpanType(creation.Type, out _))
+            return false;
         if (argument.Parent is not IInvocationOperation invocation ||
             argument.Parameter is null)
         {
@@ -2448,6 +2454,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return IsDerivedStorageValue(conditional.WhenTrue, function, symbols) ||
                 conditional.WhenFalse is not null &&
                 IsDerivedStorageValue(conditional.WhenFalse, function, symbols);
+        }
+        if (operation is ISwitchExpressionOperation selection)
+        {
+            return selection.Arms.Any(arm =>
+                IsDerivedStorageValue(arm.Value, function, symbols));
+        }
+        if (operation is IObjectCreationOperation creation && IsSpanType(creation.Type, out _))
+        {
+            return creation.Arguments.Any(argument =>
+                IsDerivedStorageValue(argument.Value, function, symbols));
         }
         if (operation is IInvocationOperation invocation)
         {

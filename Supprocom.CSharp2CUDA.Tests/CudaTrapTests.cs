@@ -62,11 +62,10 @@ public sealed class CudaTrapTests
         ["span_range"] = ("int", SpanCells + "Span<int> part = values[left[0]..right[0]]; result[0] = part.Length;"),
         ["array_range"] = ("int", ArrayCells + "int[] part = values[left[0]..right[0]]; result[0] = part.Length;"),
         ["copy_to"] = ("int", SpanCells + "Span<int> source = values.Slice(0, left[0]); Span<int> target = values.Slice(0, right[0]); source.CopyTo(target); result[0] = target.Length;"),
-        ["null_array_read"] = ("int", "int[] values = null; if (left[0] != 0) { values = new int[4]; values[1] = 7; } result[0] = values[1];"),
-        ["null_array_length"] = ("int", "int[] values = null; if (left[0] != 0) values = new int[4]; result[0] = values.Length;"),
-        ["new_array_length"] = ("int", "int[] values = new int[left[0]]; result[0] = values.Length;"),
-        ["stackalloc_length"] = ("int", "Span<int> values = stackalloc int[left[0]]; result[0] = values.Length;"),
+        ["null_array_read"] = ("int", "int[] cells = new int[4]; cells[1] = 7; int[] values = null; if (left[0] != 0) values = cells; result[0] = values[1];"),
+        ["null_array_length"] = ("int", "int[] cells = new int[4]; int[] values = null; if (left[0] != 0) values = cells; result[0] = values.Length;"),
         ["span_from_pointer"] = ("int", "int* cells = stackalloc int[4]; Span<int> values = new Span<int>(cells, left[0]); result[0] = values.Length;"),
+        ["readonly_span_from_pointer"] = ("int", "int* cells = stackalloc int[4]; ReadOnlySpan<int> values = new ReadOnlySpan<int>(cells, left[0]); result[0] = values.Length;"),
         ["sbyte_abs"] = ("int", "result[0] = Math.Abs((sbyte)left[0]);"),
         ["short_abs"] = ("int", "result[0] = Math.Abs((short)left[0]);"),
         ["int_abs"] = ("int", "result[0] = Math.Abs(left[0]);"),
@@ -76,7 +75,6 @@ public sealed class CudaTrapTests
         ["long_clamp"] = ("long", "result[0] = Math.Clamp(2L, left[0], right[0]);"),
         ["double_clamp"] = ("int", "result[0] = (int)Math.Clamp(2.0, (double)left[0], (double)right[0]);"),
         ["float_clamp"] = ("int", "result[0] = (int)Math.Clamp(2.0f, (float)left[0], (float)right[0]);"),
-        ["mathf_clamp"] = ("int", "result[0] = (int)MathF.Clamp(2.0f, (float)left[0], (float)right[0]);"),
         ["double_sign"] = ("int", "double value = left[0] == 0 ? double.NaN : left[0]; result[0] = Math.Sign(value);"),
         ["float_sign"] = ("int", "float value = left[0] == 0 ? float.NaN : left[0]; result[0] = Math.Sign(value);"),
         ["mathf_sign"] = ("int", "float value = left[0] == 0 ? float.NaN : left[0]; result[0] = MathF.Sign(value);"),
@@ -166,9 +164,8 @@ public sealed class CudaTrapTests
     public Task CudaNullArrayAccessTrapsTheLaunch(string kernel) => TrappedAsync(kernel, 0, 0);
 
     [CudaTheory]
-    [InlineData("new_array_length")]
-    [InlineData("stackalloc_length")]
     [InlineData("span_from_pointer")]
+    [InlineData("readonly_span_from_pointer")]
     public Task CudaNegativeLengthTrapsTheLaunch(string kernel) => TrappedAsync(kernel, -1, 0);
 
     [CudaTheory]
@@ -181,7 +178,6 @@ public sealed class CudaTrapTests
     [InlineData("long_clamp", 3, 1)]
     [InlineData("double_clamp", 3, 1)]
     [InlineData("float_clamp", 3, 1)]
-    [InlineData("mathf_clamp", 3, 1)]
     [InlineData("double_sign", 0, 0)]
     [InlineData("float_sign", 0, 0)]
     [InlineData("mathf_sign", 0, 0)]
@@ -234,9 +230,8 @@ public sealed class CudaTrapTests
     [InlineData("copy_to", 2, 3)]
     [InlineData("null_array_read", 1, 0)]
     [InlineData("null_array_length", 1, 0)]
-    [InlineData("new_array_length", 3, 0)]
-    [InlineData("stackalloc_length", 3, 0)]
     [InlineData("span_from_pointer", 3, 0)]
+    [InlineData("readonly_span_from_pointer", 3, 0)]
     public Task CudaViewKernelGivesTheManagedValue(string kernel, int left, int right) =>
         SameValueAsync(kernel, left, right);
 
@@ -250,7 +245,6 @@ public sealed class CudaTrapTests
     [InlineData("long_clamp", 3, 5)]
     [InlineData("double_clamp", 3, 5)]
     [InlineData("float_clamp", 3, 5)]
-    [InlineData("mathf_clamp", 3, 5)]
     [InlineData("double_sign", -4, 0)]
     [InlineData("float_sign", -4, 0)]
     [InlineData("mathf_sign", -4, 0)]
@@ -265,6 +259,8 @@ public sealed class CudaTrapTests
         "Four cells = default; result[0] = cells[left[0]];")]
     [InlineData("", "result[0] = checked(left[0] + right[0]);")]
     [InlineData("", "result[0] = checked((short)left[0]);")]
+    [InlineData("", "int[] values = new int[left[0]]; result[0] = values.Length;")]
+    [InlineData("", "Span<int> values = stackalloc int[left[0]]; result[0] = values.Length;")]
     public void TranspileRefusesAThrowingFormWithoutATranslation(string declaration, string body)
     {
         var result = CudaTestCompiler.Transpile(Module(declaration, "int", body));

@@ -147,6 +147,7 @@ internal sealed class CudaSymbolCatalog
             SpecialType.System_Int32);
         AddRuntime(compilation, "System.Math", "Truncate", "trunc", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Sign", "csharp2cuda_f64_sign", SpecialType.System_Double);
+        AddRuntime(compilation, "System.Math", "Sign", "csharp2cuda_f32_sign", SpecialType.System_Single);
         AddRuntime(compilation, "System.Math", "Sin", "sin", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Sinh", "sinh", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Sqrt", "sqrt", SpecialType.System_Double);
@@ -166,7 +167,7 @@ internal sealed class CudaSymbolCatalog
         AddRuntime(compilation, "System.MathF", "Atanh", "atanhf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Cbrt", "cbrtf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Ceiling", "ceilf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Clamp", "csharp2cuda_f32_clamp", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
+        AddRuntime(compilation, "System.Math", "Clamp", "csharp2cuda_f32_clamp", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "CopySign", "copysignf", SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Cos", "cosf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Cosh", "coshf", SpecialType.System_Single);

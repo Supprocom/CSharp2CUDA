@@ -248,12 +248,19 @@ internal sealed class CudaOperationLowerer(
             var deepReadOnly = variable.Initializer?.Value is InvocationExpressionSyntax invocation &&
                 semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method &&
                 GetCallPlan(method)?.Kind == CudaCallKind.Unwrap;
-            if ((deepReadOnly || viewMutability == CudaViewMutability.ReadOnly) && local.Type is IPointerTypeSymbol)
+            var readOnlyPointer = local.Type is IPointerTypeSymbol &&
+                (deepReadOnly ||
+                 viewMutability == CudaViewMutability.ReadOnly ||
+                 initializer?.Value.PointsToReadOnly == true ||
+                 variable.Initializer?.Value is { } initializerSyntax &&
+                 semanticModel.GetOperation(initializerSyntax) is { } initializerOperation &&
+                 IsReadOnlyPointerExpression(initializerOperation));
+            if (readOnlyPointer)
                 readOnlyPointerLocals.Add(local);
             statements.Add(new CudaVariableDeclarationStatementIr(
                 FormatType(
                     local.Type,
-                    deepReadOnly || viewMutability == CudaViewMutability.ReadOnly,
+                    deepReadOnly || viewMutability == CudaViewMutability.ReadOnly || readOnlyPointer,
                     declaration.Type.GetLocation()),
                 plan.GetIdentifier(local),
                 initializer?.Value,
@@ -708,6 +715,7 @@ internal sealed class CudaOperationLowerer(
             return UnsupportedExpression(value);
         if (value.Type is IArrayTypeSymbol { Rank: 1 } array)
         {
+            plan.RequireArrayViews();
             var element = FormatType(array.ElementType, false, value.Syntax.GetLocation());
             return ValueExpression(new CudaValueIr(
                 $"csharp2cuda_array_view<{element}>(nullptr, 0, true)",
@@ -949,7 +957,8 @@ internal sealed class CudaOperationLowerer(
             code,
             parameter.Type,
             parameter.Syntax.GetLocation(),
-            GetViewMutability(parameter.Parameter, parameter.Type));
+            GetViewMutability(parameter.Parameter, parameter.Type),
+            plan.HasAttribute(parameter.Parameter, CudaEmissionPlan.ReadOnlyAttributeName));
     }
 
     private CudaExpressionIr LowerLocalReference(ILocalReferenceOperation local)
@@ -963,7 +972,8 @@ internal sealed class CudaOperationLowerer(
             indirect ? $"*({name})" : name,
             local.Type,
             local.Syntax.GetLocation(),
-            GetViewMutability(local.Local, local.Type));
+            GetViewMutability(local.Local, local.Type),
+            readOnlyPointerLocals.Contains(local.Local));
     }
 
     private CudaExpressionIr LowerProperty(IPropertyReferenceOperation property)
@@ -1507,9 +1517,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             if (invocation.Instance is null)
                 return UnsupportedExpression(invocation);
-            arguments[0] = NeedsCopy(invocation.Instance, invocation.TargetMethod)
-                ? LowerCopyAddress(invocation.Instance, prefix)
-                : MaterializeAddress(LowerPlace(invocation.Instance), prefix).Code;
+            arguments[0] = LowerInstanceAddress(invocation.Instance, prefix, invocation.TargetMethod);
         }
         else if (isReducedExtension)
         {
@@ -2338,6 +2346,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 [conversion.Operand],
                 conversion.Type,
                 conversion.Syntax.GetLocation());
+        }
+        if (conversion.Type is IArrayTypeSymbol { Rank: 1 } nullArray && IsNullConstant(conversion.Operand))
+        {
+            plan.RequireArrayViews();
+            var element = FormatType(nullArray.ElementType, false, conversion.Syntax.GetLocation());
+            return ValueExpression(new CudaValueIr(
+                $"csharp2cuda_array_view<{element}>(nullptr, 0, true)",
+                conversion.Type,
+                CudaEffectIr.None,
+                false,
+                conversion.Syntax.GetLocation())
+            {
+                ViewMutability = CudaViewMutability.Writable
+            });
         }
         var operand = LowerOperation(conversion.Operand);
         // `this = default` wraps the default of the struct in a conversion to the same type that is not an identity one.
@@ -5564,7 +5586,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         string name,
         ITypeSymbol? type,
         Location location,
-        CudaViewMutability viewMutability = CudaViewMutability.None) => ValueExpression(
+        CudaViewMutability viewMutability = CudaViewMutability.None,
+        bool pointsToReadOnly = false) => ValueExpression(
             new CudaValueIr(
                 name,
                 type,
@@ -5572,6 +5595,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 true,
                 location)
             {
+                PointsToReadOnly = pointsToReadOnly,
                 ViewMutability = viewMutability
             });
 
