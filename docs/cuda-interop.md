@@ -112,7 +112,7 @@ link must include its producer unit. Deep read-only pointer-to-pointer
 parameters emit the corresponding nested `const` qualifiers.
 
 External names and layouts are ABI commitments. Device-internal tuples,
-record structs, array/span views, and reference parameters cannot
+positional record structs, array/span views, and reference parameters cannot
 cross this boundary.
 
 ## Runtime responsibility
