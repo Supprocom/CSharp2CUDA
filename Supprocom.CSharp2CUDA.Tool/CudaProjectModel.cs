@@ -53,6 +53,12 @@ internal sealed record CudaProjectModel(
             var leftOut = new List<string>();
             var sourceFiles = GetSourceFiles(project, projectDirectory, intermediateRoot, leftOut);
             var analyzerFiles = GetProjectAnalyzers(project, projectPath, projectDirectory, intermediateRoot, leftOut);
+            leftOut.AddRange(DescribeUncopiedItems(project));
+            if (bool.TryParse(project.GetPropertyValue("TranspileToCUDA"), out var entireProject) && entireProject)
+            {
+                leftOut.Add("The property TranspileToCUDA is not copied: " +
+                    "the scaffold translates only classes with [TranspileToCUDA].");
+            }
 
             return new CudaProjectModel(
                 projectPath,
@@ -106,6 +112,25 @@ internal sealed record CudaProjectModel(
             .Distinct(PathComparer)
             .OrderBy(static path => path, PathComparer)
             .ToImmutableArray();
+    }
+
+    // The scaffold has no place for these items. Those of the SDK and of packages come back with them.
+    private static IEnumerable<string> DescribeUncopiedItems(Microsoft.Build.Evaluation.Project project)
+    {
+        var providers = new[]
+            {
+                project.GetPropertyValue("MSBuildExtensionsPath"),
+                project.GetPropertyValue("NuGetPackageRoot")
+            }
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .Select(Path.GetFullPath)
+            .ToArray();
+        string[] itemTypes = ["FrameworkReference", "Reference", "Using"];
+        return itemTypes.SelectMany(itemType => project.GetItems(itemType)
+            .Where(item => !GetBooleanMetadata(item, "IsImplicitlyDefined") &&
+                !providers.Any(root => IsBelow(item.Xml.ContainingProject.FullPath, root)))
+            .Select(item => $"{itemType} '{item.EvaluatedInclude}' is not in the scaffold: " +
+                "the scaffold copies only package and project references, additional files and analyzers."));
     }
 
     private static ImmutableArray<CudaProjectItem> GetProjectAnalyzers(
