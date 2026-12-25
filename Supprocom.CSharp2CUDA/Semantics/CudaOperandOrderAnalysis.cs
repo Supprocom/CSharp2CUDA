@@ -120,7 +120,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
         if (userOperator is not null && !plan.IsCudaInt32Type(userOperator.ContainingType))
         {
             // A record's generated == calls only the Equals methods that records declare.
-            var called = CudaEmissionPlan.IsGeneratedPositionalRecordMember(userOperator)
+            var called = CudaEmissionPlan.IsGeneratedRecordMember(userOperator)
                 ? CudaEmissionPlan.GetComparedEquals(userOperator.Parameters[0].Type)
                 : [userOperator];
             foreach (var method in called)

@@ -787,7 +787,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
-        ValidateTableUnchanged(functions);
+        ValidateTableUnchanged();
         AnalyzeViewParameters(functions);
         QualifyCollidingFunctions(functions, structures, constants);
 
@@ -1039,14 +1039,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             foreach (var parameter in function.Symbol.Parameters)
                 queue.Enqueue(parameter.Type);
 
-            var root = function.Syntax.Body is not null
-                ? function.Model.GetOperation(function.Syntax.Body)
-                : function.Syntax.OperationBodyExpression is not null
-                    ? function.Model.GetOperation(function.Syntax.OperationBodyExpression)
-                    : null;
-            if (root is null)
-                continue;
-            foreach (var operation in EnumerateOperations(root))
+            foreach (var operation in EnumerateFunctionOperations(function))
             {
                 if (operation.Type is not null)
                     queue.Enqueue(SubstituteType(operation.Type, function));
@@ -1219,7 +1212,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!external)
         {
-            foreach (var designation in syntax.Node.DescendantNodes()
+            foreach (var designation in (syntax.IsConstructor ? syntax.OperationRoots : [syntax.Node])
+                         .SelectMany(static body => body.DescendantNodes())
                          .OfType<SingleVariableDesignationSyntax>())
             {
                 if (model.GetDeclaredSymbol(designation) is ILocalSymbol local)
@@ -1375,11 +1369,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var invalidDeclarationShape = syntax switch
         {
             StructDeclarationSyntax { ParameterList: not null } => true,
-            RecordDeclarationSyntax record =>
-                !record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) ||
-                record.ParameterList is null ||
-                !record.Modifiers.Any(SyntaxKind.ReadOnlyKeyword) ||
-                record.TypeParameterList is not null,
+            RecordDeclarationSyntax record => !record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword),
             _ => false
         };
         if (!structure.IsExternal && !structure.Symbol.IsUnmanagedType)
@@ -1435,7 +1425,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             if (TryRegisterAutoProperty(structure, property))
                 return;
-            if (structure.Model.GetDeclaredSymbol(property) is IPropertySymbol propertySymbol &&
+            // An initializer of a property with accessors of its own would set storage that is not translated.
+            if (property.Initializer is null &&
+                structure.Model.GetDeclaredSymbol(property) is IPropertySymbol propertySymbol &&
                 (IsPlannedProperty(propertySymbol) || !HasBackingField(structure, propertySymbol)))
             {
                 return;
@@ -1487,13 +1479,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             !structure.IsExternal &&
             symbol.Type is IPointerTypeSymbol pointer &&
             IsSupportedInlineArrayElement(pointer.PointedAtType) &&
-            inlineArray.ConstructorArguments is
-            [
-                {
-                    Kind: TypedConstantKind.Primitive,
-                    Value: int length
-                }
-            ] &&
+            inlineArray.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int length }] &&
             length > 0)
         {
             inlineArrayLength = length;
@@ -1520,8 +1506,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         fieldPlans[symbol] = fieldPlan;
         fieldPlans[definitionField] = fieldPlan;
 
+        // The initializers of a record run in its constructors.
         if (symbol.IsStatic || symbol.IsConst || symbol.IsVolatile ||
-            variable.Initializer is not null)
+            variable.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax)
         {
             ReportUnsupportedSyntax(field);
         }
@@ -1544,7 +1531,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             property.AccessorList.Accessors.Any(static accessor =>
                 accessor.Body is not null || accessor.ExpressionBody is not null) ||
             property.Modifiers.Any(static modifier => modifier.IsKind(SyntaxKind.StaticKeyword)) ||
-            property.Initializer is not null ||
+            property.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax ||
             property.AttributeLists.SelectMany(static list => list.Attributes).Any())
         {
             return false;
@@ -1760,7 +1747,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         if (function.IsConstructor &&
-            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null })
+            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null } &&
+            !function.Symbol.ContainingType.IsRecord)
         {
             ReportUnsupportedSyntax(function.Syntax.Node);
         }
@@ -1818,7 +1806,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     private void ValidateFunctionSignatureAndBody(CudaFunctionPlan function)
     {
         var syntax = function.Syntax;
-        if (!function.IsExternal && syntax.Body is null && syntax.ExpressionBodyExpression is null)
+        if (!function.IsExternal && syntax.OperationRoots.Count == 0)
         {
             ReportUnsupportedSyntax(syntax.Node);
         }
@@ -2772,11 +2760,14 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     }
 
     // The device holds the values of the initializer, so a table that is not only read is refused.
-    private void ValidateTableUnchanged(IReadOnlyCollection<CudaFunctionPlan> functions)
+    private void ValidateTableUnchanged()
     {
+        if (constantArrayPlans.Count == 0)
+            return;
+        var source = new CudaSourceNames(compilation);
         foreach (var table in constantArrayPlans.Keys)
         {
-            var changes = CudaConstantArrayUses.FindChanges(compilation, table, functions);
+            var changes = CudaConstantArrayUses.FindChanges(source, table);
             foreach (var location in changes.Select(static node => node.GetLocation()).Distinct())
                 diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ConstantWrite, location, table.Name));
         }
@@ -2969,7 +2960,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return true;
         if (type is not INamedTypeSymbol named || !visited.Add(named))
             return false;
-        if (TryGetStruct(named, out var structure) && structure.IsPositionalRecord)
+        if (TryGetStruct(named, out var structure) && structure.IsRecord)
             return true;
         if (!TryGetStruct(named, out structure))
             return false;
@@ -3668,8 +3659,13 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         ImmutableArray<ITypeSymbol> parts;
         if (deconstruction.Method is { } deconstruct)
         {
-            if (!IsGeneratedPositionalRecordMember(deconstruct))
+            if (!IsGeneratedRecordMember(deconstruct))
                 yield return deconstruct.GetConstructedReducedFrom() ?? deconstruct;
+            else if (source is INamedTypeSymbol record)
+            {
+                foreach (var getter in GetComponentGetters(record))
+                    yield return getter;
+            }
             parts = deconstruct.Parameters
                 .Where(static parameter => parameter.RefKind == RefKind.Out)
                 .Select(static parameter => parameter.Type)
@@ -3687,6 +3683,16 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             foreach (var method in GetDeconstructionCalls(tuple.Elements[index], deconstruction.Nested[index], parts[index]))
                 yield return method;
+        }
+    }
+
+    // The getters with a body that a generated Deconstruct calls.
+    private static IEnumerable<IMethodSymbol> GetComponentGetters(INamedTypeSymbol record)
+    {
+        foreach (var component in GetRecordComponents(record))
+        {
+            if (component is IPropertySymbol { GetMethod: { } getter } && HasSourceBody(getter))
+                yield return getter;
         }
     }
 
@@ -3720,7 +3726,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     private IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation) => operation switch
     {
         ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
-        IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedPositionalRecordMember(method) =>
+        IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedRecordMember(method) =>
             GetComparedEquals(binary.LeftOperand.Type),
         IBinaryOperation { OperatorMethod: { } method } => [method],
         IUnaryOperation { OperatorMethod: { } method } => [method],
@@ -3761,11 +3767,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return function.IsPureExternal;
         if (!seen.Add(method))
             return true;
-        SyntaxNode? body = function.Syntax.Body;
-        body ??= function.Syntax.OperationBodyExpression;
-        return body is not null &&
-            function.Model.GetOperation(body) is { } operation &&
-            EnumerateOperations(operation).All(item => WritesOnlyOwnVariables(item, function.Symbol, seen));
+        var roots = function.Syntax.OperationRoots;
+        return roots.Count > 0 &&
+            roots.All(root => function.Model.GetOperation(root) is not null) &&
+            EnumerateFunctionOperations(function).All(item => WritesOnlyOwnVariables(item, function.Symbol, seen));
     }
 
     private bool WritesOnlyOwnVariables(IOperation operation, IMethodSymbol owner, HashSet<IMethodSymbol> seen)
@@ -4408,7 +4413,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return false;
         }
 
-        var containingType = syntax.Node.Ancestors().OfType<TypeDeclarationSyntax>()
+        var containingType = syntax.Node.AncestorsAndSelf().OfType<TypeDeclarationSyntax>()
             .FirstOrDefault();
         if (containingType is not (ClassDeclarationSyntax or
             StructDeclarationSyntax or RecordDeclarationSyntax))
@@ -4443,15 +4448,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     private CudaCallSite[] EnumerateCallSites(
         CudaFunctionPlan function)
     {
-        IOperation? operation = function.Syntax.Body is not null
-            ? function.Model.GetOperation(function.Syntax.Body)
-            : function.Syntax.OperationBodyExpression is not null
-                ? function.Model.GetOperation(function.Syntax.OperationBodyExpression)
-                : null;
-        if (operation is null)
-            return [];
-
-        return EnumerateOperations(operation)
+        return EnumerateFunctionOperations(function)
             .SelectMany(item => GetOperationCallSites(item, function))
             .OrderBy(static invocation => invocation.Syntax.SpanStart)
             .ToArray();
@@ -4509,13 +4506,23 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case IInvocationOperation invocation
                 when invocation.TargetMethod.ContainingType.TypeKind == TypeKind.Delegate:
                 break;
+            // this(...) is an invocation of a constructor, and not every constructor has a function of its own.
+            case IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor } chained } invocation:
+                if (HasConstructorFunction(chained))
+                    yield return new CudaCallSite(chained, invocation.Syntax);
+                break;
             case IInvocationOperation invocation
-                when IsGeneratedPositionalRecordMember(invocation.TargetMethod):
-                if (invocation.Instance is not null &&
-                    string.Equals(invocation.TargetMethod.Name, nameof(object.Equals), StringComparison.Ordinal))
+                when IsGeneratedRecordMember(invocation.TargetMethod):
+                if (invocation.Instance is { Type: INamedTypeSymbol record })
                 {
-                    foreach (var equals in GetComparedEquals(invocation.Instance.Type))
-                        yield return new CudaCallSite(equals, invocation.Syntax);
+                    var called = invocation.TargetMethod.Name switch
+                    {
+                        nameof(object.Equals) => GetComparedEquals(record),
+                        "Deconstruct" => GetComponentGetters(record),
+                        _ => []
+                    };
+                    foreach (var method in called)
+                        yield return new CudaCallSite(method, invocation.Syntax);
                 }
                 break;
             case ITupleBinaryOperation tuple:
@@ -4526,8 +4533,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax, invocation.ConstrainedToType);
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
-                when IsGeneratedPositionalRecordMember(constructor) ||
-                    constructor.IsImplicitlyDeclared && constructor.ContainingType.IsValueType:
+                when !HasConstructorFunction(constructor):
                 break;
             case IObjectCreationOperation { Constructor: { } constructor } creation:
                 yield return new CudaCallSite(constructor, creation.Syntax);
@@ -4553,7 +4559,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 when symbols.IsCudaInt32Type(method.ContainingType):
                 break;
             case IBinaryOperation { OperatorMethod: { } method } comparison
-                when IsGeneratedPositionalRecordMember(method):
+                when IsGeneratedRecordMember(method):
                 if (comparison.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
                 {
                     foreach (var equals in GetComparedEquals(comparison.LeftOperand.Type))
@@ -4634,9 +4640,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             parts = named.TupleElements.Select(static element => element.Type);
         }
-        else if (named is { IsRecord: true, IsValueType: true } &&
-            named.DeclaringSyntaxReferences.Any(static reference =>
-                reference.GetSyntax() is RecordDeclarationSyntax { ParameterList: not null }))
+        else if (named is { IsRecord: true, IsValueType: true } && !named.DeclaringSyntaxReferences.IsEmpty)
         {
             if (GetDeclaredRecordEquals(named) is { } declared)
             {
@@ -4655,14 +4659,43 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             yield return method;
     }
 
-    internal static bool IsGeneratedPositionalRecordMember(IMethodSymbol method) =>
-        method.DeclaringSyntaxReferences.Any(reference =>
+    // What C# generates for a record struct: its constructor, ==, !=, Equals and Deconstruct.
+    internal static bool IsGeneratedRecordMember(IMethodSymbol method) =>
+        method.DeclaringSyntaxReferences.Any(static reference =>
             reference.GetSyntax() is RecordDeclarationSyntax
             {
-                ParameterList: not null,
                 ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
-            } record &&
-            record.Modifiers.Any(SyntaxKind.ReadOnlyKeyword));
+            });
+
+    // The parameterless constructor that C# supplies leaves the value zero, and a record without initializers is
+    // constructed where it is constructed.
+    private static bool HasConstructorFunction(IMethodSymbol constructor) =>
+        !(IsGeneratedRecordMember(constructor) && !HasRecordInitializers(constructor) ||
+            constructor.IsImplicitlyDeclared && constructor.ContainingType.IsValueType);
+
+    // A record with initializers is constructed by a function of its own; without them, where it is constructed.
+    internal static bool HasRecordInitializers(IMethodSymbol constructor) =>
+        constructor.DeclaringSyntaxReferences.Any(static reference =>
+            reference.GetSyntax() is RecordDeclarationSyntax record &&
+            CudaFunctionSource.GetInstanceInitializers(record).Any());
+
+    // The member that stands for each parameter of the record's parameter list: the property C# generates, or the
+    // property or field that the record declares in its place.
+    internal static ImmutableArray<ISymbol> GetRecordComponents(INamedTypeSymbol record)
+    {
+        var declaration = record.DeclaringSyntaxReferences
+            .Select(static reference => reference.GetSyntax())
+            .OfType<RecordDeclarationSyntax>()
+            .FirstOrDefault(static candidate => candidate.ParameterList is not null);
+        if (declaration is null)
+            return [];
+        return
+        [
+            .. declaration.ParameterList!.Parameters.Select(parameter => record
+                .GetMembers(parameter.Identifier.ValueText)
+                .First(static member => member is IFieldSymbol or IPropertySymbol && !member.IsStatic))
+        ];
+    }
 
     private static bool TryGetDirectAnonymousFunction(
         IOperation? operation,
@@ -4708,6 +4741,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             _ => false
         });
 
+    private static IEnumerable<IOperation> EnumerateFunctionOperations(CudaFunctionPlan function) =>
+        function.Syntax.OperationRoots.SelectMany(root =>
+            function.Model.GetOperation(root) is { } operation ? EnumerateOperations(operation) : []);
+
     private static IEnumerable<IOperation> EnumerateOperations(IOperation operation)
     {
         yield return operation;
@@ -4749,10 +4786,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     CudaFunctionSource.Create(declaration, method.OriginalDefinition),
                 IndexerDeclarationSyntax declaration when declaration.ExpressionBody is not null =>
                     CudaFunctionSource.Create(declaration, method.OriginalDefinition),
+                RecordDeclarationSyntax { ParameterList: not null } declaration
+                    when method.MethodKind == MethodKind.Constructor => CudaFunctionSource.Create(declaration),
                 _ => null
             };
-            if (candidate is null ||
-                candidate.Body is null && candidate.ExpressionBodyExpression is null)
+            if (candidate is null || candidate.OperationRoots.Count == 0)
                 continue;
             syntax = candidate;
             model = GetSemanticModel(candidate.Node);

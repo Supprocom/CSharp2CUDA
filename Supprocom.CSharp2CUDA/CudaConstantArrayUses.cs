@@ -7,8 +7,8 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Supprocom.CSharp2CUDA;
 
 // The CUDA holds the values of the initializer of a [CudaConstant] array, so every use of the array has to be one that
-// surely only reads it. A use is followed through locals, parameters, fields, properties and return values of the class
-// and of the translated functions; whatever is not known to read at the end is returned as a change.
+// surely only reads it. A use is followed through locals, parameters, fields, properties and return values in all source
+// of the compilation; whatever is not known to read at the end is returned as a change.
 // A holder is an expression that leads to the array: the array, a view or a pointer. A place is one of its elements.
 internal sealed class CudaConstantArrayUses
 {
@@ -76,39 +76,28 @@ internal sealed class CudaConstantArrayUses
     // The compiler calls these members without their name in the source, so their callers cannot be followed.
     private static readonly FrozenSet<string> CalledByPattern = new[]
     {
-        "Current", "GetAsyncEnumerator", "GetAwaiter", "GetEnumerator", "GetPinnableReference", "GetResult", "Slice"
+        "Current", "GetAsyncEnumerator", "GetAwaiter", "GetEnumerator", "GetPinnableReference", "GetResult", "Slice",
+        // A query expression.
+        "Cast", "GroupBy", "GroupJoin", "Join", "OrderBy", "OrderByDescending", "Select", "SelectMany", "ThenBy",
+        "ThenByDescending", "Where"
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    private readonly CSharpCompilation compilation;
+    private readonly CudaSourceNames source;
     private readonly IFieldSymbol table;
-    private readonly HashSet<IMethodSymbol> translated;
-    private readonly List<SyntaxNode> roots;
     private readonly HashSet<(ISymbol Symbol, bool IsPlace)> followed = [];
     private readonly Queue<(ISymbol Symbol, bool IsPlace)> pending = new();
     private readonly List<SyntaxNode> changes = [];
 
-    private CudaConstantArrayUses(CSharpCompilation compilation, IFieldSymbol table, IReadOnlyCollection<CudaFunctionPlan> functions)
+    private CudaConstantArrayUses(CudaSourceNames source, IFieldSymbol table)
     {
-        this.compilation = compilation;
+        this.source = source;
         this.table = table;
-        translated = functions.Where(static function => !function.IsExternal)
-            .Select(static function => function.DefinitionSymbol)
-            .ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-        var declarations = table.ContainingType.DeclaringSyntaxReferences.Select(static item => item.GetSyntax()).ToList();
-        declarations.AddRange(functions
-            .Where(function => !function.IsExternal && !IsInClass(function.DefinitionSymbol))
-            .Select(static function => function.Syntax.Node)
-            .Where(node => !declarations.Exists(declaration => declaration.Contains(node))));
-        roots = declarations;
     }
 
     // The places where the array is changed, or given to something that may change it.
-    public static List<SyntaxNode> FindChanges(
-        CSharpCompilation compilation,
-        IFieldSymbol table,
-        IReadOnlyCollection<CudaFunctionPlan> functions)
+    public static List<SyntaxNode> FindChanges(CudaSourceNames source, IFieldSymbol table)
     {
-        var uses = new CudaConstantArrayUses(compilation, table, functions);
+        var uses = new CudaConstantArrayUses(source, table);
         uses.Follow(table, isPlace: false);
         while (uses.pending.TryDequeue(out var next))
             uses.VisitReferences(next.Symbol, next.IsPlace);
@@ -124,37 +113,45 @@ internal sealed class CudaConstantArrayUses
 
     private void VisitReferences(ISymbol symbol, bool isPlace)
     {
-        foreach (var root in ReferenceRoots(symbol))
+        if (symbol is not (ILocalSymbol or IParameterSymbol))
         {
-            var model = compilation.GetSemanticModel(root.SyntaxTree);
+            foreach (var name in source.Named(symbol.Name))
+                VisitReference(name, symbol, isPlace);
+            return;
+        }
+        foreach (var root in DeclaringMembers(symbol))
+        {
             foreach (var name in root.DescendantNodes().OfType<SimpleNameSyntax>())
             {
-                if (!string.Equals(name.Identifier.ValueText, symbol.Name, StringComparison.Ordinal))
-                    continue;
-                var referenced = model.GetSymbolInfo(name).Symbol;
-                if (referenced is IMethodSymbol { ReducedFrom: { } reducedFrom })
-                    referenced = reducedFrom;
-                if (!SymbolEqualityComparer.Default.Equals(referenced?.OriginalDefinition, symbol) || IsOnlyNamed(name, model))
-                    continue;
-                var expression = name.Parent is MemberAccessExpressionSyntax access && access.Name == name ||
-                    name.Parent is MemberBindingExpressionSyntax
-                        ? (ExpressionSyntax)name.Parent
-                        : name;
-                if (symbol is not IMethodSymbol)
-                    Visit(expression, isPlace, model);
-                else if (expression.Parent is InvocationExpressionSyntax call && call.Expression == expression)
-                    Visit(call, isPlace, model);
-                else
-                    changes.Add(expression);
+                if (string.Equals(name.Identifier.ValueText, symbol.Name, StringComparison.Ordinal))
+                    VisitReference(name, symbol, isPlace);
             }
         }
     }
 
-    // A local or a parameter is used only in its member; everything else in the class and the translated functions.
-    private IEnumerable<SyntaxNode> ReferenceRoots(ISymbol symbol)
+    private void VisitReference(SimpleNameSyntax name, ISymbol symbol, bool isPlace)
     {
-        if (symbol is not (ILocalSymbol or IParameterSymbol))
-            return roots;
+        var model = source.GetModel(name.SyntaxTree);
+        var referenced = model.GetSymbolInfo(name).Symbol;
+        if (referenced is IMethodSymbol { ReducedFrom: { } reducedFrom })
+            referenced = reducedFrom;
+        if (!SymbolEqualityComparer.Default.Equals(referenced?.OriginalDefinition, symbol) || IsOnlyNamed(name, model))
+            return;
+        var expression = name.Parent is MemberAccessExpressionSyntax access && access.Name == name ||
+            name.Parent is MemberBindingExpressionSyntax
+                ? (ExpressionSyntax)name.Parent
+                : name;
+        if (symbol is not IMethodSymbol)
+            Visit(expression, isPlace, model);
+        else if (expression.Parent is InvocationExpressionSyntax call && call.Expression == expression)
+            Visit(call, isPlace, model);
+        else
+            changes.Add(expression);
+    }
+
+    // Where a local or a parameter can be used: its member, all top-level statements, or all parts of a type.
+    private static IEnumerable<SyntaxNode> DeclaringMembers(ISymbol symbol)
+    {
         var declarations = symbol.DeclaringSyntaxReferences.Select(static item => item.GetSyntax()).ToList();
         if (symbol.ContainingSymbol is IMethodSymbol { PartialImplementationPart: { } implementation })
         {
@@ -162,6 +159,12 @@ internal sealed class CudaConstantArrayUses
         }
         return declarations
             .Select(static node => node.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().First())
+            .SelectMany(member => member switch
+            {
+                GlobalStatementSyntax => [member.SyntaxTree.GetRoot()],
+                TypeDeclarationSyntax => symbol.ContainingType.DeclaringSyntaxReferences.Select(static item => item.GetSyntax()),
+                _ => [member]
+            })
             .Distinct();
     }
 
@@ -180,7 +183,7 @@ internal sealed class CudaConstantArrayUses
 
     private bool IsTable(ExpressionSyntax value) =>
         value is IdentifierNameSyntax or MemberAccessExpressionSyntax &&
-        SymbolEqualityComparer.Default.Equals(compilation.GetSemanticModel(value.SyntaxTree).GetSymbolInfo(value).Symbol, table);
+        SymbolEqualityComparer.Default.Equals(source.GetModel(value.SyntaxTree).GetSymbolInfo(value).Symbol, table);
 
     private ExpressionSyntax? Changed(SyntaxNode node)
     {
@@ -357,13 +360,14 @@ internal sealed class CudaConstantArrayUses
         {
             ILocalSymbol local => local.RefKind == RefKind.None,
             IParameterSymbol parameter => parameter.RefKind == RefKind.None,
-            IPropertySymbol property => IsInClass(property) && IsAutoProperty(property) && !IsVisibleOutside(property),
-            IFieldSymbol field => IsInClass(field) && !IsVisibleOutside(field),
+            IPropertySymbol property => IsInSource(property) && IsAutoProperty(property) && !IsVisibleOutside(property) &&
+                !property.IsVirtual && !property.IsOverride && property.ContainingType.AllInterfaces.IsEmpty,
+            IFieldSymbol field => IsInSource(field) && !IsVisibleOutside(field),
             _ => false
         };
         if (type is null || !goesOn && !IsReadOnlyType(type))
             return Changed(value);
-        if (goesOn || IsInClass(target) && target is IFieldSymbol or IPropertySymbol)
+        if (goesOn || IsInSource(target) && target is IFieldSymbol or IPropertySymbol)
             Follow(target, isPlace: false);
         return null;
     }
@@ -635,12 +639,11 @@ internal sealed class CudaConstantArrayUses
         var definition = method.OriginalDefinition;
         if (definition.PartialImplementationPart is { } implementation)
             definition = implementation;
-        return definition.DeclaringSyntaxReferences.Length != 0 &&
+        return IsInSource(definition) && definition.DeclaringSyntaxReferences.Length != 0 &&
             !definition.IsExtern && !definition.IsAbstract && !definition.IsVirtual && !definition.IsOverride &&
             definition.MethodKind != MethodKind.DelegateInvoke &&
             !(definition.MethodKind == MethodKind.Constructor && definition.ContainingType.IsRecord) &&
-            (translated.Contains(method.OriginalDefinition) ||
-             IsInClass(definition) && !HasExternalAttribute(definition));
+            !HasExternalAttribute(definition);
     }
 
     private static bool HasExternalAttribute(IMethodSymbol method) =>
@@ -678,25 +681,21 @@ internal sealed class CudaConstantArrayUses
 
     private static bool IsView(ITypeSymbol type) => ViewTypes.Contains(type.OriginalDefinition.ToDisplayString());
 
-    private bool IsInClass(ISymbol symbol)
-    {
-        for (var type = symbol.ContainingType; type is not null; type = type.ContainingType)
-        {
-            if (SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, table.ContainingType))
-                return true;
-        }
-        return false;
-    }
+    // A referenced project has source too, but it is another assembly.
+    private bool IsInSource(ISymbol symbol) =>
+        SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, source.Compilation.Assembly);
 
-    // Code outside the class of the table can name the symbol.
+    // Code of another assembly can name the symbol.
     private bool IsVisibleOutside(ISymbol symbol)
     {
-        for (var current = symbol;
-            current is not null && !SymbolEqualityComparer.Default.Equals(current.OriginalDefinition, table.ContainingType);
-            current = current.ContainingType)
+        for (var current = symbol; current is not null; current = current.ContainingType)
         {
-            if (current.DeclaredAccessibility == Accessibility.Private)
+            if (current.DeclaredAccessibility == Accessibility.Private ||
+                current.DeclaredAccessibility is Accessibility.Internal or Accessibility.ProtectedAndInternal &&
+                !source.HasFriendAssemblies)
+            {
                 return false;
+            }
         }
         return true;
     }

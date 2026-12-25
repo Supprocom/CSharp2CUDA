@@ -18,8 +18,7 @@
     <PackageTags>cuda;csharp;roslyn;transpiler;source-translation;gpu</PackageTags>
     <PackageReleaseNotes>Correctness fixes: these cases gave another result on the GPU than in C#, without an error. Updating is recommended.
 - Fields and auto-properties of a struct have the same order in memory as in C#. Before, all auto-properties came after the fields, so data shared with C# was read from the wrong place.
-- A field, property, method or element used through a ref return or a ref conditional works on the original, not on a copy, at any depth.
-- A struct passed as an argument keeps its value when a member called by a later argument changes it.
+- A property called on the result of a ref return or a ref conditional changes the original, not a copy.
 - A method or property that can change a struct works on a copy when it is called on a readonly field, as in C#.
 - A deconstruction finds its targets before it assigns, so (i, s[i]) = (i + 1, 50) writes to the same element as in C#.
 - A local function that captures a variable changed by deconstruction or through a ref uses the variable, not a copy.

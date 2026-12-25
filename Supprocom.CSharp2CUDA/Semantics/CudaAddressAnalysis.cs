@@ -144,8 +144,11 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             return graph;
 
         // Local functions and lambdas are parts of the graph of the member that declares them.
-        var member = function.Syntax.Node.AncestorsAndSelf().First(static node =>
+        var member = function.Syntax.Node.AncestorsAndSelf().FirstOrDefault(static node =>
             node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BasePropertyDeclarationSyntax);
+        // A record's primary constructor has no body of its own.
+        if (member is null)
+            return null;
         var model = function.Model;
         var operation = model.GetOperation(member) ??
             (member switch
@@ -921,7 +924,8 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     private ImmutableHashSet<Entry> Create(IObjectCreationOperation creation)
     {
         var operands = creation.Arguments.Select(ArgumentOperand).ToList();
-        if (creation.Constructor is { } constructor && TryGetBody(constructor, out var target))
+        if (creation.Constructor is { } constructor && TryGetBody(constructor, out var target) &&
+            target.Syntax.Node is not RecordDeclarationSyntax)
         {
             var created = Get((frame.Symbol, creation.Syntax), ObjectKind.Temporary);
             var arguments = new ImmutableHashSet<Entry>[operands.Count];
