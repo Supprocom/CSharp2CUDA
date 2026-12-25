@@ -40,6 +40,10 @@ public sealed class CudaAtomicMemberTests
         { "record_equality", "internal readonly unsafe record struct R(int N) { public bool Equals(R other) { int* p = null; return N == other.N; } public override int GetHashCode() => N; }", "", "int y = 0; R r = new R(a); return r == new R(b) ? Cuda.AtomicAdd(ref *{0}, 1) : y;" },
         { "record_equality_atomic", "internal unsafe struct H { public int* P; public bool Equals2 => true; } internal readonly unsafe record struct R(H Held) { public bool Equals(R other) => Cuda.AtomicAdd(ref *Held.P, 1) == 0; public override int GetHashCode() => 0; }", "", "H h = default; h.P = {0}; R r = new R(h); return r == r ? 1 : 0;" },
         { "object_initializer", "internal unsafe struct H { public int* P; public int X { set => Cuda.AtomicAdd(ref *P, value); } }", "", "H h = new H { P = {0}, X = 1 }; return 0;" },
+        { "record_initializer", "internal unsafe struct P { public int* V; } internal unsafe record struct R(P p) { public long Q = (long)p.V; }", "", "P held = default; held.V = {0}; R r = new R(held); return Cuda.AtomicAdd(ref *(int*)r.Q, 1);" },
+        { "record_positional_parameter", "internal unsafe struct P { public int* V; } internal record struct R(P Q);", "", "P held = default; held.V = {0}; R r = new R(held); return Cuda.AtomicAdd(ref *r.Q.V, 1);" },
+        { "record_this_constructor", "internal unsafe struct P { public int* V; } internal unsafe record struct R { public long Q; public R(P p) { Q = (long)p.V; } public R(P p, int n) : this(p) { } }", "", "P held = default; held.V = {0}; R r = new R(held, 1); return Cuda.AtomicAdd(ref *(int*)r.Q, 1);" },
+        { "record_this_positional", "internal unsafe struct P { public int* V; } internal record struct R(P Q) { public R(P p, int n) : this(p) { } }", "", "P held = default; held.V = {0}; R r = new R(held, 1); return Cuda.AtomicAdd(ref *r.Q.V, 1);" },
     };
 
     [Theory]
@@ -54,6 +58,18 @@ public sealed class CudaAtomicMemberTests
 
         Assert.True(shared.Succeeded, name + Environment.NewLine + string.Join(Environment.NewLine, shared.Diagnostics));
         CudaTestCompiler.AssertRefused(own, "CS2CUDA005");
+    }
+
+    // The initializers of a record are followed too; here they hold no address, so the atomic is accepted.
+    [Fact]
+    public void TranslatesAnAtomicBesideARecordWithAnInitializer()
+    {
+        var result = CudaTestCompiler.Transpile(Source(
+            "internal record struct R(int X) { public int Y = X + 1; }",
+            string.Empty,
+            "R r = new(a); Cuda.AtomicAdd(ref cells[0], r.Y); return cells[0] + x;"));
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
     }
 
     private static string Source(string types, string members, string body) => $$"""

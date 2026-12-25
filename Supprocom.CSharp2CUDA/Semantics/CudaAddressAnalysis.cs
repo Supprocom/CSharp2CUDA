@@ -27,6 +27,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     private readonly Dictionary<(object Key, ObjectKind Kind), int> objects = [];
     private readonly List<(object Key, ObjectKind Kind)> keys = [(string.Empty, ObjectKind.Elsewhere)];
     private readonly Dictionary<IMethodSymbol, ControlFlowGraph> graphs = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = [];
     private readonly Dictionary<string, (State State, ImmutableHashSet<Entry> Returned)> calls =
         new(StringComparer.Ordinal);
     private readonly HashSet<IMethodSymbol> entered = new(SymbolEqualityComparer.Default);
@@ -92,13 +93,55 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         var caller = frame;
         frame = function;
         running.Add(symbol);
-        var exit = Solve(GetGraph(function));
+        var exit = Body(function);
         running.Remove(symbol);
         frame = caller;
         var returned = exit.Get(Get(symbol, ObjectKind.Returned));
         result = (exit.Without(index => IsVariableOf(index, symbol)), returned);
         calls.Add(key, result);
         return result;
+    }
+
+    // A constructor of a record runs the field and property initializers first; the one that C# generates then has
+    // no body and keeps each parameter in the property of the same name.
+    private State Body(CudaFunctionPlan function)
+    {
+        if (function.Syntax.InitializedRecord is { } record)
+        {
+            foreach (var (_, clause) in CudaFunctionSource.GetInstanceInitializers(record))
+                state = GetInitializerGraph(function, clause) is { } initializer ? Solve(initializer) : Unfollowed(function);
+        }
+        if (!function.Syntax.IsRecordConstructor)
+            return GetGraph(function) is { } graph ? Solve(graph) : Unfollowed(function);
+
+        var instance = Load(PointerTo(Get(function.Symbol.OriginalDefinition, ObjectKind.Instance)));
+        foreach (var parameter in function.Symbol.OriginalDefinition.Parameters)
+            Store(Member(instance, parameter), Load(PointerTo(Variable(parameter))));
+        return state;
+    }
+
+    // A body that is emitted and not followed could hide an address, so it has no translation.
+    private State Unfollowed(CudaFunctionPlan function)
+    {
+        Report(function.Syntax.Node);
+        return state;
+    }
+
+    private ControlFlowGraph? GetInitializerGraph(CudaFunctionPlan function, EqualsValueClauseSyntax clause)
+    {
+        if (initializerGraphs.TryGetValue(clause, out var graph))
+            return graph;
+        graph = function.Model.GetOperation(clause) switch
+        {
+            IFieldInitializerOperation field => ControlFlowGraph.Create(field),
+            IPropertyInitializerOperation property => ControlFlowGraph.Create(property),
+            _ => null
+        };
+        if (graph is null)
+            return null;
+        initializerGraphs.Add(clause, graph);
+        AddNestedGraphs(graph);
+        return graph;
     }
 
     private State Solve(ControlFlowGraph graph)
@@ -147,15 +190,17 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         state = state.Set(returned, state.Get(returned).Union(result));
     }
 
-    private ControlFlowGraph GetGraph(CudaFunctionPlan function)
+    private ControlFlowGraph? GetGraph(CudaFunctionPlan function)
     {
         var symbol = function.Symbol.OriginalDefinition;
         if (graphs.TryGetValue(symbol, out var graph))
             return graph;
 
         // Local functions and lambdas are parts of the graph of the member that declares them.
-        var member = function.Syntax.Node.AncestorsAndSelf().First(static node =>
+        var member = function.Syntax.Node.AncestorsAndSelf().FirstOrDefault(static node =>
             node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BasePropertyDeclarationSyntax);
+        if (member is null)
+            return null;
         var model = function.Model;
         var operation = model.GetOperation(member) ??
             (member switch
@@ -174,18 +219,14 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             _ => null
         };
         if (root is null)
-            throw NoGraph(symbol);
+            return null;
         if (model.GetDeclaredSymbol(member) is IMethodSymbol declared)
             graphs[declared] = root;
         else if (model.GetDeclaredSymbol(member) is IPropertySymbol { GetMethod: { } getter })
             graphs[getter] = root;
         AddNestedGraphs(root);
-        return graphs.GetValueOrDefault(symbol) ?? throw NoGraph(symbol);
+        return graphs.GetValueOrDefault(symbol);
     }
-
-    // A body that is emitted and not followed could hide an address.
-    private static InvalidOperationException NoGraph(IMethodSymbol method) =>
-        new($"No control flow graph for '{method.ToDisplayString()}'.");
 
     private void AddNestedGraphs(ControlFlowGraph graph)
     {
