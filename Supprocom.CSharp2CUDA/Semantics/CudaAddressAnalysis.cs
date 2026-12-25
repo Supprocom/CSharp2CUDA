@@ -226,8 +226,11 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         state = state.Set(index, value);
         foreach (var item in value)
         {
-            if (arrays.TryGetValue(item.To.Object, out var array))
-                Holds(index, item.At, array);
+            if (item.To.Distance || !arrays.TryGetValue(item.To.Object, out var array))
+                continue;
+            Holds(index, item.At, array);
+            if (item.To.Moved && keys[index].Kind == ObjectKind.Variable)
+                array.Moved.Add((ISymbol)keys[index].Key);
         }
     }
 
@@ -237,7 +240,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         var (key, kind) = keys[index];
         if (kind is ObjectKind.Elsewhere or ObjectKind.Buffer)
         {
-            array.Escapes = true;
+            array.Uncounted = true;
             return;
         }
         if (kind != ObjectKind.Variable ||
@@ -255,23 +258,32 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         if (counted)
             array.Holders.Add(variable);
         else
-            array.Escapes = true;
+            array.Uncounted = true;
     }
 
-    // What still holds an array of a function after its end.
+    // What still holds an array of a function after its end: the variables of others, memory from elsewhere and the
+    // returned value, and whatever the arrays they reach hold in turn. An array of the function that only its own
+    // arrays hold ends with them.
     private void FindPassedOut(IMethodSymbol function, State exit, ImmutableHashSet<Entry> returned)
     {
-        var left = exit.Objects
-            .Where(index => keys[index].Kind is ObjectKind.Variable or ObjectKind.Elsewhere or ObjectKind.Buffer)
+        var pending = new Stack<Entry>(exit.Objects
+            .Where(index => keys[index].Kind is ObjectKind.Variable or ObjectKind.Elsewhere)
             .SelectMany(exit.Get)
-            .Concat(returned);
-        foreach (var item in left)
+            .Concat(returned));
+        var seen = new HashSet<int>();
+        while (pending.TryPop(out var item))
         {
+            if (!seen.Add(item.To.Object))
+                continue;
             if (arrays.TryGetValue(item.To.Object, out var array) &&
                 SymbolEqualityComparer.Default.Equals(array.Owner, function))
             {
-                array.Escapes = true;
+                array.PassedOut = true;
             }
+            if (keys[item.To.Object].Kind is not (ObjectKind.Buffer or ObjectKind.Temporary))
+                continue;
+            foreach (var held in exit.Get(item.To.Object))
+                pending.Push(held);
         }
     }
 
@@ -280,7 +292,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
 
     // Every object that a value can point to, wherever in the value the address is.
     private static ImmutableHashSet<Entry> Spread(ImmutableHashSet<Entry> value) =>
-        value.Select(static item => new Entry(string.Empty, new Target(item.To.Object, string.Empty, false)))
+        value.Select(static item => new Entry(string.Empty, item.To with { Path = string.Empty, Exact = false }))
             .ToImmutableHashSet();
 
     private static bool Starts(string path, string prefix) =>
@@ -333,22 +345,35 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
 
     private ImmutableHashSet<Entry> Buffer(IOperation operation)
     {
-        var index = Get(operation.Syntax, ObjectKind.Buffer);
-        if (!arrays.ContainsKey(index))
-        {
-            var use = new CudaLocalArrayUse(frame.Symbol.OriginalDefinition)
-            {
-                ElementType = ElementTypeOf(operation.Type),
-                ReusesMemory = !IsStackAllocation(operation) && operation.Type is INamedTypeSymbol
-            };
-            arrays.Add(index, use);
-            uses[operation.Syntax] = use;
-        }
+        var index = NewArray(operation);
         var held = state.Get(index);
         foreach (var child in operation.ChildOperations)
             held = held.Union(Spread(Evaluate(child)));
         Put(index, held);
         return Nothing.Add(new Entry(string.Empty, new Target(index, string.Empty, false)));
+    }
+
+    // A copy of a part of an array holds what the elements hold, not the array they come from.
+    private ImmutableHashSet<Entry> Copy(IOperation operation, ImmutableHashSet<Entry> source)
+    {
+        var index = NewArray(operation);
+        Put(index, state.Get(index).Union(Spread(Load(source))));
+        return Nothing.Add(new Entry(string.Empty, new Target(index, string.Empty, false)));
+    }
+
+    private int NewArray(IOperation operation)
+    {
+        var index = Get(operation.Syntax, ObjectKind.Buffer);
+        if (arrays.ContainsKey(index))
+            return index;
+        var use = new CudaLocalArrayUse(frame.Symbol.OriginalDefinition)
+        {
+            ElementType = ElementTypeOf(operation.Type),
+            ReusesMemory = !IsStackAllocation(operation) && operation.Type is INamedTypeSymbol
+        };
+        arrays.Add(index, use);
+        uses[operation.Syntax] = use;
+        return index;
     }
 
     private ITypeSymbol? ElementTypeOf(ITypeSymbol? type) => type switch
@@ -466,7 +491,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             var indices = operation.ChildOperations.Skip(1).ToArray();
             foreach (var index in indices)
                 Evaluate(index);
-            return indices.Length > 0 ? Spread(address) : address;
+            return indices.Length > 0 ? Outward(Spread(address)) : address;
         }
         return operation.ChildOperations.Count == 1
             ? Address(operation.ChildOperations.First())
@@ -666,9 +691,10 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     // A range of an array is a new array.
     private ImmutableHashSet<Entry> ElementCopy(IArrayElementReferenceOperation copy)
     {
-        foreach (var child in copy.ChildOperations)
-            Evaluate(child);
-        return Buffer(copy);
+        var source = Evaluate(copy.ArrayReference);
+        foreach (var index in copy.Indices)
+            Evaluate(index);
+        return Copy(copy, source);
     }
 
     // A range makes a slice of the same memory; an index reads an element of it.
@@ -677,7 +703,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         var whole = Evaluate(indexer.Instance);
         Evaluate(indexer.Argument);
         if (indexer is { Instance.Type: IArrayTypeSymbol, Argument: IRangeOperation })
-            return Buffer(indexer);
+            return Copy(indexer, whole);
         return SymbolEqualityComparer.Default.Equals(indexer.Type, indexer.Instance.Type) ? whole : Load(Spread(whole));
     }
 
@@ -754,12 +780,35 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
                 : CanHold(binary.Type) ? Spread(left.Union(right)) : Nothing;
         }
         // A pointer moved by a number still points into the same object, whatever the number was computed from.
-        if (binary.LeftOperand.Type is IPointerTypeSymbol && binary.RightOperand.Type is IPointerTypeSymbol)
-            return Nothing;
+        // The distance of two pointers is a number, which holds no array.
+        if (binary.LeftOperand.Type is IPointerTypeSymbol && binary.RightOperand.Type is IPointerTypeSymbol &&
+            CanHold(binary.Type))
+        {
+            return left.Union(right).Select(static item => item with { To = item.To with { Distance = true } })
+                .ToImmutableHashSet();
+        }
         if (binary.Type is IPointerTypeSymbol)
-            return Spread(binary.LeftOperand.Type is IPointerTypeSymbol ? left : right);
+        {
+            var moved = Spread(binary.LeftOperand.Type is IPointerTypeSymbol ? left : right);
+            return StaysInside(binary) ? moved : Outward(moved);
+        }
         return CanHold(binary.Type) ? left.Union(right) : Nothing;
     }
+
+    // Pointer arithmetic is known to stay in an array, or just after it, only from the variable that the array was
+    // declared with, by a constant.
+    private bool StaysInside(IBinaryOperation binary) =>
+        binary is
+        {
+            OperatorKind: BinaryOperatorKind.Add,
+            LeftOperand: ILocalReferenceOperation { Local: var local },
+            RightOperand.ConstantValue: { HasValue: true, Value: int offset }
+        } &&
+        plan.TryGetArrayLength(local, out var length) &&
+        offset >= 0 && offset <= length;
+
+    private static ImmutableHashSet<Entry> Outward(ImmutableHashSet<Entry> value) =>
+        value.Select(static item => item with { To = item.To with { Moved = true } }).ToImmutableHashSet();
 
     private ImmutableHashSet<Entry> Assign(ISimpleAssignmentOperation assignment)
     {
@@ -796,7 +845,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         var result = method is not null && TryGetBody(method, out var body)
             ? Run(body, Nothing, operand is null ? [old] : [old, value])
             : target.Type is IPointerTypeSymbol
-                ? Spread(old)
+                ? Outward(Spread(old))
                 : CanHold(target.Type) ? old.Union(value) : Nothing;
         if (property is null)
             Store(address, result);
@@ -969,7 +1018,12 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     }
 
     /// <summary>An address: an object, the member path in it, and whether it is exactly that member.</summary>
-    private readonly record struct Target(int Object, string Path, bool Exact);
+    private readonly record struct Target(int Object, string Path, bool Exact)
+    {
+        public bool Moved { get; init; }
+
+        public bool Distance { get; init; }
+    }
 
     /// <summary>An address held at a member path of a value.</summary>
     private readonly record struct Entry(string At, Target To);

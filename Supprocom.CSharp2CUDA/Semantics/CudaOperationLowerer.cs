@@ -521,7 +521,6 @@ internal sealed class CudaOperationLowerer(
         Location location,
         ImmutableArray<CudaStatementIr>.Builder statements)
     {
-        plan.RequireArrayRows();
         var intType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
         var boolType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean);
         var name = NewTemporaryName();
@@ -530,7 +529,9 @@ internal sealed class CudaOperationLowerer(
         var storage = name + "_storage";
         rows.Add(new CudaVariableDeclarationStatementIr(
             elementTypeName,
-            string.Create(CultureInfo.InvariantCulture, $"{table}[{holders.Length + 1}][{array.Length + 1}]"),
+            holders.IsEmpty
+                ? string.Create(CultureInfo.InvariantCulture, $"{storage}[{array.Length}]")
+                : string.Create(CultureInfo.InvariantCulture, $"{table}[{holders.Length + 1}][{array.Length + 1}]"),
             null,
             false,
             location));
@@ -540,14 +541,18 @@ internal sealed class CudaOperationLowerer(
         CudaVariableDeclarationStatementIr Declare(string typeName, string variable, string? value) =>
             new(typeName, variable, value is null ? null : Value(value, intType, CudaEffectIr.Read), false, location);
 
-        statements.Add(Declare("int", row, "0"));
-        var taken = string.Join(" || ", holders.Select(holder =>
-            $"csharp2cuda_points_into({HeldAddress(holder)}, {table}[{row}])"));
-        statements.Add(new CudaWhileStatementIr(
-            ValueExpression(Value(taken, boolType, CudaEffectIr.Read)),
-            new CudaExpressionStatementIr(ValueExpression(Value($"++{row}", intType, CudaEffectIr.Write)), location),
-            location));
-        statements.Add(Declare(elementTypeName + "*", storage, $"{table}[{row}]"));
+        if (!holders.IsEmpty)
+        {
+            plan.RequireArrayRows();
+            statements.Add(Declare("int", row, "0"));
+            var taken = string.Join(" || ", holders.Select(holder =>
+                $"csharp2cuda_points_into({HeldAddress(holder)}, {table}[{row}])"));
+            statements.Add(new CudaWhileStatementIr(
+                ValueExpression(Value(taken, boolType, CudaEffectIr.Read)),
+                new CudaExpressionStatementIr(ValueExpression(Value($"++{row}", intType, CudaEffectIr.Write)), location),
+                location));
+            statements.Add(Declare(elementTypeName + "*", storage, $"{table}[{row}]"));
+        }
 
         var length = array.Length.ToString(CultureInfo.InvariantCulture);
         for (var index = 0; index < initializers.Count; index++)

@@ -40,8 +40,10 @@ public sealed class CudaLoopArrayTests
     // What holds an array of an earlier step cannot always be counted.
     [Theory]
     [InlineData("int s = 0, i = 0; Again: int[] c = [i + 1]; s += c[0]; if (++i < a) goto Again; return s;", "CS2CUDA005", "GotoStatement")]
+    [InlineData("int* kept = stackalloc int[1]; for (int i = 0; i < a; i++) { int* c = stackalloc int[2]; kept = c + a; } return kept[-4];", "CS2CUDA033", "'c'")]
+    [InlineData("int* kept = stackalloc int[2]; for (int i = 0; i < a; i++) { int* c = stackalloc int[2]; kept = c; kept++; kept += 2; } return kept[-3];", "CS2CUDA033", "'c'")]
     [InlineData("int** table = stackalloc int*[2]; for (int i = 0; i < a; i++) { int* c = stackalloc int[1]; table[i & 1] = c; } return *table[0];", "CS2CUDA033", "'c'")]
-    [InlineData("int[] kept = [0]; void Keep() { int[] c = [1]; kept = c; } for (int i = 0; i < a; i++) Keep(); return kept[0];", "CS2CUDA033", "'c'")]
+    [InlineData("int* kept = null; void Keep() { int* c = stackalloc int[1]; kept = c; } for (int i = 0; i < a; i++) Keep(); return *kept;", "CS2CUDA033", "'c'")]
     [InlineData("int* kept = null; for (int i = 0; i < a; i++) Make(ref kept); return *kept; static void Make(ref int* made) { int* c = stackalloc int[1]; made = c; }", "CS2CUDA033", "'c'")]
     [InlineData("Span<int> kept = [0]; int[] all = [1, 2, 3]; for (int i = 0; i < 2; i++) { kept = all[i..(i + 2)]; } return kept[0];", "CS2CUDA033", "all[i..(i + 2)]")]
     [InlineData("int[] kept = [0]; for (int i = 0; i < a; i++) kept = Spread(i, b); return kept[0]; static int[] Spread(params int[] v) => v;", "CS2CUDA033", "Spread(i, b)")]
@@ -55,6 +57,21 @@ public sealed class CudaLoopArrayTests
             result.Diagnostics,
             item => string.Equals(item.Id, id, StringComparison.Ordinal) &&
                 item.GetMessage(System.Globalization.CultureInfo.InvariantCulture).Contains(named, StringComparison.Ordinal));
+    }
+
+    // A span of a collection expression is in the method's own memory, which the C# compiler uses again in every
+    // step: it lets such a span leave the step in unsafe code only. A ReadOnlySpan of constants may leave it anywhere.
+    [Theory]
+    [InlineData("Span<int> c = [i + 1];", false)]
+    [InlineData("ReadOnlySpan<int> c = [i + 1];", false)]
+    [InlineData("ReadOnlySpan<int> c = [1, 2];", true)]
+    public void SafeCSharpKeepsOnlyConstantSpansAfterTheirStep(string creation, bool allowed)
+    {
+        var source = "using System; public static class Safe { public static int Case() { ReadOnlySpan<int> kept = [9]; " +
+            "for (int i = 0; i < 4; i++) { " + creation + " kept = c; } return kept[0]; } }";
+        using var image = new MemoryStream();
+
+        Assert.Equal(allowed, CudaTestCompiler.CreateCompilation(source).Emit(image).Success);
     }
 
     [Fact]
@@ -117,14 +134,16 @@ public sealed class CudaLoopArrayTests
         ("holder_declared_in_the_step", 9123,
             "int s = 0; int[] none = [0]; int[] kept = [9]; for (int i = 0; i < a; i++) { int[] before = kept; kept = none; int[] c = [i + 1]; s = s * 10 + before[0]; kept = c; } return s;"),
         ("assigned_by_a_local_function", 9123,
-            "int s = 0; int[] kept = [9]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; s = s * 10 + kept[0]; Keep(c); } return s; void Keep(int[] made) => kept = made;"),
+            "int s = 0; int* kept = stackalloc int[1] { 9 }; for (int i = 0; i < a; i++) { int* c = stackalloc int[1]; *c = i + 1; s = s * 10 + *kept; Keep(c); } return s; void Keep(int* made) => kept = made;"),
         ("assigned_through_ref", 9123,
             "int s = 0; int* kept = stackalloc int[1] { 9 }; for (int i = 0; i < a; i++) { int* c = stackalloc int[1]; *c = i + 1; s = s * 10 + *kept; Keep(ref kept, c); } return s; static void Keep(ref int* to, int* made) => to = made;"),
         ("span_of_a_collection_expression", 9234,
             "int s = 0; Span<int> kept = [9]; for (int i = 0; i < a; i++) { Span<int> c = [i + 1]; s = s * 10 + kept[0]; kept = c; } return s;"),
+        ("constants_of_a_collection_expression", 9,
+            "ReadOnlySpan<int> kept = [0]; int s = 0; for (int i = 0; i < a; i++) { ReadOnlySpan<int> c = [1, 2]; if (i > 0) s += kept[0] + kept[1]; kept = c; } return s;"),
         ("array_used_in_its_step_only", 10,
             "int s = 0; for (int i = 0; i < a; i++) { int[] c = [i + 1]; Span<int> view = c; ref int item = ref view[0]; s += item; } return s;"),
-        ("constants_that_nothing_writes", 3,
+        ("constants_held_after_their_step", 3,
             "ReadOnlySpan<int> kept = [0]; for (int i = 0; i < a; i++) { ReadOnlySpan<int> c = new int[] { 1, 2 }; kept = c; } return kept[0] + kept[1];"),
     ];
 

@@ -11,6 +11,13 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 /// </summary>
 internal static class CudaLoopArrays
 {
+    /// <summary>Whether a loop of its function makes the array again and again.</summary>
+    public static bool Repeats(SyntaxNode creation) => Loop(creation) is not null;
+
+    /// <summary>Whether the array is made by a local function or a lambda.</summary>
+    public static bool IsInLocalFunction(SyntaxNode creation) => creation.Ancestors()
+        .Any(static node => node is LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax);
+
     /// <summary>
     /// What has to be compared with the rows before the array is made: nothing when no array of an earlier step can
     /// be reached then.

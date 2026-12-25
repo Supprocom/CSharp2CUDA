@@ -17,6 +17,12 @@ internal sealed class CudaLocalArrayUse(IMethodSymbol owner)
     /// <summary>The variables of the function that can point into the array.</summary>
     public HashSet<ISymbol> Holders { get; } = new(SymbolEqualityComparer.Default);
 
+    /// <summary>The holders that can point outside the array's memory and come back to it.</summary>
+    public HashSet<ISymbol> Moved { get; } = new(SymbolEqualityComparer.Default);
+
     /// <summary>Whether something other than those variables can point into it.</summary>
-    public bool Escapes { get; set; }
+    public bool Uncounted { get; set; }
+
+    /// <summary>Whether something can still point into it after its function has ended.</summary>
+    public bool PassedOut { get; set; }
 }
