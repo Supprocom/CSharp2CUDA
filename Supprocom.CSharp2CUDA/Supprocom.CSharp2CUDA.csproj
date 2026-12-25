@@ -45,7 +45,7 @@ These cases were refused, emitted invalid CUDA C++, or stopped the translator, a
 These cases failed later and are now refused with a clear error:
 - stackalloc used directly as an argument or in a ?: expression (CS2CUDA005).
 - Writing to a [CudaConstant] array through a ref local or a ref argument (CS2CUDA020).
-- Atomics on a thread's own memory, such as stackalloc, a local variable or a parameter passed by value, however its address gets to the atomic (CS2CUDA005).
+- Atomics on stackalloc memory (CS2CUDA005).
 - A writable Span over a read-only pointer (CS2CUDA031).
 In the csharp2cuda tool:
 - A package restore may take longer than two minutes. Before, the tool stopped it with CS2CUDA102, so a valid project could fail.
