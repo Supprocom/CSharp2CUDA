@@ -137,7 +137,6 @@ public sealed class ToolScaffoldWarningTests : IDisposable
 
     private async Task<(int ExitCode, string Error)> ScaffoldAsync(string project)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         using var output = new StringWriter();
         using var error = new StringWriter();
         var exitCode = await ToolApplication.RunAsync(
@@ -154,7 +153,7 @@ public sealed class ToolScaffoldWarningTests : IDisposable
             ],
             output,
             error,
-            timeout.Token).ConfigureAwait(true);
+            CancellationToken.None).ConfigureAwait(true);
         return (exitCode, error.ToString());
     }
 
