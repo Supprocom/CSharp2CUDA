@@ -383,6 +383,21 @@ public sealed class CudaSameMeaningTests
         Assert.Contains("->In).B = ", result.Source, StringComparison.Ordinal);
     }
 
+    // C++ leaves the order of function arguments unspecified, so a read before an impure call must be pinned first.
+    [Theory]
+    [InlineData("int calls = 0; Flag f = new Flag(a, &calls); return calls + TestFlag(f); static int TestFlag(Flag x) { if (!x) return 7; return 5; }")]
+    [InlineData("Pair s = default; Counting c = new Counting { Q = &s.A }; return s.A + ByRefLocal(c); static int ByRefLocal(Counting h) { ref int v = ref h.Q[0]; v = v + 5; return 1; }")]
+    [InlineData("Pair s = default; Counting c = new Counting { Q = &s.A }; return s.A + ByConstructor(c); static int ByConstructor(Counting h) { var w = new Writer(h.Q); return w.V; }")]
+    [InlineData("Pair s = default; Counting c = new Counting { Q = &s.A }; return s.A + ByGetter(c); static int ByGetter(Counting h) { return h.Next; }")]
+    public void TranspilePinsAnOperandReadBeforeACallThatWritesThroughAStructParameter(string body)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(body));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.DoesNotContain("return csharp2cuda_i32_add(calls,", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("return csharp2cuda_i32_add((s).A,", result.Source, StringComparison.Ordinal);
+    }
+
     private static string ModuleSource(string body, string types = "", string members = "") => ModuleTemplate
             .Replace("{{types}}", types, StringComparison.Ordinal)
             .Replace("{{members}}", members, StringComparison.Ordinal)
@@ -834,12 +849,23 @@ public sealed class CudaSameMeaningTests
         ("operand_read_before_a_function_whose_operator_writes", """
             int calls = 0;
             int* count = &calls;
+            Flag f = new Flag(a, count);
             int r = calls + Test(a, count);
+            r = r * 100 + calls + TestFlag(f);
             return r * 100 + calls;
 
             static int Test(int v, int* count)
             {
                 var x = new Flag(v, count);
+                if (!x)
+                {
+                    return 7;
+                }
+                return 5;
+            }
+
+            static int TestFlag(Flag x)
+            {
                 if (!x)
                 {
                     return 7;
@@ -1031,16 +1057,23 @@ public sealed class CudaSameMeaningTests
             Pair s = default;
             int* p = &s.A;
             p[0] = a;
+            Counting c = new Counting { Q = p };
             int r = p[0] * 100 + ByRefLocal(p);
             r = r * 31 + p[0] * 100 + ByConstructor(p);
             r = r * 31 + p[0] * 100 + ByGetter(p);
             r = r * 31 + p[0] * 100 + Through(p);
+            r = r * 31 + p[0] * 100 + ByRefLocalHolder(c);
+            r = r * 31 + p[0] * 100 + ByConstructorHolder(c);
+            r = r * 31 + p[0] * 100 + ByGetterHolder(c);
             return r * 31 + p[0];
 
             static int ByRefLocal(int* q) { ref int v = ref q[0]; v = v + 5; return 1; }
             static int ByConstructor(int* q) { var w = new Writer(q); return w.V; }
             static int ByGetter(int* q) { var w = new Counting { Q = q }; return w.Next; }
             static int Through(int* q) { return ByGetter(q) + 1; }
+            static int ByRefLocalHolder(Counting holder) { ref int v = ref holder.Q[0]; v = v + 5; return 1; }
+            static int ByConstructorHolder(Counting holder) { var w = new Writer(holder.Q); return w.V; }
+            static int ByGetterHolder(Counting holder) { return holder.Next; }
             """),
         ("callee_writing_through_a_ref_local_is_not_reordered", """
             int* p = stackalloc int[2];
