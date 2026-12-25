@@ -158,7 +158,7 @@ internal static class CudaProjectLoader
         return projectPath;
     }
 
-    private static void RegisterMSBuild()
+    internal static void RegisterMSBuild()
     {
         lock (RegistrationLock)
         {
