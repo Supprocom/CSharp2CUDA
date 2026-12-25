@@ -1398,10 +1398,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             IsSupportedInlineArrayElement(pointer.PointedAtType) &&
             inlineArray.ConstructorArguments is
             [
-            {
-                Kind: TypedConstantKind.Primitive,
-                Value: int length
-            }
+                {
+                    Kind: TypedConstantKind.Primitive,
+                    Value: int length
+                }
             ] &&
             length > 0)
         {
