@@ -84,11 +84,14 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
-    [Fact]
-    public void TranspileAcceptsAnAtomicThroughAStackPointerAssignedAgain()
+    // On the path where the condition is false the atomic is still on the stack.
+    [Theory]
+    [InlineData("if (a > 0) s = cells;", false)]
+    [InlineData("s = cells;", true)]
+    public void TranspileAcceptsAnAtomicThroughAStackPointerOnlyWhenItIsSurelyAssignedAgain(string assignment, bool accepted)
     {
         var source = ModuleSource(
-                "int* s = stackalloc int[4]; s[0] = 0; if (a > 0) s = cells; Cuda.AtomicAdd(ref s[0], 1); return s[0];")
+                $"int* s = stackalloc int[4]; s[0] = 0; {assignment} Cuda.AtomicAdd(ref s[0], 1); return s[0];")
             .Replace("Case(int a, int b)", "Case(int* cells, int a, int b)", StringComparison.Ordinal)
             .Replace(
                 "result[0] = Case(input[0], input[1]);",
@@ -97,7 +100,10 @@ public sealed class CudaSameMeaningTests
 
         var result = CudaTestCompiler.Transpile(source);
 
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        if (accepted)
+            Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        else
+            CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     private const string MisalignedInlineArrayName = "elements_of_a_misaligned_inline_array";

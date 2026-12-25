@@ -144,6 +144,8 @@ internal sealed class CudaEmissionPlan
 
     public bool UsesGlobalTimer { get; private set; }
 
+    private bool usesAtomics;
+
     public bool UsesDotNetHelper(string name) => dotNetHelpers.Contains(name);
 
     public static CudaEmissionPlan Create(
@@ -424,7 +426,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 new(CudaCallKind.DynamicSharedView, string.Empty),
             nameof(Cuda.AtomicAdd) or nameof(Cuda.AtomicExchange) or
                 nameof(Cuda.AtomicCompareExchange) or nameof(Cuda.AtomicXor) or
-                nameof(Cuda.AtomicMin) => GetAtomicCallPlan(method),
+                nameof(Cuda.AtomicMin) => GetRecordedAtomicCallPlan(method),
             nameof(Cuda.Int) => new(CudaCallKind.BooleanToInteger, string.Empty),
             nameof(Cuda.Bool) => new(CudaCallKind.IntegerToBoolean, string.Empty),
             nameof(Cuda.Unsigned) => new(CudaCallKind.SignedToUnsigned, string.Empty),
@@ -467,6 +469,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 CudaCallKind.AsSpanView or
                 CudaCallKind.NaN ||
                 call.Kind == CudaCallKind.Direct && !IsImpureIntrinsic(call.Name));
+    }
+
+    private CudaCallPlan GetRecordedAtomicCallPlan(IMethodSymbol method)
+    {
+        usesAtomics = true;
+        return GetAtomicCallPlan(method);
     }
 
     private static CudaCallPlan GetAtomicCallPlan(IMethodSymbol method)
@@ -821,6 +829,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 function.Body = new CudaOperationLowerer(this, function, diagnostics).Lower();
             }
         }
+
+        // Where an address comes from is followed only in a module that the lowering accepts and that asks for it.
+        if (usesAtomics && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
+            new CudaAddressAnalysis(this, diagnostics).Analyze();
     }
 
     private void RegisterConstantArray(
@@ -4306,7 +4318,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private string RegisterIdentifier(ISymbol symbol, string name, Location location)
     {
-        if (!CudaIdentifier.IsValid(name))
+        if (!CudaIdentifier.IsValid(name) ||
+            (CudaIdentifier.IsForExternalDeclarationsOnly(name) && !IsExternalDeclaration(symbol)))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidIdentifier,
@@ -4317,6 +4330,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         identifierNames[symbol] = name;
         return name;
     }
+
+    private bool IsExternalDeclaration(ISymbol symbol) =>
+        GetAttribute(symbol, ExternalAttributeName) is not null ||
+        GetAttribute(symbol, ExternalDeviceAttributeName) is not null;
 
     private string ReportUnsupportedType(ITypeSymbol type, Location location)
     {
