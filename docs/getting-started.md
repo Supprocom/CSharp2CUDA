@@ -247,7 +247,9 @@ private static readonly int[] Thresholds = [2, 4, 8, 16];
 
 Each constant array needs a nonempty compile-time initializer. CSharp2CUDA emits `__device__ __constant__` storage with the exact values.
 
-Do not write to a device constant array. The transpiler reports `CS2CUDA020` and returns empty CUDA source.
+Only read a device constant array. The CUDA holds the values of the initializer, so the transpiler follows each use of the array through the project. It reports `CS2CUDA020` and returns empty CUDA source when a use is not surely a read.
+
+These are reads: an element, `Length`, `foreach` by value, `in` and `ref readonly`, a `ReadOnlySpan<int>` or another read-only type, and the .NET methods that only read, such as `Array.IndexOf`. To give the array to code outside the project that takes an `int[]`, give it a copy.
 
 Use `CudaInlineArrayAttribute` on a structure pointer field for exact fixed CUDA storage.
 
@@ -278,6 +280,8 @@ The generated source calls `__dmul_rn` and `__dadd_rn`. CUDA compilation cannot 
 
 Use `Cuda.Log`, `Cuda.Log1p`, `Cuda.Sqrt`, `Cuda.Exp`, `Cuda.Pow`, and `Cuda.NaN` for named
 CUDA math calls.
+
+`Math.Exp`, `Math.Log`, `Math.Pow`, `Math.Sin`, and the other `Math` and `MathF` functions whose CUDA results differ from C# in the last digits are refused with `CS2CUDA061`. The error names the CUDA function to use instead.
 
 `Cuda.Log` has `Math.Log` behavior during managed execution and emits direct CUDA `log`.
 
@@ -358,7 +362,7 @@ emits device helpers.
 Helper methods may use optional arguments, expanded `params`, `in`, `ref`, and
 `out` when their values and lifetimes stay in the portable profile. The
 `[CudaGlobal]` launch boundary is deliberately stricter: arrays, spans,
-references, tuples, and positional record structs cannot be kernel parameters.
+references, tuples, and record structs cannot be kernel parameters.
 Use primitive values, pointers, or an ABI-approved structure there, then adapt
 to ordinary C# views inside the kernel.
 
@@ -380,7 +384,7 @@ Run the full test suite from the repository root.
 dotnet test Supprocom.CSharp2CUDA.slnx -c Release
 ```
 
-The tests compare complete generated CUDA modules with checked-in golden files. They also cover diagnostics, arithmetic helpers, CUDA intrinsics, external declarations, and evaluation-order rules.
+The tests compare the generated CUDA text with checked-in golden files and with the C#/CUDA pairs in `Supprocom.CSharp2CUDA.Tests/Translations`. No test needs a GPU or the CUDA toolkit. They also cover diagnostics, arithmetic helpers, CUDA intrinsics, external declarations, and evaluation-order rules.
 
 Build a package only when the repository provenance properties are available.
 
@@ -396,7 +400,7 @@ The package is written to `artifacts/packages`. The package ID is `Supprocom.CSh
 
 ## Continue learning
 
-Read the public API in `Supprocom.CSharp2CUDA/Cuda.cs` and `Supprocom.CSharp2CUDA/CudaAttributes.cs`. Read `Supprocom.CSharp2CUDA.Tests/Golden` for larger translation units.
+Read the public API in `Supprocom.CSharp2CUDA/Cuda.cs` and the `Cuda*Attribute.cs` files next to it. Read `Supprocom.CSharp2CUDA.Tests/Golden` for larger translation units.
 
 Read [README.md](../README.md) for the project overview,
 [portable-csharp.md](portable-csharp.md) for the language boundary,
