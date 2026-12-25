@@ -64,7 +64,7 @@ Get-ChildItem -LiteralPath $originalTestRoot -Force |
     Where-Object { $_.Name -notin @('bin', 'obj', 'TestResults') } |
     Copy-Item -Destination $testSourceRoot -Recurse -Force
 foreach ($policyFile in @('Directory.Build.props', 'Directory.Build.targets',
-        'BannedSymbols.txt', '.editorconfig')) {
+        'BannedSymbols.txt', '.editorconfig', 'tests.runsettings')) {
     Copy-Item -LiteralPath (Join-Path $repositoryRoot $policyFile) `
         -Destination (Join-Path $sourceRoot $policyFile) -Force
 }
