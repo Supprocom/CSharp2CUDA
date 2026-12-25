@@ -1,0 +1,3229 @@
+The C# of each case is the declarations and the body of MeaningModule.Case, set into the frame in
+CudaRecordStructTests.cs.
+
+=== case get_only_property_without_an_initializer
+--- C#
+public readonly record struct R(int X, int Y) { public int X { get; } }
+R r = new R(a, b); return r.X * 100 + r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).Y = b;
+    R r = csharp2cuda_temp_0;
+    int csharp2cuda_temp_1 = (r).X;
+    int csharp2cuda_temp_2 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_1, 100), csharp2cuda_temp_2);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case in_parameter_of_a_record_with_an_initializer
+--- C#
+public readonly record struct R(in int X) { public int Y { get; } = X + 1; }
+R r = new R(a); return r.X*10+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(const int* X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int* csharp2cuda_temp_0 = &(a);
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(csharp2cuda_temp_0);
+    int csharp2cuda_temp_1 = (r).X;
+    int csharp2cuda_temp_2 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_1, 10), csharp2cuda_temp_2);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(const int* X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = *(X);
+    (csharp2cuda_constructed).Y = csharp2cuda_i32_add(*(X), 1);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case initializer_that_reads_the_thread_index
+--- C#
+public record struct R(int X) { public int Y = (int)Cuda.ThreadIdx.X + X; }
+R r = new R(a); return r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    return (r).Y;
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = csharp2cuda_i32_add(threadIdx.x, X);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case expression_bodied_property_in_place_of_a_parameter
+--- C#
+public readonly record struct R(int X, int Y) { public int X => 7; }
+R r = new R(a, b); return r.X*100+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).Y = b;
+    R r = csharp2cuda_temp_0;
+    R* csharp2cuda_temp_1 = &(r);
+    int csharp2cuda_temp_2 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(csharp2cuda_temp_1);
+    int csharp2cuda_temp_3 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 100), csharp2cuda_temp_3);
+}
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this)
+{
+    return 7;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case get_only_property_with_an_initializer
+--- C#
+public readonly record struct R(int X, int Y) { public int X { get; } = X + 1; }
+R r = new(a, b); return r.X*100+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int csharp2cuda_temp_0 = (r).X;
+    int csharp2cuda_temp_1 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 100), csharp2cuda_temp_1);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).X = csharp2cuda_i32_add(X, 1);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case init_property_with_an_initializer_and_with
+--- C#
+public readonly record struct R(int X, int Y) { public int X { get; init; } = X; }
+R r = new(a, b); R s = r with { X = 9 }; return r.X*1000+s.X*100+s.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    R csharp2cuda_temp_0 = r;
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_1) = 9);
+    R s = csharp2cuda_temp_0;
+    int csharp2cuda_temp_2 = (r).X;
+    int csharp2cuda_temp_3 = (s).X;
+    int csharp2cuda_temp_4 = (s).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_3, 100)), csharp2cuda_temp_4);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).X = X;
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case field_in_place_of_a_property
+--- C#
+public record struct R(int X, int Y) { public int X = X * 3; }
+R r = new(a, b); r.X += 1; r.Y++; return r.X*100+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int* csharp2cuda_temp_0 = &((r).X);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 1));
+    int* csharp2cuda_temp_2 = &((r).Y);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+    int csharp2cuda_temp_3 = (r).X;
+    int csharp2cuda_temp_4 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 100), csharp2cuda_temp_4);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).X = csharp2cuda_i32_mul(X, 3);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case initializers_run_in_the_order_written
+--- C#
+public record struct R(int X, int Y) { public int A = X++; public int B = X; public int Y { get; init; } = Y + X * 100; }
+var r = new R(a, b); return r.X * 1000000 + r.A * 10000 + r.B * 100 + r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int A;
+    int B;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int csharp2cuda_temp_0 = (r).X;
+    int csharp2cuda_temp_1 = (r).A;
+    int csharp2cuda_temp_2 = (r).B;
+    int csharp2cuda_temp_3 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 1000000), csharp2cuda_i32_mul(csharp2cuda_temp_1, 10000)), csharp2cuda_i32_mul(csharp2cuda_temp_2, 100)), csharp2cuda_temp_3);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    int* csharp2cuda_temp_0 = &(X);
+    (csharp2cuda_constructed).A = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    (csharp2cuda_constructed).B = X;
+    (csharp2cuda_constructed).Y = csharp2cuda_i32_add(Y, csharp2cuda_i32_mul(X, 100));
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case generated_properties_are_set_before_initializers
+--- C#
+public record struct R(int X, int Y) { public int X = Y++; public int B = Y; }
+var r = new R(a, b); return r.X * 1000000 + r.Y * 1000 + r.B;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+    int X;
+    int B;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int csharp2cuda_temp_0 = (r).X;
+    int csharp2cuda_temp_1 = (r).Y;
+    int csharp2cuda_temp_2 = (r).B;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 1000000), csharp2cuda_i32_mul(csharp2cuda_temp_1, 1000)), csharp2cuda_temp_2);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).Y = Y;
+    int* csharp2cuda_temp_0 = &(Y);
+    (csharp2cuda_constructed).X = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    (csharp2cuda_constructed).B = Y;
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case an_argument_without_a_member_is_still_evaluated
+--- C#
+public readonly record struct R(int X, int Y) { public int X => 7; }
+int i = a; R r = new(i++, i); R s = new(Bump(ref i), i); return r.Y*100+i*10+s.Y; static int Bump(ref int v) { v += 3; return v; }
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Bump_2a5bd7a7e4699855(int* v);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Bump_2a5bd7a7e4699855(int* v)
+{
+    int* csharp2cuda_temp_0 = v;
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 3));
+    return *(v);
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int i = a;
+    int* csharp2cuda_temp_0 = &(i);
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    R csharp2cuda_temp_2 = {};
+    (csharp2cuda_temp_2).Y = i;
+    R r = csharp2cuda_temp_2;
+    int* csharp2cuda_temp_3 = &(i);
+    int csharp2cuda_temp_4 = cs2cuda_global_namespace_MeaningModule_Bump_2a5bd7a7e4699855(csharp2cuda_temp_3);
+    R csharp2cuda_temp_5 = {};
+    (csharp2cuda_temp_5).Y = i;
+    R s = csharp2cuda_temp_5;
+    int csharp2cuda_temp_6 = (r).Y;
+    int csharp2cuda_temp_7 = (s).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_6, 100), csharp2cuda_i32_mul(i, 10)), csharp2cuda_temp_7);
+    ;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case an_argument_without_a_member_still_traps
+--- C#
+public readonly record struct R(int X, int Y) { public int X => 7; }
+R r = new(a / b, b); return r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_0 = csharp2cuda_i32_div(a, b);
+    R csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).Y = b;
+    R r = csharp2cuda_temp_1;
+    return (r).Y;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case named_arguments_and_an_initializer
+--- C#
+public readonly record struct R(int X, int Y) { public int Z { get; } = X * 10 + Y; }
+int i = a; R r = new(Y: i++, X: i); return r.X*1000+r.Y*100+r.Z;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+    int Z;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int i = a;
+    int* csharp2cuda_temp_0 = &(i);
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(i, csharp2cuda_temp_1);
+    int csharp2cuda_temp_2 = (r).X;
+    int csharp2cuda_temp_3 = (r).Y;
+    int csharp2cuda_temp_4 = (r).Z;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_3, 100)), csharp2cuda_temp_4);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).Z = csharp2cuda_i32_add(csharp2cuda_i32_mul(X, 10), Y);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case object_initializer_after_the_constructor
+--- C#
+public record struct R(int X, int Y) { public int Z; public int W { get; set; } }
+R r = new(a, b) { Z = 3, Y = 4 }; r.W = 2; return r.X*1000+r.Y*100+r.Z*10+r.W;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+    int Z;
+    int W;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    (csharp2cuda_temp_0).Y = b;
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).Z);
+    (*(csharp2cuda_temp_1) = 3);
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_0).Y);
+    (*(csharp2cuda_temp_2) = 4);
+    R r = csharp2cuda_temp_0;
+    int* csharp2cuda_temp_3 = &((r).W);
+    (*(csharp2cuda_temp_3) = 2);
+    int csharp2cuda_temp_4 = (r).X;
+    int csharp2cuda_temp_5 = (r).Y;
+    int csharp2cuda_temp_6 = (r).Z;
+    int csharp2cuda_temp_7 = (r).W;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_4, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_5, 100)), csharp2cuda_i32_mul(csharp2cuda_temp_6, 10)), csharp2cuda_temp_7);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case object_initializer_after_initializers
+--- C#
+public record struct R(int X) { public int A = X + 1; public int Z; }
+R r = new(a) { Z = b, A = 2 }; return r.X*100+r.A*10+r.Z;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int A;
+    int Z;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).Z);
+    (*(csharp2cuda_temp_1) = b);
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_0).A);
+    (*(csharp2cuda_temp_2) = 2);
+    R r = csharp2cuda_temp_0;
+    int csharp2cuda_temp_3 = (r).X;
+    int csharp2cuda_temp_4 = (r).A;
+    int csharp2cuda_temp_5 = (r).Z;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 100), csharp2cuda_i32_mul(csharp2cuda_temp_4, 10)), csharp2cuda_temp_5);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).A = csharp2cuda_i32_add(X, 1);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case with_copies_then_assigns
+--- C#
+public readonly record struct R(int X, int Y);
+R r = new(a, b); R s = r with { Y = r.X + 1 }; R t = s with { }; return r.Y*10000+s.X*100+s.Y+t.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    (csharp2cuda_temp_0).Y = b;
+    R r = csharp2cuda_temp_0;
+    R csharp2cuda_temp_1 = r;
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_1).Y);
+    int csharp2cuda_temp_3 = (r).X;
+    (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, 1));
+    R s = csharp2cuda_temp_1;
+    R csharp2cuda_temp_4 = s;
+    R t = csharp2cuda_temp_4;
+    int csharp2cuda_temp_5 = (r).Y;
+    int csharp2cuda_temp_6 = (s).X;
+    int csharp2cuda_temp_7 = (s).Y;
+    int csharp2cuda_temp_8 = (t).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_5, 10000), csharp2cuda_i32_mul(csharp2cuda_temp_6, 100)), csharp2cuda_temp_7), csharp2cuda_temp_8);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case with_that_reads_what_it_replaces
+--- C#
+public record struct R(int X, int Y);
+R r = new(a, b); for (int i = 0; i < 3; i++) r = r with { X = r.Y, Y = r.X + i }; return r.X*100+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    (csharp2cuda_temp_0).Y = b;
+    R r = csharp2cuda_temp_0;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (3))))
+                break;
+            R* csharp2cuda_temp_2 = &(r);
+            R csharp2cuda_temp_3 = r;
+            int* csharp2cuda_temp_4 = &((csharp2cuda_temp_3).X);
+            int csharp2cuda_temp_5 = (r).Y;
+            (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
+            int* csharp2cuda_temp_6 = &((csharp2cuda_temp_3).Y);
+            int csharp2cuda_temp_7 = (r).X;
+            (*(csharp2cuda_temp_6) = csharp2cuda_i32_add(csharp2cuda_temp_7, i));
+            (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int csharp2cuda_temp_8 = (r).X;
+    int csharp2cuda_temp_9 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_8, 100), csharp2cuda_temp_9);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case deconstruct_reads_the_declared_property
+--- C#
+public readonly record struct R(int X, int Y) { public int X => Y + 7; }
+R r = new(a, b); var (x, y) = r; int p, q; r.Deconstruct(out p, out q); (p, q) = r; return x*1000+y*100+p*10+q;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).Y = b;
+    R r = csharp2cuda_temp_0;
+    R csharp2cuda_temp_1 = r;
+    int csharp2cuda_temp_2 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(&(csharp2cuda_temp_1));
+    int csharp2cuda_temp_3 = (csharp2cuda_temp_1).Y;
+    int x = csharp2cuda_temp_2;
+    int y = csharp2cuda_temp_3;
+    csharp2cuda_temp_1;
+    int p;
+    int q;
+    p = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(&(r));
+    q = (r).Y;
+    ((void)0);
+    R csharp2cuda_temp_4 = r;
+    int csharp2cuda_temp_5 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(&(csharp2cuda_temp_4));
+    int csharp2cuda_temp_6 = (csharp2cuda_temp_4).Y;
+    p = csharp2cuda_temp_5;
+    q = csharp2cuda_temp_6;
+    csharp2cuda_temp_4;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(x, 1000), csharp2cuda_i32_mul(y, 100)), csharp2cuda_i32_mul(p, 10)), q);
+}
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).Y;
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, 7);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case deconstruct_reads_the_declared_field
+--- C#
+public record struct R(int X, int Y) { public int Y = Y * 2; }
+R r = new R(a, b); int p, q; r.Deconstruct(out p, out q); var (x, y) = r; return x*1000+y*100+p*10+q;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int p;
+    int q;
+    R csharp2cuda_temp_0 = r;
+    p = (csharp2cuda_temp_0).X;
+    q = (csharp2cuda_temp_0).Y;
+    ((void)0);
+    R csharp2cuda_temp_1 = r;
+    int x = (csharp2cuda_temp_1).X;
+    int y = (csharp2cuda_temp_1).Y;
+    csharp2cuda_temp_1;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(x, 1000), csharp2cuda_i32_mul(y, 100)), csharp2cuda_i32_mul(p, 10)), q);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = csharp2cuda_i32_mul(Y, 2);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case deconstruct_into_its_own_fields
+--- C#
+public record struct R(int X, int Y) { public int X = X; public int Y = Y; }
+R r = new(a, b); r.Deconstruct(out r.Y, out r.X); return r.X*100+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    (r).Y = (r).X;
+    (r).X = (r).Y;
+    ((void)0);
+    int csharp2cuda_temp_0 = (r).X;
+    int csharp2cuda_temp_1 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 100), csharp2cuda_temp_1);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = Y;
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case deconstruct_with_a_getter_that_writes
+--- C#
+public record struct R(int X, int Y) { int n; public int X { get { n++; return n * 10; } } public int N => n; }
+R r = default; int p, q; var (x, _) = r; r.Deconstruct(out p, out q); return x*10000+p*100+r.N;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+    int n;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_get_N_ebf687f63a6dee0f(R* csharp2cuda_this);
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(R* csharp2cuda_this);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = R{};
+    int p;
+    int q;
+    R csharp2cuda_temp_0 = r;
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(&(csharp2cuda_temp_0));
+    int csharp2cuda_temp_2 = (csharp2cuda_temp_0).Y;
+    int x = csharp2cuda_temp_1;
+    csharp2cuda_temp_0;
+    p = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(&(r));
+    q = (r).Y;
+    ((void)0);
+    int csharp2cuda_temp_3 = csharp2cuda_i32_add(csharp2cuda_i32_mul(x, 10000), csharp2cuda_i32_mul(p, 100));
+    R* csharp2cuda_temp_4 = &(r);
+    int csharp2cuda_temp_5 = cs2cuda_global_namespace_R_get_N_ebf687f63a6dee0f(csharp2cuda_temp_4);
+    return csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_temp_5);
+}
+
+__device__ int cs2cuda_global_namespace_R_get_N_ebf687f63a6dee0f(R* csharp2cuda_this)
+{
+    return (*(csharp2cuda_this)).n;
+}
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(R* csharp2cuda_this)
+{
+    int* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).n);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    int csharp2cuda_temp_1 = (*(csharp2cuda_this)).n;
+    return csharp2cuda_i32_mul(csharp2cuda_temp_1, 10);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case generic_record
+--- C#
+public readonly record struct G<T>(T V, int N) where T : unmanaged { public int N { get; } = N + 1; public bool Has => N > 1; }
+G<int> g = new(a, b); G<int> h = new(a, b); G<double> d = new(double.NaN, b); return (g==h?1:0)*1000+(d.Equals(d)?1:0)*100+g.N+(g.Has?10:0);
+--- CUDA
+struct cs2cuda_global_namespace_G_1863eb92ddda424e;
+struct cs2cuda_global_namespace_G_b3504c0ac2b662ac;
+
+struct cs2cuda_global_namespace_G_1863eb92ddda424e
+{
+    double V;
+    int N;
+};
+
+struct cs2cuda_global_namespace_G_b3504c0ac2b662ac
+{
+    int V;
+    int N;
+};
+
+__device__ cs2cuda_global_namespace_G_b3504c0ac2b662ac cs2cuda_global_namespace_G_ctor_af63fa4c86021f86(int V, int N);
+
+__device__ cs2cuda_global_namespace_G_1863eb92ddda424e cs2cuda_global_namespace_G_ctor_af63fa4c86021f86(double V, int N);
+
+__device__ bool cs2cuda_global_namespace_G_get_Has_4415543dd7b25881(const cs2cuda_global_namespace_G_b3504c0ac2b662ac* csharp2cuda_this);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ cs2cuda_global_namespace_G_b3504c0ac2b662ac cs2cuda_global_namespace_G_ctor_af63fa4c86021f86(int V, int N)
+{
+    cs2cuda_global_namespace_G_b3504c0ac2b662ac csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).V = V;
+    (csharp2cuda_constructed).N = csharp2cuda_i32_add(N, 1);
+    return csharp2cuda_constructed;
+}
+
+__device__ cs2cuda_global_namespace_G_1863eb92ddda424e cs2cuda_global_namespace_G_ctor_af63fa4c86021f86(double V, int N)
+{
+    cs2cuda_global_namespace_G_1863eb92ddda424e csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).V = V;
+    (csharp2cuda_constructed).N = csharp2cuda_i32_add(N, 1);
+    return csharp2cuda_constructed;
+}
+
+__device__ bool cs2cuda_global_namespace_G_get_Has_4415543dd7b25881(const cs2cuda_global_namespace_G_b3504c0ac2b662ac* csharp2cuda_this)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).N;
+    return ((csharp2cuda_temp_0) > (1));
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    cs2cuda_global_namespace_G_b3504c0ac2b662ac g = cs2cuda_global_namespace_G_ctor_af63fa4c86021f86(((int)(a)), ((int)(b)));
+    cs2cuda_global_namespace_G_b3504c0ac2b662ac h = cs2cuda_global_namespace_G_ctor_af63fa4c86021f86(((int)(a)), ((int)(b)));
+    cs2cuda_global_namespace_G_1863eb92ddda424e d = cs2cuda_global_namespace_G_ctor_af63fa4c86021f86(((double)(__longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull)))), ((int)(b)));
+    cs2cuda_global_namespace_G_b3504c0ac2b662ac csharp2cuda_temp_0 = g;
+    cs2cuda_global_namespace_G_b3504c0ac2b662ac csharp2cuda_temp_1 = h;
+    int csharp2cuda_temp_2;
+    if (((((csharp2cuda_temp_0).V) == ((csharp2cuda_temp_1).V)) && (((csharp2cuda_temp_0).N) == ((csharp2cuda_temp_1).N))))
+    {
+        csharp2cuda_temp_2 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    cs2cuda_global_namespace_G_1863eb92ddda424e csharp2cuda_temp_3 = d;
+    cs2cuda_global_namespace_G_1863eb92ddda424e csharp2cuda_temp_4 = d;
+    int csharp2cuda_temp_5;
+    if ((((((csharp2cuda_temp_3).V) == ((csharp2cuda_temp_4).V)) || (isnan((csharp2cuda_temp_3).V) && isnan((csharp2cuda_temp_4).V))) && (((csharp2cuda_temp_3).N) == ((csharp2cuda_temp_4).N))))
+    {
+        csharp2cuda_temp_5 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_5 = 0;
+    }
+    int csharp2cuda_temp_6 = (g).N;
+    int csharp2cuda_temp_7 = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_5, 100)), csharp2cuda_temp_6);
+    cs2cuda_global_namespace_G_b3504c0ac2b662ac* csharp2cuda_temp_8 = &(g);
+    bool csharp2cuda_temp_9 = cs2cuda_global_namespace_G_get_Has_4415543dd7b25881(csharp2cuda_temp_8);
+    int csharp2cuda_temp_10;
+    if (csharp2cuda_temp_9)
+    {
+        csharp2cuda_temp_10 = 10;
+    }
+    else
+    {
+        csharp2cuda_temp_10 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_temp_7, csharp2cuda_temp_10);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case two_constructions_of_a_generic_record
+--- C#
+public record struct P<T>(T A, T B) where T : unmanaged { public int Tag = 3; }
+P<int> p = new P<int>(a, b); P<long> q = new P<long>(a, b); var (x, y) = p; var p2 = p with { A = y, B = x }; return (p == p2 ? 1 : 0) * 1000 + (int)q.B * 100 + p2.A * 10 + q.Tag;
+--- CUDA
+struct cs2cuda_global_namespace_P_181a04e5e3f073f3;
+struct cs2cuda_global_namespace_P_7a660bb8a9899322;
+
+struct cs2cuda_global_namespace_P_181a04e5e3f073f3
+{
+    int A;
+    int B;
+    int Tag;
+};
+
+struct cs2cuda_global_namespace_P_7a660bb8a9899322
+{
+    long long A;
+    long long B;
+    int Tag;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ cs2cuda_global_namespace_P_181a04e5e3f073f3 cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int A, int B);
+
+__device__ cs2cuda_global_namespace_P_7a660bb8a9899322 cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(long long A, long long B);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    cs2cuda_global_namespace_P_181a04e5e3f073f3 p = cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(((int)(a)), ((int)(b)));
+    cs2cuda_global_namespace_P_7a660bb8a9899322 q = cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(((long long)(((long long)(a)))), ((long long)(((long long)(b)))));
+    cs2cuda_global_namespace_P_181a04e5e3f073f3 csharp2cuda_temp_0 = p;
+    int x = (csharp2cuda_temp_0).A;
+    int y = (csharp2cuda_temp_0).B;
+    csharp2cuda_temp_0;
+    cs2cuda_global_namespace_P_181a04e5e3f073f3 csharp2cuda_temp_1 = p;
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_1).A);
+    (*(csharp2cuda_temp_2) = y);
+    int* csharp2cuda_temp_3 = &((csharp2cuda_temp_1).B);
+    (*(csharp2cuda_temp_3) = x);
+    cs2cuda_global_namespace_P_181a04e5e3f073f3 p2 = csharp2cuda_temp_1;
+    cs2cuda_global_namespace_P_181a04e5e3f073f3 csharp2cuda_temp_4 = p;
+    cs2cuda_global_namespace_P_181a04e5e3f073f3 csharp2cuda_temp_5 = p2;
+    int csharp2cuda_temp_6;
+    if (((((csharp2cuda_temp_4).A) == ((csharp2cuda_temp_5).A)) && (((csharp2cuda_temp_4).B) == ((csharp2cuda_temp_5).B)) && (((csharp2cuda_temp_4).Tag) == ((csharp2cuda_temp_5).Tag))))
+    {
+        csharp2cuda_temp_6 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_6 = 0;
+    }
+    long long csharp2cuda_temp_7 = (q).B;
+    int csharp2cuda_temp_8 = (p2).A;
+    int csharp2cuda_temp_9 = (q).Tag;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_6, 1000), csharp2cuda_i32_mul(csharp2cuda_i32_from_bits(csharp2cuda_temp_7), 100)), csharp2cuda_i32_mul(csharp2cuda_temp_8, 10)), csharp2cuda_temp_9);
+}
+
+__device__ cs2cuda_global_namespace_P_181a04e5e3f073f3 cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int A, int B)
+{
+    cs2cuda_global_namespace_P_181a04e5e3f073f3 csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).A = A;
+    (csharp2cuda_constructed).B = B;
+    (csharp2cuda_constructed).Tag = 3;
+    return csharp2cuda_constructed;
+}
+
+__device__ cs2cuda_global_namespace_P_7a660bb8a9899322 cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(long long A, long long B)
+{
+    cs2cuda_global_namespace_P_7a660bb8a9899322 csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).A = A;
+    (csharp2cuda_constructed).B = B;
+    (csharp2cuda_constructed).Tag = 3;
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case nested_records
+--- C#
+public static class Outer { public readonly record struct In(int A) { public int B { get; } = A * 2; } public readonly record struct Out(In I, int C); }
+Outer.Out o = new Outer.Out(new Outer.In(a), b); Outer.Out p = o with { C = o.I.B }; return (o==p?1:0)*10000+(o!=p?1:0)*1000+p.I.B*100+p.C;
+--- CUDA
+struct In;
+struct Out;
+
+struct In
+{
+    int A;
+    int B;
+};
+
+struct Out
+{
+    In I;
+    int C;
+};
+
+__device__ In cs2cuda_global_namespace_In_ctor_09243807b5b91d9e(int A);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ In cs2cuda_global_namespace_In_ctor_09243807b5b91d9e(int A)
+{
+    In csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).A = A;
+    (csharp2cuda_constructed).B = csharp2cuda_i32_mul(A, 2);
+    return csharp2cuda_constructed;
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    In csharp2cuda_temp_0 = cs2cuda_global_namespace_In_ctor_09243807b5b91d9e(a);
+    Out csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).I = csharp2cuda_temp_0;
+    (csharp2cuda_temp_1).C = b;
+    Out o = csharp2cuda_temp_1;
+    Out csharp2cuda_temp_2 = o;
+    int* csharp2cuda_temp_3 = &((csharp2cuda_temp_2).C);
+    In csharp2cuda_temp_4 = (o).I;
+    int csharp2cuda_temp_5 = (csharp2cuda_temp_4).B;
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_5);
+    Out p = csharp2cuda_temp_2;
+    Out csharp2cuda_temp_6 = o;
+    Out csharp2cuda_temp_7 = p;
+    int csharp2cuda_temp_8;
+    if (((((((csharp2cuda_temp_6).I).A) == (((csharp2cuda_temp_7).I).A)) && ((((csharp2cuda_temp_6).I).B) == (((csharp2cuda_temp_7).I).B))) && (((csharp2cuda_temp_6).C) == ((csharp2cuda_temp_7).C))))
+    {
+        csharp2cuda_temp_8 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_8 = 0;
+    }
+    Out csharp2cuda_temp_9 = o;
+    Out csharp2cuda_temp_10 = p;
+    int csharp2cuda_temp_11;
+    if (!(((((((csharp2cuda_temp_9).I).A) == (((csharp2cuda_temp_10).I).A)) && ((((csharp2cuda_temp_9).I).B) == (((csharp2cuda_temp_10).I).B))) && (((csharp2cuda_temp_9).C) == ((csharp2cuda_temp_10).C)))))
+    {
+        csharp2cuda_temp_11 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_11 = 0;
+    }
+    In csharp2cuda_temp_12 = (p).I;
+    int csharp2cuda_temp_13 = (csharp2cuda_temp_12).B;
+    int csharp2cuda_temp_14 = (p).C;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_8, 10000), csharp2cuda_i32_mul(csharp2cuda_temp_11, 1000)), csharp2cuda_i32_mul(csharp2cuda_temp_13, 100)), csharp2cuda_temp_14);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case own_equals_without_a_parameter_list
+--- C#
+public record struct K2 { public int X; public int Y; public bool Equals(K2 o) => X == o.X; }
+K2 x=default; K2 y=default; x.X=a; y.X=a; y.Y=2; return (x==y?1:0)*100+(x!=y?1:0)*10+(x.Equals(y)?1:0);
+--- CUDA
+struct K2;
+
+struct K2
+{
+    int X;
+    int Y;
+};
+
+__device__ bool cs2cuda_global_namespace_K2_Equals_1856c582cabea9b4(K2* csharp2cuda_this, K2 o);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ bool cs2cuda_global_namespace_K2_Equals_1856c582cabea9b4(K2* csharp2cuda_this, K2 o)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).X;
+    int csharp2cuda_temp_1 = (o).X;
+    return ((csharp2cuda_temp_0) == (csharp2cuda_temp_1));
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    K2 x = K2{};
+    K2 y = K2{};
+    int* csharp2cuda_temp_0 = &((x).X);
+    (*(csharp2cuda_temp_0) = a);
+    int* csharp2cuda_temp_1 = &((y).X);
+    (*(csharp2cuda_temp_1) = a);
+    int* csharp2cuda_temp_2 = &((y).Y);
+    (*(csharp2cuda_temp_2) = 2);
+    K2 csharp2cuda_temp_3 = x;
+    K2 csharp2cuda_temp_4 = y;
+    bool csharp2cuda_temp_5 = cs2cuda_global_namespace_K2_Equals_1856c582cabea9b4(&(csharp2cuda_temp_3), csharp2cuda_temp_4);
+    int csharp2cuda_temp_6;
+    if (csharp2cuda_temp_5)
+    {
+        csharp2cuda_temp_6 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_6 = 0;
+    }
+    K2 csharp2cuda_temp_7 = x;
+    K2 csharp2cuda_temp_8 = y;
+    bool csharp2cuda_temp_9 = !(cs2cuda_global_namespace_K2_Equals_1856c582cabea9b4(&(csharp2cuda_temp_7), csharp2cuda_temp_8));
+    int csharp2cuda_temp_10;
+    if (csharp2cuda_temp_9)
+    {
+        csharp2cuda_temp_10 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_10 = 0;
+    }
+    K2* csharp2cuda_temp_11 = &(x);
+    bool csharp2cuda_temp_12 = cs2cuda_global_namespace_K2_Equals_1856c582cabea9b4(csharp2cuda_temp_11, y);
+    int csharp2cuda_temp_13;
+    if (csharp2cuda_temp_12)
+    {
+        csharp2cuda_temp_13 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_13 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_6, 100), csharp2cuda_i32_mul(csharp2cuda_temp_10, 10)), csharp2cuda_temp_13);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case generated_equals_of_fields_and_properties
+--- C#
+public record struct K3 { public double D; public float F { get; set; } public int Y; }
+K3 x=default; K3 y=default; x.D=double.NaN; y.D=double.NaN; x.F=0.0f; y.F=-0.0f; x.Y=a; y.Y=b; return (x==y?1:0)*100+(x!=y?1:0)*10+(x.Equals(y)?1:0);
+--- CUDA
+struct K3;
+
+struct K3
+{
+    double D;
+    float F;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    K3 x = K3{};
+    K3 y = K3{};
+    double* csharp2cuda_temp_0 = &((x).D);
+    (*(csharp2cuda_temp_0) = __longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull)));
+    double* csharp2cuda_temp_1 = &((y).D);
+    (*(csharp2cuda_temp_1) = __longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull)));
+    float* csharp2cuda_temp_2 = &((x).F);
+    (*(csharp2cuda_temp_2) = 0.0f);
+    float* csharp2cuda_temp_3 = &((y).F);
+    (*(csharp2cuda_temp_3) = (-(0.0f)));
+    int* csharp2cuda_temp_4 = &((x).Y);
+    (*(csharp2cuda_temp_4) = a);
+    int* csharp2cuda_temp_5 = &((y).Y);
+    (*(csharp2cuda_temp_5) = b);
+    K3 csharp2cuda_temp_6 = x;
+    K3 csharp2cuda_temp_7 = y;
+    int csharp2cuda_temp_8;
+    if ((((((csharp2cuda_temp_6).D) == ((csharp2cuda_temp_7).D)) || (isnan((csharp2cuda_temp_6).D) && isnan((csharp2cuda_temp_7).D))) && ((((csharp2cuda_temp_6).F) == ((csharp2cuda_temp_7).F)) || (isnan((csharp2cuda_temp_6).F) && isnan((csharp2cuda_temp_7).F))) && (((csharp2cuda_temp_6).Y) == ((csharp2cuda_temp_7).Y))))
+    {
+        csharp2cuda_temp_8 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_8 = 0;
+    }
+    K3 csharp2cuda_temp_9 = x;
+    K3 csharp2cuda_temp_10 = y;
+    int csharp2cuda_temp_11;
+    if (!((((((csharp2cuda_temp_9).D) == ((csharp2cuda_temp_10).D)) || (isnan((csharp2cuda_temp_9).D) && isnan((csharp2cuda_temp_10).D))) && ((((csharp2cuda_temp_9).F) == ((csharp2cuda_temp_10).F)) || (isnan((csharp2cuda_temp_9).F) && isnan((csharp2cuda_temp_10).F))) && (((csharp2cuda_temp_9).Y) == ((csharp2cuda_temp_10).Y)))))
+    {
+        csharp2cuda_temp_11 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_11 = 0;
+    }
+    K3 csharp2cuda_temp_12 = x;
+    K3 csharp2cuda_temp_13 = y;
+    int csharp2cuda_temp_14;
+    if ((((((csharp2cuda_temp_12).D) == ((csharp2cuda_temp_13).D)) || (isnan((csharp2cuda_temp_12).D) && isnan((csharp2cuda_temp_13).D))) && ((((csharp2cuda_temp_12).F) == ((csharp2cuda_temp_13).F)) || (isnan((csharp2cuda_temp_12).F) && isnan((csharp2cuda_temp_13).F))) && (((csharp2cuda_temp_12).Y) == ((csharp2cuda_temp_13).Y))))
+    {
+        csharp2cuda_temp_14 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_14 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_8, 100), csharp2cuda_i32_mul(csharp2cuda_temp_11, 10)), csharp2cuda_temp_14);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case readonly_record_without_a_parameter_list
+--- C#
+public readonly record struct K4 { public int X { get; init; } public K4(int x) { X = x; } }
+K4 x = new(a); K4 y = new() { X = b }; K4 z = y with { X = a }; return (x==y?1:0)*100+(x==z?1:0)*10+(x.Equals(z)?1:0);
+--- CUDA
+struct K4;
+
+struct K4
+{
+    int X;
+};
+
+__device__ K4 cs2cuda_global_namespace_K4_ctor_092a9207b5be223a(int x);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ K4 cs2cuda_global_namespace_K4_ctor_092a9207b5be223a(int x)
+{
+    K4 csharp2cuda_constructed = {};
+    int* csharp2cuda_temp_0 = &((csharp2cuda_constructed).X);
+    (*(csharp2cuda_temp_0) = x);
+    return csharp2cuda_constructed;
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    K4 x = cs2cuda_global_namespace_K4_ctor_092a9207b5be223a(a);
+    K4 csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_1) = b);
+    K4 y = csharp2cuda_temp_0;
+    K4 csharp2cuda_temp_2 = y;
+    int* csharp2cuda_temp_3 = &((csharp2cuda_temp_2).X);
+    (*(csharp2cuda_temp_3) = a);
+    K4 z = csharp2cuda_temp_2;
+    K4 csharp2cuda_temp_4 = x;
+    K4 csharp2cuda_temp_5 = y;
+    int csharp2cuda_temp_6;
+    if (((((csharp2cuda_temp_4).X) == ((csharp2cuda_temp_5).X))))
+    {
+        csharp2cuda_temp_6 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_6 = 0;
+    }
+    K4 csharp2cuda_temp_7 = x;
+    K4 csharp2cuda_temp_8 = z;
+    int csharp2cuda_temp_9;
+    if (((((csharp2cuda_temp_7).X) == ((csharp2cuda_temp_8).X))))
+    {
+        csharp2cuda_temp_9 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_9 = 0;
+    }
+    K4 csharp2cuda_temp_10 = x;
+    K4 csharp2cuda_temp_11 = z;
+    int csharp2cuda_temp_12;
+    if (((((csharp2cuda_temp_10).X) == ((csharp2cuda_temp_11).X))))
+    {
+        csharp2cuda_temp_12 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_12 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_6, 100), csharp2cuda_i32_mul(csharp2cuda_temp_9, 10)), csharp2cuda_temp_12);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case record_without_members
+--- C#
+public record struct E;
+E x = default; E y = new(); return (x==y?1:0)*10+(x!=y?1:0);
+--- CUDA
+struct E;
+
+struct E
+{
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    E x = E{};
+    E y = E{};
+    E csharp2cuda_temp_0 = x;
+    E csharp2cuda_temp_1 = y;
+    int csharp2cuda_temp_2;
+    if (true)
+    {
+        csharp2cuda_temp_2 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    E csharp2cuda_temp_3 = x;
+    E csharp2cuda_temp_4 = y;
+    int csharp2cuda_temp_5;
+    if (!(true))
+    {
+        csharp2cuda_temp_5 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_5 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 10), csharp2cuda_temp_5);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case own_equals_of_a_member_gets_a_copy
+--- C#
+public record struct K { public int X; public int Calls; public bool Equals(K o) { Calls++; return X == o.X; } } public record struct W(K A, K B);
+K k = default; k.X = a; W w = new(k, k); W v = w; K z = v.B; z.X = b; v = v with { B = z }; return (w==v?1:0)*1000+w.A.Calls*100+(w.Equals(v)?1:0)*10+w.B.Calls;
+--- CUDA
+struct K;
+struct W;
+
+struct K
+{
+    int X;
+    int Calls;
+};
+
+struct W
+{
+    K A;
+    K B;
+};
+
+__device__ bool cs2cuda_global_namespace_K_Equals_1856c582cabea9b4(K* csharp2cuda_this, K o);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ bool cs2cuda_global_namespace_K_Equals_1856c582cabea9b4(K* csharp2cuda_this, K o)
+{
+    int* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).Calls);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    int csharp2cuda_temp_1 = (*(csharp2cuda_this)).X;
+    int csharp2cuda_temp_2 = (o).X;
+    return ((csharp2cuda_temp_1) == (csharp2cuda_temp_2));
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    K k = K{};
+    int* csharp2cuda_temp_0 = &((k).X);
+    (*(csharp2cuda_temp_0) = a);
+    W csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).A = k;
+    (csharp2cuda_temp_1).B = k;
+    W w = csharp2cuda_temp_1;
+    W v = w;
+    K z = (v).B;
+    int* csharp2cuda_temp_2 = &((z).X);
+    (*(csharp2cuda_temp_2) = b);
+    W* csharp2cuda_temp_3 = &(v);
+    W csharp2cuda_temp_4 = v;
+    K* csharp2cuda_temp_5 = &((csharp2cuda_temp_4).B);
+    (*(csharp2cuda_temp_5) = z);
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_4);
+    W csharp2cuda_temp_6 = w;
+    W csharp2cuda_temp_7 = v;
+    bool csharp2cuda_temp_8 = (cs2cuda_global_namespace_K_Equals_1856c582cabea9b4(&((csharp2cuda_temp_6).A), (csharp2cuda_temp_7).A) && cs2cuda_global_namespace_K_Equals_1856c582cabea9b4(&((csharp2cuda_temp_6).B), (csharp2cuda_temp_7).B));
+    int csharp2cuda_temp_9;
+    if (csharp2cuda_temp_8)
+    {
+        csharp2cuda_temp_9 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_9 = 0;
+    }
+    K csharp2cuda_temp_10 = (w).A;
+    int csharp2cuda_temp_11 = (csharp2cuda_temp_10).Calls;
+    int csharp2cuda_temp_12 = csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_9, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_11, 100));
+    W csharp2cuda_temp_13 = w;
+    W csharp2cuda_temp_14 = v;
+    bool csharp2cuda_temp_15 = (cs2cuda_global_namespace_K_Equals_1856c582cabea9b4(&((csharp2cuda_temp_13).A), (csharp2cuda_temp_14).A) && cs2cuda_global_namespace_K_Equals_1856c582cabea9b4(&((csharp2cuda_temp_13).B), (csharp2cuda_temp_14).B));
+    int csharp2cuda_temp_16;
+    if (csharp2cuda_temp_15)
+    {
+        csharp2cuda_temp_16 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_16 = 0;
+    }
+    K csharp2cuda_temp_17 = (w).B;
+    int csharp2cuda_temp_18 = (csharp2cuda_temp_17).Calls;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_temp_12, csharp2cuda_i32_mul(csharp2cuda_temp_16, 10)), csharp2cuda_temp_18);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case generated_equals_of_a_tuple_member
+--- C#
+public record struct T((int, double) P, long L, bool B, char C);
+T x = new((a, double.NaN), b, true, 'c'); T y = x; y.L = a; return (x==y?1:0)*10+((x, 1) != (y, 1)?1:0);
+--- CUDA
+struct T;
+
+struct T
+{
+    csharp2cuda_tuple2<int, double> P;
+    long long L;
+    bool B;
+    unsigned short C;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    T csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).P = csharp2cuda_tuple2<int, double>{a, __longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull))};
+    (csharp2cuda_temp_0).L = ((long long)(b));
+    (csharp2cuda_temp_0).B = true;
+    (csharp2cuda_temp_0).C = 99;
+    T x = csharp2cuda_temp_0;
+    T y = x;
+    long long* csharp2cuda_temp_1 = &((y).L);
+    (*(csharp2cuda_temp_1) = ((long long)(a)));
+    T csharp2cuda_temp_2 = x;
+    T csharp2cuda_temp_3 = y;
+    int csharp2cuda_temp_4;
+    if (((((((csharp2cuda_temp_2).P).item1) == (((csharp2cuda_temp_3).P).item1)) && (((((csharp2cuda_temp_2).P).item2) == (((csharp2cuda_temp_3).P).item2)) || (isnan(((csharp2cuda_temp_2).P).item2) && isnan(((csharp2cuda_temp_3).P).item2)))) && (((csharp2cuda_temp_2).L) == ((csharp2cuda_temp_3).L)) && (((csharp2cuda_temp_2).B) == ((csharp2cuda_temp_3).B)) && (((csharp2cuda_temp_2).C) == ((csharp2cuda_temp_3).C))))
+    {
+        csharp2cuda_temp_4 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_4 = 0;
+    }
+    csharp2cuda_tuple2<T, int> csharp2cuda_temp_5 = csharp2cuda_tuple2<T, int>{x, 1};
+    csharp2cuda_tuple2<T, int> csharp2cuda_temp_6 = csharp2cuda_tuple2<T, int>{y, 1};
+    int csharp2cuda_temp_7;
+    if (!(((((((((csharp2cuda_temp_5).item1).P).item1) == ((((csharp2cuda_temp_6).item1).P).item1)) && ((((((csharp2cuda_temp_5).item1).P).item2) == ((((csharp2cuda_temp_6).item1).P).item2)) || (isnan((((csharp2cuda_temp_5).item1).P).item2) && isnan((((csharp2cuda_temp_6).item1).P).item2)))) && ((((csharp2cuda_temp_5).item1).L) == (((csharp2cuda_temp_6).item1).L)) && ((((csharp2cuda_temp_5).item1).B) == (((csharp2cuda_temp_6).item1).B)) && ((((csharp2cuda_temp_5).item1).C) == (((csharp2cuda_temp_6).item1).C))) && (((csharp2cuda_temp_5).item2) == ((csharp2cuda_temp_6).item2)))))
+    {
+        csharp2cuda_temp_7 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_7 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_4, 10), csharp2cuda_temp_7);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case nan_and_signed_zero_keys
+--- C#
+public readonly record struct F(float A, double B);
+F x = new(float.NaN, -0.0); F y = new(float.NaN, 0.0); return (x==y?1:0)*100+(x.Equals(y)?1:0)*10+(x!=y?1:0);
+--- CUDA
+struct F;
+
+struct F
+{
+    float A;
+    double B;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    F csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).A = __int_as_float(csharp2cuda_i32_from_bits(0xffc00000u));
+    (csharp2cuda_temp_0).B = (-(0.0));
+    F x = csharp2cuda_temp_0;
+    F csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).A = __int_as_float(csharp2cuda_i32_from_bits(0xffc00000u));
+    (csharp2cuda_temp_1).B = 0.0;
+    F y = csharp2cuda_temp_1;
+    F csharp2cuda_temp_2 = x;
+    F csharp2cuda_temp_3 = y;
+    int csharp2cuda_temp_4;
+    if ((((((csharp2cuda_temp_2).A) == ((csharp2cuda_temp_3).A)) || (isnan((csharp2cuda_temp_2).A) && isnan((csharp2cuda_temp_3).A))) && ((((csharp2cuda_temp_2).B) == ((csharp2cuda_temp_3).B)) || (isnan((csharp2cuda_temp_2).B) && isnan((csharp2cuda_temp_3).B)))))
+    {
+        csharp2cuda_temp_4 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_4 = 0;
+    }
+    F csharp2cuda_temp_5 = x;
+    F csharp2cuda_temp_6 = y;
+    int csharp2cuda_temp_7;
+    if ((((((csharp2cuda_temp_5).A) == ((csharp2cuda_temp_6).A)) || (isnan((csharp2cuda_temp_5).A) && isnan((csharp2cuda_temp_6).A))) && ((((csharp2cuda_temp_5).B) == ((csharp2cuda_temp_6).B)) || (isnan((csharp2cuda_temp_5).B) && isnan((csharp2cuda_temp_6).B)))))
+    {
+        csharp2cuda_temp_7 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_7 = 0;
+    }
+    F csharp2cuda_temp_8 = x;
+    F csharp2cuda_temp_9 = y;
+    int csharp2cuda_temp_10;
+    if (!((((((csharp2cuda_temp_8).A) == ((csharp2cuda_temp_9).A)) || (isnan((csharp2cuda_temp_8).A) && isnan((csharp2cuda_temp_9).A))) && ((((csharp2cuda_temp_8).B) == ((csharp2cuda_temp_9).B)) || (isnan((csharp2cuda_temp_8).B) && isnan((csharp2cuda_temp_9).B))))))
+    {
+        csharp2cuda_temp_10 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_10 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_4, 100), csharp2cuda_i32_mul(csharp2cuda_temp_7, 10)), csharp2cuda_temp_10);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case equals_reads_its_receiver_after_its_argument
+--- C#
+public record struct R(int X);
+R r = new(a); bool e = r.Equals(Set(ref r, b)); return (e?1:0)*100+r.X; static R Set(ref R v, int n) { v.X = n; return new R(n); }
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_MeaningModule_Set_9844a719fa9b1a83(R* v, int n);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    R r = csharp2cuda_temp_0;
+    R* csharp2cuda_temp_1 = &(r);
+    R csharp2cuda_temp_2 = cs2cuda_global_namespace_MeaningModule_Set_9844a719fa9b1a83(csharp2cuda_temp_1, b);
+    R csharp2cuda_temp_3 = r;
+    R csharp2cuda_temp_4 = csharp2cuda_temp_2;
+    bool e = ((((csharp2cuda_temp_3).X) == ((csharp2cuda_temp_4).X)));
+    int csharp2cuda_temp_5;
+    if (e)
+    {
+        csharp2cuda_temp_5 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_5 = 0;
+    }
+    int csharp2cuda_temp_6 = (r).X;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_5, 100), csharp2cuda_temp_6);
+    ;
+}
+
+__device__ R cs2cuda_global_namespace_MeaningModule_Set_9844a719fa9b1a83(R* v, int n)
+{
+    int* csharp2cuda_temp_0 = &((*(v)).X);
+    (*(csharp2cuda_temp_0) = n);
+    R csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).X = n;
+    return csharp2cuda_temp_1;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case equals_locates_its_receiver_before_its_argument
+--- C#
+public record struct R(int X);
+R* s = stackalloc R[2]; int i = 0; s[0] = new R(a); s[1] = new R(b); bool e = s[i++].Equals(s[i++]); return (e ? 1 : 0) * 10 + i;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0_storage[2] = {};
+    R* s = csharp2cuda_temp_0_storage;
+    int i = 0;
+    R* csharp2cuda_temp_1 = &((s)[0]);
+    R csharp2cuda_temp_2 = {};
+    (csharp2cuda_temp_2).X = a;
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
+    R* csharp2cuda_temp_3 = &((s)[1]);
+    R csharp2cuda_temp_4 = {};
+    (csharp2cuda_temp_4).X = b;
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_4);
+    int* csharp2cuda_temp_5 = &(i);
+    int csharp2cuda_temp_6 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_5));
+    int* csharp2cuda_temp_7 = &(i);
+    int csharp2cuda_temp_8 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_7));
+    R csharp2cuda_temp_9 = (s)[csharp2cuda_temp_8];
+    R csharp2cuda_temp_10 = (s)[csharp2cuda_temp_6];
+    R csharp2cuda_temp_11 = csharp2cuda_temp_9;
+    bool e = ((((csharp2cuda_temp_10).X) == ((csharp2cuda_temp_11).X)));
+    int csharp2cuda_temp_12;
+    if (e)
+    {
+        csharp2cuda_temp_12 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_12 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_12, 10), i);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case custom_accessors_in_place_of_a_property
+--- C#
+public record struct R(int X) { private int n; public int X { readonly get => n + 1; set => n = value; } }
+R r = new(a); R s = new(b); r.X = a; s.X = a; return (r==s?1:0)*100+r.X;
+--- CUDA
+struct R;
+
+struct R
+{
+    int n;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this);
+
+__device__ void cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(R* csharp2cuda_this, int value);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    R r = csharp2cuda_temp_0;
+    R csharp2cuda_temp_1 = {};
+    R s = csharp2cuda_temp_1;
+    R* csharp2cuda_temp_2 = &(r);
+    cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(csharp2cuda_temp_2, a);
+    a;
+    R* csharp2cuda_temp_3 = &(s);
+    cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(csharp2cuda_temp_3, a);
+    a;
+    R csharp2cuda_temp_4 = r;
+    R csharp2cuda_temp_5 = s;
+    int csharp2cuda_temp_6;
+    if (((((csharp2cuda_temp_4).n) == ((csharp2cuda_temp_5).n))))
+    {
+        csharp2cuda_temp_6 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_6 = 0;
+    }
+    R* csharp2cuda_temp_7 = &(r);
+    int csharp2cuda_temp_8 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(csharp2cuda_temp_7);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_6, 100), csharp2cuda_temp_8);
+}
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).n;
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, 1);
+}
+
+__device__ void cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(R* csharp2cuda_this, int value)
+{
+    int* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).n);
+    (*(csharp2cuda_temp_0) = value);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case backing_field_of_a_custom_property
+--- C#
+public record struct R(int X) { private int total = X * 10; public int X { readonly get => total; set => total = value; } }
+R r = new R(a); r.X += b; R s = r with { X = 2 }; return r.X * 100 + s.X + (r == s ? 1000 : 0);
+--- CUDA
+struct R;
+
+struct R
+{
+    int total;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this);
+
+__device__ void cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(R* csharp2cuda_this, int value);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    R* csharp2cuda_temp_0 = &(r);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(csharp2cuda_temp_0);
+    cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(csharp2cuda_temp_0, csharp2cuda_i32_add(csharp2cuda_temp_1, b));
+    csharp2cuda_i32_add(csharp2cuda_temp_1, b);
+    R csharp2cuda_temp_2 = r;
+    R* csharp2cuda_temp_3 = &(csharp2cuda_temp_2);
+    cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(csharp2cuda_temp_3, 2);
+    2;
+    R s = csharp2cuda_temp_2;
+    R* csharp2cuda_temp_4 = &(r);
+    int csharp2cuda_temp_5 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(csharp2cuda_temp_4);
+    int csharp2cuda_temp_6 = csharp2cuda_i32_mul(csharp2cuda_temp_5, 100);
+    R* csharp2cuda_temp_7 = &(s);
+    int csharp2cuda_temp_8 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(csharp2cuda_temp_7);
+    R csharp2cuda_temp_9 = r;
+    R csharp2cuda_temp_10 = s;
+    int csharp2cuda_temp_11;
+    if (((((csharp2cuda_temp_9).total) == ((csharp2cuda_temp_10).total))))
+    {
+        csharp2cuda_temp_11 = 1000;
+    }
+    else
+    {
+        csharp2cuda_temp_11 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_temp_6, csharp2cuda_temp_8), csharp2cuda_temp_11);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).total = csharp2cuda_i32_mul(X, 10);
+    return csharp2cuda_constructed;
+}
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this)
+{
+    return (*(csharp2cuda_this)).total;
+}
+
+__device__ void cs2cuda_global_namespace_R_set_X_306ea67c33ed92b9(R* csharp2cuda_this, int value)
+{
+    int* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).total);
+    (*(csharp2cuda_temp_0) = value);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case initializer_that_calls_methods
+--- C#
+public readonly record struct R(int X) { public int Y { get; } = Twice(X) + Max(X, 3); private static int Twice(int v) => v * 2; private static int Max(int u, int v) => u > v ? u : v; }
+R r = new(a); return r.X*100+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_Max_1e187119b5262c59(int u, int v);
+
+__device__ int cs2cuda_global_namespace_R_Twice_48c25e261ab9fa13(int v);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    int csharp2cuda_temp_0 = (r).X;
+    int csharp2cuda_temp_1 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 100), csharp2cuda_temp_1);
+}
+
+__device__ int cs2cuda_global_namespace_R_Max_1e187119b5262c59(int u, int v)
+{
+    int csharp2cuda_temp_0;
+    if (((u) > (v)))
+    {
+        csharp2cuda_temp_0 = u;
+    }
+    else
+    {
+        csharp2cuda_temp_0 = v;
+    }
+    return csharp2cuda_temp_0;
+}
+
+__device__ int cs2cuda_global_namespace_R_Twice_48c25e261ab9fa13(int v)
+{
+    return csharp2cuda_i32_mul(v, 2);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_R_Twice_48c25e261ab9fa13(X);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_R_Max_1e187119b5262c59(X, 3);
+    (csharp2cuda_constructed).Y = csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case initializer_with_a_lambda
+--- C#
+public readonly record struct R(int X) { public readonly int Y = ((System.Func<int>)(() => X + 1))(); }
+R r = new(a); return r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_40dbfb654d06a1dc(int* csharp2cuda_capture_X_0);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    return (r).Y;
+}
+
+__device__ int cs2cuda_global_namespace_R_40dbfb654d06a1dc(int* csharp2cuda_capture_X_0)
+{
+    return csharp2cuda_i32_add(*(csharp2cuda_capture_X_0), 1);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = cs2cuda_global_namespace_R_40dbfb654d06a1dc(&(X));
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case initializer_with_a_switch_and_a_conditional
+--- C#
+public readonly record struct R(int X) { public readonly int Y = X switch { 1 => 2, var v when v > 1 => v * 3, _ => 0 }; public readonly int Z = X > 0 ? X : -X; }
+R r = new(a); return r.Y*100+r.Z;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+    int Z;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    int csharp2cuda_temp_0 = (r).Y;
+    int csharp2cuda_temp_1 = (r).Z;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 100), csharp2cuda_temp_1);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    int csharp2cuda_temp_0 = X;
+    int csharp2cuda_temp_1;
+    bool csharp2cuda_temp_2 = false;
+    if ((!(csharp2cuda_temp_2) && (((csharp2cuda_temp_0) == (1)))))
+    {
+        csharp2cuda_temp_2 = true;
+        csharp2cuda_temp_1 = 2;
+    }
+    if ((!(csharp2cuda_temp_2) && (true)))
+    {
+        int v = csharp2cuda_temp_0;
+        if (((v) > (1)))
+        {
+            csharp2cuda_temp_2 = true;
+            csharp2cuda_temp_1 = csharp2cuda_i32_mul(v, 3);
+        }
+    }
+    if ((!(csharp2cuda_temp_2) && (true)))
+    {
+        csharp2cuda_temp_2 = true;
+        csharp2cuda_temp_1 = 0;
+    }
+    if (!(csharp2cuda_temp_2))
+    {
+        asm volatile("trap;");
+    }
+    (csharp2cuda_constructed).Y = csharp2cuda_temp_1;
+    int csharp2cuda_temp_3;
+    if (((X) > (0)))
+    {
+        csharp2cuda_temp_3 = X;
+    }
+    else
+    {
+        csharp2cuda_temp_3 = csharp2cuda_i32_neg(X);
+    }
+    (csharp2cuda_constructed).Z = csharp2cuda_temp_3;
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case initializer_with_a_params_call
+--- C#
+public readonly record struct R(int X) { public readonly int Y = Sum(X, X); static int Sum(params int[] v) => v[0] + v[1]; }
+R r = new(a); return r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_Sum_987abe19fac8d108(csharp2cuda_readonly_array_view<int> v);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    return (r).Y;
+}
+
+__device__ int cs2cuda_global_namespace_R_Sum_987abe19fac8d108(csharp2cuda_readonly_array_view<int> v)
+{
+    int csharp2cuda_temp_0 = (v)[0];
+    int csharp2cuda_temp_1 = (v)[1];
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    const int csharp2cuda_temp_0_params[2] = { X, X };
+    (csharp2cuda_constructed).Y = cs2cuda_global_namespace_R_Sum_987abe19fac8d108(csharp2cuda_readonly_array_view<int>(csharp2cuda_temp_0_params, 2, false));
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case initializer_that_constructs_a_record
+--- C#
+public readonly record struct I(int A) { public readonly int B = A + 1; } public readonly record struct R(int X) { public I Inner { get; } = new I(X * 2); }
+R r = new(a); R s = new(a); return (r==s?1:0)*100+r.Inner.B;
+--- CUDA
+struct I;
+struct R;
+
+struct I
+{
+    int A;
+    int B;
+};
+
+struct R
+{
+    int X;
+    I Inner;
+};
+
+__device__ I cs2cuda_global_namespace_I_ctor_af64044c86023084(int A);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ I cs2cuda_global_namespace_I_ctor_af64044c86023084(int A)
+{
+    I csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).A = A;
+    (csharp2cuda_constructed).B = csharp2cuda_i32_add(A, 1);
+    return csharp2cuda_constructed;
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    R s = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    R csharp2cuda_temp_0 = r;
+    R csharp2cuda_temp_1 = s;
+    int csharp2cuda_temp_2;
+    if (((((csharp2cuda_temp_0).X) == ((csharp2cuda_temp_1).X)) && (((((csharp2cuda_temp_0).Inner).A) == (((csharp2cuda_temp_1).Inner).A)) && ((((csharp2cuda_temp_0).Inner).B) == (((csharp2cuda_temp_1).Inner).B)))))
+    {
+        csharp2cuda_temp_2 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    I csharp2cuda_temp_3 = (r).Inner;
+    int csharp2cuda_temp_4 = (csharp2cuda_temp_3).B;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 100), csharp2cuda_temp_4);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Inner = cs2cuda_global_namespace_I_ctor_af64044c86023084(csharp2cuda_i32_mul(X, 2));
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case initializer_that_writes_a_parameter_by_ref
+--- C#
+public record struct R(int X, int Y) { public int A = Next(ref X); public int B = X + Y; static int Next(ref int v) { v++; return v * 2; } }
+R r = new R(a, b); return r.X * 1000 + r.A * 100 + r.B;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+    int A;
+    int B;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_Next_0fbf6dc6a1966408(int* v);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int csharp2cuda_temp_0 = (r).X;
+    int csharp2cuda_temp_1 = (r).A;
+    int csharp2cuda_temp_2 = (r).B;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_1, 100)), csharp2cuda_temp_2);
+}
+
+__device__ int cs2cuda_global_namespace_R_Next_0fbf6dc6a1966408(int* v)
+{
+    int* csharp2cuda_temp_0 = v;
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return csharp2cuda_i32_mul(*(v), 2);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = Y;
+    int* csharp2cuda_temp_0 = &(X);
+    (csharp2cuda_constructed).A = cs2cuda_global_namespace_R_Next_0fbf6dc6a1966408(csharp2cuda_temp_0);
+    (csharp2cuda_constructed).B = csharp2cuda_i32_add(X, Y);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case records_in_local_storage
+--- C#
+public record struct R(int X, int Y) { public int Z = X + Y; }
+R* p = stackalloc R[2]; p[0] = new R(a, b); p[1] = p[0] with { X = 5 }; p->Y = 9; return (p[0]==p[1]?1:0)*1000+p[0].Z*100+p[0].Y*10+p[1].X;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+    int Z;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0_storage[2] = {};
+    R* p = csharp2cuda_temp_0_storage;
+    R* csharp2cuda_temp_1 = &((p)[0]);
+    R csharp2cuda_temp_2 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
+    R* csharp2cuda_temp_3 = &((p)[1]);
+    R csharp2cuda_temp_4 = (p)[0];
+    int* csharp2cuda_temp_5 = &((csharp2cuda_temp_4).X);
+    (*(csharp2cuda_temp_5) = 5);
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_4);
+    int* csharp2cuda_temp_6 = &((p)->Y);
+    (*(csharp2cuda_temp_6) = 9);
+    R csharp2cuda_temp_7 = (p)[0];
+    R csharp2cuda_temp_8 = (p)[1];
+    int csharp2cuda_temp_9;
+    if (((((csharp2cuda_temp_7).X) == ((csharp2cuda_temp_8).X)) && (((csharp2cuda_temp_7).Y) == ((csharp2cuda_temp_8).Y)) && (((csharp2cuda_temp_7).Z) == ((csharp2cuda_temp_8).Z))))
+    {
+        csharp2cuda_temp_9 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_9 = 0;
+    }
+    int csharp2cuda_temp_10 = ((p)[0]).Z;
+    R csharp2cuda_temp_11 = (p)[0];
+    int csharp2cuda_temp_12 = (csharp2cuda_temp_11).Y;
+    R csharp2cuda_temp_13 = (p)[1];
+    int csharp2cuda_temp_14 = (csharp2cuda_temp_13).X;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_9, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_10, 100)), csharp2cuda_i32_mul(csharp2cuda_temp_12, 10)), csharp2cuda_temp_14);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).Z = csharp2cuda_i32_add(X, Y);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case records_in_their_own_methods
+--- C#
+public record struct R(int X, int Y) { public void Grow() { X += Y; Y++; } public readonly R Next() => this with { X = X + 1 }; public static bool Same(in R l, in R r) => l == r; }
+R r = new(a, b); r.Grow(); R s = r.Next(); return r.X*1000+s.X*100+s.Y+(R.Same(r, s)?10000:0);
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ void cs2cuda_global_namespace_R_Grow_25daad7e4546237a(R* csharp2cuda_this);
+
+__device__ R cs2cuda_global_namespace_R_Next_0fbf6dc6a1966408(const R* csharp2cuda_this);
+
+__device__ bool cs2cuda_global_namespace_R_Same_34095f24c104633b(const R* l, const R* r);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    (csharp2cuda_temp_0).Y = b;
+    R r = csharp2cuda_temp_0;
+    R* csharp2cuda_temp_1 = &(r);
+    cs2cuda_global_namespace_R_Grow_25daad7e4546237a(csharp2cuda_temp_1);
+    R* csharp2cuda_temp_2 = &(r);
+    R s = cs2cuda_global_namespace_R_Next_0fbf6dc6a1966408(csharp2cuda_temp_2);
+    int csharp2cuda_temp_3 = (r).X;
+    int csharp2cuda_temp_4 = (s).X;
+    int csharp2cuda_temp_5 = (s).Y;
+    int csharp2cuda_temp_6 = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 1000), csharp2cuda_i32_mul(csharp2cuda_temp_4, 100)), csharp2cuda_temp_5);
+    R* csharp2cuda_temp_7 = &(r);
+    R* csharp2cuda_temp_8 = &(s);
+    bool csharp2cuda_temp_9 = cs2cuda_global_namespace_R_Same_34095f24c104633b(csharp2cuda_temp_7, csharp2cuda_temp_8);
+    int csharp2cuda_temp_10;
+    if (csharp2cuda_temp_9)
+    {
+        csharp2cuda_temp_10 = 10000;
+    }
+    else
+    {
+        csharp2cuda_temp_10 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_temp_6, csharp2cuda_temp_10);
+}
+
+__device__ void cs2cuda_global_namespace_R_Grow_25daad7e4546237a(R* csharp2cuda_this)
+{
+    int* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).X);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    int csharp2cuda_temp_2 = (*(csharp2cuda_this)).Y;
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    int* csharp2cuda_temp_3 = &((*(csharp2cuda_this)).Y);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_3));
+}
+
+__device__ R cs2cuda_global_namespace_R_Next_0fbf6dc6a1966408(const R* csharp2cuda_this)
+{
+    R csharp2cuda_temp_0 = *(csharp2cuda_this);
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    int csharp2cuda_temp_2 = (*(csharp2cuda_this)).X;
+    (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, 1));
+    return csharp2cuda_temp_0;
+}
+
+__device__ bool cs2cuda_global_namespace_R_Same_34095f24c104633b(const R* l, const R* r)
+{
+    R csharp2cuda_temp_0 = *(l);
+    R csharp2cuda_temp_1 = *(r);
+    return ((((csharp2cuda_temp_0).X) == ((csharp2cuda_temp_1).X)) && (((csharp2cuda_temp_0).Y) == ((csharp2cuda_temp_1).Y)));
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case default_argument_and_parameterless_new
+--- C#
+public readonly record struct R(int X, int Y = 4) { public int Z { get; } = X + Y; }
+R r = new(a); R s = new(); return r.Z*10+s.Z;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+    int Z;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R r = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, 4);
+    R s = R{};
+    int csharp2cuda_temp_0 = (r).Z;
+    int csharp2cuda_temp_1 = (s).Z;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), csharp2cuda_temp_1);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).Z = csharp2cuda_i32_add(X, Y);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case packed_record_with_its_own_equals
+--- C#
+[StructLayout(LayoutKind.Sequential, Pack = 1)] public record struct P(byte A, long B) { public bool Equals(P o) => B == o.B; } public record struct W(byte H, P I);
+W w = new W(1, new P(2, a)); return w==w?1:0;
+--- CUDA
+struct P;
+struct W;
+
+#pragma pack(push, 1)
+struct P
+{
+    unsigned char A;
+    long long B;
+};
+#pragma pack(pop)
+
+struct W
+{
+    unsigned char H;
+    P I;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ bool cs2cuda_global_namespace_P_Equals_1856c582cabea9b4(P* csharp2cuda_this, P o);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    P csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).A = ((unsigned char)(2));
+    (csharp2cuda_temp_0).B = ((long long)(a));
+    W csharp2cuda_temp_1 = {};
+    (csharp2cuda_temp_1).H = ((unsigned char)(1));
+    (csharp2cuda_temp_1).I = csharp2cuda_temp_0;
+    W w = csharp2cuda_temp_1;
+    W csharp2cuda_temp_2 = w;
+    W csharp2cuda_temp_3 = w;
+    bool csharp2cuda_temp_4 = ((((csharp2cuda_temp_2).H) == ((csharp2cuda_temp_3).H)) && cs2cuda_global_namespace_P_Equals_1856c582cabea9b4(&((csharp2cuda_temp_2).I), (csharp2cuda_temp_3).I));
+    int csharp2cuda_temp_5;
+    if (csharp2cuda_temp_4)
+    {
+        csharp2cuda_temp_5 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_5 = 0;
+    }
+    return csharp2cuda_temp_5;
+}
+
+__device__ bool cs2cuda_global_namespace_P_Equals_1856c582cabea9b4(P* csharp2cuda_this, P o)
+{
+    long long csharp2cuda_temp_0 = (*(csharp2cuda_this)).B;
+    long long csharp2cuda_temp_1 = (o).B;
+    return ((csharp2cuda_temp_0) == (csharp2cuda_temp_1));
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case members_of_a_temporary
+--- C#
+public record struct R(int X, int Y) { public int X = X + 1; }
+return new R(a, b).X * 10 + (new R(a, b) with { Y = 1 }).Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int csharp2cuda_temp_1 = (csharp2cuda_temp_0).X;
+    int csharp2cuda_temp_2 = csharp2cuda_i32_mul(csharp2cuda_temp_1, 10);
+    R csharp2cuda_temp_3 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    int* csharp2cuda_temp_4 = &((csharp2cuda_temp_3).Y);
+    (*(csharp2cuda_temp_4) = 1);
+    int csharp2cuda_temp_5 = (csharp2cuda_temp_3).Y;
+    return csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_5);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).X = csharp2cuda_i32_add(X, 1);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case with_on_default
+--- C#
+public record struct R(int X, int Y) { public int Y { get; set; } = Y + 1; }
+R r = default(R) with { X = a }; return r.X*10+r.Y;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = R{};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_1) = a);
+    R r = csharp2cuda_temp_0;
+    int csharp2cuda_temp_2 = (r).X;
+    int csharp2cuda_temp_3 = (r).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 10), csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case equality_of_temporaries
+--- C#
+public readonly record struct R(int X, int Y) { public int Y { get; } = X; }
+return (new R(a, b).Equals(new R(a, 7)) ? 1 : 0) * 10 + (new R(a, b) == new R(b, a) ? 1 : 0);
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    R csharp2cuda_temp_1 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, 7);
+    int csharp2cuda_temp_2;
+    if (((((csharp2cuda_temp_0).X) == ((csharp2cuda_temp_1).X)) && (((csharp2cuda_temp_0).Y) == ((csharp2cuda_temp_1).Y))))
+    {
+        csharp2cuda_temp_2 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    R csharp2cuda_temp_3 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    R csharp2cuda_temp_4 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(b, a);
+    int csharp2cuda_temp_5;
+    if (((((csharp2cuda_temp_3).X) == ((csharp2cuda_temp_4).X)) && (((csharp2cuda_temp_3).Y) == ((csharp2cuda_temp_4).Y))))
+    {
+        csharp2cuda_temp_5 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_5 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 10), csharp2cuda_temp_5);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = X;
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case equality_with_this
+--- C#
+public record struct R(int X) { public bool Is(R o) => this == o && Equals(o) && this.Equals(o with { X = X }); }
+R r = new R(a); return r.Is(new R(b)) ? 1 : 0;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ bool cs2cuda_global_namespace_R_Is_09244507b5b933b5(R* csharp2cuda_this, R o);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    R r = csharp2cuda_temp_0;
+    R* csharp2cuda_temp_1 = &(r);
+    R csharp2cuda_temp_2 = {};
+    (csharp2cuda_temp_2).X = b;
+    bool csharp2cuda_temp_3 = cs2cuda_global_namespace_R_Is_09244507b5b933b5(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    int csharp2cuda_temp_4;
+    if (csharp2cuda_temp_3)
+    {
+        csharp2cuda_temp_4 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_4 = 0;
+    }
+    return csharp2cuda_temp_4;
+}
+
+__device__ bool cs2cuda_global_namespace_R_Is_09244507b5b933b5(R* csharp2cuda_this, R o)
+{
+    R csharp2cuda_temp_0 = *(csharp2cuda_this);
+    R csharp2cuda_temp_1 = o;
+    bool csharp2cuda_temp_2;
+    if (((((csharp2cuda_temp_0).X) == ((csharp2cuda_temp_1).X))))
+    {
+        R csharp2cuda_temp_3 = *(csharp2cuda_this);
+        R csharp2cuda_temp_4 = o;
+        csharp2cuda_temp_2 = ((((csharp2cuda_temp_3).X) == ((csharp2cuda_temp_4).X)));
+    }
+    else
+    {
+        csharp2cuda_temp_2 = false;
+    }
+    bool csharp2cuda_temp_5;
+    if (csharp2cuda_temp_2)
+    {
+        R csharp2cuda_temp_6 = *(csharp2cuda_this);
+        R csharp2cuda_temp_7 = o;
+        int* csharp2cuda_temp_8 = &((csharp2cuda_temp_7).X);
+        int csharp2cuda_temp_9 = (*(csharp2cuda_this)).X;
+        (*(csharp2cuda_temp_8) = csharp2cuda_temp_9);
+        R csharp2cuda_temp_10 = csharp2cuda_temp_7;
+        csharp2cuda_temp_5 = ((((csharp2cuda_temp_6).X) == ((csharp2cuda_temp_10).X)));
+    }
+    else
+    {
+        csharp2cuda_temp_5 = false;
+    }
+    return csharp2cuda_temp_5;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case records_from_conditionals
+--- C#
+public record struct R(int X, int Y) { public int Z = X - Y; }
+R r = a > b ? new R(a, b) : new R(b, a); R s = a switch { 1 => r with { X = 5 }, _ => r }; return r.Z * 100 + s.X * 10 + (r == s ? 1 : 0);
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+    int Z;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0;
+    if (((a) > (b)))
+    {
+        csharp2cuda_temp_0 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a, b);
+    }
+    else
+    {
+        csharp2cuda_temp_0 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(b, a);
+    }
+    R r = csharp2cuda_temp_0;
+    R csharp2cuda_temp_1;
+    switch (a)
+    {
+        case 1:
+            R csharp2cuda_temp_2 = r;
+            int* csharp2cuda_temp_3 = &((csharp2cuda_temp_2).X);
+            (*(csharp2cuda_temp_3) = 5);
+            csharp2cuda_temp_1 = csharp2cuda_temp_2;
+            break;
+        default:
+            csharp2cuda_temp_1 = r;
+            break;
+    }
+    R s = csharp2cuda_temp_1;
+    int csharp2cuda_temp_4 = (r).Z;
+    int csharp2cuda_temp_5 = (s).X;
+    R csharp2cuda_temp_6 = r;
+    R csharp2cuda_temp_7 = s;
+    int csharp2cuda_temp_8;
+    if (((((csharp2cuda_temp_6).X) == ((csharp2cuda_temp_7).X)) && (((csharp2cuda_temp_6).Y) == ((csharp2cuda_temp_7).Y)) && (((csharp2cuda_temp_6).Z) == ((csharp2cuda_temp_7).Z))))
+    {
+        csharp2cuda_temp_8 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_8 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_4, 100), csharp2cuda_i32_mul(csharp2cuda_temp_5, 10)), csharp2cuda_temp_8);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X, int Y)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = Y;
+    (csharp2cuda_constructed).Z = csharp2cuda_i32_sub(X, Y);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case captured_record
+--- C#
+public record struct R(int X);
+R r = new R(a); int F() => (r with { X = r.X + 1 }).X; r.X = b; return F();
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_F_af63fb4c86022139(R csharp2cuda_capture_r_0);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    R r = csharp2cuda_temp_0;
+    ;
+    int* csharp2cuda_temp_1 = &((r).X);
+    (*(csharp2cuda_temp_1) = b);
+    return cs2cuda_global_namespace_MeaningModule_F_af63fb4c86022139(r);
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_F_af63fb4c86022139(R csharp2cuda_capture_r_0)
+{
+    R csharp2cuda_temp_0 = csharp2cuda_capture_r_0;
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    int csharp2cuda_temp_2 = (csharp2cuda_capture_r_0).X;
+    (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, 1));
+    return (csharp2cuda_temp_0).X;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case returned_and_in_parameter_records
+--- C#
+public record struct R(int X) { public int Y { get; init; } = X * 2; }
+static R Make(int v) => new R(v) { Y = v + 1 }; static int Read(in R r) => r.Y * 10 + r.X; return Read(Make(a)) + Make(b).Y * 1000;
+--- CUDA
+struct R;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_MeaningModule_Make_49e05aaed00249af(int v);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Read_740d542bbe696de5(const R* r);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    ;
+    ;
+    R csharp2cuda_temp_0 = cs2cuda_global_namespace_MeaningModule_Make_49e05aaed00249af(a);
+    R csharp2cuda_temp_1 = csharp2cuda_temp_0;
+    int csharp2cuda_temp_2 = cs2cuda_global_namespace_MeaningModule_Read_740d542bbe696de5(&(csharp2cuda_temp_1));
+    R csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Make_49e05aaed00249af(b);
+    int csharp2cuda_temp_4 = (csharp2cuda_temp_3).Y;
+    return csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_i32_mul(csharp2cuda_temp_4, 1000));
+}
+
+__device__ R cs2cuda_global_namespace_MeaningModule_Make_49e05aaed00249af(int v)
+{
+    R csharp2cuda_temp_0 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(v);
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).Y);
+    (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(v, 1));
+    return csharp2cuda_temp_0;
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Read_740d542bbe696de5(const R* r)
+{
+    int csharp2cuda_temp_0 = (*(r)).Y;
+    int csharp2cuda_temp_1 = (*(r)).X;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), csharp2cuda_temp_1);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = csharp2cuda_i32_mul(X, 2);
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case declared_property_that_calls_a_method
+--- C#
+public readonly record struct R(int X, int Y) { public int X => Twice(Y); static int Twice(int v) => v * 2; }
+R r = new R(a, b); var (x, y) = r; return x * 10 + y + (r.Equals(new R(b, b)) ? 100 : 0);
+--- CUDA
+struct R;
+
+struct R
+{
+    int Y;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_R_Twice_48c25e261ab9fa13(int v);
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    R csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).Y = b;
+    R r = csharp2cuda_temp_0;
+    R csharp2cuda_temp_1 = r;
+    int csharp2cuda_temp_2 = cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(&(csharp2cuda_temp_1));
+    int csharp2cuda_temp_3 = (csharp2cuda_temp_1).Y;
+    int x = csharp2cuda_temp_2;
+    int y = csharp2cuda_temp_3;
+    csharp2cuda_temp_1;
+    R csharp2cuda_temp_4 = r;
+    R csharp2cuda_temp_5 = {};
+    (csharp2cuda_temp_5).Y = b;
+    R csharp2cuda_temp_6 = csharp2cuda_temp_5;
+    int csharp2cuda_temp_7;
+    if (((((csharp2cuda_temp_4).Y) == ((csharp2cuda_temp_6).Y))))
+    {
+        csharp2cuda_temp_7 = 100;
+    }
+    else
+    {
+        csharp2cuda_temp_7 = 0;
+    }
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(x, 10), y), csharp2cuda_temp_7);
+}
+
+__device__ int cs2cuda_global_namespace_R_Twice_48c25e261ab9fa13(int v)
+{
+    return csharp2cuda_i32_mul(v, 2);
+}
+
+__device__ int cs2cuda_global_namespace_R_get_X_caedba7bfb201c45(const R* csharp2cuda_this)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).Y;
+    return cs2cuda_global_namespace_R_Twice_48c25e261ab9fa13(csharp2cuda_temp_0);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case record_in_a_struct_field
+--- C#
+public record struct R(int X) { public int Y = X; } public struct H { public R In; }
+H h = default; h.In = new R(a); h.In.Y += b; H j = h; j.In = j.In with { X = 4 }; return h.In.X * 100 + h.In.Y * 10 + j.In.X;
+--- CUDA
+struct R;
+struct H;
+
+struct R
+{
+    int X;
+    int Y;
+};
+
+struct H
+{
+    R In;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    H h = H{};
+    R* csharp2cuda_temp_0 = &((h).In);
+    R csharp2cuda_temp_1 = cs2cuda_global_namespace_R_ctor_af640f4c86024335(a);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    int* csharp2cuda_temp_2 = &(((h).In).Y);
+    int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, b));
+    H j = h;
+    R* csharp2cuda_temp_4 = &((j).In);
+    R csharp2cuda_temp_5 = (j).In;
+    int* csharp2cuda_temp_6 = &((csharp2cuda_temp_5).X);
+    (*(csharp2cuda_temp_6) = 4);
+    (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
+    R csharp2cuda_temp_7 = (h).In;
+    int csharp2cuda_temp_8 = (csharp2cuda_temp_7).X;
+    int csharp2cuda_temp_9 = ((h).In).Y;
+    R csharp2cuda_temp_10 = (j).In;
+    int csharp2cuda_temp_11 = (csharp2cuda_temp_10).X;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_8, 100), csharp2cuda_i32_mul(csharp2cuda_temp_9, 10)), csharp2cuda_temp_11);
+}
+
+__device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
+{
+    R csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = X;
+    (csharp2cuda_constructed).Y = X;
+    return csharp2cuda_constructed;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}

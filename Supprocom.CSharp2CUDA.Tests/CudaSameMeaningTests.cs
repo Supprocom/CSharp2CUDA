@@ -279,20 +279,6 @@ public sealed class CudaSameMeaningTests
         CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
-    // C# drops the argument of a parameter whose property the record declares; creating such a record is refused.
-    [Theory]
-    [InlineData("public int X => 7;")]
-    [InlineData("public int X { get; }")]
-    [InlineData("public readonly int X;")]
-    public void TranspileRefusesCreationWhenARecordDeclaresAParametersMember(string member)
-    {
-        var result = CudaTestCompiler.Transpile(ModuleSource(
-            "R r = new(a, b); return r.X + r.Y;",
-            $"internal readonly record struct R(int X, int Y) {{ {member} }}"));
-
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
-    }
-
     // No pointer to a misaligned member may leave the expression: an access through it is undefined on the device.
     [Theory]
     [InlineData("Tight t = default; Set(ref t.B); return 0; static void Set(ref long v) => v = 1;")]

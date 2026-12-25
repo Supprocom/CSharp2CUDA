@@ -35,6 +35,7 @@ These cases were refused, emitted invalid CUDA C++, or stopped the translator, a
 - ==, != and Equals on a record struct with its own Equals.
 - A Deconstruct method you wrote, and your own implicit conversions in a deconstruction.
 - A property that a record struct declares in place of a parameter's, such as int X =&gt; 7.
+- Record structs that are mutable, generic or without a parameter list, their initializers, and with.
 - A method that can change a struct, called on an in parameter.
 - Arrays used only through an index, foreach over a [CudaConstant] array, constant arrays passed as an argument, and named arguments of new Span.
 - Layout checks for kernels with a struct pointer parameter use __builtin_offsetof instead of including stddef.h.

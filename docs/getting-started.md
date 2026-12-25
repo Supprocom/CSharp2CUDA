@@ -358,7 +358,7 @@ emits device helpers.
 Helper methods may use optional arguments, expanded `params`, `in`, `ref`, and
 `out` when their values and lifetimes stay in the portable profile. The
 `[CudaGlobal]` launch boundary is deliberately stricter: arrays, spans,
-references, tuples, and positional record structs cannot be kernel parameters.
+references, tuples, and record structs cannot be kernel parameters.
 Use primitive values, pointers, or an ABI-approved structure there, then adapt
 to ordinary C# views inside the kernel.
 
