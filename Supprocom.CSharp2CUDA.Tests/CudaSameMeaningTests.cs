@@ -1,16 +1,13 @@
-using System.Globalization;
-using System.Reflection;
-using System.Runtime.Loader;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // Forms that were accepted and meant something else on the GPU.
-// The expected value of every case is produced by the C# method itself, compiled and run by the test.
+// Translations/CudaSameMeaningTests.txt holds the C# of every translated case and the CUDA it must produce.
 public sealed class CudaSameMeaningTests
 {
-    private static readonly (int A, int B)[] Inputs = [(0, 0), (1, 2), (2, -1), (3, 1), (-3, 3), (5, -2)];
+    private const string Pairs = nameof(CudaSameMeaningTests);
 
     public static TheoryData<string> CaseNames()
     {
@@ -22,39 +19,39 @@ public sealed class CudaSameMeaningTests
 
     [Theory]
     [MemberData(nameof(CaseNames))]
-    public void TranspileAcceptsTheCase(string name)
+    public void TranslatesToTheExpectedCuda(string name)
     {
-        var result = CudaTestCompiler.Transpile(ModuleSource(Body(name)));
+        var body = Body(name);
 
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        CudaTranslationPairs.AssertPair(Pairs, name, body, CudaTestCompiler.Transpile(ModuleSource(body)));
     }
 
-    [CudaTheory]
-    [MemberData(nameof(CaseNames))]
-    public void CudaGivesTheValueManagedCodeGives(string name)
+    public static TheoryData<string, string> SharedMemoryCases() => new()
     {
-        var source = ModuleSource(Body(name));
-        Compare(name, source, source);
-    }
+        {
+            "atomic_add_with_named_arguments_out_of_order",
+            "s[0] = a; int v = b + 10; Cuda.AtomicAdd(value: v, location: ref s[0]); return s[0] * 100 + v;"
+        },
+        {
+            "atomic_add_takes_its_target_before_its_value",
+            "for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; Cuda.AtomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;"
+        },
+        {
+            "atomic_compare_exchange_with_named_arguments_out_of_order",
+            "s[0] = a; Cuda.AtomicCompareExchange(value: 7, compare: b, location: ref s[0]); return s[0];"
+        },
+        {
+            "read_only_array_with_named_arguments_out_of_order",
+            "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; int[] v = Cuda.ReadOnlyArray<int>(length: 5, address: s + 2); return v.Length * 100 + v[0];"
+        },
+    };
 
-    // The atomics and views of Cuda have no managed code: C#'s value is that of the plain statements.
-    [CudaTheory]
-    [InlineData(
-        "s[0] = a; int v = b + 10; Cuda.AtomicAdd(value: v, location: ref s[0]); return s[0] * 100 + v;",
-        "int* s = stackalloc int[4]; s[0] = a; int v = b + 10; s[0] += v; return s[0] * 100 + v;")]
-    [InlineData(
-        "for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; Cuda.AtomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;",
-        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; s[i] += i++; int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;")]
-    [InlineData(
-        "s[0] = a; Cuda.AtomicCompareExchange(value: 7, compare: b, location: ref s[0]); return s[0];",
-        "int* s = stackalloc int[4]; s[0] = a; if (s[0] == b) s[0] = 7; return s[0];")]
-    [InlineData(
-        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; int[] v = Cuda.ReadOnlyArray<int>(length: 5, address: s + 2); return v.Length * 100 + v[0];",
-        "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; var v = new ReadOnlySpan<int>(s + 2, 5); return v.Length * 100 + v[0];")]
-    public void CudaGivesTheValueOfThePlainStatements(string body, string plain)
+    [Theory]
+    [MemberData(nameof(SharedMemoryCases))]
+    public void TranslatesCudaAtomicsAndViewsToTheExpectedCuda(string name, string body)
     {
         ArgumentNullException.ThrowIfNull(body);
-        Compare(body, SharedMemoryModuleSource(body), ModuleSource(plain));
+        CudaTranslationPairs.AssertPair(Pairs, name, body, CudaTestCompiler.Transpile(SharedMemoryModuleSource(body)));
     }
 
     // PTX has atomics for global and shared memory only.
@@ -103,19 +100,20 @@ public sealed class CudaSameMeaningTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
-    // The managed member of an inline array is a pointer, so C#'s value is that of the same statements over an array.
-    [CudaFact]
-    public void CudaReadsAndWritesElementsOfAMisalignedInlineArray()
-    {
-        const string rest = " v[0] = a; v[1] = b; v[0]++; ++v[1]; v[1] += a; v[i] = v[i] * 3 + v[1 - i]; int r = v[0] * 100 + v[1];";
-        const string cells = " w[0].X = a; w[1].Y = b; w[1].Y += 2; w[i].X++; return r * 10000 + w[0].X * 100 + w[1].X * 10 + w[1].Y;";
-        var cuda = "int i = a & 1; PackedBuffered s = default; PackedBuffered* v = &s; PackedCells c = default; PackedCells* w = &c;" +
-            rest.Replace("v[", "v->V[", StringComparison.Ordinal) +
-            cells.Replace("w[", "w->Items[", StringComparison.Ordinal);
-        var plain = "int i = a & 1; int* v = stackalloc int[2]; Cell* w = stackalloc Cell[2];" + rest + cells;
+    private const string MisalignedInlineArrayName = "elements_of_a_misaligned_inline_array";
 
-        Compare("misaligned_inline_array", ModuleSource(cuda), ModuleSource(plain));
-    }
+    private const string MisalignedInlineArray =
+        "int i = a & 1; PackedBuffered s = default; PackedBuffered* v = &s; PackedCells c = default; PackedCells* w = &c; " +
+        "v->V[0] = a; v->V[1] = b; v->V[0]++; ++v->V[1]; v->V[1] += a; v->V[i] = v->V[i] * 3 + v->V[1 - i]; int r = v->V[0] * 100 + v->V[1]; " +
+        "w->Items[0].X = a; w->Items[1].Y = b; w->Items[1].Y += 2; w->Items[i].X++; return r * 10000 + w->Items[0].X * 100 + w->Items[1].X * 10 + w->Items[1].Y;";
+
+    [Fact]
+    public void TranslatesElementsOfAMisalignedInlineArrayToTheExpectedCuda() =>
+        CudaTranslationPairs.AssertPair(
+            Pairs,
+            MisalignedInlineArrayName,
+            MisalignedInlineArray,
+            CudaTestCompiler.Transpile(ModuleSource(MisalignedInlineArray)));
 
     // Only a kernel declares shared memory, so it declares the array and the case takes it.
     private static string SharedMemoryModuleSource(string body) =>
@@ -128,76 +126,40 @@ public sealed class CudaSameMeaningTests
                     StringComparison.Ordinal)
             : ModuleSource(body);
 
-    // A form that may be refused. If it is translated, it gives C#'s value.
-    [CudaTheory]
+    // Forms that were accepted with another meaning and are refused.
+    [Theory]
     [InlineData("return Use(stackalloc int[4]) + a; static int Use(Span<int> s) => s.Length * 10;")]
     [InlineData("return Use(stackalloc int[] { a, b }); static int Use(Span<int> s) => s[0] * 10 + s[1];")]
     [InlineData("Span<int> s = a > 0 ? stackalloc int[4] : stackalloc int[8]; return s.Length * 100 + s[0] + a;")]
     [InlineData("int calls = 0; var y = new Gate(a) && Touch(&calls, b); return calls * 1000 + y.V; static Gate Touch(int* c, int v) { (*c)++; return new Gate(v); }")]
     [InlineData("int calls = 0; var y = new Gate(a) || Touch(&calls, b); return calls * 1000 + y.V; static Gate Touch(int* c, int v) { (*c)++; return new Gate(v); }")]
     [InlineData("int calls = 0; int r = 0; if (new Gate(a) && Touch(&calls, b)) r = 1; return calls * 1000 + r; static Gate Touch(int* c, int v) { (*c)++; return new Gate(v); }")]
-    public void CudaRefusesTheFormOrGivesTheValueManagedCodeGives(string body)
+    public void TranspileRefusesUserLogicOperatorsAndSpansOfAStackAlloc(string body)
     {
-        var source = ModuleSource(
+        var result = CudaTestCompiler.Transpile(ModuleSource(
             body,
             "internal readonly record struct Gate(int V) { " +
             "public static bool operator true(Gate x) => x.V > 0; " +
             "public static bool operator false(Gate x) => x.V <= 0; " +
             "public static Gate operator &(Gate x, Gate y) => new(x.V & y.V); " +
-            "public static Gate operator |(Gate x, Gate y) => new(x.V | y.V); }");
-        var result = CudaTestCompiler.Transpile(source);
-        if (!result.Succeeded && result.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error)
-                .All(static d => string.Equals(d.Id, "CS2CUDA005", StringComparison.Ordinal)))
-        {
-            return;
-        }
+            "public static Gate operator |(Gate x, Gate y) => new(x.V | y.V); }"));
 
-        Compare(body, source, source);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
-    private static void Compare(string name, string source, string managedSource)
+    [Fact]
+    public void EveryTranslationPairIsUsed()
     {
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var managed = LoadManaged(managedSource);
-        using var runtime = CudaTestRuntime.Create(result.Source);
-
-        foreach (var (a, b) in Inputs)
-        {
-            var expected = (int)managed.Invoke(null, [a, b])!;
-            var input = runtime.Allocate<int>([a, b]);
-            var output = runtime.Allocate<int>([int.MinValue]);
-            try
-            {
-                runtime.Launch("k", 1, 1, 0, input, output);
-                var actual = runtime.Read<int>(output, 1)[0];
-                Assert.True(
-                    expected == actual,
-                    string.Create(CultureInfo.InvariantCulture, $"{name}({a}, {b}): C# {expected}, CUDA {actual}"));
-            }
-            finally
-            {
-                runtime.Free(output);
-                runtime.Free(input);
-            }
-        }
+        CudaTranslationPairs.AssertFrame(Pairs, ModuleTemplate);
+        CudaTranslationPairs.AssertEveryPairIsUsed(
+            Pairs,
+            Cases.Select(static item => item.Name)
+                .Concat(SharedMemoryCases().Select(static row => (string)row[0]))
+                .Append(MisalignedInlineArrayName));
     }
 
     private static string Body(string name) =>
         Cases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Body;
-
-    private static MethodInfo LoadManaged(string source)
-    {
-        var compilation = CudaTestCompiler.CreateCompilation(source);
-        using var stream = new MemoryStream();
-        var emit = compilation.Emit(stream);
-        Assert.True(emit.Success, FormatDiagnostics(emit.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error)));
-        stream.Position = 0;
-        var context = new AssemblyLoadContext(null, isCollectible: true);
-        var assembly = context.LoadFromStream(stream);
-        var type = assembly.GetType("MeaningModule", throwOnError: true)!;
-        return type.GetMethod("Case", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
-    }
 
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic => diagnostic.ToString()));
