@@ -64,11 +64,86 @@ internal sealed class CudaFunctionSource
     public TypeParameterListSyntax? TypeParameterList { get; }
     public ExplicitInterfaceSpecifierSyntax? ExplicitInterfaceSpecifier { get; }
     public bool IsConstructor { get; }
+    // The constructor that C# generates for a record struct with a parameter list. Its body is the initializers.
+    public bool IsRecordConstructor => Node is RecordDeclarationSyntax;
+
+    // The record whose initializers this constructor runs: the generated one, a declared one without this(...), and
+    // one whose this() is the parameterless constructor that C# supplies.
+    public RecordDeclarationSyntax? InitializedRecord => Node switch
+    {
+        RecordDeclarationSyntax record => record,
+        ConstructorDeclarationSyntax { Parent: RecordDeclarationSyntax record } constructor
+            when constructor.Initializer is null || IsSuppliedConstructorCall(constructor.Initializer, record) => record,
+        _ => null
+    };
+
+    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, RecordDeclarationSyntax record) =>
+        record.ParameterList is null &&
+        call.ArgumentList.Arguments.Count == 0 &&
+        !record.Members.OfType<ConstructorDeclarationSyntax>().Any(static declared =>
+            declared.ParameterList.Parameters.Count == 0 && !declared.Modifiers.Any(SyntaxKind.StaticKeyword));
+
+    // The syntax that has the operations of the function.
+    public IReadOnlyList<SyntaxNode> OperationRoots
+    {
+        get
+        {
+            var roots = new List<SyntaxNode>();
+            if (Node is ConstructorDeclarationSyntax { Initializer: { } chained })
+                roots.Add(chained);
+            if (InitializedRecord is { } record)
+                roots.AddRange(GetInstanceInitializers(record).Select(static item => item.Value));
+            if (Body is not null)
+                roots.Add(Body);
+            else if (OperationBodyExpression is { } expression)
+                roots.Add(expression);
+            return roots;
+        }
+    }
     public bool IsLocalFunction { get; }
     public bool IsAccessor { get; }
     public bool IsAnonymousFunction { get; }
 
     public Location GetLocation() => Node.GetLocation();
+
+    // The field and auto-property initializers of a record, in the order written, which is the order C# runs them.
+    public static IEnumerable<(SyntaxNode Member, EqualsValueClauseSyntax Value)> GetInstanceInitializers(
+        RecordDeclarationSyntax record)
+    {
+        foreach (var member in record.Members)
+        {
+            if (member is PropertyDeclarationSyntax { Initializer: { } initializer } property &&
+                !property.Modifiers.Any(SyntaxKind.StaticKeyword))
+            {
+                yield return (property, initializer);
+            }
+            else if (member is FieldDeclarationSyntax field &&
+                !field.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+                !field.Modifiers.Any(SyntaxKind.ConstKeyword))
+            {
+                foreach (var variable in field.Declaration.Variables)
+                {
+                    if (variable.Initializer is { } value)
+                        yield return (variable, value);
+                }
+            }
+        }
+    }
+
+    public static CudaFunctionSource Create(RecordDeclarationSyntax syntax) => new(
+        syntax,
+        syntax.Identifier,
+        syntax.ParameterList!,
+        null,
+        null,
+        null,
+        default,
+        default,
+        null,
+        null,
+        true,
+        false,
+        false);
 
     public static CudaFunctionSource Create(MethodDeclarationSyntax syntax) => new(
         syntax,
