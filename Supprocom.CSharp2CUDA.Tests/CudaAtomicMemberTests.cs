@@ -44,6 +44,7 @@ public sealed class CudaAtomicMemberTests
         { "record_positional_parameter", "internal unsafe struct P { public int* V; } internal record struct R(P Q);", "", "P held = default; held.V = {0}; R r = new R(held); return Cuda.AtomicAdd(ref *r.Q.V, 1);" },
         { "record_this_constructor", "internal unsafe struct P { public int* V; } internal unsafe record struct R { public long Q; public R(P p) { Q = (long)p.V; } public R(P p, int n) : this(p) { } }", "", "P held = default; held.V = {0}; R r = new R(held, 1); return Cuda.AtomicAdd(ref *(int*)r.Q, 1);" },
         { "record_this_positional", "internal unsafe struct P { public int* V; } internal record struct R(P Q) { public R(P p, int n) : this(p) { } }", "", "P held = default; held.V = {0}; R r = new R(held, 1); return Cuda.AtomicAdd(ref *r.Q.V, 1);" },
+        { "record_parameter_changed_by_an_initializer", "internal record struct R(long X) { public long Q = X = 0; }", "", "R r = new R((long){0}); return Cuda.AtomicAdd(ref *(int*)r.X, 1);" },
     };
 
     [Theory]

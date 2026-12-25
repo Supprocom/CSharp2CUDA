@@ -20,12 +20,20 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     // Global, shared and constant memory, and whatever the caller of the module passes in.
     private const int Elsewhere = 0;
 
+    // A mark beside the targets of a value: what it points to must not be written through it.
+    private const int ReadOnlyMemory = 1;
+
+    // From this index on, an object is a thread's own memory.
+    private const int FirstOwn = 2;
+
     private static readonly Target Outside = new(Elsewhere, string.Empty, false);
     private static readonly ImmutableHashSet<Entry> Nothing = ImmutableHashSet<Entry>.Empty;
+    private static readonly Entry ReadOnlyMark = new(string.Empty, new Target(ReadOnlyMemory, string.Empty, false));
     private static readonly ImmutableHashSet<Entry> Unknown = Nothing.Add(new Entry(string.Empty, Outside));
 
     private readonly Dictionary<(object Key, ObjectKind Kind), int> objects = [];
-    private readonly List<(object Key, ObjectKind Kind)> keys = [(string.Empty, ObjectKind.Elsewhere)];
+    private readonly List<(object Key, ObjectKind Kind)> keys =
+        [(string.Empty, ObjectKind.Elsewhere), (string.Empty, ObjectKind.ReadOnly)];
     private readonly Dictionary<IMethodSymbol, ControlFlowGraph> graphs = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = [];
     private readonly Dictionary<string, (State State, ImmutableHashSet<Entry> Returned)> calls =
@@ -64,12 +72,13 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         entered.Add(symbol);
         state = state.Without(index => IsVariableOf(index, symbol));
         var parameters = symbol.OriginalDefinition.Parameters;
-        var roots = new List<int> { Elsewhere, Get(symbol.OriginalDefinition, ObjectKind.Instance) };
-        state = state.Set(roots[1], instance);
+        var roots = new List<int> { Elsewhere, ReadOnlyMemory, Get(symbol.OriginalDefinition, ObjectKind.Instance) };
+        state = state.Set(roots[^1], instance);
         for (var index = 0; index < parameters.Length && index < arguments.Count; index++)
         {
             roots.Add(Variable(parameters[index]));
-            state = state.Set(roots[^1], arguments[index]);
+            var readOnly = plan.HasAttribute(parameters[index], CudaEmissionPlan.ReadOnlyAttributeName);
+            state = state.Set(roots[^1], readOnly ? arguments[index].Add(ReadOnlyMark) : arguments[index]);
         }
 
         // A method sees only what it can reach from what it is given, so calls that agree there are followed once.
@@ -102,22 +111,24 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         return result;
     }
 
-    // A constructor of a record runs the field and property initializers first; the one that C# generates then has
-    // no body and keeps each parameter in the property of the same name.
+    // The constructor that C# generates for a record keeps each parameter in the property of the same name before
+    // the initializers run, and has no body. A declared constructor runs the initializers before its body.
     private State Body(CudaFunctionPlan function)
     {
+        if (function.Syntax.IsRecordConstructor)
+        {
+            var instance = Load(PointerTo(Get(function.Symbol.OriginalDefinition, ObjectKind.Instance)));
+            foreach (var parameter in function.Symbol.OriginalDefinition.Parameters)
+                Store(Member(instance, parameter), Load(PointerTo(Variable(parameter))));
+        }
         if (function.Syntax.InitializedRecord is { } record)
         {
             foreach (var (_, clause) in CudaFunctionSource.GetInstanceInitializers(record))
                 state = GetInitializerGraph(function, clause) is { } initializer ? Solve(initializer) : Unfollowed(function);
         }
-        if (!function.Syntax.IsRecordConstructor)
-            return GetGraph(function) is { } graph ? Solve(graph) : Unfollowed(function);
-
-        var instance = Load(PointerTo(Get(function.Symbol.OriginalDefinition, ObjectKind.Instance)));
-        foreach (var parameter in function.Symbol.OriginalDefinition.Parameters)
-            Store(Member(instance, parameter), Load(PointerTo(Variable(parameter))));
-        return state;
+        if (function.Syntax.IsRecordConstructor)
+            return state;
+        return GetGraph(function) is { } graph ? Solve(graph) : Unfollowed(function);
     }
 
     // A body that is emitted and not followed could hide an address, so it has no translation.
@@ -293,6 +304,8 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         var result = Nothing.ToBuilder();
         foreach (var (_, target) in address)
         {
+            if (target.Object == ReadOnlyMemory)
+                result.Add(ReadOnlyMark);
             if (target.Object == Elsewhere)
                 result.Add(new Entry(string.Empty, Outside));
             foreach (var item in state.Get(target.Object))
@@ -312,10 +325,12 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     {
         foreach (var (_, target) in address)
         {
+            if (target.Object == ReadOnlyMemory)
+                continue;
             var held = state.Get(target.Object);
             if (target.Object == Elsewhere)
             {
-                state = state.Set(Elsewhere, held.Union(value.Where(static item => item.To.Object != Elsewhere)));
+                state = state.Set(Elsewhere, held.Union(value.Where(static item => item.To.Object >= FirstOwn)));
                 continue;
             }
             // Only one variable can be meant, so what it held is gone.
@@ -376,7 +391,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         return address
             .Select(item => new Entry(
                 string.Empty,
-                item.To.Object == Elsewhere
+                item.To.Object < FirstOwn
                     ? item.To
                     : shared
                         ? item.To with { Exact = false }
@@ -584,7 +599,24 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             CanHold(IsElements(field) && field.Type is IPointerTypeSymbol elements ? elements.PointedAtType : field.Type, seen));
     }
 
+    // What a read-only span gives is marked, a number drops the mark, and a writable span must not have it.
     private ImmutableHashSet<Entry> Evaluate(IOperation? operation)
+    {
+        var value = Read(operation);
+        if (operation?.Type is not { } type)
+            return value;
+        if (plan.IsSpanType(type, out var readOnly))
+        {
+            if (readOnly)
+                return value.Add(ReadOnlyMark);
+            CheckWrite(value, operation.Syntax);
+            return value;
+        }
+
+        return value.Contains(ReadOnlyMark) && !CanHold(type) ? value.Remove(ReadOnlyMark) : value;
+    }
+
+    private ImmutableHashSet<Entry> Read(IOperation? operation)
     {
         switch (operation)
         {
@@ -769,6 +801,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         if (target is IDiscardOperation)
             return Evaluate(assignment.Value);
         var address = Address(target);
+        CheckWrite(address, target.Syntax);
         var value = Evaluate(assignment.Value);
         Store(address, value);
         return value;
@@ -784,6 +817,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         // A property with a setter is read and written by calls; anything else has an address.
         var property = WithSetter(target);
         var address = property is null ? Address(target) : Nothing;
+        CheckWrite(address, target.Syntax);
         var old = property is null ? Load(address) : Evaluate(target);
         var value = Evaluate(operand);
         old = Converted(before, old);
@@ -825,7 +859,9 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             return;
         if (target is not ITupleOperation tuple)
         {
-            Store(Address(target), value);
+            var address = Address(target);
+            CheckWrite(address, target.Syntax);
+            Store(address, value);
             return;
         }
         for (var index = 0; index < tuple.Elements.Length; index++)
@@ -881,6 +917,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             return Atomic(invocation, operands);
         if (kind == CudaCallKind.Storage)
             return Unknown;
+        CheckIntrinsicWrite(invocation, kind, operands);
         if (TryGetBody(method, out var target))
         {
             var arguments = new ImmutableHashSet<Entry>[invocation.Arguments.Length];
@@ -891,10 +928,27 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             }
             return Run(target, instance is null ? Nothing : operands[0].Value, arguments);
         }
-        return External(
+        var result = External(
             operands,
             invocation.Type,
             invocation.TargetMethod.ReturnsByRef || invocation.TargetMethod.ReturnsByRefReadonly);
+        return kind is CudaCallKind.Unwrap or CudaCallKind.ReadOnlyArrayView ? result.Add(ReadOnlyMark) : result;
+    }
+
+    // Copying, filling and clearing a view, a volatile store, and a writable view over a pointer.
+    private void CheckIntrinsicWrite(IInvocationOperation invocation, CudaCallKind? kind, List<Operand> operands)
+    {
+        var written = kind switch
+        {
+            CudaCallKind.CopyView or CudaCallKind.TryCopyView => operands.Count - 1,
+            CudaCallKind.FillView or CudaCallKind.ClearView or CudaCallKind.ArrayView => 0,
+            _ when invocation.TargetMethod.Name.StartsWith("VolatileStore", StringComparison.Ordinal) &&
+                string.Equals(invocation.TargetMethod.ContainingType.Name, nameof(Cuda), StringComparison.Ordinal) =>
+                invocation.Arguments.TakeWhile(static argument => argument.Parameter?.Ordinal != 0).Count(),
+            _ => -1
+        };
+        if (written >= 0 && written < operands.Count)
+            CheckWrite(operands[written].Value, invocation.Syntax);
     }
 
     private ImmutableHashSet<Entry> Atomic(IInvocationOperation invocation, List<Operand> operands)
@@ -910,8 +964,9 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
             }
             location = operands[index].Value;
             // PTX has atomics for global and shared memory only.
-            if (location.Any(static item => item.To.Object != Elsewhere))
+            if (location.Any(static item => item.To.Object >= FirstOwn))
                 Report(invocation.Arguments[index].Value.Syntax);
+            CheckWrite(location, invocation.Arguments[index].Value.Syntax);
         }
         if (!CanHold(invocation.Type))
             return Nothing;
@@ -946,6 +1001,15 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         return External(operands, creation.Type, false);
     }
 
+    private void CheckWrite(ImmutableHashSet<Entry> address, SyntaxNode syntax)
+    {
+        if (!address.Contains(ReadOnlyMark))
+            return;
+        var location = syntax.GetLocation();
+        if (reported.Add(location))
+            diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ViewEscape, location, syntax.ToString()));
+    }
+
     private void Report(SyntaxNode syntax)
     {
         var location = syntax.GetLocation();
@@ -956,6 +1020,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
     private enum ObjectKind
     {
         Elsewhere,
+        ReadOnly,
         Function,
         Variable,
         Instance,

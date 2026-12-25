@@ -1,0 +1,17 @@
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+internal unsafe struct Holder { public int* P; public int X; public void Put() => P[0] = 1; public void Set() => X = 1; }
+
+[TranspileToCUDA]
+public static unsafe class MeaningModule
+{
+    [CudaGlobal(Name = "k")]
+    private static void K([CudaReadOnly] int* input, int* result)
+    {
+        int a = result[2];
+        {{body}}
+    }
+}

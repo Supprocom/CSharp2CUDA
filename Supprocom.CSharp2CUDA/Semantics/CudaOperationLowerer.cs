@@ -272,6 +272,8 @@ internal sealed class CudaOperationLowerer(
             : returned is null
                 ? LowerExpression(syntax.Expression)
                 : LowerOperation(returned);
+        if (returned is not null)
+            RejectDroppedConst(function.Symbol.ReturnType, returned, false);
         return new CudaReturnStatementIr(expression, syntax.GetLocation());
     }
 
@@ -1954,7 +1956,18 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         if (parameter.RefKind == RefKind.None)
+        {
+            if (parameter.Type is IPointerTypeSymbol && IsReadOnlyPointerExpression(operation) &&
+                !plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.ReadOnlyArgument,
+                    operation.Syntax.GetLocation(),
+                    operation.Syntax.ToString(),
+                    parameter.Name));
+            }
             return Materialize(LowerOperation(operation), prefix).Code;
+        }
 
         // An in argument of a misaligned member is a copy where the callee cannot tell; elsewhere it is refused.
         if ((IsVariable(operation) || IsFieldOfFreshValue(operation)) &&
@@ -3053,6 +3066,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         var place = LowerPlace(assignment.Target);
         RejectWrite(place, assignment.Target);
+        RejectDroppedConst(assignment.Type, assignment.Value, IsReadOnlyPointerExpression(assignment.Target));
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var target = MaterializeTarget(place, prefix);
         var value = Materialize(LowerOperation(assignment.Value), prefix);
@@ -6008,7 +6022,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
-        if (place.ViewMutability != CudaViewMutability.ReadOnly)
+        if (place.ViewMutability != CudaViewMutability.ReadOnly && !IsReadOnlyPlace(target))
             return;
         diagnostics.Add(Diagnostic.Create(
             CudaDiagnostics.ViewEscape,
@@ -6681,6 +6695,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return false;
         switch (operation)
         {
+            case IAddressOfOperation address:
+                return IsReadOnlyPlace(address.Reference, throughCasts);
             case IParameterReferenceOperation { Parameter: var parameter }:
                 return plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
             case ILocalReferenceOperation { Local: var local }:
@@ -6703,6 +6719,23 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (IsPointerElement(operation))
             return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
         return false;
+    }
+
+    // True for an element, a target or a member of a target of a pointer to const.
+    private bool IsReadOnlyPlace(IOperation operation, bool throughCasts = false) =>
+        IsPointerIndirection(operation) || IsPointerElement(operation)
+            ? IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts)
+            : operation is IFieldReferenceOperation { Instance: { } instance } && IsReadOnlyPlace(instance, throughCasts);
+
+    // C++ cannot give a pointer to const to a place that holds a plain pointer.
+    private void RejectDroppedConst(ITypeSymbol? type, IOperation value, bool destinationIsReadOnly)
+    {
+        if (type is not IPointerTypeSymbol || destinationIsReadOnly || !IsReadOnlyPointerExpression(value))
+            return;
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.ViewEscape,
+            value.Syntax.GetLocation(),
+            value.Syntax.ToString()));
     }
 
     private static bool IsPointerElement(IOperation operation) =>
