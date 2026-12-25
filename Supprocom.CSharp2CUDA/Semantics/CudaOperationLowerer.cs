@@ -5656,15 +5656,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 target.Syntax.ToString()));
             return;
         }
-        if (FindWrittenTable(target) is { } table)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.ConstantWrite,
-                target.Syntax.GetLocation(),
-                table.Name));
-            return;
-        }
-
         if (target is IFieldReferenceOperation field &&
             plan.TryGetField(field.Field, out var fieldPlan) &&
             fieldPlan.InlineArrayLength > 0)
@@ -5679,42 +5670,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             CudaDiagnostics.ViewEscape,
             place.Location,
             place.AccessCode));
-    }
-
-    // The constant table that holds the place being written. Only the path to the place is followed: a table that is
-    // read in an index, an argument or a condition is not written.
-    private IFieldSymbol? FindWrittenTable(IOperation target)
-    {
-        if (IsPointerIndirection(target) || IsPointerElement(target))
-            return FindWrittenTable(target.ChildOperations.First());
-        // A ref local or parameter, or a call that returns a reference, that can point into a table.
-        if (target is ILocalReferenceOperation or IParameterReferenceOperation or IInvocationOperation or
-                IPropertyReferenceOperation &&
-            plan.FindReferencedTable(target, function) is { } referenced)
-        {
-            return referenced;
-        }
-        return target switch
-        {
-            IFieldReferenceOperation field when plan.TryGetConstantArray(field.Field, out _) => field.Field,
-            IFieldReferenceOperation { Instance: { } instance } => FindWrittenTable(instance),
-            IArrayElementReferenceOperation element => FindWrittenTable(element.ArrayReference),
-            IImplicitIndexerReferenceOperation indexer => FindWrittenTable(indexer.Instance),
-            IPropertyReferenceOperation { Instance: { } instance } => FindWrittenTable(instance),
-            IInvocationOperation { Instance: { } instance } => FindWrittenTable(instance),
-            IInvocationOperation invocation => invocation.Arguments
-                .Where(argument => argument.Parameter?.Ordinal == 0 && plan.IsArrayViewType(argument.Value.Type))
-                .Select(argument => FindWrittenTable(argument.Value))
-                .FirstOrDefault(static found => found is not null),
-            IConditionalOperation { WhenFalse: { } whenFalse } conditional =>
-                FindWrittenTable(conditional.WhenTrue) ?? FindWrittenTable(whenFalse),
-            IConversionOperation conversion => FindWrittenTable(conversion.Operand),
-            IParenthesizedOperation parenthesized => FindWrittenTable(parenthesized.Operand),
-            IAddressOfOperation address => FindWrittenTable(address.Reference),
-            IBinaryOperation { Type: IPointerTypeSymbol } offset =>
-                FindWrittenTable(offset.LeftOperand) ?? FindWrittenTable(offset.RightOperand),
-            _ => null
-        };
     }
 
     private static IEnumerable<IOperation> EnumerateOperationTree(IOperation operation)
