@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings>
+  <RunConfiguration>
+    <!-- 30 minutes. A test run that takes longer has failed. -->
+    <TestSessionTimeout>1800000</TestSessionTimeout>
+  </RunConfiguration>
+</RunSettings>

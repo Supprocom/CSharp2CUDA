@@ -67,7 +67,6 @@ public sealed class CudaReleaseShapeTests
         CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, TranslatedShapes());
 
     [Theory]
-    [InlineData("ro_record_property_auto", "CS2CUDA005")]
     [InlineData("stackalloc_argument_span", "CS2CUDA005")]
     [InlineData("stackalloc_argument_overload_int", "CS2CUDA005")]
     [InlineData("stackalloc_conditional", "CS2CUDA005")]
@@ -619,26 +618,6 @@ public sealed class CudaReleaseShapeTests
                 public static int Case(int a, int b)
                 {
                     (int, int) t = (a, b); (W x, int y) = t; return x.V * 100 + y;
-                }
-
-                [CudaGlobal(Name = "k")]
-                private static void K(int* input, int* result)
-                {
-                    result[0] = Case(input[0], input[1]);
-                }
-            }
-            """,
-        ["ro_record_property_auto"] = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-            public readonly record struct R(int X, int Y) { public int X { get; } }
-            [TranspileToCUDA]
-            public static unsafe class MeaningModule
-            {
-
-                public static int Case(int a, int b)
-                {
-                    R r = new R(a, b); return r.X * 100 + r.Y;
                 }
 
                 [CudaGlobal(Name = "k")]

@@ -5266,3 +5266,120 @@ extern "C" __global__ void k(int* input, int* result)
     int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
 }
+
+=== case readonly_members_that_use_each_other
+--- C#
+internal readonly struct Own { public readonly int V; public Own(int v) { V = v; } public int P => V + 1; public int Q => P * 2; public int M() => P + Q; public int this[int i] => V + i; public int I() => this[2] + M(); public static int operator +(Own l, int r) => l.P + r; public int O() => this + 3; }
+Own s = new Own(a); return s.Q * 1000 + s.M() * 100 + s.I() * 10 + s.O();
+--- CUDA
+__device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
+
+struct Own;
+
+struct Own
+{
+    int V;
+};
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_Own_I_af64044c86023084(const Own* csharp2cuda_this);
+
+__device__ int cs2cuda_global_namespace_Own_M_af64004c860229b8(const Own* csharp2cuda_this);
+
+__device__ int cs2cuda_global_namespace_Own_O_af64024c86022d1e(const Own* csharp2cuda_this);
+
+__device__ Own cs2cuda_global_namespace_Own_ctor_2ff9b519bf6eb37f(int v);
+
+__device__ int cs2cuda_global_namespace_Own_get_Item_5fc1170101c87f1f(const Own* csharp2cuda_this, int i);
+
+__device__ int cs2cuda_global_namespace_Own_get_P_0e0662b5c5473a5d(const Own* csharp2cuda_this);
+
+__device__ int cs2cuda_global_namespace_Own_get_Q_2225b1ab48b814f2(const Own* csharp2cuda_this);
+
+__device__ int cs2cuda_global_namespace_Own_op_Addition_e4072f5c7d098924(Own l, int r);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    Own s = cs2cuda_global_namespace_Own_ctor_2ff9b519bf6eb37f(a);
+    Own* csharp2cuda_temp_0 = &(s);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_Own_get_Q_2225b1ab48b814f2(csharp2cuda_temp_0);
+    int csharp2cuda_temp_2 = csharp2cuda_i32_mul(csharp2cuda_temp_1, 1000);
+    Own* csharp2cuda_temp_3 = &(s);
+    int csharp2cuda_temp_4 = cs2cuda_global_namespace_Own_M_af64004c860229b8(csharp2cuda_temp_3);
+    int csharp2cuda_temp_5 = csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_i32_mul(csharp2cuda_temp_4, 100));
+    Own* csharp2cuda_temp_6 = &(s);
+    int csharp2cuda_temp_7 = cs2cuda_global_namespace_Own_I_af64044c86023084(csharp2cuda_temp_6);
+    int csharp2cuda_temp_8 = csharp2cuda_i32_add(csharp2cuda_temp_5, csharp2cuda_i32_mul(csharp2cuda_temp_7, 10));
+    Own* csharp2cuda_temp_9 = &(s);
+    int csharp2cuda_temp_10 = cs2cuda_global_namespace_Own_O_af64024c86022d1e(csharp2cuda_temp_9);
+    return csharp2cuda_i32_add(csharp2cuda_temp_8, csharp2cuda_temp_10);
+}
+
+__device__ int cs2cuda_global_namespace_Own_I_af64044c86023084(const Own* csharp2cuda_this)
+{
+    const Own* csharp2cuda_temp_0 = csharp2cuda_this;
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_Own_get_Item_5fc1170101c87f1f(csharp2cuda_temp_0, 2);
+    const Own* csharp2cuda_temp_2 = csharp2cuda_this;
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_Own_M_af64004c860229b8(csharp2cuda_temp_2);
+    return csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_3);
+}
+
+__device__ int cs2cuda_global_namespace_Own_M_af64004c860229b8(const Own* csharp2cuda_this)
+{
+    const Own* csharp2cuda_temp_0 = csharp2cuda_this;
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_Own_get_P_0e0662b5c5473a5d(csharp2cuda_temp_0);
+    const Own* csharp2cuda_temp_2 = csharp2cuda_this;
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_Own_get_Q_2225b1ab48b814f2(csharp2cuda_temp_2);
+    return csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_3);
+}
+
+__device__ int cs2cuda_global_namespace_Own_O_af64024c86022d1e(const Own* csharp2cuda_this)
+{
+    return cs2cuda_global_namespace_Own_op_Addition_e4072f5c7d098924(*(csharp2cuda_this), 3);
+}
+
+__device__ Own cs2cuda_global_namespace_Own_ctor_2ff9b519bf6eb37f(int v)
+{
+    Own csharp2cuda_constructed = {};
+    int* csharp2cuda_temp_0 = &((csharp2cuda_constructed).V);
+    (*(csharp2cuda_temp_0) = v);
+    return csharp2cuda_constructed;
+}
+
+__device__ int cs2cuda_global_namespace_Own_get_Item_5fc1170101c87f1f(const Own* csharp2cuda_this, int i)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).V;
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, i);
+}
+
+__device__ int cs2cuda_global_namespace_Own_get_P_0e0662b5c5473a5d(const Own* csharp2cuda_this)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).V;
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, 1);
+}
+
+__device__ int cs2cuda_global_namespace_Own_get_Q_2225b1ab48b814f2(const Own* csharp2cuda_this)
+{
+    const Own* csharp2cuda_temp_0 = csharp2cuda_this;
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_Own_get_P_0e0662b5c5473a5d(csharp2cuda_temp_0);
+    return csharp2cuda_i32_mul(csharp2cuda_temp_1, 2);
+}
+
+__device__ int cs2cuda_global_namespace_Own_op_Addition_e4072f5c7d098924(Own l, int r)
+{
+    Own* csharp2cuda_temp_0 = &(l);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_Own_get_P_0e0662b5c5473a5d(csharp2cuda_temp_0);
+    return csharp2cuda_i32_add(csharp2cuda_temp_1, r);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}

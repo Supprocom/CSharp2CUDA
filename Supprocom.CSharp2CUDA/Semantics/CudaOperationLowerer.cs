@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
@@ -22,39 +23,17 @@ internal sealed class CudaOperationLowerer(
     private readonly HashSet<ILocalSymbol> readOnlyPointerLocals = new(SymbolEqualityComparer.Default);
     // The variable that the members of the object initializer being lowered belong to.
     private string? initializedObject;
+    private const string ConstructedName = "csharp2cuda_constructed";
     private int temporaryIndex;
     private int labelIndex;
 
     public CudaFunctionBodyIr? Lower()
     {
-        if (function.IsConstructor && function.Syntax.Body is not null)
-        {
-            var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
-            statements.Add(new CudaVariableDeclarationStatementIr(
-                FormatType(
-                    function.Symbol.ContainingType,
-                    false,
-                    function.Syntax.Identifier.GetLocation()),
-                "csharp2cuda_constructed",
-                new CudaValueIr(
-                    "{}",
-                    function.Symbol.ContainingType,
-                    CudaEffectIr.None,
-                    true,
-                    function.Syntax.Identifier.GetLocation()),
-                false,
-                function.Syntax.Identifier.GetLocation()));
-            statements.AddRange(LowerBlock(function.Syntax.Body).Statements);
-            statements.Add(new CudaReturnStatementIr(
-                ReferenceExpression(
-                    "csharp2cuda_constructed",
-                    function.Symbol.ContainingType,
-                    function.Syntax.Identifier.GetLocation()),
-                function.Syntax.Identifier.GetLocation()));
-            return new CudaFunctionBodyIr(new CudaBlockStatementIr(
-                statements.ToImmutable(),
-                function.Syntax.GetLocation()));
-        }
+        if (function.Syntax.Node is RecordDeclarationSyntax record)
+            return LowerRecordConstructor(record);
+
+        if (function.IsConstructor)
+            return LowerDeclaredConstructor();
 
         if (function.Syntax.Body is not null)
             return new CudaFunctionBodyIr(LowerBlock(function.Syntax.Body));
@@ -84,6 +63,152 @@ internal sealed class CudaOperationLowerer(
         ReportUnsupported(function.Syntax.Node);
         return null;
     }
+
+    // A declared constructor starts from zero, or from what this(...) constructs, then runs the initializers of its
+    // record and its body.
+    private CudaFunctionBodyIr LowerDeclaredConstructor()
+    {
+        var location = function.Syntax.Identifier.GetLocation();
+        var type = function.Symbol.ContainingType;
+        var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var start = new CudaValueIr("{}", type, CudaEffectIr.None, true, location);
+        if (function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: { } chained })
+        {
+            var constructed = LowerThisConstructor(chained);
+            statements.AddRange(constructed.Prefix);
+            start = constructed.Value;
+        }
+        statements.Add(new CudaVariableDeclarationStatementIr(
+            FormatType(type, false, location),
+            ConstructedName,
+            start,
+            false,
+            location));
+        if (function.Syntax.InitializedRecord is { } record)
+            AddRecordInitializers(record, statements);
+        if (function.Syntax.Body is { } body)
+            statements.AddRange(LowerBlock(body).Statements);
+        else if (function.Syntax.ExpressionBodyExpression is { } expression)
+        {
+            statements.Add(new CudaExpressionStatementIr(LowerExpression(expression), expression.GetLocation()));
+        }
+        statements.Add(new CudaReturnStatementIr(ReferenceExpression(ConstructedName, type, location), location));
+        return new CudaFunctionBodyIr(new CudaBlockStatementIr(statements.ToImmutable(), function.Syntax.GetLocation()));
+    }
+
+    private CudaExpressionIr LowerThisConstructor(ConstructorInitializerSyntax syntax)
+    {
+        var operation = semanticModel.GetOperation(syntax);
+        if (operation is IExpressionStatementOperation statement)
+            operation = statement.Operation;
+        if (operation is not IInvocationOperation { TargetMethod: { } constructor } invocation)
+        {
+            ReportUnsupported(syntax);
+            return InvalidExpression(syntax.GetLocation());
+        }
+        var structure = function.Symbol.ContainingType;
+        if (constructor.IsImplicitlyDeclared && invocation.Arguments.IsEmpty)
+            return ValueExpression(new CudaValueIr("{}", structure, CudaEffectIr.None, true, syntax.GetLocation()));
+        if (CudaEmissionPlan.IsGeneratedRecordMember(constructor) &&
+            !CudaEmissionPlan.HasRecordInitializers(constructor) &&
+            plan.TryGetStruct(structure, out var recordPlan))
+        {
+            return LowerPositionalRecordCreation(invocation.Arguments, syntax, structure, constructor, recordPlan);
+        }
+        var target = plan.ResolveMethod(constructor, function);
+        return plan.GetCallPlan(target) is { Kind: CudaCallKind.PlannedFunction } call
+            ? LowerConstructorCall(invocation.Arguments, syntax, structure, target, call)
+            : UnsupportedExpression(invocation);
+    }
+
+    private CudaExpressionIr LowerConstructorCall(
+        ImmutableArray<IArgumentOperation> creationArguments,
+        SyntaxNode syntax,
+        INamedTypeSymbol structure,
+        IMethodSymbol target,
+        CudaCallPlan call)
+    {
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var arguments = LowerConstructorArguments(creationArguments, target, prefix);
+        foreach (ref var argument in arguments.AsSpan())
+            argument ??= "csharp2cuda_invalid";
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr(call.Format(arguments), structure, CudaEffectIr.Call, false, syntax.GetLocation()));
+    }
+
+    // The constructor of a record sets the properties C# generates from the parameters first, then runs the
+    // initializers in the order written. A parameter whose member the record declares reaches it only through them.
+    private CudaFunctionBodyIr? LowerRecordConstructor(RecordDeclarationSyntax record)
+    {
+        var location = record.Identifier.GetLocation();
+        var type = function.Symbol.ContainingType;
+        if (!plan.TryGetStruct(type, out var structure))
+        {
+            ReportUnsupported(record);
+            return null;
+        }
+        const string constructed = ConstructedName;
+        var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        statements.Add(new CudaVariableDeclarationStatementIr(
+            FormatType(type, false, location),
+            constructed,
+            new CudaValueIr("{}", type, CudaEffectIr.None, true, location),
+            false,
+            location));
+        var components = CudaEmissionPlan.GetRecordComponents(type);
+        for (var index = 0; index < components.Length; index++)
+        {
+            if (!IsGeneratedComponent(structure, components[index]))
+                continue;
+            var parameter = function.Symbol.Parameters[index];
+            statements.Add(CreateAssignmentStatement(
+                $"({constructed}).{plan.GetIdentifier(components[index])}",
+                new CudaValueIr(
+                    parameter.RefKind == RefKind.None ? plan.GetIdentifier(parameter) : $"*({plan.GetIdentifier(parameter)})",
+                    parameter.Type,
+                    CudaEffectIr.Read,
+                    true,
+                    location),
+                location));
+        }
+        AddRecordInitializers(record, statements);
+        statements.Add(new CudaReturnStatementIr(ReferenceExpression(constructed, type, location), location));
+        return new CudaFunctionBodyIr(new CudaBlockStatementIr(statements.ToImmutable(), record.GetLocation()));
+    }
+
+    private void AddRecordInitializers(
+        RecordDeclarationSyntax record,
+        ImmutableArray<CudaStatementIr>.Builder statements)
+    {
+        foreach (var (member, clause) in CudaFunctionSource.GetInstanceInitializers(record))
+        {
+            var symbol = semanticModel.GetDeclaredSymbol(member);
+            var value = semanticModel.GetOperation(clause) switch
+            {
+                IFieldInitializerOperation field => field.Value,
+                IPropertyInitializerOperation property => property.Value,
+                _ => null
+            };
+            if (symbol is null || value is null)
+            {
+                ReportUnsupported(member);
+                continue;
+            }
+            var lowered = LowerOperation(value);
+            statements.AddRange(lowered.Prefix);
+            statements.Add(CreateAssignmentStatement(
+                $"({ConstructedName}).{plan.GetIdentifier(symbol)}",
+                lowered.Value,
+                clause.GetLocation()));
+        }
+    }
+
+    // True when the member is the property that C# generates from a parameter of the record.
+    private static bool IsGeneratedComponent(CudaStructPlan structure, ISymbol component) =>
+        structure.Properties.Any(property =>
+            property.Declaration is ParameterSyntax &&
+            string.Equals(property.Symbol.Name, component.Name, StringComparison.Ordinal));
 
     private CudaBlockStatementIr LowerBlock(BlockSyntax syntax)
     {
@@ -129,7 +254,14 @@ internal sealed class CudaOperationLowerer(
     private CudaReturnStatementIr LowerReturn(ReturnStatementSyntax syntax)
     {
         if (syntax.Expression is null)
-            return new CudaReturnStatementIr(null, syntax.GetLocation());
+        {
+            // A constructor's function returns the value it constructs.
+            return new CudaReturnStatementIr(
+                function.IsConstructor
+                    ? ReferenceExpression(ConstructedName, function.Symbol.ContainingType, syntax.GetLocation())
+                    : null,
+                syntax.GetLocation());
+        }
         var returned = semanticModel.GetOperation(syntax) is IReturnOperation operation
             ? operation.ReturnedValue
             : null;
@@ -629,8 +761,12 @@ internal sealed class CudaOperationLowerer(
 
     private CudaExpressionIr LowerReferenceExpression(ExpressionSyntax syntax)
     {
-        if (syntax is RefExpressionSyntax reference)
-            syntax = reference.Expression;
+        while (syntax is RefExpressionSyntax or ParenthesizedExpressionSyntax)
+        {
+            syntax = syntax is RefExpressionSyntax reference
+                ? reference.Expression
+                : ((ParenthesizedExpressionSyntax)syntax).Expression;
+        }
         var operation = semanticModel.GetOperation(syntax);
         if (operation is null)
         {
@@ -648,7 +784,7 @@ internal sealed class CudaOperationLowerer(
         {
             return LowerInvocation(invocation, preserveReference: true);
         }
-        if (!IsAddressable(operation))
+        if (!IsVariable(operation))
             return UnsupportedExpression(operation);
         var place = LowerPlace(operation);
         var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(place.Type);
@@ -688,6 +824,7 @@ internal sealed class CudaOperationLowerer(
             IInvocationOperation invocation => LowerInvocation(invocation),
             IArrayCreationOperation array => ManagedAllocationExpression(array),
             IObjectCreationOperation creation => LowerObjectCreation(creation),
+            IWithOperation with => LowerWith(with),
             IAnonymousObjectCreationOperation anonymous => ManagedAllocationExpression(anonymous),
             IDelegateCreationOperation creation => ManagedAllocationExpression(creation),
             ITupleOperation tuple => LowerTuple(tuple),
@@ -924,8 +1061,9 @@ internal sealed class CudaOperationLowerer(
             var saved = Materialize(instance, prefix);
             code = $"({saved.Code})->{name}";
         }
-        else if (IsAddressable(fieldInstance))
+        else if (IsVariable(fieldInstance) || IsFieldOfFreshValue(fieldInstance))
         {
+            // The field is read from the original: a copy of the struct would miss what is written before the read.
             var instance = LowerPlace(fieldInstance);
             prefix.AddRange(instance.Prefix);
             code = $"({instance.AccessCode}).{name}";
@@ -1127,6 +1265,9 @@ internal sealed class CudaOperationLowerer(
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var target = Materialize(LowerOperation(indexer.Instance), prefix);
+        // Only an array or a span has a form for ^ and ranges; on another type they call its Length and indexer.
+        if (!plan.IsArrayViewType(indexer.Instance.Type))
+            ReportUnsupported(indexer.Syntax);
         if (indexer.Argument is IRangeOperation range)
             return LowerRangeAccess(target, range, indexer.Type!, prefix, indexer.Syntax.GetLocation());
         var argument = LowerIndexArgument(indexer.Argument, target, prefix);
@@ -1412,18 +1553,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ? anonymous.Symbol
             : invocation.TargetMethod;
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
-        if (CudaEmissionPlan.IsGeneratedPositionalRecordMember(targetMethod))
+        if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod))
         {
             if (string.Equals(targetMethod.Name, nameof(object.Equals), StringComparison.Ordinal) &&
                 invocation.Instance is not null &&
-                invocation.Arguments.Length == 1)
+                targetMethod.Parameters is [{ Type: var compared }] &&
+                SymbolEqualityComparer.Default.Equals(compared, targetMethod.ContainingType))
             {
                 return LowerRecordEquality(
                     invocation.Instance,
                     invocation.Arguments[0].Value,
                     negate: false,
                     invocation.Type,
-                    invocation.Syntax.GetLocation());
+                    invocation.Syntax.GetLocation(),
+                    receiverByReference: true);
             }
             if (string.Equals(targetMethod.Name, "Deconstruct", StringComparison.Ordinal) && invocation.Instance is not null)
                 return LowerRecordDeconstruct(invocation, targetMethod);
@@ -1814,10 +1957,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return Materialize(LowerOperation(operation), prefix).Code;
 
         // An in argument of a misaligned member is a copy where the callee cannot tell; elsewhere it is refused.
-        if (IsAddressable(operation) &&
+        if ((IsVariable(operation) || IsFieldOfFreshValue(operation)) &&
             !(parameter.RefKind == RefKind.In && IsMisaligned(operation) &&
                 parameter.ContainingSymbol is IMethodSymbol callee && CopyKeepsValue(operation, callee)))
-            return MaterializeAddress(LowerPlace(operation), prefix).Code;
+            return PinAddress(LowerPlace(operation), prefix);
 
         if (parameter.RefKind != RefKind.In)
         {
@@ -1940,15 +2083,21 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (creation.Type is INamedTypeSymbol structure &&
                 creation.Constructor is { } constructor)
             {
-                if (plan.TryGetStruct(structure, out var recordPlan) &&
-                    recordPlan.IsPositionalRecord &&
-                    CudaEmissionPlan.IsGeneratedPositionalRecordMember(constructor))
+                var isRecordConstructor = !constructor.IsImplicitlyDeclared &&
+                    CudaEmissionPlan.IsGeneratedRecordMember(constructor);
+                if (isRecordConstructor &&
+                    !CudaEmissionPlan.HasRecordInitializers(constructor) &&
+                    plan.TryGetStruct(structure, out var recordPlan))
                 {
-                    return LowerPositionalRecordCreation(
+                    return LowerInitializedCreation(
                         creation,
                         structure,
-                        constructor,
-                        recordPlan);
+                        LowerPositionalRecordCreation(
+                            creation.Arguments,
+                            creation.Syntax,
+                            structure,
+                            constructor,
+                            recordPlan));
                 }
                 if (constructor.IsImplicitlyDeclared && creation.Arguments.IsEmpty)
                 {
@@ -1969,21 +2118,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 var target = plan.ResolveMethod(constructor, function);
                 if (plan.GetCallPlan(target) is not { Kind: CudaCallKind.PlannedFunction } call)
                     return UnsupportedExpression(creation);
-                if (creation.Initializer is not null)
+                if (creation.Initializer is not null && !structure.IsRecord)
                     return UnsupportedExpression(creation);
 
-                var constructorPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-                var arguments = LowerConstructorArguments(creation, target, constructorPrefix);
-                foreach (ref var argument in arguments.AsSpan())
-                    argument ??= "csharp2cuda_invalid";
-                return new CudaExpressionIr(
-                    constructorPrefix.ToImmutable(),
-                    new CudaValueIr(
-                        call.Format(arguments),
-                        structure,
-                        CudaEffectIr.Call,
-                        false,
-                        creation.Syntax.GetLocation()));
+                return LowerInitializedCreation(
+                    creation,
+                    structure,
+                    LowerConstructorCall(creation.Arguments, creation.Syntax, structure, target, call));
             }
             return UnsupportedExpression(creation);
         }
@@ -2018,11 +2159,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 pointer.Syntax.GetLocation(),
                 pointer.Syntax.ToString()));
         }
+        // C# takes the address as void*; the view takes a pointer to its element.
         var elementPointer = overReadOnly ? $"const {elementName}*" : $"{elementName}*";
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                // C# takes the address as void*; the view takes a pointer to its element.
                 $"{viewName}<{elementName}>(({elementPointer})({address.Code}), {length.Code})",
                 creation.Type,
                 CudaEffectIr.None,
@@ -2050,6 +2191,53 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             new CudaValueIr("{}", structure, CudaEffectIr.None, true, location),
             false,
             location));
+        return LowerMemberInitializers(structure, name, initializer, prefix);
+    }
+
+    // The initializer after a record's constructor call assigns to the constructed value.
+    private CudaExpressionIr LowerInitializedCreation(
+        IObjectCreationOperation creation,
+        INamedTypeSymbol structure,
+        CudaExpressionIr constructed)
+    {
+        if (creation.Initializer is not { Initializers.IsEmpty: false } initializer)
+            return constructed;
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        prefix.AddRange(constructed.Prefix);
+        var value = constructed.Value;
+        var name = value.IsSimple && value.Effects == CudaEffectIr.None
+            ? value.Code
+            : DeclareTemporary(FormatType(structure, false, value.Location), value, prefix).Code;
+        return LowerMemberInitializers(structure, name, initializer, prefix);
+    }
+
+    // with copies the value, then assigns the members to the copy.
+    private CudaExpressionIr LowerWith(IWithOperation with)
+    {
+        if (ResolveType(with.Type) is not INamedTypeSymbol structure ||
+            !plan.TryGetStruct(structure, out var record) ||
+            !record.IsRecord ||
+            with.Initializer is not { } initializer)
+        {
+            return UnsupportedExpression(with);
+        }
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var operand = LowerOperation(with.Operand);
+        prefix.AddRange(operand.Prefix);
+        var copy = DeclareTemporary(
+            FormatType(structure, false, with.Operand.Syntax.GetLocation()),
+            operand.Value,
+            prefix);
+        return LowerMemberInitializers(structure, copy.Code, initializer, prefix);
+    }
+
+    private CudaExpressionIr LowerMemberInitializers(
+        INamedTypeSymbol structure,
+        string name,
+        IObjectOrCollectionInitializerOperation initializer,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var location = initializer.Syntax.GetLocation();
         var enclosing = initializedObject;
         initializedObject = name;
         foreach (var member in initializer.Initializers)
@@ -2067,14 +2255,14 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     }
 
     private string?[] LowerConstructorArguments(
-        IObjectCreationOperation creation,
+        ImmutableArray<IArgumentOperation> creationArguments,
         IMethodSymbol target,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         var arguments = new string?[target.Parameters.Length];
         var slots = new List<OperandSlot>();
         var ordinals = new List<int>();
-        foreach (var argument in creation.Arguments.OrderBy(static item => item.Syntax.SpanStart))
+        foreach (var argument in creationArguments.OrderBy(static item => item.Syntax.SpanStart))
         {
             if (argument.Parameter is null)
                 continue;
@@ -2087,18 +2275,17 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     }
 
     private CudaExpressionIr LowerPositionalRecordCreation(
-        IObjectCreationOperation creation,
+        ImmutableArray<IArgumentOperation> creationArguments,
+        SyntaxNode syntax,
         INamedTypeSymbol structure,
         IMethodSymbol constructor,
         CudaStructPlan recordPlan)
     {
-        if (creation.Initializer is not null)
-            return UnsupportedExpression(creation);
         var recordPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var recordArguments = new CudaValueIr?[constructor.Parameters.Length];
         var recordSlots = new List<OperandSlot>();
         var recordOrdinals = new List<int>();
-        foreach (var argument in creation.Arguments
+        foreach (var argument in creationArguments
                      .OrderBy(static item => item.Syntax.SpanStart))
         {
             if (argument.Parameter is null)
@@ -2111,7 +2298,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var recordType = FormatType(
             structure,
             false,
-            creation.Syntax.GetLocation());
+            syntax.GetLocation());
         var recordName = NewTemporaryName();
         recordPrefix.Add(new CudaVariableDeclarationStatementIr(
             recordType,
@@ -2121,26 +2308,34 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 structure,
                 CudaEffectIr.None,
                 true,
-                creation.Syntax.GetLocation()),
+                syntax.GetLocation()),
             false,
-            creation.Syntax.GetLocation()));
-        var components = recordPlan.Properties
-            .Where(static property => property.Declaration is ParameterSyntax)
-            .ToArray();
+            syntax.GetLocation()));
+        var components = CudaEmissionPlan.GetRecordComponents(structure);
         if (components.Length != recordArguments.Length)
-            return UnsupportedExpression(creation);
+        {
+            ReportUnsupported(syntax);
+            return InvalidExpression(syntax.GetLocation());
+        }
         for (var index = 0; index < recordArguments.Length; index++)
         {
+            // The record declares this parameter's member, so the value goes nowhere. It is still evaluated.
+            if (!IsGeneratedComponent(recordPlan, components[index]))
+            {
+                if (recordArguments[index] is { IsSimple: false, Type: { } unusedType } unused)
+                    DeclareTemporary(TemporaryTypeName(unusedType, unused), unused, recordPrefix);
+                continue;
+            }
             var argument = recordArguments[index] ?? new CudaValueIr(
                 "csharp2cuda_invalid",
                 constructor.Parameters[index].Type,
                 CudaEffectIr.None,
                 true,
-                creation.Syntax.GetLocation());
+                syntax.GetLocation());
             recordPrefix.Add(CreateAssignmentStatement(
-                $"({recordName}).{plan.GetIdentifier(components[index].Symbol)}",
+                $"({recordName}).{plan.GetIdentifier(components[index])}",
                 argument,
-                creation.Syntax.GetLocation()));
+                syntax.GetLocation()));
         }
         return new CudaExpressionIr(
             recordPrefix.ToImmutable(),
@@ -2149,7 +2344,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 structure,
                 CudaEffectIr.None,
                 true,
-                creation.Syntax.GetLocation()));
+                syntax.GetLocation()));
     }
 
     private CudaExpressionIr LowerSliceView(IInvocationOperation invocation)
@@ -2636,7 +2831,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return UnsupportedExpression(binary);
         }
         if (binary.OperatorMethod is { } recordOperator &&
-            CudaEmissionPlan.IsGeneratedPositionalRecordMember(recordOperator) &&
+            CudaEmissionPlan.IsGeneratedRecordMember(recordOperator) &&
             binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
         {
             return LowerRecordEquality(
@@ -2943,7 +3138,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         INamedTypeSymbol tuple,
         string left,
         string right,
-        bool useEqualsSemantics)
+        bool useEqualsSemantics,
+        int alignment = int.MaxValue)
     {
         var comparisons = new string[tuple.TupleElements.Length];
         for (var index = 0; index < comparisons.Length; index++)
@@ -2955,7 +3151,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 elementType,
                 leftElement,
                 rightElement,
-                useEqualsSemantics);
+                useEqualsSemantics,
+                alignment);
             if (comparison is null)
                 return null;
             comparisons[index] = comparison;
@@ -2974,31 +3171,51 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IOperation rightOperation,
         bool negate,
         ITypeSymbol? resultType,
-        Location location)
+        Location location,
+        bool receiverByReference = false)
     {
-        if (leftOperation.Type is not INamedTypeSymbol recordType ||
+        if (ResolveType(leftOperation.Type) is not INamedTypeSymbol recordType ||
             !plan.TryGetStruct(recordType, out var record) ||
-            !record.IsPositionalRecord)
+            !record.IsRecord)
         {
             return UnsupportedExpression(leftOperation);
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var left = LowerOperation(leftOperation);
-        prefix.AddRange(left.Prefix);
+        // x.Equals(y) reads x when the method runs, after y: an argument that can write is evaluated first.
+        CudaValueIr leftValue;
+        CudaValueIr rightValue;
+        if (receiverByReference && IsVariable(leftOperation) && CanWrite(rightOperation))
+        {
+            var receiver = LowerPlace(leftOperation);
+            prefix.AddRange(receiver.Prefix);
+            rightValue = Materialize(LowerOperation(rightOperation), prefix);
+            leftValue = new CudaValueIr(receiver.AccessCode, recordType, CudaEffectIr.Read, true, location);
+        }
+        else
+        {
+            var left = LowerOperation(leftOperation);
+            prefix.AddRange(left.Prefix);
+            leftValue = left.Value;
+            rightValue = null!;
+        }
         var leftName = NewTemporaryName();
         prefix.Add(new CudaVariableDeclarationStatementIr(
             FormatType(recordType, false, leftOperation.Syntax.GetLocation()),
             leftName,
-            left.Value,
+            leftValue,
             false,
             leftOperation.Syntax.GetLocation()));
-        var right = LowerOperation(rightOperation);
-        prefix.AddRange(right.Prefix);
+        if (rightValue is null)
+        {
+            var right = LowerOperation(rightOperation);
+            prefix.AddRange(right.Prefix);
+            rightValue = right.Value;
+        }
         var rightName = NewTemporaryName();
         prefix.Add(new CudaVariableDeclarationStatementIr(
             FormatType(recordType, false, rightOperation.Syntax.GetLocation()),
             rightName,
-            right.Value,
+            rightValue,
             false,
             rightOperation.Syntax.GetLocation()));
         var equality = BuildRecordEquality(record, leftName, rightName);
@@ -3016,10 +3233,18 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 location));
     }
 
-    private string? BuildRecordEquality(CudaStructPlan record, string left, string right)
+    // alignment is how the two values lie where they are: less than their own where a packed struct holds them.
+    private string? BuildRecordEquality(
+        CudaStructPlan record,
+        string left,
+        string right,
+        int alignment = int.MaxValue)
     {
         if (CudaEmissionPlan.GetDeclaredRecordEquals(record.Symbol) is { } declared)
         {
+            // The method takes the address of the left value, which the device cannot use when misaligned.
+            if (alignment < record.Layout?.Alignment)
+                return null;
             return plan.GetCallPlan(plan.ResolveMethod(declared, function)) is
             { Kind: CudaCallKind.PlannedFunction } call
                     ? $"{call.Name}(&({left}), {right})"
@@ -3033,7 +3258,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 member.Type,
                 $"({left}).{name}",
                 $"({right}).{name}",
-                useEqualsSemantics: true);
+                useEqualsSemantics: true,
+                TryGetFieldLayout(member.Symbol, out var layout, out var place)
+                    ? GetPlacedAlignment(Math.Min(alignment, layout.Alignment), place)
+                    : alignment);
             if (comparison is null)
                 return null;
             comparisons.Add(comparison);
@@ -3047,15 +3275,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         ITypeSymbol type,
         string left,
         string right,
-        bool useEqualsSemantics)
+        bool useEqualsSemantics,
+        int alignment = int.MaxValue)
     {
         if (type is INamedTypeSymbol { IsTupleType: true } tuple)
-            return BuildTupleEquality(tuple, left, right, useEqualsSemantics);
+            return BuildTupleEquality(tuple, left, right, useEqualsSemantics, alignment);
         if (type is INamedTypeSymbol named &&
             plan.TryGetStruct(named, out var record) &&
-            record.IsPositionalRecord)
+            record.IsRecord)
         {
-            return BuildRecordEquality(record, left, right);
+            return BuildRecordEquality(record, left, right, alignment);
         }
         if (type.SpecialType is SpecialType.System_Boolean or
             SpecialType.System_SByte or SpecialType.System_Byte or
@@ -3083,33 +3312,46 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         if (invocation.Instance?.Type is not INamedTypeSymbol recordType ||
             !plan.TryGetStruct(recordType, out var record) ||
-            !record.IsPositionalRecord)
+            !record.IsRecord)
         {
             return UnsupportedExpression(invocation);
         }
-        var components = record.Properties
-            .Where(static property => property.Declaration is ParameterSyntax)
-            .ToArray();
+        var components = CudaEmissionPlan.GetRecordComponents(recordType);
         if (components.Length != target.Parameters.Length ||
             invocation.Arguments.Length != components.Length)
         {
             return UnsupportedExpression(invocation);
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var instance = LowerOperation(invocation.Instance);
-        prefix.AddRange(instance.Prefix);
-        var instanceName = NewTemporaryName();
-        prefix.Add(new CudaVariableDeclarationStatementIr(
-            FormatType(recordType, false, invocation.Instance.Syntax.GetLocation()),
-            instanceName,
-            instance.Value,
-            false,
-            invocation.Instance.Syntax.GetLocation()));
+        // Deconstruct reads its variable while it assigns. A copy does, unless a getter or an argument can write it.
+        string instanceName;
+        if (IsVariable(invocation.Instance) &&
+            (invocation.Arguments.Any(argument =>
+                    CanWrite(argument.Value) || MentionsVariable(argument.Value, invocation.Instance)) ||
+                components.Any(component => !IsStored(component))))
+        {
+            var place = LowerPlace(invocation.Instance);
+            prefix.AddRange(place.Prefix);
+            instanceName = place.AccessCode;
+        }
+        else
+        {
+            var instance = LowerOperation(invocation.Instance);
+            prefix.AddRange(instance.Prefix);
+            instanceName = NewTemporaryName();
+            prefix.Add(new CudaVariableDeclarationStatementIr(
+                FormatType(recordType, false, invocation.Instance.Syntax.GetLocation()),
+                instanceName,
+                instance.Value,
+                false,
+                invocation.Instance.Syntax.GetLocation()));
+        }
         var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
         var targets = new Dictionary<IOperation, string>();
         foreach (var argument in ordered)
             LocateDeconstructionTargets(argument.Value, targets, prefix);
-        foreach (var argument in ordered)
+        // The method assigns in the order of its parameters.
+        foreach (var argument in ordered.OrderBy(static item => item.Parameter?.Ordinal))
         {
             if (argument.Parameter is null)
                 continue;
@@ -3121,15 +3363,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 access = place.AccessCode;
             }
             var component = components[argument.Parameter.Ordinal];
-            prefix.Add(CreateAssignmentStatement(
-                access,
-                new CudaValueIr(
-                    $"({instanceName}).{plan.GetIdentifier(component.Symbol)}",
-                    component.Symbol.Type,
-                    CudaEffectIr.Read,
-                    false,
-                    argument.Syntax.GetLocation()),
-                argument.Syntax.GetLocation()));
+            if (ReadComponent(component, instanceName, argument.Syntax.GetLocation()) is not { } read)
+                return UnsupportedExpression(invocation);
+            prefix.Add(CreateAssignmentStatement(access, read, argument.Syntax.GetLocation()));
         }
         return new CudaExpressionIr(
             prefix.ToImmutable(),
@@ -3143,9 +3379,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaExpressionIr LowerDeconstruction(IDeconstructionAssignmentOperation assignment)
     {
-        var isRecord = assignment.Value.Type is INamedTypeSymbol recordType &&
+        var isRecord = ResolveType(assignment.Value.Type) is INamedTypeSymbol recordType &&
             plan.TryGetStruct(recordType, out var record) &&
-            record.IsPositionalRecord;
+            record.IsRecord;
         // A foreach over pairs is refused as a statement, so what arrives here is an assignment.
         if (assignment.Syntax is not AssignmentExpressionSyntax syntax)
             return UnsupportedExpression(assignment);
@@ -3283,7 +3519,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
         if (target is IDeclarationExpressionOperation or IDiscardOperation ||
-            !IsAddressable(target) ||
+            !IsVariable(target) ||
             HasFixedAddress(target))
         {
             return;
@@ -3356,7 +3592,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         out string[] parts,
         out ITypeSymbol[] types)
     {
-        if (deconstruction.Method is { } method && !CudaEmissionPlan.IsGeneratedPositionalRecordMember(method))
+        if (deconstruction.Method is { } method && !CudaEmissionPlan.IsGeneratedRecordMember(method))
             return TryCallDeconstruct(method, source, state, location, out parts, out types);
         if (sourceType is INamedTypeSymbol { IsTupleType: true } tupleType)
         {
@@ -3366,20 +3602,96 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         if (sourceType is INamedTypeSymbol recordType &&
             plan.TryGetStruct(recordType, out var record) &&
-            record.IsPositionalRecord)
+            record.IsRecord)
         {
-            var components = record.Properties
-                .Where(static property => property.Declaration is ParameterSyntax)
-                .ToArray();
-            types = components.Select(static component => component.Symbol.Type).ToArray();
-            parts = components
-                .Select(component => $"({source}).{plan.GetIdentifier(component.Symbol)}")
-                .ToArray();
-            return true;
+            return TryReadComponents(recordType, source, state, location, out parts, out types);
         }
         parts = [];
         types = [];
         return false;
+    }
+
+    // The parts a generated Deconstruct gives out. Where one is a getter with a body, each is read into a temporary
+    // in the order of the parameters, as the method does.
+    private bool TryReadComponents(
+        INamedTypeSymbol record,
+        string source,
+        DeconstructionState state,
+        Location location,
+        out string[] parts,
+        out ITypeSymbol[] types)
+    {
+        var components = CudaEmissionPlan.GetRecordComponents(record);
+        var calls = components.Any(component => !IsStored(component));
+        parts = new string[components.Length];
+        types = new ITypeSymbol[components.Length];
+        for (var index = 0; index < components.Length; index++)
+        {
+            if (ReadComponent(components[index], source, location) is not { } read)
+                return false;
+            types[index] = read.Type!;
+            parts[index] = calls
+                ? DeclareTemporary(FormatType(read.Type!, false, location), read, state.Calls).Code
+                : read.Code;
+        }
+        return true;
+    }
+
+    private bool IsStored(ISymbol component) =>
+        component is IFieldSymbol ||
+        component is IPropertySymbol property && plan.TryGetProperty(property, out _);
+
+    // Reads the member of a record from the variable that holds it, calling its getter where it has a body.
+    private CudaValueIr? ReadComponent(ISymbol component, string source, Location location)
+    {
+        var type = component is IFieldSymbol field ? field.Type : ((IPropertySymbol)component).Type;
+        if (IsStored(component))
+        {
+            return new CudaValueIr(
+                $"({source}).{plan.GetIdentifier(component)}",
+                type,
+                CudaEffectIr.Read,
+                false,
+                location);
+        }
+        return component is IPropertySymbol { ReturnsByRef: false, ReturnsByRefReadonly: false, GetMethod: { } getter } &&
+            plan.GetCallPlan(plan.ResolveMethod(getter, function)) is { Kind: CudaCallKind.PlannedFunction } call
+                ? new CudaValueIr(call.Format([$"&({source})"]), type, CudaEffectIr.Call, false, location)
+                : null;
+    }
+
+    // True when evaluating the operation can write a variable: it assigns, or it calls a translated function.
+    private bool CanWrite(IOperation operation) =>
+        operation.DescendantsAndSelf().Any(item => item switch
+        {
+            IInvocationOperation or IAssignmentOperation or IIncrementOrDecrementOperation => true,
+            IObjectCreationOperation { Constructor: { } constructor } => IsPlanned(constructor),
+            IPropertyReferenceOperation { Property.GetMethod: { } getter } => IsPlanned(getter),
+            IBinaryOperation { OperatorMethod: { } method } => IsPlanned(method),
+            IUnaryOperation { OperatorMethod: { } method } => IsPlanned(method),
+            IConversionOperation { OperatorMethod: { } method } => IsPlanned(method),
+            _ => false
+        });
+
+    private bool IsPlanned(IMethodSymbol method) =>
+        plan.GetCallPlan(plan.ResolveMethod(method, function)) is { Kind: CudaCallKind.PlannedFunction };
+
+    private static bool MentionsVariable(IOperation operation, IOperation variable)
+    {
+        var symbol = variable switch
+        {
+            ILocalReferenceOperation local => (ISymbol)local.Local,
+            IParameterReferenceOperation parameter => parameter.Parameter,
+            _ => null
+        };
+        return operation.DescendantsAndSelf().Any(item => symbol is not null && SymbolEqualityComparer.Default.Equals(
+            symbol,
+            item switch
+            {
+                ILocalReferenceOperation local => local.Local,
+                IParameterReferenceOperation parameter => parameter.Parameter,
+                _ => null
+            }));
     }
 
     private bool LowerDeconstructionTarget(
@@ -3429,7 +3741,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             state.Assignments.Add(CreateAssignmentStatement(located, value, location));
             return true;
         }
-        if (!IsAddressable(target))
+        if (!IsVariable(target))
         {
             ReportUnsupported(target.Syntax);
             return false;
@@ -3441,7 +3753,19 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return true;
     }
 
+    // The value of a property. A getter that returns a reference gives the address of a variable, which is read.
     private CudaExpressionIr LowerPropertyGetter(
+        IPropertyReferenceOperation property,
+        IMethodSymbol getter,
+        CudaCallPlan call)
+    {
+        var called = LowerPropertyGetterCall(property, getter, call);
+        return getter.ReturnsByRef || getter.ReturnsByRefReadonly
+            ? called with { Value = called.Value with { Code = $"*({called.Value.Code})" } }
+            : called;
+    }
+
+    private CudaExpressionIr LowerPropertyGetterCall(
         IPropertyReferenceOperation property,
         IMethodSymbol getter,
         CudaCallPlan call)
@@ -3535,31 +3859,41 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (pointer.Type is IPointerTypeSymbol)
                 return Materialize(LowerOperation(pointer), prefix).Code;
         }
-        // this is the struct being changed, not a value: a copy would lose every write made through it.
-        if (instance is IInstanceReferenceOperation || IsAddressable(instance))
-            return MaterializeAddress(LowerPlace(instance), prefix).Code;
-        // A method, property or conditional that returns a writable reference names a variable: the member works on it, not on a copy.
-        // A readonly reference stays a copy here, because C# copies it before a member that may write.
-        if (instance is IInvocationOperation { TargetMethod.ReturnsByRef: true } invocation &&
-            plan.TryGetFunction(plan.ResolveMethod(invocation.TargetMethod, function), out _))
+        // A member works on the original where C# names a variable, and on a copy of a value. A field of a value
+        // that was just built is already in a copy that nothing else reads, so the member works on it there.
+        if (!IsVariable(instance) && !IsFieldOfFreshValue(instance))
+            return LowerCopyAddress(instance, prefix);
+        var place = LowerPlace(instance);
+        // A read-only view and a constant table cannot be changed through a member either.
+        if (member is not null &&
+            CudaStorageAnalysis.MayWriteReceiver(instance, member, function) &&
+            !plan.OnlyReads(member))
         {
-            return Materialize(LowerInvocation(invocation, preserveReference: true), prefix).Code;
+            RejectWrite(place, instance);
         }
-        if (instance is IPropertyReferenceOperation { Property: { ReturnsByRef: true, IsIndexer: false, GetMethod: { } getter } } property &&
-            property.Instance is not null &&
-            plan.GetCallPlan(plan.ResolveMethod(getter, function)) is { Kind: CudaCallKind.PlannedFunction } getterCall)
-        {
-            var call = LowerPropertyGetter(property, getter, getterCall);
-            var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(ResolveType(property.Type)!);
-            return Materialize(new CudaExpressionIr(call.Prefix, call.Value with { Type = pointerType }), prefix).Code;
-        }
-        if (instance is IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional &&
-            IsAddressable(conditional.WhenTrue) && IsAddressable(whenFalse))
-        {
-            return LowerConditionalAddress(conditional, whenFalse, prefix);
-        }
+        return PinAddress(place, prefix);
+    }
 
-        return LowerCopyAddress(instance, prefix);
+    private static bool IsFieldOfFreshValue(IOperation operation)
+    {
+        var holder = operation;
+        while (holder is IFieldReferenceOperation { Instance: { Type.IsValueType: true } owner, Field.IsStatic: false })
+            holder = owner;
+        return holder != operation &&
+            holder is IInvocationOperation { TargetMethod: { ReturnsByRef: false, ReturnsByRefReadonly: false } } or
+                IPropertyReferenceOperation { Property: { ReturnsByRef: false, ReturnsByRefReadonly: false } } or
+                IConditionalOperation { IsRef: false } or
+                ISwitchExpressionOperation or
+                IObjectCreationOperation;
+    }
+
+    // The address of a variable, worked out here and once: what runs later cannot move it.
+    private string PinAddress(CudaPlaceIr place, ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        if (!place.IsAddressPinned)
+            return MaterializeAddress(place, prefix).Code;
+        prefix.AddRange(place.Prefix);
+        return place.AddressCode;
     }
 
     private string LowerCopyAddress(
@@ -3577,11 +3911,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return $"&({name})";
     }
 
-    private string LowerConditionalAddress(
-        IConditionalOperation conditional,
-        IOperation whenFalse,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+    // The place that a ref conditional chooses: a pointer that each branch sets to its own variable.
+    private CudaPlaceIr LowerConditionalPlace(IConditionalOperation conditional, IOperation whenFalse)
     {
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var viewMutability = CudaViewMutability.None;
         var location = conditional.Syntax.GetLocation();
         var condition = Materialize(LowerOperation(conditional.Condition), prefix);
         var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(ResolveType(conditional.Type)!);
@@ -3593,12 +3927,24 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             Branch(conditional.WhenTrue),
             Branch(whenFalse),
             location));
-        return name;
+        return new CudaPlaceIr(
+            prefix.ToImmutable(),
+            $"*({name})",
+            name,
+            conditional.Type!,
+            CudaEffectIr.None,
+            location)
+        {
+            IsAddressPinned = true,
+            ViewMutability = viewMutability
+        };
 
         // Each branch evaluates its own reference, so the other one is not evaluated.
         CudaStatementGroupIr Branch(IOperation operation)
         {
             var place = LowerPlace(operation);
+            if (place.ViewMutability == CudaViewMutability.ReadOnly)
+                viewMutability = CudaViewMutability.ReadOnly;
             var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
             statements.AddRange(place.Prefix);
             statements.Add(CreateAssignmentStatement(
@@ -3631,29 +3977,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     // C# runs a member that may write on a copy when the variable is readonly, so the original must not change.
     private bool NeedsDefensiveCopy(IOperation instance, IMethodSymbol member) =>
         member is { IsReadOnly: false, IsStatic: false, ContainingType: { IsValueType: true, IsReadOnly: false } } &&
-        IsReadOnlyVariable(instance);
+        CudaStorageAnalysis.Classify(instance, function) == CudaStorage.ReadOnlyVariable;
 
-    private bool IsReadOnlyVariable(IOperation operation)
-    {
-        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
-            operation = conversion.Operand;
-        return operation switch
-        {
-            IFieldReferenceOperation { Field.IsReadOnly: true } field =>
-                !(function.IsConstructor && !field.Field.IsStatic && field.Instance is IInstanceReferenceOperation),
-            IFieldReferenceOperation { Instance: { Type.IsValueType: true } owner } => IsReadOnlyVariable(owner),
-            IParameterReferenceOperation parameter =>
-                parameter.Parameter.RefKind is RefKind.In or RefKind.RefReadOnlyParameter,
-            ILocalReferenceOperation local => local.Local.RefKind == RefKind.In,
-            IInstanceReferenceOperation => !function.IsConstructor && function.Symbol.IsReadOnly,
-            IInvocationOperation invocation => invocation.TargetMethod.ReturnsByRefReadonly,
-            IPropertyReferenceOperation property => property.Property.ReturnsByRefReadonly,
-            IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol indexer } => indexer.ReturnsByRefReadonly,
-            IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
-                IsReadOnlyVariable(conditional.WhenTrue) || IsReadOnlyVariable(whenFalse),
-            _ => false,
-        };
-    }
+    private bool IsVariable(IOperation operation) =>
+        CudaStorageAnalysis.Classify(operation, function) != CudaStorage.Value;
 
     private CudaExpressionIr LowerCompoundAssignment(ICompoundAssignmentOperation assignment)
     {
@@ -3663,7 +3990,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return InvalidExpression(assignment.Syntax.GetLocation());
         }
         if (assignment.Target is IPropertyReferenceOperation property &&
-            !IsArrayViewIndexer(property) &&
+            !IsVariable(property) &&
             !plan.TryGetProperty(property.Property, out _))
         {
             return LowerPropertyCompoundAssignment(property, assignment);
@@ -3749,7 +4076,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return InvalidExpression(increment.Syntax.GetLocation());
         }
         if (increment.Target is IPropertyReferenceOperation property &&
-            !IsArrayViewIndexer(property) &&
+            !IsVariable(property) &&
             !plan.TryGetProperty(property.Property, out _))
         {
             return LowerPropertyIncrement(property, increment);
@@ -4721,11 +5048,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             instance.Syntax.GetLocation()));
     }
 
-    private CudaPlaceIr LowerPlace(IOperation operation) =>
-        LowerPlaceCore(operation) with
+    // Where a variable lies. The target of an assignment to an auto-property is a place too.
+    private CudaPlaceIr LowerPlace(IOperation operation)
+    {
+        var place = LowerPlaceCore(operation);
+        return place with
         {
-            HoldsReadOnlyPointer = IsReadOnlyPointerExpression(operation)
+            HoldsReadOnlyPointer = IsReadOnlyPointerExpression(operation),
+            IsConst = CudaStorageAnalysis.IsConstInCuda(operation, function)
         };
+    }
 
     private CudaPlaceIr LowerPlaceCore(IOperation operation)
     {
@@ -4780,55 +5112,32 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     function.Symbol.ContainingType,
                     CudaEffectIr.Read,
                     instance.Syntax.GetLocation());
-            case IInvocationOperation { TargetMethod.ReturnsByRef: true } invocation:
+            case IParenthesizedOperation parenthesized:
+                return LowerPlaceCore(parenthesized.Operand);
+            case IInvocationOperation invocation when IsVariable(invocation):
                 return LowerReturnedPlace(invocation);
+            case IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional:
+                return LowerConditionalPlace(conditional, whenFalse);
+            case ISimpleAssignmentOperation { IsRef: true, Target: ILocalReferenceOperation target } assignment:
+                {
+                    var assigned = LowerSimpleAssignment(assignment);
+                    var place = LowerPlaceCore(target);
+                    return place with
+                    {
+                        Prefix = assigned.Prefix.Add(new CudaExpressionStatementIr(
+                            ValueExpression(assigned.Value),
+                            assignment.Syntax.GetLocation()))
+                    };
+                }
             case IFieldReferenceOperation field:
                 return LowerFieldPlace(field);
             case IArrayElementReferenceOperation element:
                 return LowerElementPlace(element);
             case IImplicitIndexerReferenceOperation indexer when
-                indexer.Argument is not IRangeOperation:
+                indexer.Argument is not IRangeOperation && IsVariable(indexer):
                 return LowerImplicitIndexerPlace(indexer);
-            case IPropertyReferenceOperation property when
-                plan.TryGetProperty(property.Property, out var propertyPlan) &&
-                property.Instance is not null:
-                {
-                    var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-                    var name = plan.GetIdentifier(propertyPlan.Symbol);
-                    string access;
-                    CudaPlaceIr? container = null;
-                    if (property.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression))
-                    {
-                        access = $"({Materialize(LowerOperation(property.Instance), prefix).Code})->{name}";
-                    }
-                    else if (IsAddressable(property.Instance))
-                    {
-                        // A write must reach the variable, so its place is used and not a copy of its value.
-                        var owner = LowerPlace(property.Instance);
-                        prefix.AddRange(owner.Prefix);
-                        access = $"({owner.AccessCode}).{name}";
-                        container = owner;
-                    }
-                    else
-                    {
-                        access = $"({Materialize(LowerOperation(property.Instance), prefix).Code}).{name}";
-                    }
-                    return new CudaPlaceIr(
-                        prefix.ToImmutable(),
-                        access,
-                        $"&({access})",
-                        property.Type!,
-                        CudaEffectIr.Read,
-                        property.Syntax.GetLocation())
-                    {
-                        Packed = PackedMember(property, container, name)
-                    };
-                }
-            case IPropertyReferenceOperation property when
-                property.Property.IsIndexer &&
-                property.Instance is not null &&
-                property.Arguments.Length == 1:
-                return LowerIndexerPlace(property);
+            case IPropertyReferenceOperation property when TryLowerPropertyPlace(property, out var propertyPlace):
+                return propertyPlace;
             default:
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.UnsupportedSyntax,
@@ -4847,18 +5156,108 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
     }
 
+    // A property is a place when it returns a reference, when it is stored as a field and as an element of a view.
+    private bool TryLowerPropertyPlace(IPropertyReferenceOperation property, [NotNullWhen(true)] out CudaPlaceIr? place)
+    {
+        if (IsVariable(property) &&
+            property.Property.GetMethod is { } getter &&
+            plan.GetCallPlan(plan.ResolveMethod(getter, function)) is
+            { Kind: CudaCallKind.PlannedFunction } getterCall)
+        {
+            place = LowerReturnedPlace(property, getter, getterCall);
+        }
+        else if (property.Instance is not null && plan.TryGetProperty(property.Property, out var propertyPlan))
+        {
+            place = LowerStoredPropertyPlace(property, property.Instance, plan.GetIdentifier(propertyPlan.Symbol));
+        }
+        else if (property.Property.IsIndexer &&
+            property.Instance is not null &&
+            property.Arguments.Length == 1 &&
+            (IsVariable(property) || IsArrayViewIndexer(property)))
+        {
+            place = LowerIndexerPlace(property);
+        }
+        else
+        {
+            place = null;
+        }
+        return place is not null;
+    }
+
+    private CudaPlaceIr LowerStoredPropertyPlace(IPropertyReferenceOperation property, IOperation instance, string name)
+    {
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        string access;
+        CudaPlaceIr? container = null;
+        if (property.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression))
+        {
+            access = $"({Materialize(LowerOperation(instance), prefix).Code})->{name}";
+        }
+        else if (IsVariable(instance))
+        {
+            // A write must reach the variable, so its place is used and not a copy of its value.
+            var owner = LowerPlace(instance);
+            prefix.AddRange(owner.Prefix);
+            access = $"({owner.AccessCode}).{name}";
+            container = owner;
+        }
+        else
+        {
+            access = $"({Materialize(LowerOperation(instance), prefix).Code}).{name}";
+        }
+        return new CudaPlaceIr(
+            prefix.ToImmutable(),
+            access,
+            $"&({access})",
+            property.Type!,
+            CudaEffectIr.Read,
+            property.Syntax.GetLocation())
+        {
+            Packed = PackedMember(property, container, name)
+        };
+    }
+
     // The variable that a call returns by ref; the call is made once.
     private CudaPlaceIr LowerReturnedPlace(IInvocationOperation invocation)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var address = Materialize(LowerInvocation(invocation, preserveReference: true), prefix).Code;
+        var called = LowerInvocation(invocation, preserveReference: true);
+        var address = Materialize(
+            called with { Value = called.Value with { PointsToReadOnly = invocation.TargetMethod.ReturnsByRefReadonly } },
+            prefix).Code;
         return new CudaPlaceIr(
             prefix.ToImmutable(),
             $"*({address})",
             address,
             invocation.Type!,
             CudaEffectIr.Read,
-            invocation.Syntax.GetLocation());
+            invocation.Syntax.GetLocation())
+        {
+            IsAddressPinned = true
+        };
+    }
+
+    // The variable that a property or indexer returns by ref; the getter is called once.
+    private CudaPlaceIr LowerReturnedPlace(
+        IPropertyReferenceOperation property,
+        IMethodSymbol getter,
+        CudaCallPlan call)
+    {
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var called = LowerPropertyGetterCall(property, getter, call);
+        var pointerType = semanticModel.Compilation.CreatePointerTypeSymbol(ResolveType(property.Type)!);
+        var value = called.Value with { Type = pointerType, PointsToReadOnly = getter.ReturnsByRefReadonly };
+        var address = Materialize(called with { Value = value }, prefix).Code;
+        return new CudaPlaceIr(
+            prefix.ToImmutable(),
+            $"*({address})",
+            address,
+            property.Type!,
+            CudaEffectIr.Read,
+            property.Syntax.GetLocation())
+        {
+            IsAddressPinned = true
+        };
     }
 
     private CudaPlaceIr LowerVariablePlace(IOperation reference, ISymbol symbol, RefKind refKind)
@@ -4892,7 +5291,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             }
             var tuplePrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
             string tupleAccess;
-            if (IsAddressable(field.Instance))
+            if (IsVariable(field.Instance))
             {
                 var instance = LowerPlace(field.Instance);
                 tuplePrefix.AddRange(instance.Prefix);
@@ -4946,12 +5345,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 #pragma warning restore HLQ005
             access = $"({instance.Code})->{name}";
         }
-        else if (IsAddressable(fieldInstance))
+        else if (IsVariable(fieldInstance) || IsFieldOfFreshValue(fieldInstance))
         {
             var instance = LowerPlace(fieldInstance);
             prefix.AddRange(instance.Prefix);
             access = $"({instance.AccessCode}).{name}";
-            container = instance;
+            // this is a pointer already, so a misaligned member of it needs no other one.
+            container = fieldInstance is IInstanceReferenceOperation ? null : instance;
         }
         else
         {
@@ -4998,10 +5398,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         // A struct that is not itself a member lies as its own layout asks.
         var holder = TryGetMemberAlignment(instance, out var outer, out _) ? outer : layout.Alignment;
-        actual = place.Offset == 0 ? holder : Math.Min(holder, place.Offset & -place.Offset);
+        actual = GetPlacedAlignment(holder, place);
         needed = place.TypeAlignment;
         return true;
     }
+
+    private static int GetPlacedAlignment(int holder, CudaFieldLayout place) =>
+        place.Offset == 0 ? holder : Math.Min(holder, place.Offset & -place.Offset);
 
     private bool TryGetFieldLayout(ISymbol member, out CudaStructLayout layout, out CudaFieldLayout field)
     {
@@ -5209,6 +5612,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var target = Materialize(LowerOperation(indexer.Instance), prefix);
+        if (!plan.IsArrayViewType(indexer.Instance.Type))
+            ReportUnsupported(indexer.Syntax);
         var argument = LowerIndexArgument(indexer.Argument, target, prefix);
         var access = $"({target.Code})[{argument.Code}]";
         return new CudaPlaceIr(
@@ -5507,6 +5912,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         // A variable declared as a pointer to const keeps that type behind its address: const T**, not T**.
         if (place.HoldsReadOnlyPointer)
             return DeclareTemporary($"{FormatType(place.Type, true, place.Location)}*", value, prefix);
+        if (place.IsConst)
+            return DeclareTemporary($"const {FormatType(place.Type, false, place.Location)}*", value, prefix);
         return MaterializeValue(value, prefix);
     }
 
@@ -5593,15 +6000,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 target.Syntax.ToString()));
             return;
         }
-        if (FindWrittenTable(target) is { } table)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.ConstantWrite,
-                target.Syntax.GetLocation(),
-                table.Name));
-            return;
-        }
-
         if (target is IFieldReferenceOperation field &&
             plan.TryGetField(field.Field, out var fieldPlan) &&
             fieldPlan.InlineArrayLength > 0)
@@ -5616,42 +6014,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             CudaDiagnostics.ViewEscape,
             place.Location,
             place.AccessCode));
-    }
-
-    // The constant table that holds the place being written. Only the path to the place is followed: a table that is
-    // read in an index, an argument or a condition is not written.
-    private IFieldSymbol? FindWrittenTable(IOperation target)
-    {
-        if (IsPointerIndirection(target) || IsPointerElement(target))
-            return FindWrittenTable(target.ChildOperations.First());
-        // A ref local or parameter, or a call that returns a reference, that can point into a table.
-        if (target is ILocalReferenceOperation or IParameterReferenceOperation or IInvocationOperation or
-                IPropertyReferenceOperation &&
-            plan.FindReferencedTable(target, function) is { } referenced)
-        {
-            return referenced;
-        }
-        return target switch
-        {
-            IFieldReferenceOperation field when plan.TryGetConstantArray(field.Field, out _) => field.Field,
-            IFieldReferenceOperation { Instance: { } instance } => FindWrittenTable(instance),
-            IArrayElementReferenceOperation element => FindWrittenTable(element.ArrayReference),
-            IImplicitIndexerReferenceOperation indexer => FindWrittenTable(indexer.Instance),
-            IPropertyReferenceOperation { Instance: { } instance } => FindWrittenTable(instance),
-            IInvocationOperation { Instance: { } instance } => FindWrittenTable(instance),
-            IInvocationOperation invocation => invocation.Arguments
-                .Where(argument => argument.Parameter?.Ordinal == 0 && plan.IsArrayViewType(argument.Value.Type))
-                .Select(argument => FindWrittenTable(argument.Value))
-                .FirstOrDefault(static found => found is not null),
-            IConditionalOperation { WhenFalse: { } whenFalse } conditional =>
-                FindWrittenTable(conditional.WhenTrue) ?? FindWrittenTable(whenFalse),
-            IConversionOperation conversion => FindWrittenTable(conversion.Operand),
-            IParenthesizedOperation parenthesized => FindWrittenTable(parenthesized.Operand),
-            IAddressOfOperation address => FindWrittenTable(address.Reference),
-            IBinaryOperation { Type: IPointerTypeSymbol } offset =>
-                FindWrittenTable(offset.LeftOperand) ?? FindWrittenTable(offset.RightOperand),
-            _ => null
-        };
     }
 
     private static IEnumerable<IOperation> EnumerateOperationTree(IOperation operation)
@@ -6296,7 +6658,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     }
 
     private static bool IsPointerIndirection(IOperation operation) =>
-        operation.Syntax.IsKind(SyntaxKind.PointerIndirectionExpression);
+        CudaStorageAnalysis.IsPointerIndirection(operation);
 
     // True when the emitted C++ type of the expression is a pointer to const: a [CudaReadOnly] pointer
     // parameter, a local declared so, arithmetic on one, and a pointer loaded through one.
@@ -6344,25 +6706,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     }
 
     private static bool IsPointerElement(IOperation operation) =>
-        operation.Kind == OperationKind.None &&
-        operation.Syntax.IsKind(SyntaxKind.ElementAccessExpression);
+        CudaStorageAnalysis.IsPointerElement(operation);
 
     private static bool IsPointerMemberAccess(IFieldReferenceOperation field) =>
         field.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression);
-
-    private static bool IsAddressable(IOperation operation)
-    {
-        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
-            operation = conversion.Operand;
-        return operation is ILocalReferenceOperation or
-            IParameterReferenceOperation or
-            IFieldReferenceOperation or
-            IArrayElementReferenceOperation or
-            IImplicitIndexerReferenceOperation or
-            IPropertyReferenceOperation { Property.IsIndexer: true } ||
-            IsPointerIndirection(operation) ||
-            IsPointerElement(operation);
-    }
 
     private CudaCallPlan? GetCallPlan(IMethodSymbol method) =>
         plan.GetCallPlan(plan.ResolveMethod(method, function));
