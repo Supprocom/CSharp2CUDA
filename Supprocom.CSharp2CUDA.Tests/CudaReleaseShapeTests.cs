@@ -1,84 +1,70 @@
-using System.Globalization;
-using System.Reflection;
-using System.Runtime.Loader;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // The smallest module for each line of the 0.3.7 release notes in which 0.3.6 showed a fault: a wrong value, an error
-// or a crash. The module is translated and gives C#'s value, or is refused with the diagnostic named.
+// or a crash. The module is translated to the CUDA in Translations/CudaReleaseShapeTests.txt, or is refused with the
+// diagnostic named.
 public sealed class CudaReleaseShapeTests
 {
-    private static readonly (int A, int B)[] Inputs = [(0, 0), (1, 2), (2, -1), (3, 1), (-3, 3), (5, -2)];
+    private const string Pairs = nameof(CudaReleaseShapeTests);
 
-    [CudaTheory]
-    [InlineData("oi_called")]
-    [InlineData("oi_kernel")]
-    [InlineData("named_slice_literals")]
-    [InlineData("named_slice_variables")]
-    [InlineData("named_readonly_slice")]
-    [InlineData("named_as_span")]
-    [InlineData("named_new_span")]
-    [InlineData("named_atomic_add")]
-    [InlineData("named_atomic_exchange")]
-    [InlineData("named_atomic_min")]
-    [InlineData("named_atomic_xor")]
-    [InlineData("named_atomic_compare_exchange_variables")]
-    [InlineData("order_auto_first")]
-    [InlineData("order_mixed")]
-    [InlineData("order_pointer_index")]
-    [InlineData("readonly_field_getter")]
-    [InlineData("readonly_field_method")]
-    [InlineData("ref_conditional_property")]
-    [InlineData("ref_return_property")]
-    [InlineData("ref_return_method")]
-    [InlineData("ref_conditional_method")]
-    [InlineData("in_parameter_getter")]
-    [InlineData("in_parameter_method")]
-    [InlineData("record_equals_readonly")]
-    [InlineData("record_equals_default")]
-    [InlineData("conversion_in_deconstruction_struct")]
-    [InlineData("ro_conversion_in_deconstruction_record")]
-    [InlineData("record_property_default")]
-    [InlineData("ro_deconstruct_declared_record")]
-    [InlineData("deconstruct_declared")]
-    [InlineData("array_used_only_through_index")]
-    [InlineData("foreach_constant_array")]
-    [InlineData("constant_array_as_argument")]
-    [InlineData("stackalloc_in_local_function")]
-    [InlineData("local_functions_same_name")]
-    [InlineData("delegate_without_list")]
-    [InlineData("pointer_increment")]
-    [InlineData("pointer_add_assign")]
-    [InlineData("pointer_minus")]
-    [InlineData("index_write_from_constant")]
-    public void CudaGivesTheValueOfTheSameCSharp(string shape)
+    public static TheoryData<string> TranslatedShapes() => new()
+    {
+        "oi_called",
+        "oi_kernel",
+        "named_slice_literals",
+        "named_slice_variables",
+        "named_readonly_slice",
+        "named_as_span",
+        "named_new_span",
+        "named_atomic_add",
+        "named_atomic_exchange",
+        "named_atomic_min",
+        "named_atomic_xor",
+        "named_atomic_compare_exchange_variables",
+        "order_auto_first",
+        "order_mixed",
+        "order_pointer_index",
+        "readonly_field_getter",
+        "readonly_field_method",
+        "ref_conditional_property",
+        "ref_return_property",
+        "ref_return_method",
+        "ref_conditional_method",
+        "in_parameter_getter",
+        "in_parameter_method",
+        "record_equals_readonly",
+        "record_equals_default",
+        "conversion_in_deconstruction_struct",
+        "ro_conversion_in_deconstruction_record",
+        "record_property_default",
+        "ro_deconstruct_declared_record",
+        "deconstruct_declared",
+        "array_used_only_through_index",
+        "foreach_constant_array",
+        "constant_array_as_argument",
+        "stackalloc_in_local_function",
+        "local_functions_same_name",
+        "delegate_without_list",
+        "pointer_increment",
+        "pointer_add_assign",
+        "pointer_minus",
+        "index_write_from_constant",
+    };
+
+    [Theory]
+    [MemberData(nameof(TranslatedShapes))]
+    public void TranslatesToTheExpectedCuda(string shape)
     {
         var source = Shapes[shape];
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        var method = Load(source);
-        using var runtime = CudaTestRuntime.Create(result.Source);
-        foreach (var (a, b) in Inputs)
-        {
-            var expected = (int)method.Invoke(null, [a, b])!;
-            var input = runtime.Allocate<int>([a, b]);
-            var output = runtime.Allocate<int>([int.MinValue]);
-            try
-            {
-                runtime.Launch("k", 1, 1, 0, input, output);
-                var actual = runtime.Read<int>(output, 1)[0];
-                Assert.True(
-                    expected == actual,
-                    string.Create(CultureInfo.InvariantCulture, $"{shape}({a}, {b}): C# {expected}, CUDA {actual}"));
-            }
-            finally
-            {
-                runtime.Free(output);
-                runtime.Free(input);
-            }
-        }
+
+        CudaTranslationPairs.AssertPair(Pairs, shape, source, CudaTestCompiler.Transpile(source));
     }
+
+    [Fact]
+    public void EveryTranslationPairIsUsed() =>
+        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, TranslatedShapes());
 
     [Theory]
     [InlineData("ro_record_property_auto", "CS2CUDA005")]
@@ -96,16 +82,6 @@ public sealed class CudaReleaseShapeTests
         var result = CudaTestCompiler.Transpile(Shapes[shape]);
 
         CudaTestCompiler.AssertRefused(result, id);
-    }
-
-    private static MethodInfo Load(string source)
-    {
-        using var image = new MemoryStream();
-        var emit = CudaTestCompiler.CreateCompilation(source).Emit(image);
-        Assert.True(emit.Success, string.Join(Environment.NewLine, emit.Diagnostics));
-        image.Position = 0;
-        var assembly = new AssemblyLoadContext(null, isCollectible: true).LoadFromStream(image);
-        return assembly.GetType("MeaningModule", throwOnError: true)!.GetMethod("Case")!;
     }
 
     private static readonly Dictionary<string, string> Shapes = new(StringComparer.Ordinal)

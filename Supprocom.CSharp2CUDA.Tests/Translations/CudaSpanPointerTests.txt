@@ -1,0 +1,141 @@
+The C# of each case is the body of SpanModule.K in the frame below.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+public static unsafe class SpanModule
+{
+    [CudaGlobal(Name = "k")]
+    private static void K([CudaReadOnly] int* input, int* result)
+    {
+        {{body}}
+    }
+}
+
+=== case read_only_span_over_a_pointer
+--- C#
+var s = new ReadOnlySpan<int>(input, 2); result[0] = s[0] * 10 + s[1];
+--- CUDA
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    csharp2cuda_readonly_array_view<int> s = csharp2cuda_readonly_array_view<int>((const int*)(((void*)(input))), 2);
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (s)[0];
+    int csharp2cuda_temp_2 = csharp2cuda_i32_mul(csharp2cuda_temp_1, 10);
+    int csharp2cuda_temp_3 = (s)[1];
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3));
+}
+
+=== case read_only_span_over_a_void_pointer_offset
+--- C#
+var s = new ReadOnlySpan<int>((void*)(input + 1), 1); result[0] = s[0];
+--- CUDA
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    csharp2cuda_readonly_array_view<int> s = csharp2cuda_readonly_array_view<int>((const int*)(((void*)(csharp2cuda_pointer_add(input, 1)))), 1);
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (s)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+}
+
+=== case read_only_span_over_a_conditional_pointer
+--- C#
+var s = new ReadOnlySpan<int>(result[0] == 0 ? input : input + 1, 1); result[0] = s[0];
+--- CUDA
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int csharp2cuda_temp_0 = (result)[0];
+    const int* csharp2cuda_temp_1;
+    if (((csharp2cuda_temp_0) == (0)))
+    {
+        csharp2cuda_temp_1 = input;
+    }
+    else
+    {
+        csharp2cuda_temp_1 = csharp2cuda_pointer_add(input, 1);
+    }
+    csharp2cuda_readonly_array_view<int> s = csharp2cuda_readonly_array_view<int>((const int*)(((void*)(csharp2cuda_temp_1))), 1);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int csharp2cuda_temp_3 = (s)[0];
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+}
+
+=== case read_only_span_over_a_switch_of_pointers
+--- C#
+var s = new ReadOnlySpan<int>(result[0] switch { 0 => input, _ => input + 1 }, 1); result[0] = s[0];
+--- CUDA
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int csharp2cuda_temp_0 = (result)[0];
+    const int* csharp2cuda_temp_1;
+    switch (csharp2cuda_temp_0)
+    {
+        case 0:
+            csharp2cuda_temp_1 = input;
+            break;
+        default:
+            csharp2cuda_temp_1 = csharp2cuda_pointer_add(input, 1);
+            break;
+    }
+    csharp2cuda_readonly_array_view<int> s = csharp2cuda_readonly_array_view<int>((const int*)(((void*)(csharp2cuda_temp_1))), 1);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int csharp2cuda_temp_3 = (s)[0];
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+}
+
+=== case read_only_span_over_a_relational_switch_of_pointers
+--- C#
+var s = new ReadOnlySpan<int>(result[0] switch { < 1 => input + 1, _ => input }, 1); result[0] = s[0];
+--- CUDA
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    int csharp2cuda_temp_0 = (result)[0];
+    const int* csharp2cuda_temp_1;
+    bool csharp2cuda_temp_2 = false;
+    if ((!(csharp2cuda_temp_2) && (((csharp2cuda_temp_0) < (1)))))
+    {
+        csharp2cuda_temp_2 = true;
+        csharp2cuda_temp_1 = csharp2cuda_pointer_add(input, 1);
+    }
+    if ((!(csharp2cuda_temp_2) && (true)))
+    {
+        csharp2cuda_temp_2 = true;
+        csharp2cuda_temp_1 = input;
+    }
+    if (!(csharp2cuda_temp_2))
+    {
+        asm volatile("trap;");
+    }
+    csharp2cuda_readonly_array_view<int> s = csharp2cuda_readonly_array_view<int>((const int*)(((void*)(csharp2cuda_temp_1))), 1);
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    int csharp2cuda_temp_4 = (s)[0];
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_4);
+}
+
+=== case writable_span_over_a_byte_pointer
+--- C#
+byte* bytes = (byte*)result; var s = new Span<int>(bytes, 1); s[0] = input[0] + 1;
+--- CUDA
+extern "C" __global__ void k(const int* input, int* result);
+
+extern "C" __global__ void k(const int* input, int* result)
+{
+    unsigned char* bytes = ((unsigned char*)(result));
+    csharp2cuda_array_view<int> s = csharp2cuda_array_view<int>((int*)(((void*)(bytes))), 1);
+    int* csharp2cuda_temp_0 = &((s)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 1));
+}

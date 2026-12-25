@@ -1,4 +1,4 @@
-using System;
+using Supprocom.CSharp2CUDA;
 
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
@@ -6,5 +6,5 @@ namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 public static class LogGrowth
 {
 #pragma warning restore CA1515
-    public static double Calculate(double value) => Math.Log(value + 1.0);
+    public static double Calculate(double value) => Cuda.Log(value + 1.0);
 }

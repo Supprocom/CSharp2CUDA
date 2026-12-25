@@ -140,7 +140,7 @@ internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<
         // Local functions and lambdas are parts of the graph of the member that declares them.
         var member = function.Syntax.Node.AncestorsAndSelf().First(static node =>
             node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BasePropertyDeclarationSyntax);
-        var model = plan.GetSemanticModel(member);
+        var model = function.Model;
         var operation = model.GetOperation(member) ??
             (member switch
             {
