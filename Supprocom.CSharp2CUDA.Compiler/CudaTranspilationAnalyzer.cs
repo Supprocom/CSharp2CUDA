@@ -60,6 +60,14 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
             }
 
             var entireProject = GetBoolean(globalOptions, EntireProjectProperty);
+            var projectOutputPath = GetProperty(globalOptions, ProjectOutputPathProperty);
+            if (!entireProject && !string.IsNullOrWhiteSpace(projectOutputPath))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.UnusedProjectOutputPath,
+                    Location.None,
+                    projectOutputPath));
+            }
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
                 return;
             Transpile(

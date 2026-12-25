@@ -25,6 +25,7 @@ internal sealed record CudaProjectModel(
     string CheckForOverflowUnderflow,
     string Optimize,
     string TranspileToCuda,
+    string TranspileToCudaOutputPath,
     ImmutableArray<string> SourceFiles,
     ImmutableArray<CudaProjectItem> PackageReferences,
     ImmutableArray<CudaProjectItem> ProjectReferences,
@@ -59,6 +60,11 @@ internal sealed record CudaProjectModel(
             {
                 leftOut.Add("The property TranspileToCUDA is not copied: " +
                     "the scaffold translates only classes with [TranspileToCUDA].");
+                if (!string.IsNullOrWhiteSpace(project.GetPropertyValue("TranspileToCUDAOutputPath")))
+                {
+                    leftOut.Add("The property TranspileToCUDAOutputPath is not copied: " +
+                        "the output path of the scaffold is in its adapter.");
+                }
             }
 
             return new CudaProjectModel(
@@ -76,6 +82,7 @@ internal sealed record CudaProjectModel(
                 project.GetPropertyValue("CheckForOverflowUnderflow"),
                 project.GetPropertyValue("Optimize"),
                 project.GetPropertyValue("TranspileToCUDA"),
+                project.GetPropertyValue("TranspileToCUDAOutputPath"),
                 sourceFiles,
                 GetItems(project, "PackageReference", projectDirectory),
                 GetItems(project, "ProjectReference", projectDirectory),

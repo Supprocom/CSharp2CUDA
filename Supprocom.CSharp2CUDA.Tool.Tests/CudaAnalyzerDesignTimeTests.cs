@@ -74,7 +74,25 @@ public sealed class CudaAnalyzerDesignTimeTests
             StringComparison.Ordinal);
     }
 
-    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string source, string entireProject = "false")
+    [Fact]
+    public async Task AnOutputPathWithoutTheEntireProjectIsWarnedAbout()
+    {
+        var diagnostics = await AnalyzeAsync("internal static class Plain { }", "false", "cuda/whole.cu").ConfigureAwait(true);
+
+        var matching = diagnostics
+            .Where(static item => string.Equals(item.Id, "CS2CUDA052", StringComparison.Ordinal))
+            .ToArray();
+        Assert.True(matching is [_], $"CS2CUDA052 was reported {matching.Length} times.");
+        Assert.Contains(
+            "'cuda/whole.cu'",
+            matching[0].GetMessage(System.Globalization.CultureInfo.InvariantCulture),
+            StringComparison.Ordinal);
+    }
+
+    private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(
+        string source,
+        string entireProject = "false",
+        string outputPath = "")
     {
         var tree = CSharpSyntaxTree.ParseText(
             SourceText.From(source, Encoding.UTF8),
@@ -101,6 +119,7 @@ public sealed class CudaAnalyzerDesignTimeTests
         {
             ["build_property.SupprocomCSharp2CUDAEnabled"] = "true",
             ["build_property.TranspileToCUDA"] = entireProject,
+            ["build_property.TranspileToCUDAOutputPath"] = outputPath,
             ["build_property.DesignTimeBuild"] = "true",
             ["build_property.IsCrossTargetingBuild"] = "false",
             ["build_property.SupprocomCSharp2CUDASourceRoot"] = Path.GetTempPath()

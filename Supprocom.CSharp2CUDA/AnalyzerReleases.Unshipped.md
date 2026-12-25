@@ -13,4 +13,5 @@ CS2CUDA038 | Supprocom.CSharp2CUDA | Error | Reports a user-defined operator or 
 CS2CUDA039 | Supprocom.CSharp2CUDA | Error | Reports a range or Span operation whose required semantics cannot be preserved.
 CS2CUDA040 | Supprocom.CSharp2CUDA | Error | Reports fixed local storage that exceeds the deterministic per-declaration element limit.
 CS2CUDA051 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDA value that is not a boolean and is read as false.
+CS2CUDA052 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDAOutputPath that is not used.
 CS2CUDA061 | Supprocom.CSharp2CUDA | Error | Reports a method that has no CUDA translation.
