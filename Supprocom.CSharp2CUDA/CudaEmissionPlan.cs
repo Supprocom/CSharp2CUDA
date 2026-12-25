@@ -143,6 +143,8 @@ internal sealed class CudaEmissionPlan
 
     public bool UsesGlobalTimer { get; private set; }
 
+    private bool usesAtomics;
+
     public static CudaEmissionPlan Create(
         CSharpCompilation compilation,
         IReadOnlyList<ClassDeclarationSyntax> units,
@@ -406,7 +408,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 new(CudaCallKind.DynamicSharedView, string.Empty),
             nameof(Cuda.AtomicAdd) or nameof(Cuda.AtomicExchange) or
                 nameof(Cuda.AtomicCompareExchange) or nameof(Cuda.AtomicXor) or
-                nameof(Cuda.AtomicMin) => GetAtomicCallPlan(method),
+                nameof(Cuda.AtomicMin) => GetRecordedAtomicCallPlan(method),
             nameof(Cuda.Int) => new(CudaCallKind.BooleanToInteger, string.Empty),
             nameof(Cuda.Bool) => new(CudaCallKind.IntegerToBoolean, string.Empty),
             nameof(Cuda.Unsigned) => new(CudaCallKind.SignedToUnsigned, string.Empty),
@@ -449,6 +451,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 CudaCallKind.AsSpanView or
                 CudaCallKind.NaN ||
                 call.Kind == CudaCallKind.Direct && !IsImpureIntrinsic(call.Name));
+    }
+
+    private CudaCallPlan GetRecordedAtomicCallPlan(IMethodSymbol method)
+    {
+        usesAtomics = true;
+        return GetAtomicCallPlan(method);
     }
 
     private static CudaCallPlan GetAtomicCallPlan(IMethodSymbol method)
@@ -803,6 +811,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 function.Body = new CudaOperationLowerer(this, function, diagnostics).Lower();
             }
         }
+
+        // Where an address comes from is followed only in a module that the lowering accepts and that asks for it.
+        if (usesAtomics && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
+            new CudaAddressAnalysis(this, diagnostics).Analyze();
     }
 
     private void RegisterConstantArray(

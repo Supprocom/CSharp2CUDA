@@ -16,6 +16,11 @@ available for supported `int`, `uint`, `long`, and `ulong` locations. Use
 `Cuda.ThreadFence()` for device publication and `Cuda.ThreadFenceSystem()`
 before publishing a mapped-host checkpoint.
 
+An atomic needs global or shared memory. The translator follows each address
+through variables, pointer arithmetic, spans, members and calls, and refuses
+with `CS2CUDA005` an atomic that can reach a thread's own memory on any path:
+`stackalloc`, a local variable or array, or a parameter passed by value.
+
 Mapped-memory polling uses the typed `Cuda.VolatileLoad` and
 `Cuda.VolatileStore` methods. Their offsets count bytes. `Cuda.NanoSleep` can
 back off a polling loop, and `Cuda.GlobalTimer()` reads `%globaltimer` as an
