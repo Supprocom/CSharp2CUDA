@@ -25,8 +25,20 @@ internal sealed class CudaOperationLowerer(
     private string? initializedObject;
     private int temporaryIndex;
     private int labelIndex;
+    // The rows of the arrays that have more than one, declared at the start of the function.
+    private readonly List<CudaStatementIr> rows = [];
+    // The names of the collections that the enclosing foreach loops go through.
+    private readonly Dictionary<ForEachStatementSyntax, string> collectionNames = [];
 
     public CudaFunctionBodyIr? Lower()
+    {
+        var body = LowerFunctionBody();
+        return body is null || rows.Count == 0
+            ? body
+            : new CudaFunctionBodyIr(body.Body with { Statements = [.. rows, .. body.Body.Statements] });
+    }
+
+    private CudaFunctionBodyIr? LowerFunctionBody()
     {
         if (function.IsConstructor && function.Syntax.Body is not null)
         {
@@ -240,6 +252,15 @@ internal sealed class CudaOperationLowerer(
                     true,
                     variable.GetLocation()));
             }
+            else if (local.Type is IPointerTypeSymbol && plan.IsArrayHolder(local))
+            {
+                initializer = ValueExpression(new CudaValueIr(
+                    "{}",
+                    local.Type,
+                    CudaEffectIr.None,
+                    true,
+                    variable.GetLocation()));
+            }
             if (initializer is not null)
                 statements.AddRange(initializer.Prefix);
             var viewMutability = initializer?.Value.ViewMutability ?? CudaViewMutability.None;
@@ -337,8 +358,15 @@ internal sealed class CudaOperationLowerer(
         viewMutabilities[fixedArray.Symbol] = fixedArray.IsReadOnly
             ? CudaViewMutability.ReadOnly
             : CudaViewMutability.Writable;
+        var elementTypeName = FormatType(fixedArray.ElementType, false, syntax.Declaration.Type.GetLocation());
+        var creation = CudaEmissionPlan.WithoutParentheses(syntax.Declaration.Variables[0].Initializer!.Value);
+        if (plan.TryGetLoopRows(creation, out var holders))
+        {
+            LowerArrayRow(fixedArray, elementTypeName, holders, initializers, syntax.GetLocation(), statements);
+            return new CudaStatementGroupIr(statements.ToImmutable(), syntax.GetLocation());
+        }
         statements.Add(new CudaFixedArrayDeclarationStatementIr(
-            FormatType(fixedArray.ElementType, false, syntax.Declaration.Type.GetLocation()),
+            elementTypeName,
             NewTemporaryName() + "_storage",
             fixedArray.Length,
             fixedArray.IsReadOnly,
@@ -350,6 +378,86 @@ internal sealed class CudaOperationLowerer(
             ZeroInitialize = fixedArray.ZeroInitialize
         });
         return new CudaStatementGroupIr(statements.ToImmutable(), syntax.GetLocation());
+    }
+
+    // Takes a row that no variable points into, fills it as C# fills a new array, and binds the variable to it.
+    // Each row has one unused element after the array, so that the end of one row is not the start of the next.
+    private void LowerArrayRow(
+        CudaFixedLocalArrayPlan array,
+        string elementTypeName,
+        ImmutableArray<CudaArrayHolder> holders,
+        ImmutableArray<CudaValueIr>.Builder initializers,
+        Location location,
+        ImmutableArray<CudaStatementIr>.Builder statements)
+    {
+        plan.RequireArrayRows();
+        var intType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
+        var boolType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean);
+        var name = NewTemporaryName();
+        var table = name + "_rows";
+        var row = name + "_row";
+        var storage = name + "_storage";
+        rows.Add(new CudaVariableDeclarationStatementIr(
+            elementTypeName,
+            string.Create(CultureInfo.InvariantCulture, $"{table}[{holders.Length + 1}][{array.Length + 1}]"),
+            null,
+            false,
+            location));
+
+        CudaValueIr Value(string code, ITypeSymbol type, CudaEffectIr effects) =>
+            new(code, type, effects, false, location);
+        CudaVariableDeclarationStatementIr Declare(string typeName, string variable, string? value) =>
+            new(typeName, variable, value is null ? null : Value(value, intType, CudaEffectIr.Read), false, location);
+
+        statements.Add(Declare("int", row, "0"));
+        var taken = string.Join(" || ", holders.Select(holder =>
+            $"csharp2cuda_points_into({HeldAddress(holder)}, {table}[{row}])"));
+        statements.Add(new CudaWhileStatementIr(
+            ValueExpression(Value(taken, boolType, CudaEffectIr.Read)),
+            new CudaExpressionStatementIr(ValueExpression(Value($"++{row}", intType, CudaEffectIr.Write)), location),
+            location));
+        statements.Add(Declare(elementTypeName + "*", storage, $"{table}[{row}]"));
+
+        var length = array.Length.ToString(CultureInfo.InvariantCulture);
+        for (var index = 0; index < initializers.Count; index++)
+        {
+            statements.Add(new CudaExpressionStatementIr(
+                ValueExpression(Value(
+                    string.Create(CultureInfo.InvariantCulture, $"{storage}[{index}] = {initializers[index].Code}"),
+                    array.ElementType,
+                    CudaEffectIr.Write)),
+                location));
+        }
+        if (initializers.Count == 0 && array.ZeroInitialize)
+        {
+            var element = name + "_element";
+            statements.Add(new CudaForStatementIr(
+                [Declare("int", element, "0")],
+                ValueExpression(Value($"({element} < {length})", boolType, CudaEffectIr.Read)),
+                [ValueExpression(Value($"++{element}", intType, CudaEffectIr.Write))],
+                new CudaExpressionStatementIr(
+                    ValueExpression(Value($"{storage}[{element}] = {{}}", array.ElementType, CudaEffectIr.Write)),
+                    location),
+                $"csharp2cuda_for_continue_{labelIndex++}",
+                location));
+        }
+
+        var bound = plan.GetIdentifier(array.Symbol);
+        var view = array.IsReadOnly ? "csharp2cuda_readonly_array_view" : "csharp2cuda_array_view";
+        statements.Add(array.IsPointer
+            ? Declare(elementTypeName + "*", bound, storage)
+            : Declare($"{view}<{elementTypeName}>", $"{bound}({storage}, {length}, false)", null));
+    }
+
+    private string HeldAddress(CudaArrayHolder holder)
+    {
+        if (holder.Variable is not { } symbol)
+            return collectionNames[holder.Collection!] + ".data";
+        var (type, refKind) = symbol is ILocalSymbol local
+            ? (local.Type, local.RefKind)
+            : (((IParameterSymbol)symbol).Type, RefKind.None);
+        var name = plan.GetIdentifier(symbol);
+        return refKind != RefKind.None || type is IPointerTypeSymbol ? name : name + ".data";
     }
 
     private CudaForStatementIr LowerFor(ForStatementSyntax syntax)
@@ -443,6 +551,7 @@ internal sealed class CudaOperationLowerer(
         var initializers = ImmutableArray.CreateBuilder<CudaStatementIr>();
         initializers.AddRange(collection.Prefix);
         var collectionName = NewTemporaryName();
+        collectionNames[syntax] = collectionName;
         initializers.Add(new CudaVariableDeclarationStatementIr(
             FormatType(
                 collection.Value.Type!,

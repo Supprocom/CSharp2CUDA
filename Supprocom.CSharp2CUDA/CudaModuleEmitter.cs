@@ -52,6 +52,8 @@ internal sealed class CudaModuleEmitter(
         // A local array names its view type without formatting an array or span type.
         if (plan.UsesArrayViews || sections.Exists(static section => section.Source.Contains("array_view<", StringComparison.Ordinal)))
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
+        if (plan.UsesArrayRows)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayRowHelper)));
         if (structures.Any(EmitsOffsetAssertions))
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
         if (plan.UsesVolatileMappedMemory)
@@ -406,6 +408,15 @@ internal sealed class CudaModuleEmitter(
         text.Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace('\r', '\n')
             .Replace("\n", options.NewLine, StringComparison.Ordinal);
+
+    private const string ArrayRowHelper = """
+        template<typename T, int N>
+        static __device__ __forceinline__ bool csharp2cuda_points_into(const void* address, const T (&row)[N])
+        {
+            return (unsigned long long)address >= (unsigned long long)row &&
+                (unsigned long long)address < (unsigned long long)(row + N);
+        }
+        """;
 
     private const string OffsetOfMacro = """
         #ifndef CSHARP2CUDA_OFFSETOF

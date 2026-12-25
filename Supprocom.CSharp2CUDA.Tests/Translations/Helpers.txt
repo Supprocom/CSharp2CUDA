@@ -1374,3 +1374,12 @@ static __device__ __forceinline__ int csharp2cuda_net_f32_ilogb(float x)
     return ((int)(csharp2cuda_i8_from_bits(csharp2cuda_i32_sub(csharp2cuda_i32_and(csharp2cuda_i32_shr(__float_as_int(x), 23), 255), 127))));
 }
 #endif
+
+=== helper ArrayRowHelper
+--- CUDA
+template<typename T, int N>
+static __device__ __forceinline__ bool csharp2cuda_points_into(const void* address, const T (&row)[N])
+{
+    return (unsigned long long)address >= (unsigned long long)row &&
+        (unsigned long long)address < (unsigned long long)(row + N);
+}

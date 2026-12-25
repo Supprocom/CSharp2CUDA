@@ -1,0 +1,27 @@
+The C# of each case is the body of LoopModule.Case in the frame below.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+internal struct Pair
+{
+    public int A;
+    public int B;
+}
+
+[TranspileToCUDA]
+public static unsafe class LoopModule
+{
+    public static int Case(int a, int b)
+    {
+        {{body}}
+    }
+
+    [CudaGlobal(Name = "k")]
+    private static void K(int* input, int* result)
+    {
+        result[0] = Case(input[0], input[1]);
+    }
+}
