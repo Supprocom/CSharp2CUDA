@@ -1346,6 +1346,7 @@ extern "C" __global__ void k(int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
 {
+    int csharp2cuda_temp_2_storage[1];
     int s = 0;
     int csharp2cuda_temp_0_storage[1] = { 9 };
     csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
@@ -1356,7 +1357,7 @@ __device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, 
             if (!(((i) < (a))))
                 break;
             {
-                int csharp2cuda_temp_2_storage[1] = { csharp2cuda_i32_add(i, 1) };
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
                 csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
                 int* csharp2cuda_temp_3 = &(s);
                 int csharp2cuda_temp_4 = (kept)[0];

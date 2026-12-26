@@ -40,16 +40,20 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         ];
     private readonly Dictionary<IMethodSymbol, ControlFlowGraph> graphs = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = [];
-    private readonly Dictionary<string, (State State, ImmutableHashSet<Entry> Returned, int[] Replaced)> calls =
+    private readonly Dictionary<string, (State State, ImmutableHashSet<Entry> Returned, int[] Replaced, (int Variable, string Path)[] Written, bool WroteMemory)> calls =
         new(StringComparer.Ordinal);
     private readonly HashSet<IMethodSymbol> entered = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IMethodSymbol> running = new(SymbolEqualityComparer.Default);
     private readonly HashSet<Location> reported = [];
+    private readonly List<Diagnostic> unfollowed = [];
     private readonly Dictionary<int, CudaLocalArrayUse> arrays = [];
     private readonly Dictionary<SyntaxNode, CudaLocalArrayUse> uses = [];
 
     /// <summary>What holds each array that a function makes, by the expression that makes it.</summary>
     public IReadOnlyDictionary<SyntaxNode, CudaLocalArrayUse> LocalArrays => uses;
+
+    /// <summary>Diagnostics for bodies that had no control flow graph and could not be analyzed.</summary>
+    public ImmutableArray<Diagnostic> UnfollowedDiagnostics => [.. unfollowed];
 
     private State state = State.Empty;
     private CudaFunctionPlan frame = null!;
@@ -101,25 +105,33 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         var caller = state;
         if (seen is not null)
             state = state.Without(index => !seen.Contains(index));
+        var since = replaced.Count;
         var result = Follow(function);
-        // What the call replaced is also replaced in what only the caller holds.
-        foreach (var mark in result.Replaced)
-            caller = caller.Replace(mark, UnknownArray);
+        // What the call replaced (including against caller marks added since the cached call) is also replaced in caller.
+        for (var index = since; index < replaced.Count; index++)
+            caller = caller.Replace(replaced[index], UnknownArray);
         state = seen is null ? result.State : caller.Without(seen.Contains).Join(result.State);
         return result.Returned;
     }
 
-    private (State State, ImmutableHashSet<Entry> Returned, int[] Replaced) Follow(CudaFunctionPlan function)
+    private (State State, ImmutableHashSet<Entry> Returned, int[] Replaced, (int Variable, string Path)[] Written, bool WroteMemory) Follow(CudaFunctionPlan function)
     {
         var symbol = function.Symbol;
         var key = state.Describe(Get(symbol, ObjectKind.Function));
         if (calls.TryGetValue(key, out var result))
         {
-            replaced.AddRange(result.Replaced);
+            foreach (var (variable, path) in result.Written)
+                Wrote(variable, path);
+            if (result.WroteMemory)
+                WroteAllInMemory();
+            foreach (var mark in result.Replaced)
+                Replace(mark);
             return result;
         }
 
         var since = replaced.Count;
+        var writtenSince = writtenPlaces.Count;
+        var memorySince = memoryWriteCount;
         var caller = frame;
         frame = function;
         running.Add(symbol);
@@ -129,7 +141,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         var returned = exit.Get(Get(symbol, ObjectKind.Returned));
         exit = exit.Without(index => IsVariableOf(index, symbol));
         FindPassedOut(symbol.OriginalDefinition, exit, returned);
-        result = (exit, returned, replaced.Skip(since).Distinct().ToArray());
+        result = (
+            exit,
+            returned,
+            replaced.Skip(since).Distinct().ToArray(),
+            writtenPlaces.Skip(writtenSince).Distinct().ToArray(),
+            memoryWriteCount > memorySince);
         calls.Add(key, result);
         return result;
     }
@@ -157,7 +174,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     // A body that is emitted and not followed could hide an address, so it has no translation.
     private State Unfollowed(CudaFunctionPlan function)
     {
-        Report(function.Syntax.Node);
+        var location = function.Syntax.Node.GetLocation();
+        if (reported.Add(location))
+            unfollowed.Add(Diagnostic.Create(CudaDiagnostics.UnsupportedSyntax, location, function.Syntax.Node.Kind().ToString()));
         return state;
     }
 
@@ -410,8 +429,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return result.ToImmutable();
     }
 
-    private void Store(ImmutableHashSet<Entry> address, ImmutableHashSet<Entry> value)
+    private void Store(ImmutableHashSet<Entry> address, ImmutableHashSet<Entry> value, ITypeSymbol? type = null)
     {
+        var invalidate = ShouldInvalidateMarks(address, type);
         foreach (var (_, target) in address)
         {
             if (IsMark(target.Object))
@@ -426,8 +446,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             if (address.Count == 1 && target.Exact && keys[target.Object].Kind is ObjectKind.Variable)
                 held = held.Where(item => !Starts(item.At, target.Path)).ToImmutableHashSet();
             Put(target.Object, held.Union(value.Select(item => item with { At = target.Path + item.At })));
-            // A write into an inline array keeps the arrays where they are.
-            if (ArrayMarks(address).IsEmpty)
+            // A plain element write into a non-struct inline array keeps the arrays where they are.
+            if (invalidate)
                 Wrote(target.Object, target.Path);
         }
     }
@@ -472,13 +492,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return index;
     }
 
-    private ITypeSymbol? ElementTypeOf(ITypeSymbol? type) => type switch
-    {
-        IArrayTypeSymbol array => array.ElementType,
-        IPointerTypeSymbol pointer => pointer.PointedAtType,
-        INamedTypeSymbol named when plan.IsSpanType(named, out _) => named.TypeArguments[0],
-        _ => null
-    };
+    private ITypeSymbol? ElementTypeOf(ITypeSymbol? type) => plan.GetElementType(type);
 
     private bool IsSharedVariable(ILocalSymbol local) =>
         local.DeclaringSyntaxReferences.Length == 1 &&
@@ -516,8 +530,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 string.Empty,
                 !IsOwn(item.To.Object)
                     ? item.To
-                    : shared
-                        ? item.To with { Exact = false }
+                    : shared || !item.To.Exact
+                        ? item.To with { Path = string.Empty, Exact = false }
                         : item.To with { Path = item.To.Path + "." + name }))
             .ToImmutableHashSet();
     }
@@ -622,10 +636,19 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         ImmutableHashSet<Entry>? assigned)
     {
         var operands = new List<Operand>();
+        var after = new List<int>();
         if (reference.Instance is { } instance)
+        {
             operands.Add(InstanceOperand(instance));
+            after.Add(replaced.Count);
+        }
         foreach (var argument in reference.Arguments)
+        {
             operands.Add(ArgumentOperand(argument));
+            after.Add(replaced.Count);
+        }
+        for (var index = 0; index < operands.Count; index++)
+            operands[index] = operands[index] with { Value = Current(operands[index].Value, after[index]) };
         if (accessor is not null && TryGetBody(accessor, out var target))
         {
             var arguments = operands.Skip(reference.Instance is null ? 0 : 1).Select(static item => item.Value).ToList();
@@ -660,16 +683,22 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         for (var index = 0; index < operands.Count; index++)
         {
             var destination = operands[index];
-            if (!CanHold(Content(destination)) || !destination.IsAddress && !IsReference(destination.Type))
+            var contentType = Content(destination);
+            var canHold = CanHold(contentType);
+            if ((!canHold && !HoldsInlineArray(contentType)) || !destination.IsAddress && !IsReference(destination.Type))
                 continue;
-            var written = Nothing;
+            WroteStruct(destination.Value, contentType);
+            WroteTargets(destination.Value, contentType);
+            if (!canHold)
+                continue;
+            var writtenValues = Nothing;
             for (var source = 0; source < operands.Count; source++)
             {
                 if (source != index)
-                    written = written.Union(values[source]);
+                    writtenValues = writtenValues.Union(values[source]);
             }
-            if (!written.IsEmpty)
-                Store(destination.Value, Spread(written));
+            if (!writtenValues.IsEmpty)
+                Store(destination.Value, Spread(writtenValues), contentType);
         }
 
         if (!byReference && !CanHold(result))
@@ -939,7 +968,11 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
         if (binary.Type is IPointerTypeSymbol)
         {
-            var moved = Spread(binary.LeftOperand.Type is IPointerTypeSymbol ? left : right);
+            var pointerMarks = binary.LeftOperand.Type is IPointerTypeSymbol ? ArrayMarks(left) : ArrayMarks(right);
+            var offsetMarks = binary.LeftOperand.Type is IPointerTypeSymbol ? ArrayMarks(right) : ArrayMarks(left);
+            if (!pointerMarks.IsEmpty && !offsetMarks.IsEmpty)
+                CheckSameArray(pointerMarks, offsetMarks, binary.Syntax);
+            var moved = Spread(binary.LeftOperand.Type is IPointerTypeSymbol ? left : right).Union(offsetMarks);
             return StaysInside(binary) ? moved : Outward(moved);
         }
         if (Compares(binary.OperatorKind))
@@ -949,11 +982,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
 
         var both = left.Union(right);
-        // A number computed from an address keeps the mark; the distance inside one array does not depend on it.
-        if (binary.OperatorKind == BinaryOperatorKind.Subtract && !ArrayMarks(left).IsEmpty && !ArrayMarks(right).IsEmpty)
+        // Combining addresses of two different inline arrays depends on their layout; subtraction inside one does not.
+        if (!ArrayMarks(left).IsEmpty && !ArrayMarks(right).IsEmpty)
         {
             CheckSameArray(left, right, binary.Syntax);
-            return WithoutArrayMarks(both);
+            if (binary.OperatorKind == BinaryOperatorKind.Subtract)
+                return WithoutArrayMarks(both);
         }
 
         return CanHold(binary.Type) ? both : ArrayMarks(both);
@@ -998,7 +1032,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         CheckWrite(address, target.Syntax);
         var value = Evaluate(assignment.Value);
         WroteStruct(address, target.Type);
-        Store(address, value);
+        Store(address, value, target.Type);
         return value;
     }
 
@@ -1017,16 +1051,16 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         var since = replaced.Count;
         var value = Evaluate(operand);
         old = Converted(before, Current(old, since));
-        if (operand is not null && operand.Parent is ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Subtract })
-            CheckSameArray(old, value, operand.Parent.Syntax);
+        if (operand is not null && !ArrayMarks(old).IsEmpty && !ArrayMarks(value).IsEmpty)
+            CheckSameArray(old, value, operand.Parent!.Syntax);
         var result = method is not null && TryGetBody(method, out var body)
             ? Run(body, Nothing, operand is null ? [old] : [old, value])
             : target.Type is IPointerTypeSymbol
-                ? Outward(Spread(old))
+                ? Outward(Spread(old)).Union(ArrayMarks(value))
                 : CanHold(target.Type) ? old.Union(value) : ArrayMarks(old.Union(value));
         result = Converted(after, result);
         if (property is null)
-            Store(address, result);
+            Store(address, result, target.Type);
         else
             Accessor(property, property.Property.SetMethod, result);
         return result;
@@ -1060,7 +1094,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             var address = Address(target);
             CheckWrite(address, target.Syntax);
             WroteStruct(address, target.Type);
-            Store(address, value);
+            Store(address, value, target.Type);
             return;
         }
         for (var index = 0; index < tuple.Elements.Length; index++)
@@ -1156,7 +1190,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         if (written < 0 || written >= operands.Count)
             return;
         CheckWrite(operands[written].Value, invocation.Syntax);
-        WroteStruct(operands[written].Value, Content(operands[written]));
+        var contentType = Content(operands[written]);
+        WroteStruct(operands[written].Value, contentType);
+        WroteTargets(operands[written].Value, contentType);
     }
 
     private ImmutableHashSet<Entry> Atomic(IInvocationOperation invocation, List<Operand> operands)
@@ -1185,7 +1221,15 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private ImmutableHashSet<Entry> Create(IObjectCreationOperation creation)
     {
-        var operands = creation.Arguments.Select(ArgumentOperand).ToList();
+        var operands = new List<Operand>();
+        var after = new List<int>();
+        foreach (var argument in creation.Arguments)
+        {
+            operands.Add(ArgumentOperand(argument));
+            after.Add(replaced.Count);
+        }
+        for (var index = 0; index < operands.Count; index++)
+            operands[index] = operands[index] with { Value = Current(operands[index].Value, after[index]) };
         if (creation.Constructor is { } constructor && TryGetBody(constructor, out var target))
         {
             var created = Get((frame.Symbol, creation.Syntax), ObjectKind.Temporary);

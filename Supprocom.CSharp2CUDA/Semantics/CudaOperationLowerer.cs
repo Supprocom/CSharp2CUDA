@@ -533,7 +533,7 @@ internal sealed class CudaOperationLowerer(
             elementTypeName,
             holders.IsEmpty
                 ? string.Create(CultureInfo.InvariantCulture, $"{storage}[{array.Length}]")
-                : string.Create(CultureInfo.InvariantCulture, $"{table}[{holders.Length + 1}][{array.Length + 1}]"),
+                : string.Create(CultureInfo.InvariantCulture, $"{table}[{holders.Length + 1}][{(long)array.Length + 1}]"),
             null,
             false,
             location));

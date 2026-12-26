@@ -48,6 +48,7 @@ public sealed class CudaLoopArrayTests
     [InlineData("Span<int> kept = [0]; int[] all = [1, 2, 3]; for (int i = 0; i < 2; i++) { kept = all[i..(i + 2)]; } return kept[0];", "CS2CUDA033", "all[i..(i + 2)]")]
     [InlineData("int[] kept = [0]; for (int i = 0; i < a; i++) kept = Spread(i, b); return kept[0]; static int[] Spread(params int[] v) => v;", "CS2CUDA033", "Spread(i, b)")]
     [InlineData("Span<int> kept = [0]; for (int i = 0; i < a; i++) { int[] c = new int[600]; kept = c; } return kept[0];", "CS2CUDA040", "'c'")]
+    [InlineData("Span<int> kept = [0]; for (int i = 0; i < a; i++) { int[] c = new int[512]; kept = c; } return kept[0];", "CS2CUDA040", "'c'")]
     public void TranspileRefuses(string body, string id, string named)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
@@ -72,6 +73,64 @@ public sealed class CudaLoopArrayTests
         using var image = new MemoryStream();
 
         Assert.Equal(allowed, CudaTestCompiler.CreateCompilation(source).Emit(image).Success);
+    }
+
+    [Fact]
+    public void ForeachWithWideningElementCountsCollectionAsHolder()
+    {
+        var body = "int s = 0; Span<int> kept = [1, 2, 3]; for (int i = 0; i < 2; i++) { foreach (long x in kept) { int[] c = [(int)x + 1, (int)x + 2, (int)x + 3]; s = s * 10 + (int)x; kept = c; } } return s;";
+
+        var result = CudaTestCompiler.Transpile(ModuleSource(body));
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("[3][4];", result.Source, StringComparison.Ordinal);
+        Assert.Equal(123456, Run(ModuleSource(body)));
+    }
+
+    [Fact]
+    public void CollectionExpressionSpanEscapingStepHoistsStorageToFunctionScope()
+    {
+        var body = "int s = 0; Span<int> kept = [9]; for (int i = 0; i < a; i++) { Span<int> c = [i + 1]; s = s * 10 + kept[0]; kept = c; } return s;";
+
+        var result = CudaTestCompiler.Transpile(ModuleSource(body));
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        var hoistedIndex = result.Source.IndexOf("int csharp2cuda_temp_2_storage[1];", StringComparison.Ordinal);
+        var loopIndex = result.Source.IndexOf("while (true)", StringComparison.Ordinal);
+        Assert.True(hoistedIndex >= 0 && hoistedIndex < loopIndex, result.Source);
+    }
+
+    [Fact]
+    public void SwitchSectionScopeMatchesSymbolNotIdentifierText()
+    {
+        var source = ModuleSource(
+            "int s = 0; switch (a) { case 0: int[] A = [9]; s += A[0]; break; case 1: for (int i = 0; i < 2; i++) { Pair pair = default; int[] c = [pair.A]; s += c[0]; } break; } return s;");
+        var compilation = CudaTestCompiler.CreateCompilation(source);
+        var tree = compilation.SyntaxTrees.First();
+        var model = compilation.GetSemanticModel(tree);
+        var root = tree.GetRoot();
+        var variableA = root.DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.LocalDeclarationStatementSyntax>()
+            .Select(item => item.Declaration.Variables[0])
+            .First(item => string.Equals(item.Identifier.ValueText, "A", StringComparison.Ordinal));
+        var symbolA = model.GetDeclaredSymbol(variableA)!;
+        var creationC = root.DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.CollectionExpressionSyntax>()
+            .Last();
+        var method = (IMethodSymbol)model.GetDeclaredSymbol(
+            root.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax>()
+                .First(item => string.Equals(item.Identifier.ValueText, "Case", StringComparison.Ordinal)))!;
+        var use = new Supprocom.CSharp2CUDA.Semantics.CudaLocalArrayUse(method)
+        {
+            ElementType = compilation.GetSpecialType(SpecialType.System_Int32)
+        };
+        use.Holders.Add(symbolA);
+
+        Assert.Empty(Supprocom.CSharp2CUDA.Semantics.CudaLoopArrays.Holders(
+            creationC,
+            use,
+            model,
+            static type => type is IArrayTypeSymbol array ? array.ElementType : null));
     }
 
     [Fact]

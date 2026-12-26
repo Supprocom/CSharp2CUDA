@@ -741,6 +741,14 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
         symbols.TryGetRuntimeField(field, out code);
 
+    public ITypeSymbol? GetElementType(ITypeSymbol? type) => type switch
+    {
+        IArrayTypeSymbol array => array.ElementType,
+        IPointerTypeSymbol pointer => pointer.PointedAtType,
+        INamedTypeSymbol named when symbols.IsSpanType(named, out _) => named.TypeArguments[0],
+        _ => null
+    };
+
     public bool IsSpanType(ITypeSymbol? type, out bool readOnly)
     {
         var span = symbols.IsSpanType(type, out readOnly);
@@ -889,8 +897,13 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         // An atomic, a write, or a comparison of inline arrays is judged only in a module that the lowering accepts and that asks for it.
-        if ((usesAtomics || usesReadOnly || usesInlineArrays) && !HasErrors())
-            diagnostics.AddRange(addresses);
+        // Missing CFGs affect the address analysis itself, including loop-array planning.
+        if (!HasErrors())
+        {
+            diagnostics.AddRange(analysis.UnfollowedDiagnostics);
+            if (usesAtomics || usesReadOnly || usesInlineArrays)
+                diagnostics.AddRange(addresses);
+        }
     }
 
     private bool HasErrors() =>
@@ -925,7 +938,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             // Only an array of a declaration gets rows; a copy or an expanded argument is refused instead.
             else if (!IsEmptyArray(GetSemanticModel(creation).GetOperation(creation)) &&
                 (IsLost(creation, use) ||
-                    !use.ReusesMemory && !CudaLoopArrays.Holders(creation, use, GetSemanticModel(creation)).IsEmpty))
+                    !use.ReusesMemory && !CudaLoopArrays.Holders(creation, use, GetSemanticModel(creation), GetElementType).IsEmpty))
             {
                 ReportArrayEscape(creation, creation.ToString());
             }
@@ -944,22 +957,22 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         var model = GetSemanticModel(creation);
         // Constants that nothing can write are the same every time, so one place for the whole call holds them. C#
-        // keeps such a ReadOnlySpan for as long as it is used.
+        // keeps such a ReadOnlySpan for as long as it is used. A non-constant span of a collection expression also
+        // reuses one storage array in C#, which must live at function scope when a holder outlives its step.
         var constant = array.IsReadOnly && !array.Initializers.IsEmpty &&
             array.Initializers.All(item => model.GetConstantValue(item).HasValue);
-        if (use.ReusesMemory && !constant)
-            return;
-        var holders = CudaLoopArrays.Holders(creation, use, model);
+        var reuse = constant || use.ReusesMemory;
+        var holders = CudaLoopArrays.Holders(creation, use, model, GetElementType);
         if (holders.IsEmpty)
             return;
-        if (!constant && holders.Any(item => item.Variable is { } variable && use.Moved.Contains(variable)))
+        if (!reuse && holders.Any(item => item.Variable is { } variable && use.Moved.Contains(variable)))
         {
             ReportArrayEscape(creation, array.Symbol.Name);
             return;
         }
 
-        var rows = constant ? 1 : holders.Length + 1;
-        var elements = (long)rows * array.Length;
+        var rows = reuse ? 1 : holders.Length + 1;
+        var elements = (long)rows * (reuse ? array.Length : (long)array.Length + 1);
         if (elements > MaximumFixedLocalElementCount && !array.IsPointer)
         {
             diagnostics.Add(Diagnostic.Create(
@@ -971,8 +984,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return;
         }
 
-        loopRows.Add(creation, constant ? [] : holders);
-        if (!constant)
+        loopRows.Add(creation, reuse ? [] : holders);
+        if (!reuse)
             arrayHolders.UnionWith(holders.Select(static item => item.Variable).OfType<ISymbol>());
     }
 

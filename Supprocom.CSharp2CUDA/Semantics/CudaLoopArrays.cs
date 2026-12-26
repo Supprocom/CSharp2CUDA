@@ -25,7 +25,8 @@ internal static class CudaLoopArrays
     public static ImmutableArray<CudaArrayHolder> Holders(
         SyntaxNode creation,
         CudaLocalArrayUse use,
-        SemanticModel model)
+        SemanticModel model,
+        Func<ITypeSymbol?, ITypeSymbol?> elementTypeOf)
     {
         if (Loop(creation) is not { } step)
             return [];
@@ -34,7 +35,7 @@ internal static class CudaLoopArrays
             ? model.GetDeclaredSymbol(declaration.Declaration.Variables[0])
             : null;
         var holders = use.Holders
-            .Where(holder => !SymbolEqualityComparer.Default.Equals(holder, declared) && IsInScope(holder, statement))
+            .Where(holder => !SymbolEqualityComparer.Default.Equals(holder, declared) && IsInScope(holder, statement, model))
             .OrderBy(static holder => holder.Locations[0].SourceSpan.Start)
             .ToArray();
         if (!holders.Any(holder => !IsDeclaredIn(holder, step)))
@@ -44,7 +45,7 @@ internal static class CudaLoopArrays
         var collections = creation.Ancestors()
             .OfType<ForEachStatementSyntax>()
             .Where(loop => SymbolEqualityComparer.Default.Equals(
-                model.GetDeclaredSymbol(loop) is ILocalSymbol item ? item.Type : null,
+                elementTypeOf(model.GetTypeInfo(loop.Expression).Type),
                 use.ElementType));
         return
         [
@@ -76,7 +77,7 @@ internal static class CudaLoopArrays
         node is MemberDeclarationSyntax or AccessorDeclarationSyntax or LocalFunctionStatementSyntax or
             AnonymousFunctionExpressionSyntax;
 
-    private static bool IsInScope(ISymbol holder, StatementSyntax statement)
+    private static bool IsInScope(ISymbol holder, StatementSyntax statement, SemanticModel model)
     {
         if (holder is IParameterSymbol)
             return true;
@@ -97,7 +98,7 @@ internal static class CudaLoopArrays
             .FirstOrDefault(candidate => candidate.Parent == section?.Parent);
         return section is null || current is null || current == section ||
             current.DescendantNodes().OfType<IdentifierNameSyntax>()
-                .Any(name => string.Equals(name.Identifier.ValueText, holder.Name, StringComparison.Ordinal));
+                .Any(name => SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, holder));
     }
 
     private static bool IsDeclaredIn(ISymbol holder, StatementSyntax loop)

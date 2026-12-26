@@ -19,6 +19,13 @@ internal sealed partial class CudaAddressAnalysis
     // The marks of expressions that find their struct in memory, not only in a variable.
     private readonly HashSet<int> inMemory = [];
 
+    // The marks of inline arrays whose elements can hold inline arrays.
+    private readonly HashSet<int> structArrayMarks = [];
+
+    // Raw variable writes and memory-write counter, replayed when a cached call summary is reused.
+    private readonly List<(int Variable, string Path)> writtenPlaces = [];
+    private int memoryWriteCount;
+
     private bool IsMark(int index) => index == ReadOnlyMemory || IsArrayMark(index);
 
     private bool IsArrayMark(int index) =>
@@ -57,7 +64,7 @@ internal sealed partial class CudaAddressAnalysis
                 if (IsMark(target.Object))
                     continue;
                 if (keys[target.Object].Kind is ObjectKind.Variable)
-                    read.Add((target.Object, target.Path));
+                    read.Add((target.Object, target.Exact ? target.Path : string.Empty));
                 else
                     memory = true;
             }
@@ -75,6 +82,12 @@ internal sealed partial class CudaAddressAnalysis
             Replace(index);
         }
 
+        if (operation is IFieldReferenceOperation { Field.Type: IPointerTypeSymbol pointer } &&
+            HoldsInlineArray(pointer.PointedAtType))
+        {
+            structArrayMarks.Add(index);
+        }
+
         return new Entry(string.Empty, new Target(index, string.Empty, false));
     }
 
@@ -83,7 +96,7 @@ internal sealed partial class CudaAddressAnalysis
     private string? Describe(IOperation operation, string suffix, HashSet<(int, string)> read, ref bool memory)
     {
         if (operation.ConstantValue is { HasValue: true, Value: var constant })
-            return string.Create(CultureInfo.InvariantCulture, $"#{constant}");
+            return string.Create(CultureInfo.InvariantCulture, $"#{operation.Type?.ToDisplayString()}:{constant}");
         switch (operation)
         {
             case ILocalReferenceOperation { Local: var local }:
@@ -114,7 +127,7 @@ internal sealed partial class CudaAddressAnalysis
         foreach (var (_, target) in Address(reference))
         {
             if (!IsMark(target.Object) && keys[target.Object].Kind is ObjectKind.Variable)
-                read.Add((target.Object, target.Path + suffix));
+                read.Add((target.Object, target.Exact ? target.Path + suffix : string.Empty));
         }
 
         return variable.ToString(CultureInfo.InvariantCulture);
@@ -141,24 +154,50 @@ internal sealed partial class CudaAddressAnalysis
 
     private void Wrote(int variable, string path)
     {
+        writtenPlaces.Add((variable, path));
         foreach (var (mark, read) in readBy)
         {
-            if (read.Any(item => item.Variable == variable && Starts(item.Path, path)))
+            if (read.Any(item => item.Variable == variable && (Starts(item.Path, path) || Starts(path, item.Path))))
                 Replace(mark);
         }
     }
 
-    // A write of a whole struct through a pointer can put other pointers into any struct in memory.
+    private void WroteAllInMemory()
+    {
+        memoryWriteCount++;
+        foreach (var mark in inMemory)
+            Replace(mark);
+    }
+
+    private bool ShouldInvalidateMarks(ImmutableHashSet<Entry> address, ITypeSymbol? type)
+    {
+        var marks = ArrayMarks(address);
+        return marks.IsEmpty || HoldsInlineArray(type) || type is IPointerTypeSymbol ||
+            marks.Any(item => structArrayMarks.Contains(item.To.Object));
+    }
+
+    private void WroteTargets(ImmutableHashSet<Entry> address, ITypeSymbol? type)
+    {
+        if (!ShouldInvalidateMarks(address, type))
+            return;
+        foreach (var (_, target) in address)
+        {
+            if (!IsMark(target.Object) && target.Object != Elsewhere)
+                Wrote(target.Object, target.Path);
+        }
+    }
+
+    // A write of a whole struct through a pointer or inline array can put other pointers into any struct in memory.
     private void WroteStruct(ImmutableHashSet<Entry> address, ITypeSymbol? type)
     {
         if (!HoldsInlineArray(type) ||
-            address.All(item => IsMark(item.To.Object) || keys[item.To.Object].Kind is ObjectKind.Variable))
+            (ArrayMarks(address).IsEmpty &&
+                address.All(item => item.To.Object == ReadOnlyMemory || keys[item.To.Object].Kind is ObjectKind.Variable)))
         {
             return;
         }
 
-        foreach (var mark in inMemory)
-            Replace(mark);
+        WroteAllInMemory();
     }
 
     private void Replace(int mark)
@@ -257,9 +296,17 @@ internal sealed partial class CudaAddressAnalysis
         if (operands.Count < 2 || method.Name is not (nameof(Equals) or nameof(IComparable.CompareTo)))
             return;
         if (operands.Exists(operand => HoldsInlineArray(operand.Type)))
+        {
             Report(syntax);
-        else
-            CheckSameArray(Given(operands[0]), Given(operands[1]), syntax);
+            return;
+        }
+
+        for (var first = 0; first < operands.Count; first++)
+        {
+            var left = Given(operands[first]);
+            for (var second = first + 1; second < operands.Count; second++)
+                CheckSameArray(left, Given(operands[second]), syntax);
+        }
     }
 
     private ImmutableHashSet<Entry> Given(Operand operand) =>

@@ -51,6 +51,15 @@ public sealed class CudaInlineArrayComparisonTests
         "P* s = &x; int* p = s->V; *s = y; result[0] = p == s->V ? 1 : 0;",
         "P* cells = (P*)result; int i = a; int* p = cells[i].V; i++; result[0] = p == cells[i].V ? 1 : 0;",
         "result[0] = Start(&x) == Start(&y) ? 1 : 0; static int* Start(P* s) => s->V;",
+        "int* p = x.V; P* hack = (P*)x.V; *hack = y; int* q = x.V; result[0] = p == q ? 1 : 0;",
+        "int* p = x.V; new Span<P>(&x, 1).Clear(); int* q = x.V; result[0] = p == q ? 1 : 0;",
+        "Span<P> s = new Span<P>(&x, 1); int* p = x.V; s.Clear(); int* q = x.V; result[0] = p == q ? 1 : 0;",
+        "result[0] = (x.V + (long)x.V) - (long)y.V == x.V ? 1 : 0;",
+        "result[0] = x.V + (int)((long)x.V ^ (long)y.V) == x.V ? 1 : 0;",
+        "result[0] = ((long)x.V + y.V) == y.V ? 1 : 0;",
+        "result[0] = ((long)x.V ^ (long)y.V) == 0 ? 1 : 0;",
+        "result[0] = (long)x.V + (-(long)y.V) == 0 ? 1 : 0;",
+        "long i = (long)x.V; i ^= (long)y.V; result[0] = i == 0 ? 1 : 0;",
     };
 
     public static TheoryData<string, string> AcceptedCases() => new()
@@ -95,6 +104,132 @@ public sealed class CudaInlineArrayComparisonTests
     {
         CudaTranslationPairs.AssertFrame(Pairs, Source("{{body}}"));
         CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, AcceptedCases().Select(static row => (string)row[0]));
+    }
+
+    public static TheoryData<string> ExtraRefusedCases() => new()
+    {
+        "Q q = default; P* s = &q.A; int* p = (s + 1)->V; q.B = y; int* r = (s + 1)->V; result[0] = p == r ? 1 : 0;",
+        "U u = default; int* p = u.A.V; u.B = y; int* r = u.A.V; result[0] = p == r ? 1 : 0;",
+        "Holder h = new Holder(x.V, Swap(ref x, y)); int* q = x.V; result[0] = h.First == q ? 1 : 0; static int Swap(ref P v, P other) { v = other; return 0; }",
+        "Comparer cmp = default; result[0] = cmp.Equals((long)x.V, (long)y.V) ? 1 : 0;",
+    };
+
+    [Theory]
+    [MemberData(nameof(ExtraRefusedCases))]
+    public void TranspileRefusesExtraInlineArrayComparisons(string body)
+    {
+        var source = $$"""
+            using System;
+            using System.Runtime.InteropServices;
+            using Supprocom.CSharp2CUDA;
+
+            {{Types}}
+            internal unsafe struct N { [CudaInlineArray(4)] public P* Inner; }
+            internal struct Q { public P A; public P B; }
+            [StructLayout(LayoutKind.Explicit)]
+            internal struct U { [FieldOffset(0)] public P A; [FieldOffset(0)] public P B; }
+            internal unsafe struct Holder { public int* First; public Holder(int* first, int ignored) { First = first; } }
+            [CudaExternal]
+            internal struct Comparer { [CudaExternal] public bool Equals(long left, long right) => throw new NotSupportedException(); }
+
+            [TranspileToCUDA]
+            public static unsafe class MeaningModule
+            {
+                [CudaGlobal(Name = "k")]
+                private static void K([CudaReadOnly] int* input, int* result)
+                {
+                    int a = input[0];
+                    {{Values}}{{body}}
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Theory]
+    [InlineData("private static void SwapIn(ref P v, P other) => v = other;", "SwapIn(ref x, y); int* p = x.V; SwapIn(ref x, y); int* q = x.V; result[0] = p == q ? 1 : 0;")]
+    [InlineData("private static void Overwrite(P* c, P v) => c[0] = v;", "P* cells = (P*)result; Overwrite(cells, y); int* p = cells[0].V; Overwrite(cells, y); int* q = cells[0].V; result[0] = p == q ? 1 : 0;")]
+    [InlineData("", "N n = default; int* p = n.Inner[0].V; n.Inner[0] = y; int* q = n.Inner[0].V; result[0] = p == q ? 1 : 0;")]
+    public void TranspileRefusesCachedMethodWritesAndNestedStructInlineArrayWrites(string helper, string body)
+    {
+        var source = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            {{Types}}
+            internal unsafe struct N { [CudaInlineArray(4)] public P* Inner; }
+            [TranspileToCUDA]
+            public static unsafe class CacheModule
+            {
+                {{helper}}
+
+                [CudaGlobal(Name = "k")]
+                private static void K([CudaReadOnly] int* input, int* result)
+                {
+                    int a = input[0];
+                    {{Values}}{{body}}
+                }
+            }
+            """;
+
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(source), "CS2CUDA005");
+    }
+
+    [Fact]
+    public void TranspileRefusesInlineArrayComparisonAcrossExternalCallsAndUnfollowedBodies()
+    {
+        // Note: SwapIn and Overwrite with cache hits are also covered in RefusedCases; test the raw CudaAddressAnalysis
+        // path on External(ref x) and External(cells) without tripping CS2CUDA036 on the external boundary.
+        var source = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+
+            {{Types}}
+
+            [TranspileToCUDA]
+            public static unsafe class ExternalModule
+            {
+                [CudaExternal]
+                private static void Reset(ref P v) => throw new NotSupportedException();
+
+                [CudaExternal]
+                private static void ResetCells(P* cells) => throw new NotSupportedException();
+
+                [CudaGlobal(Name = "k")]
+                private static void K([CudaReadOnly] int* input, int* result)
+                {
+                    int a = input[0];
+                    {{Values}}
+                    int* p = x.V;
+                    Reset(ref x);
+                    int* q = x.V;
+                    result[0] = p == q ? 1 : 0;
+                    P* cells = (P*)result;
+                    int* cp = cells[0].V;
+                    ResetCells(cells);
+                    int* cq = cells[0].V;
+                    result[1] = cp == cq ? 1 : 0;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+
+        // Expect CS2CUDA036 from boundary check; directly verify CudaAddressAnalysis.Analyze reports CS2CUDA005 for both Reset calls.
+        Assert.Contains(result.Diagnostics, static item => string.Equals(item.Id, "CS2CUDA036", StringComparison.Ordinal));
+        var compilation = CudaTestCompiler.CreateCompilation(source);
+        var diagnostics = System.Collections.Immutable.ImmutableArray.CreateBuilder<Microsoft.CodeAnalysis.Diagnostic>();
+        var classes = compilation.SyntaxTrees.First().GetRoot()
+            .DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>()
+            .ToArray();
+        var plan = Supprocom.CSharp2CUDA.CudaEmissionPlan.Create(compilation, classes, diagnostics);
+        var addresses = System.Collections.Immutable.ImmutableArray.CreateBuilder<Microsoft.CodeAnalysis.Diagnostic>();
+        var analysis = new Supprocom.CSharp2CUDA.Semantics.CudaAddressAnalysis(plan, addresses);
+        analysis.Analyze();
+        Assert.Equal(2, addresses.Count(static item => string.Equals(item.Id, "CS2CUDA005", StringComparison.Ordinal)));
     }
 
     private static string Source(string body) => $$"""
