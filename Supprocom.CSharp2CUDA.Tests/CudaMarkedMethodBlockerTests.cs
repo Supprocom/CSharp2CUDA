@@ -161,8 +161,9 @@ public sealed class CudaMarkedMethodBlockerTests
         Assert.Contains("0x8000000000000000ULL", edges.Source, StringComparison.Ordinal);
         Assert.Contains("0x7ff0000000000000ULL", edges.Source, StringComparison.Ordinal);
         Assert.Contains("0xfff0000000000000ULL", edges.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_is_negative(__longlong_as_double(0x8000000000000000ULL))", edges.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_equals(__longlong_as_double(0x8000000000000000ULL), 0.0)", edges.Source, StringComparison.Ordinal);
+        Assert.Contains("double c2c_a_0 = __longlong_as_double(0x8000000000000000ULL);", edges.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_f64_is_negative(c2c_a_0)", edges.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_f64_equals(c2c_a_", edges.Source, StringComparison.Ordinal);
     }
 
     [Fact]

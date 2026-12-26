@@ -143,7 +143,7 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
         }
         else if (method.ReturnKind == MarkedReturnKind.Tuple)
         {
-            sb.Append("//   result: tuple fields ").Append(string.Join(", ", method.TupleFields.Select(static f => "result_" + f.Name))).Append(nl);
+            sb.Append("//   result: tuple fields ").Append(string.Join(", ", method.TupleFields.Select(static f => "result_" + f.Name))).Append(errorClause).Append(nl);
         }
         if (method.UsesError)
         {
@@ -460,13 +460,48 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void EmitForStatement(ForStatementSyntax forStmt, EmitState state, string indent)
     {
-        var pre = new List<string>();
-        var init = BuildForInitializer(forStmt, state, pre);
-        var cond = forStmt.Condition is null ? string.Empty : LowerExpression(forStmt.Condition, state, pre);
-        var inc = string.Join(", ", forStmt.Incrementors.Select(i => LowerExpression(i, state, pre)));
-        EmitPre(pre, state, indent);
-        state.Body.Append(indent).Append("for (").Append(init).Append("; ").Append(cond).Append("; ").Append(inc).Append(')').Append(nl);
-        EmitStatement(forStmt.Statement, state, forStmt.Statement is BlockSyntax ? indent : indent + "    ");
+        var initPre = new List<string>();
+        var condPre = new List<string>();
+        var incPre = new List<string>();
+        var init = BuildForInitializer(forStmt, state, initPre);
+        var cond = forStmt.Condition is null ? string.Empty : LowerExpression(forStmt.Condition, state, condPre);
+        var inc = string.Join(", ", forStmt.Incrementors.Select(i => LowerExpression(i, state, incPre)));
+        EmitPre(initPre, state, indent);
+        if (condPre.Count == 0 && incPre.Count == 0)
+        {
+            state.Body.Append(indent).Append("for (").Append(init).Append("; ").Append(cond).Append("; ").Append(inc).Append(')').Append(nl);
+            EmitStatement(forStmt.Statement, state, forStmt.Statement is BlockSyntax ? indent : indent + "    ");
+            return;
+        }
+        state.Body.Append(indent).Append('{').Append(nl);
+        var innerIndent = indent + "    ";
+        if (!string.IsNullOrEmpty(init))
+            state.Body.Append(innerIndent).Append(init).Append(';').Append(nl);
+        if (incPre.Count == 0)
+        {
+            state.Body.Append(innerIndent).Append("for (; ; ").Append(inc).Append(')').Append(nl);
+            state.Body.Append(innerIndent).Append('{').Append(nl);
+        }
+        else
+        {
+            var firstFlag = state.NextTemp("c2c_first");
+            state.Body.Append(innerIndent).Append("bool ").Append(firstFlag).Append(" = true;").Append(nl);
+            state.Body.Append(innerIndent).Append("for (; ;)").Append(nl);
+            state.Body.Append(innerIndent).Append('{').Append(nl);
+            state.Body.Append(innerIndent).Append("    if (!").Append(firstFlag).Append(") { ");
+            foreach (ref readonly var p in CollectionsMarshal.AsSpan(incPre))
+                state.Body.Append(p).Append(' ');
+            if (!string.IsNullOrEmpty(inc))
+                state.Body.Append(inc).Append("; ");
+            state.Body.Append('}').Append(nl);
+            state.Body.Append(innerIndent).Append("    ").Append(firstFlag).Append(" = false;").Append(nl);
+        }
+        EmitPre(condPre, state, innerIndent + "    ");
+        if (!string.IsNullOrEmpty(cond))
+            state.Body.Append(innerIndent).Append("    if (!(").Append(cond).Append(")) break;").Append(nl);
+        EmitStatement(forStmt.Statement, state, innerIndent + "    ");
+        state.Body.Append(innerIndent).Append('}').Append(nl);
+        state.Body.Append(indent).Append('}').Append(nl);
     }
 
     private string BuildForInitializer(ForStatementSyntax forStmt, EmitState state, List<string> pre)
@@ -491,10 +526,21 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void EmitWhileStatement(WhileStatementSyntax whileStmt, EmitState state, string indent, List<string> pre)
     {
-        var cond = LowerExpression(whileStmt.Condition, state, pre);
+        var condPre = new List<string>();
+        var cond = LowerExpression(whileStmt.Condition, state, condPre);
         EmitPre(pre, state, indent);
-        state.Body.Append(indent).Append("while (").Append(cond).Append(')').Append(nl);
-        EmitStatement(whileStmt.Statement, state, whileStmt.Statement is BlockSyntax ? indent : indent + "    ");
+        if (condPre.Count == 0)
+        {
+            state.Body.Append(indent).Append("while (").Append(cond).Append(')').Append(nl);
+            EmitStatement(whileStmt.Statement, state, whileStmt.Statement is BlockSyntax ? indent : indent + "    ");
+            return;
+        }
+        state.Body.Append(indent).Append("while (true)").Append(nl);
+        state.Body.Append(indent).Append('{').Append(nl);
+        EmitPre(condPre, state, indent + "    ");
+        state.Body.Append(indent).Append("    if (!(").Append(cond).Append(")) break;").Append(nl);
+        EmitStatement(whileStmt.Statement, state, indent + "    ");
+        state.Body.Append(indent).Append('}').Append(nl);
     }
 
     private void EmitForEachStatement(ForEachStatementSyntax forEachStmt, EmitState state, string indent)
@@ -595,7 +641,7 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
             case AssignmentExpressionSyntax assign:
                 return LowerAssignment(assign, state, pre);
             case ConditionalExpressionSyntax cond:
-                return $"(({LowerExpression(cond.Condition, state, pre)}) ? ({LowerExpression(cond.WhenTrue, state, pre)}) : ({LowerExpression(cond.WhenFalse, state, pre)}))";
+                return LowerConditional(cond, state, pre);
             case CastExpressionSyntax cast:
                 return LowerCast(cast, state, pre);
             case ElementAccessExpressionSyntax element:
@@ -644,11 +690,11 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
             return alias;
         if (symbol is not null && state.LocalNames.TryGetValue(symbol, out var localName))
             return localName;
-        if (symbol is IParameterSymbol param &&
-            param.RefKind is RefKind.Ref or RefKind.Out &&
-            state.Method.Parameters.Any(p => SymbolEqualityComparer.Default.Equals(p.Symbol, param) && p.Kind == MarkedParamKind.RefOrOutScalar))
+        if (symbol is IParameterSymbol param)
         {
-            return $"(*{param.Name})";
+            var mapped = state.Method.Parameters.FirstOrDefault(p => SymbolEqualityComparer.Default.Equals(p.Symbol, param));
+            var paramName = mapped?.Name ?? param.Name;
+            return mapped?.Kind == MarkedParamKind.RefOrOutScalar ? $"(*{paramName})" : paramName;
         }
         if (symbol is IFieldSymbol { IsStatic: true } field)
         {
@@ -703,8 +749,37 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
         return $"(({FormatType(target)})({operand}))";
     }
 
+    private string LowerConditional(ConditionalExpressionSyntax cond, EmitState state, List<string> pre)
+    {
+        var condition = LowerExpression(cond.Condition, state, pre);
+        var truePre = new List<string>();
+        var falsePre = new List<string>();
+        var whenTrue = LowerExpression(cond.WhenTrue, state, truePre);
+        var whenFalse = LowerExpression(cond.WhenFalse, state, falsePre);
+        if (truePre.Count == 0 && falsePre.Count == 0)
+            return $"(({condition}) ? ({whenTrue}) : ({whenFalse}))";
+        var resultType = state.Method.Model.GetTypeInfo(cond).Type!;
+        var temp = state.NextTemp("c2c_sel");
+        pre.Add($"{FormatType(resultType)} {temp} = {{}};");
+        pre.Add($"if ({condition}) {{ {string.Join(" ", truePre)} {temp} = {whenTrue}; }} else {{ {string.Join(" ", falsePre)} {temp} = {whenFalse}; }}");
+        return temp;
+    }
+
     private string LowerBinary(BinaryExpressionSyntax binary, EmitState state, List<string> pre)
     {
+        if (binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression))
+        {
+            var lhs = LowerExpression(binary.Left, state, pre);
+            var rhsPre = new List<string>();
+            var rhs = LowerExpression(binary.Right, state, rhsPre);
+            if (rhsPre.Count == 0)
+                return $"({lhs} {binary.OperatorToken.Text} {rhs})";
+            var condTemp = state.NextTemp("c2c_cond");
+            pre.Add($"bool {condTemp} = {lhs};");
+            var guard = binary.IsKind(SyntaxKind.LogicalAndExpression) ? condTemp : $"!{condTemp}";
+            pre.Add($"if ({guard}) {{ {string.Join(" ", rhsPre)} {condTemp} = ({rhs}); }}");
+            return condTemp;
+        }
         var leftType = state.Method.Model.GetTypeInfo(binary.Left).Type;
         var rightType = state.Method.Model.GetTypeInfo(binary.Right).Type;
         var resultType = state.Method.Model.GetTypeInfo(binary).Type;
@@ -913,65 +988,131 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string LowerAssignment(AssignmentExpressionSyntax assign, EmitState state, List<string> pre)
     {
-        var left = LowerExpression(assign.Left, state, pre);
-        var right = LowerExpression(assign.Right, state, pre);
         if (assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
-            return $"{left} = {right}";
+            return $"{LowerExpression(assign.Left, state, pre)} = {LowerExpression(assign.Right, state, pre)}";
 
-        var leftType = state.Method.Model.GetTypeInfo(assign.Left).Type;
-        var isDouble = leftType?.SpecialType == SpecialType.System_Double;
-        var isFloat = leftType?.SpecialType == SpecialType.System_Single;
-        if (isDouble || isFloat)
+        var leftType = state.Method.Model.GetTypeInfo(assign.Left).Type!;
+        var rightType = state.Method.Model.GetTypeInfo(assign.Right).Type!;
+        var rawLeft = LowerExpression(assign.Left, state, pre);
+        var lhsTarget = rawLeft;
+        if (assign.Left is not IdentifierNameSyntax)
         {
-            var fn = (assign.Kind(), isDouble) switch
-            {
-                (SyntaxKind.AddAssignmentExpression, true) => "__dadd_rn",
-                (SyntaxKind.AddAssignmentExpression, false) => "__fadd_rn",
-                (SyntaxKind.SubtractAssignmentExpression, true) => "__dsub_rn",
-                (SyntaxKind.SubtractAssignmentExpression, false) => "__fsub_rn",
-                (SyntaxKind.MultiplyAssignmentExpression, true) => "__dmul_rn",
-                (SyntaxKind.MultiplyAssignmentExpression, false) => "__fmul_rn",
-                (SyntaxKind.DivideAssignmentExpression, true) => "__ddiv_rn",
-                (SyntaxKind.DivideAssignmentExpression, false) => "__fdiv_rn",
-                (SyntaxKind.ModuloAssignmentExpression, true) => "fmod",
-                (SyntaxKind.ModuloAssignmentExpression, false) => "fmodf",
-                _ => null
-            };
-            if (fn is not null)
-                return $"{left} = {fn}({left}, {right})";
+            var ptr = state.NextTemp("c2c_lhs");
+            pre.Add($"{FormatType(leftType)}* {ptr} = &({rawLeft});");
+            lhsTarget = $"(*{ptr})";
         }
-        if (leftType is not null && CudaMarkedMethodTranspiler.IsIntegralType(leftType))
-            return LowerIntegralCompoundAssignment(assign, leftType, left, right, state, pre);
-        return $"{left} {assign.OperatorToken.Text} {right}";
+        var rawRight = LowerExpression(assign.Right, state, pre);
+        var opType = ResolveCompoundOperationType(assign.Kind(), leftType, rightType, state.Method.Model.Compilation);
+        var opLeft = ConvertValueToType(lhsTarget, leftType, opType);
+        var opRight = assign.Kind() is SyntaxKind.LeftShiftAssignmentExpression or SyntaxKind.RightShiftAssignmentExpression or SyntaxKind.UnsignedRightShiftAssignmentExpression
+            ? rawRight
+            : ConvertValueToType(rawRight, rightType, opType);
+        var computed = ComputeCompoundValue(assign.GetLocation(), assign.Kind(), opType, opLeft, opRight, state, pre);
+        var convertedBack = ConvertValueToType(computed, opType, leftType);
+        return $"{lhsTarget} = {convertedBack}";
     }
 
-    private string LowerIntegralCompoundAssignment(
-        AssignmentExpressionSyntax assign,
-        ITypeSymbol leftType,
+    private static ITypeSymbol ResolveCompoundOperationType(SyntaxKind kind, ITypeSymbol leftType, ITypeSymbol rightType, Microsoft.CodeAnalysis.Compilation compilation)
+    {
+        if (kind is SyntaxKind.LeftShiftAssignmentExpression or SyntaxKind.RightShiftAssignmentExpression or SyntaxKind.UnsignedRightShiftAssignmentExpression)
+            return leftType;
+        if (leftType.SpecialType == SpecialType.System_Double || rightType.SpecialType == SpecialType.System_Double)
+            return leftType.SpecialType == SpecialType.System_Double ? leftType : rightType;
+        if (leftType.SpecialType == SpecialType.System_Single || rightType.SpecialType == SpecialType.System_Single)
+            return leftType.SpecialType == SpecialType.System_Single ? leftType : rightType;
+        if (leftType.SpecialType == SpecialType.System_UInt64 || rightType.SpecialType == SpecialType.System_UInt64)
+            return leftType.SpecialType == SpecialType.System_UInt64 ? leftType : rightType;
+        if (leftType.SpecialType == SpecialType.System_Int64 || rightType.SpecialType == SpecialType.System_Int64)
+            return leftType.SpecialType == SpecialType.System_Int64 ? leftType : rightType;
+        if (leftType.SpecialType == SpecialType.System_UInt32 || rightType.SpecialType == SpecialType.System_UInt32)
+            return leftType.SpecialType == SpecialType.System_UInt32 ? leftType : rightType;
+        return compilation.GetSpecialType(SpecialType.System_Int32);
+    }
+
+    private string ComputeCompoundValue(
+        Location location,
+        SyntaxKind kind,
+        ITypeSymbol opType,
         string left,
         string right,
         EmitState state,
         List<string> pre)
     {
-        var is64 = leftType.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
-        var isSigned = leftType.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64;
-        if (assign.Kind() is SyntaxKind.DivideAssignmentExpression or SyntaxKind.ModuloAssignmentExpression)
+        if (opType.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
         {
-            var val = EmitGuardedDivRem(assign.GetLocation(), assign.IsKind(SyntaxKind.DivideAssignmentExpression), leftType, is64, isSigned, left, right, state, pre);
-            return $"{left} = {val}";
+            var isDouble = opType.SpecialType == SpecialType.System_Double;
+            var binKind = kind switch
+            {
+                SyntaxKind.AddAssignmentExpression => SyntaxKind.AddExpression,
+                SyntaxKind.SubtractAssignmentExpression => SyntaxKind.SubtractExpression,
+                SyntaxKind.MultiplyAssignmentExpression => SyntaxKind.MultiplyExpression,
+                SyntaxKind.DivideAssignmentExpression => SyntaxKind.DivideExpression,
+                SyntaxKind.ModuloAssignmentExpression => SyntaxKind.ModuloExpression,
+                _ => SyntaxKind.None
+            };
+            return LowerFloatingBinary(binKind, left, right, isDouble, "=");
         }
+        var is64 = opType.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
+        var isSigned = opType.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64;
+        if (kind is SyntaxKind.DivideAssignmentExpression or SyntaxKind.ModuloAssignmentExpression)
+            return EmitGuardedDivRem(location, kind == SyntaxKind.DivideAssignmentExpression, opType, is64, isSigned, left, right, state, pre);
         var p = isSigned ? (is64 ? "i64" : "i32") : (is64 ? "u64" : "u32");
         context.UsesIntHelpers = true;
-        return assign.Kind() switch
+        return kind switch
         {
-            SyntaxKind.AddAssignmentExpression when isSigned => $"{left} = csharp2cuda_{p}_add({left}, {right})",
-            SyntaxKind.SubtractAssignmentExpression when isSigned => $"{left} = csharp2cuda_{p}_sub({left}, {right})",
-            SyntaxKind.MultiplyAssignmentExpression when isSigned => $"{left} = csharp2cuda_{p}_mul({left}, {right})",
-            SyntaxKind.LeftShiftAssignmentExpression => $"{left} = csharp2cuda_{p}_shl({left}, {right})",
-            SyntaxKind.RightShiftAssignmentExpression => $"{left} = csharp2cuda_{p}_shr({left}, {right})",
-            SyntaxKind.UnsignedRightShiftAssignmentExpression => $"{left} = csharp2cuda_{p}_{(isSigned ? "ushr" : "shr")}({left}, {right})",
-            _ => $"{left} {assign.OperatorToken.Text} {right}"
+            SyntaxKind.AddAssignmentExpression when isSigned => $"csharp2cuda_{p}_add({left}, {right})",
+            SyntaxKind.AddAssignmentExpression => $"({left} + {right})",
+            SyntaxKind.SubtractAssignmentExpression when isSigned => $"csharp2cuda_{p}_sub({left}, {right})",
+            SyntaxKind.SubtractAssignmentExpression => $"({left} - {right})",
+            SyntaxKind.MultiplyAssignmentExpression when isSigned => $"csharp2cuda_{p}_mul({left}, {right})",
+            SyntaxKind.MultiplyAssignmentExpression => $"({left} * {right})",
+            SyntaxKind.LeftShiftAssignmentExpression => $"csharp2cuda_{p}_shl({left}, {right})",
+            SyntaxKind.RightShiftAssignmentExpression => $"csharp2cuda_{p}_shr({left}, {right})",
+            SyntaxKind.UnsignedRightShiftAssignmentExpression => $"csharp2cuda_{p}_{(isSigned ? "ushr" : "shr")}({left}, {right})",
+            SyntaxKind.AndAssignmentExpression => $"({left} & {right})",
+            SyntaxKind.OrAssignmentExpression => $"({left} | {right})",
+            SyntaxKind.ExclusiveOrAssignmentExpression => $"({left} ^ {right})",
+            _ => right
         };
+    }
+
+    private string ConvertValueToType(string value, ITypeSymbol source, ITypeSymbol target)
+    {
+        if (source.SpecialType == target.SpecialType)
+            return value;
+        if (source.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
+            CudaMarkedMethodTranspiler.IsIntegralType(target))
+        {
+            context.UsesFloatToIntHelpers = true;
+            var prefix = source.SpecialType == SpecialType.System_Double ? "f64" : "f32";
+            var suffix = target.SpecialType switch
+            {
+                SpecialType.System_SByte => "i8",
+                SpecialType.System_Byte => "u8",
+                SpecialType.System_Int16 => "i16",
+                SpecialType.System_UInt16 or SpecialType.System_Char => "u16",
+                SpecialType.System_Int32 => "i32",
+                SpecialType.System_UInt32 => "u32",
+                SpecialType.System_Int64 => "i64",
+                SpecialType.System_UInt64 => "u64",
+                _ => "i32"
+            };
+            return $"csharp2cuda_{prefix}_to_{suffix}({value})";
+        }
+        if (CudaMarkedMethodTranspiler.IsIntegralType(source) &&
+            target.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64)
+        {
+            context.UsesIntHelpers = true;
+            return target.SpecialType switch
+            {
+                SpecialType.System_SByte => $"csharp2cuda_i8_from_bits((unsigned int)({value}))",
+                SpecialType.System_Int16 => $"csharp2cuda_i16_from_bits((unsigned int)({value}))",
+                SpecialType.System_Int32 => $"csharp2cuda_i32_from_bits((unsigned int)({value}))",
+                SpecialType.System_Int64 => $"csharp2cuda_i64_from_bits((unsigned long long)({value}))",
+                _ => $"({FormatType(target)})({value})"
+            };
+        }
+        return $"({FormatType(target)})({value})";
     }
 
     private string LowerElementAccess(ElementAccessExpressionSyntax element, EmitState state, List<string> pre)
@@ -1158,16 +1299,25 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
     private string LowerThrowIfRange(IMethodSymbol method, InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
         var aExpr = invocation.ArgumentList.Arguments[0].Expression;
-        var aType = state.Method.Model.GetTypeInfo(aExpr).Type;
-        var isDouble = aType?.SpecialType == SpecialType.System_Double;
-        var isFloat = aType?.SpecialType == SpecialType.System_Single;
-        var a = LowerExpression(aExpr, state, pre);
-        var b = invocation.ArgumentList.Arguments.Count >= 2
-            ? LowerExpression(invocation.ArgumentList.Arguments[1].Expression, state, pre)
-            : "0";
+        var aType = state.Method.Model.GetTypeInfo(aExpr).Type!;
+        var isDouble = aType.SpecialType == SpecialType.System_Double;
+        var isFloat = aType.SpecialType == SpecialType.System_Single;
+        var aRaw = LowerExpression(aExpr, state, pre);
+        var aTemp = state.NextTemp("c2c_a");
+        pre.Add($"{FormatType(aType)} {aTemp} = {aRaw};");
+        var b = "0";
+        if (invocation.ArgumentList.Arguments.Count >= 2)
+        {
+            var bExpr = invocation.ArgumentList.Arguments[1].Expression;
+            var bType = state.Method.Model.GetTypeInfo(bExpr).Type!;
+            var bRaw = LowerExpression(bExpr, state, pre);
+            var bTemp = state.NextTemp("c2c_b");
+            pre.Add($"{FormatType(bType)} {bTemp} = {bRaw};");
+            b = bTemp;
+        }
         var cond = isDouble || isFloat
-            ? BuildFloatingThrowIfCondition(method, invocation.GetLocation(), a, b, isDouble, state)
-            : BuildIntegerThrowIfCondition(method, invocation.GetLocation(), a, b, state);
+            ? BuildFloatingThrowIfCondition(method, invocation.GetLocation(), aTemp, b, isDouble, state)
+            : BuildIntegerThrowIfCondition(method, invocation.GetLocation(), aTemp, b, state);
         if (cond is null)
             return string.Empty;
         var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
@@ -1257,9 +1407,19 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
     private string LowerInterlocked(IMethodSymbol method, InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
         var targetExpr = invocation.ArgumentList.Arguments[0].Expression;
-        var target = LowerExpression(targetExpr, state, pre);
         var targetType = state.Method.Model.GetTypeInfo(targetExpr).Type;
-        var is64 = targetType?.SpecialType == SpecialType.System_Int64;
+        if (targetType?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_Int64))
+        {
+            context.RefuseMethod(
+                method,
+                state.Method.Symbol,
+                invocation.GetLocation(),
+                $"Interlocked on '{targetType?.ToDisplayString()}' is not supported in Slice 2A",
+                "Use int or long with Interlocked");
+            return "0";
+        }
+        var target = LowerExpression(targetExpr, state, pre);
+        var is64 = targetType.SpecialType == SpecialType.System_Int64;
         var p = is64 ? "i64" : "i32";
         context.UsesIntHelpers = true;
         switch (method.Name)

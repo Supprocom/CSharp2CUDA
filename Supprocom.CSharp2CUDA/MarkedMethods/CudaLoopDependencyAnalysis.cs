@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -102,16 +103,32 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
             return UnclearVerdict(syntax, variableName, "the loop body could not be analyzed", line, attributeOrder);
 
         var declaredInside = CollectDeclaredLocals(bodyOp);
-        var aliases = BuildAliasMap(bodyOp);
-        if (TryFindCarriedScalarDependency(bodyOp, declaredInside, variableName, out var carriedVar, out var carriedLine))
+        var (aliases, refTargets) = BuildAliasAndRefMaps(method, syntax, bodyOp);
+        var allOps = CollectLoopOperations(loopOp, bodyOp);
+
+        if (TryFindCarriedScalarDependency(allOps, declaredInside, refTargets, variableName, out var carriedVar, out var carriedLine))
             return new MarkedLoopVerdict(syntax, variableName, MarkedLoopVerdictKind.LoopCarriedDependency, carriedVar, carriedLine > 0 ? carriedLine : line, attributeOrder);
-        if (TryFindCarriedIndexedOrAliasedDependency(method, bodyOp, aliases, variableName, out var carriedArray, out var arrayLine))
+        if (TryFindCarriedIndexedOrCallDependency(allOps, aliases, refTargets, variableName, out var carriedArray, out var arrayLine))
             return new MarkedLoopVerdict(syntax, variableName, MarkedLoopVerdictKind.LoopCarriedDependency, carriedArray, arrayLine > 0 ? arrayLine : line, attributeOrder);
-        if (TryFindUnclearForHeader(syntax, bodyOp, declaredInside, variableName, out var headerReason))
+        if (TryFindUnclearForHeader(syntax, bodyOp, variableName, out var headerReason))
             return UnclearVerdict(syntax, variableName, headerReason, line, attributeOrder);
-        if (TryFindUnclearDependency(bodyOp, aliases, variableName, out var reason))
+        if (TryFindUnclearDependency(allOps, aliases, variableName, out var reason))
             return UnclearVerdict(syntax, variableName, reason, line, attributeOrder);
         return new MarkedLoopVerdict(syntax, variableName, MarkedLoopVerdictKind.ProvenIndependent, string.Empty, line, attributeOrder);
+    }
+
+    private static List<IOperation> CollectLoopOperations(IOperation loopOp, IOperation bodyOp)
+    {
+        var ops = new List<IOperation>();
+        if (loopOp is IForLoopOperation forLoop)
+        {
+            if (forLoop.Condition is not null)
+                ops.AddRange(forLoop.Condition.DescendantsAndSelf());
+            foreach (var atBottom in forLoop.AtLoopBottom)
+                ops.AddRange(atBottom.DescendantsAndSelf());
+        }
+        ops.AddRange(bodyOp.DescendantsAndSelf());
+        return ops;
     }
 
     private static MarkedLoopVerdict UnclearVerdict(
@@ -179,26 +196,49 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         return set;
     }
 
-    private static Dictionary<string, string> BuildAliasMap(IOperation body)
+    private static (Dictionary<string, string> Aliases, Dictionary<string, (string ArrayName, List<string> Indices)> RefTargets)
+        BuildAliasAndRefMaps(MarkedMethodPlan method, StatementSyntax loopSyntax, IOperation bodyOp)
     {
-        var parent = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var node in body.DescendantsAndSelf())
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        var refTargets = new Dictionary<string, (string, List<string>)>(StringComparer.Ordinal);
+        if (method.Syntax.Body is { } methodBody && method.Model.GetOperation(methodBody) is { } methodRoot)
         {
-            if (node is IVariableDeclaratorOperation decl &&
-                decl.Initializer?.Value is { } init &&
-                TryExtractBaseName(init, out var target))
+            foreach (var node in methodRoot.DescendantsAndSelf())
             {
-                parent[decl.Symbol.Name] = target;
-            }
-            else if (node is ISimpleAssignmentOperation assign &&
-                     TryExtractBaseName(assign.Target, out var lhs) &&
-                     TryExtractBaseName(assign.Value, out var rhs) &&
-                     !string.Equals(lhs, rhs, StringComparison.Ordinal))
-            {
-                parent[lhs] = rhs;
+                if (node.Syntax.SpanStart >= loopSyntax.SpanStart)
+                    continue;
+                RecordAliasOrRef(node, aliases, refTargets);
             }
         }
-        return parent;
+        foreach (var node in bodyOp.DescendantsAndSelf())
+            RecordAliasOrRef(node, aliases, refTargets);
+        return (aliases, refTargets);
+    }
+
+    private static void RecordAliasOrRef(
+        IOperation node,
+        Dictionary<string, string> aliases,
+        Dictionary<string, (string ArrayName, List<string> Indices)> refTargets)
+    {
+        if (node is IVariableDeclaratorOperation decl && decl.Initializer?.Value is { } init)
+        {
+            if (decl.Symbol.RefKind != RefKind.None &&
+                TryGetIndexedAccess(init, aliases, out var arrName, out var arrIdx))
+            {
+                refTargets[decl.Symbol.Name] = (arrName, arrIdx);
+            }
+            else if (TryExtractBaseName(init, out var target))
+            {
+                aliases[decl.Symbol.Name] = target;
+            }
+        }
+        else if (node is ISimpleAssignmentOperation assign &&
+                 TryExtractBaseName(assign.Target, out var lhs) &&
+                 TryExtractBaseName(assign.Value, out var rhs) &&
+                 !string.Equals(lhs, rhs, StringComparison.Ordinal))
+        {
+            aliases[lhs] = rhs;
+        }
     }
 
     private static string ResolveAlias(string name, Dictionary<string, string> aliases)
@@ -234,7 +274,6 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
     private static bool TryFindUnclearForHeader(
         StatementSyntax syntax,
         IOperation body,
-        HashSet<ISymbol> declaredInside,
         string loopVar,
         out string reason)
     {
@@ -263,7 +302,6 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
                 return true;
             }
         }
-        _ = declaredInside;
         reason = string.Empty;
         return false;
     }
@@ -284,8 +322,9 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         op is IParameterReferenceOperation p && string.Equals(p.Parameter.Name, name, StringComparison.Ordinal);
 
     private static bool TryFindCarriedScalarDependency(
-        IOperation body,
+        List<IOperation> ops,
         HashSet<ISymbol> declaredInside,
+        Dictionary<string, (string ArrayName, List<string> Indices)> refTargets,
         string loopVar,
         out string variableName,
         out int line)
@@ -293,7 +332,7 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         var written = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
         var read = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
-        foreach (var node in body.DescendantsAndSelf())
+        foreach (ref readonly var node in CollectionsMarshal.AsSpan(ops))
         {
             switch (node)
             {
@@ -308,7 +347,15 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
                     RecordScalarWrite(increment.Target, declaredInside, loopVar, written);
                     RecordScalarRead(increment.Target, declaredInside, loopVar, read);
                     break;
-                case ILocalReferenceOperation localRef when !IsDirectAssignmentTarget(localRef):
+                case IInvocationOperation inv when IsInterlockedOrRefScalarCall(inv, out var target, out var callLine):
+                    if (target is not null && GetScalarSymbol(target) is { } sym && !declaredInside.Contains(sym))
+                    {
+                        variableName = sym.Name;
+                        line = callLine;
+                        return true;
+                    }
+                    break;
+                case ILocalReferenceOperation localRef when !IsDirectAssignmentTarget(localRef) && !refTargets.ContainsKey(localRef.Local.Name):
                     RecordScalarRead(localRef, declaredInside, loopVar, read);
                     break;
                 case IParameterReferenceOperation paramRef when !IsDirectAssignmentTarget(paramRef):
@@ -335,6 +382,25 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         }
         variableName = string.Empty;
         line = 0;
+        return false;
+    }
+
+    private static bool IsInterlockedOrRefScalarCall(IInvocationOperation inv, out IOperation? target, out int line)
+    {
+        line = inv.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        if (string.Equals(inv.TargetMethod.ContainingType?.ToDisplayString(), "System.Threading.Interlocked", StringComparison.Ordinal) &&
+            inv.Arguments.Length >= 1)
+        {
+            target = inv.Arguments[0].Value;
+            return true;
+        }
+        var refArg = inv.Arguments.FirstOrDefault(static a => a.Parameter?.RefKind is RefKind.Ref or RefKind.Out && a.Value.Type?.IsValueType == true);
+        if (refArg is not null)
+        {
+            target = refArg.Value;
+            return true;
+        }
+        target = null;
         return false;
     }
 
@@ -373,65 +439,88 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
     private static bool IsDirectAssignmentTarget(IOperation operation) =>
         operation.Parent is ISimpleAssignmentOperation assignment && ReferenceEquals(assignment.Target, operation);
 
-    private bool TryFindCarriedIndexedOrAliasedDependency(
-        MarkedMethodPlan method,
-        IOperation body,
+    private bool TryFindCarriedIndexedOrCallDependency(
+        List<IOperation> ops,
         Dictionary<string, string> aliases,
+        Dictionary<string, (string ArrayName, List<string> Indices)> refTargets,
         string loopVar,
         out string arrayName,
         out int line)
     {
         var writes = new Dictionary<string, List<(int Line, List<string> Indices)>>(StringComparer.Ordinal);
         var reads = new Dictionary<string, List<(int Line, List<string> Indices)>>(StringComparer.Ordinal);
-        CollectIndexedAccesses(body, aliases, writes, reads);
+        CollectIndexedAccesses(ops, aliases, refTargets, writes, reads);
 
-        foreach (var node in body.DescendantsAndSelf().OfType<IInvocationOperation>())
+        foreach (var node in ops.OfType<IInvocationOperation>())
         {
-            if (TryCheckMutatingCallConflict(node, aliases, writes, reads, out arrayName, out line))
+            if (TryCheckMutatingCallConflict(node, aliases, out arrayName, out line))
                 return true;
         }
 
         foreach (var (rootArray, writeList) in writes)
         {
+            if (writeList.Any(w => IsLoopInvariantIndexList(w.Indices, loopVar)))
+            {
+                arrayName = rootArray;
+                line = writeList.First(w => IsLoopInvariantIndexList(w.Indices, loopVar)).Line;
+                return true;
+            }
             if (!reads.TryGetValue(rootArray, out var readList))
                 continue;
-            var allWritesSimple = writeList.All(w => IsPureLoopVarIndex(w.Indices, loopVar));
-            var allReadsSimple = readList.All(r => IsPureLoopVarIndex(r.Indices, loopVar));
-            if (!allWritesSimple || !allReadsSimple)
+            if (!writeList.All(w => IsPureLoopVarIndex(w.Indices, loopVar)) ||
+                !readList.All(r => IsPureLoopVarIndex(r.Indices, loopVar)))
             {
                 arrayName = rootArray;
                 line = writeList[0].Line;
                 return true;
             }
         }
-        _ = method;
         arrayName = string.Empty;
         line = 0;
         return false;
     }
 
+    private static bool IsLoopInvariantIndexList(List<string> indices, string loopVar) =>
+        indices.Count > 0 && indices.All(idx => !MentionsIdentifier(idx, loopVar));
+
+    private static bool MentionsIdentifier(string expression, string identifier)
+    {
+        var pos = 0;
+        while ((pos = expression.IndexOf(identifier, pos, StringComparison.Ordinal)) >= 0)
+        {
+            var leftOk = pos == 0 || !char.IsLetterOrDigit(expression[pos - 1]) && expression[pos - 1] != '_';
+            var end = pos + identifier.Length;
+            var rightOk = end >= expression.Length || !char.IsLetterOrDigit(expression[end]) && expression[end] != '_';
+            if (leftOk && rightOk)
+                return true;
+            pos = end;
+        }
+        return false;
+    }
+
     private static void CollectIndexedAccesses(
-        IOperation body,
+        List<IOperation> ops,
         Dictionary<string, string> aliases,
+        Dictionary<string, (string ArrayName, List<string> Indices)> refTargets,
         Dictionary<string, List<(int Line, List<string> Indices)>> writes,
         Dictionary<string, List<(int Line, List<string> Indices)>> reads)
     {
-        foreach (var node in body.DescendantsAndSelf())
+        foreach (ref readonly var node in CollectionsMarshal.AsSpan(ops))
         {
             var nodeLine = node.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             if (node is ISimpleAssignmentOperation assignment &&
-                TryGetIndexedAccess(assignment.Target, aliases, out var targetName, out var targetIndices))
+                TryResolveWriteTarget(assignment.Target, aliases, refTargets, out var targetName, out var targetIndices))
             {
                 AddAccess(writes, targetName, nodeLine, targetIndices);
             }
             else if (node is ICompoundAssignmentOperation compound &&
-                     TryGetIndexedAccess(compound.Target, aliases, out var compName, out var compIndices))
+                     TryResolveWriteTarget(compound.Target, aliases, refTargets, out var compName, out var compIndices))
             {
                 AddAccess(writes, compName, nodeLine, compIndices);
                 AddAccess(reads, compName, nodeLine, compIndices);
             }
             else if (node is IIncrementOrDecrementOperation inc &&
-                     TryGetIndexedAccess(inc.Target, aliases, out var incName, out var incIndices))
+                     TryResolveWriteTarget(inc.Target, aliases, refTargets, out var incName, out var incIndices))
             {
                 AddAccess(writes, incName, nodeLine, incIndices);
                 AddAccess(reads, incName, nodeLine, incIndices);
@@ -444,16 +533,37 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         }
     }
 
+    private static bool TryResolveWriteTarget(
+        IOperation target,
+        Dictionary<string, string> aliases,
+        Dictionary<string, (string ArrayName, List<string> Indices)> refTargets,
+        out string targetName,
+        out List<string> indices)
+    {
+        if (target is ILocalReferenceOperation local && refTargets.TryGetValue(local.Local.Name, out var mapped))
+        {
+            targetName = ResolveAlias(mapped.ArrayName, aliases);
+            indices = mapped.Indices;
+            return true;
+        }
+        return TryGetIndexedAccess(target, aliases, out targetName, out indices);
+    }
+
     private bool TryCheckMutatingCallConflict(
         IInvocationOperation invocation,
         Dictionary<string, string> aliases,
-        Dictionary<string, List<(int Line, List<string> Indices)>> writes,
-        Dictionary<string, List<(int Line, List<string> Indices)>> reads,
         out string arrayName,
         out int line)
     {
+        var callLine = invocation.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
         if (context.Methods.TryGetValue(invocation.TargetMethod, out var callee))
         {
+            if (callee.WritesAnyStatic)
+            {
+                arrayName = invocation.TargetMethod.Name;
+                line = callLine;
+                return true;
+            }
             for (var i = 0; i < invocation.Arguments.Length; i++)
             {
                 var ordinal = invocation.Arguments[i].Parameter?.Ordinal ?? i;
@@ -461,15 +571,9 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
                     continue;
                 if (TryExtractBaseName(invocation.Arguments[i].Value, out var raw))
                 {
-                    var root = ResolveAlias(raw, aliases);
-                    var callLine = invocation.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
-                    AddAccess(writes, root, callLine, ["*"]);
-                    if (reads.ContainsKey(root))
-                    {
-                        arrayName = root;
-                        line = callLine;
-                        return true;
-                    }
+                    arrayName = ResolveAlias(raw, aliases);
+                    line = callLine;
+                    return true;
                 }
             }
         }
@@ -492,9 +596,9 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         list.Add((line, indices));
     }
 
-    private bool TryFindUnclearDependency(IOperation body, Dictionary<string, string> aliases, string loopVar, out string reason)
+    private bool TryFindUnclearDependency(List<IOperation> ops, Dictionary<string, string> aliases, string loopVar, out string reason)
     {
-        foreach (var node in body.DescendantsAndSelf())
+        foreach (ref readonly var node in CollectionsMarshal.AsSpan(ops))
         {
             if (TryDescribeUnclearNode(node, aliases, loopVar, out reason))
                 return true;
