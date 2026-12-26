@@ -77,9 +77,13 @@ internal sealed partial class CudaMarkedMethodEmitter
     {
         if (state.Method.ForceSingleThread)
         {
+            if (TryEmitSequentialCheckedSum(forStmt, loopInfo, state, indent))
+                return;
             EmitPlainForStatement(forStmt, state, indent);
             return;
         }
+        if (TryEmitLoopPatternOrRewrite(forStmt, loopInfo, state, indent))
+            return;
         if (loopInfo.ExecutionMode is CudaLoopExecutionMode.SequentialQuiet or CudaLoopExecutionMode.SequentialWithFinding)
         {
             if (state.Method.HasParallelLoops && !loopInfo.Nesting.IsInsideParallelOuterLoop && !loopInfo.Nesting.RequiresCooperativeWait)

@@ -503,6 +503,14 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor ExactOrderSumLoop = new(
+        "CS2CUDA062",
+        "Exact-order sum loop",
+        "The loop over '{0}' adds '{1}' in C#'s order, which is slower than a free order. [CudaLoop(\"{0}\", CudaLoopOrder.Any)] allows a free order: the last digits can then differ from C#. CudaLoopOrder.AsWritten keeps C#'s order without this finding.",
+        Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor UnusedProjectOutputPath = new(
         "CS2CUDA063",
         "TranspileToCUDAOutputPath is not used",
@@ -654,6 +662,7 @@ internal static class CudaDiagnostics
         MisalignedPointerCast,
         ExcessiveLocalStorage,
         NoTranslation,
+        ExactOrderSumLoop,
         UnusedProjectOutputPath,
         MisalignedAddress,
         InvalidRestrictParameter,
