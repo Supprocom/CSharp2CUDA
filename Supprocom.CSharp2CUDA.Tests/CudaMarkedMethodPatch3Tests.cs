@@ -517,7 +517,7 @@ public sealed class CudaMarkedMethodPatch3Tests
         Assert.True(result.Succeeded, Format(result));
         AssertCooperativeNoSpinLock(result.Source);
         Assert.Contains("for (long long c2c_step_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("if ((dst[i] > cap)) dst[i] = cap;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("if ((dst[local_i] > cap)) dst[local_i] = cap;", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_thread() == 0 && (error == nullptr || error->code == 0)", result.Source, StringComparison.Ordinal);
         Assert.Contains("if (error != nullptr && error->code != 0) return;", result.Source, StringComparison.Ordinal);
     }
