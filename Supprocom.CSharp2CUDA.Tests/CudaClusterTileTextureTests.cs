@@ -106,7 +106,7 @@ public sealed class CudaClusterTileTextureTests
                 [CudaName("surf2Dread")] public static void surf2Dread<T>(out T data, cudaSurfaceObject_t s, int x, int y, cudaSurfaceBoundaryMode boundaryMode = cudaSurfaceBoundaryMode.cudaBoundaryModeTrap) where T : unmanaged { data = default; }
                 [CudaName("surf2Dwrite")] public static void surf2Dwrite<T>(T data, cudaSurfaceObject_t s, int x, int y, cudaSurfaceBoundaryMode boundaryMode = cudaSurfaceBoundaryMode.cudaBoundaryModeTrap) where T : unmanaged { }
                 [CudaName("cooperative_groups::this_cluster")] public static cluster_group this_cluster() => default;
-                [CudaName("cudaLaunchAttributeClusterDimension")] public static void launch(dim3 grid, dim3 block, dim3 cluster, Action kernel) { }
+                [CudaName("cudaLaunchAttributeClusterDimension")] public static void launchCluster(dim3 grid, dim3 block, dim3 cluster, Action kernel, int sharedBytes = 0) { }
             }
         }
         """;
@@ -196,10 +196,23 @@ public sealed class CudaClusterTileTextureTests
             [CudaGlobal(Name = "C"), ClusterDims(2, 1, 1)]
             public static void C(int* a) { a[0] = 1; }
             [CudaGlobal(Name = "k")]
-            public static void K(int* a) { CudaCalls.launch(new dim3(2u), new dim3(32u), new dim3(2u, 1u, 1u), () => C(a)); }
+            public static void K(int* a) { CudaCalls.launchCluster(new dim3(2u), new dim3(32u), new dim3(2u, 1u, 1u), () => C(a)); }
             """);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("C<<<(dim3(((unsigned int)(2u)))), (dim3(((unsigned int)(32u))))>>>(a)", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Row8bClusterLaunchWithExplicitSharedBytesEmitsThirdChevron()
+    {
+        var result = TranspileModule("""
+            [CudaGlobal(Name = "C"), ClusterDims(2, 1, 1)]
+            public static void C(int* a) { a[0] = 1; }
+            [CudaGlobal(Name = "k")]
+            public static void K(int* a) { CudaCalls.launchCluster(new dim3(2u), new dim3(32u), new dim3(2u, 1u, 1u), () => C(a), 256); }
+            """);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("C<<<(dim3(((unsigned int)(2u)))), (dim3(((unsigned int)(32u)))), (256)>>>(a)", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -209,7 +222,7 @@ public sealed class CudaClusterTileTextureTests
             [CudaGlobal(Name = "C")]
             public static void C(int* a) { a[0] = 1; }
             [CudaGlobal(Name = "k")]
-            public static void K(int* a) { CudaCalls.launch(new dim3(2u), new dim3(32u), new dim3(2u, 1u, 1u), () => C(a)); }
+            public static void K(int* a) { CudaCalls.launchCluster(new dim3(2u), new dim3(32u), new dim3(2u, 1u, 1u), () => C(a)); }
             """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA067");
     }
