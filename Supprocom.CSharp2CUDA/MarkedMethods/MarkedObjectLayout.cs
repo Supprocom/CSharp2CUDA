@@ -200,9 +200,9 @@ internal static class MarkedObjectLayout
 
     private static void LinkHierarchies(MarkedContext context)
     {
-        foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
             plan.DerivedPlans.Clear();
-        foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
         {
             if (plan.BasePlan is { } parent)
                 parent.DerivedPlans.Add(plan);
@@ -211,7 +211,7 @@ internal static class MarkedObjectLayout
 
     private static void MarkPolymorphicClasses(MarkedContext context)
     {
-        foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
         {
             if (plan.IsValueType)
                 continue;
@@ -222,7 +222,7 @@ internal static class MarkedObjectLayout
         while (changed)
         {
             changed = false;
-            foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+            foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
             {
                 if (!plan.IsPolymorphic)
                     continue;
@@ -231,7 +231,7 @@ internal static class MarkedObjectLayout
                     bp.IsPolymorphic = true;
                     changed = true;
                 }
-                foreach (var dp in CollectionsMarshal.AsSpan(plan.DerivedPlans))
+                foreach (ref readonly var dp in CollectionsMarshal.AsSpan(plan.DerivedPlans))
                 {
                     if (!dp.IsPolymorphic)
                     {
@@ -255,7 +255,7 @@ internal static class MarkedObjectLayout
 
     private static void BuildFlattenedFields(MarkedContext context)
     {
-        foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
         {
             plan.AllFields.Clear();
             var chain = new List<MarkedClassPlan>();
@@ -273,16 +273,16 @@ internal static class MarkedObjectLayout
         while (changed)
         {
             changed = false;
-            foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+            foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
             {
                 if (plan.IsValueType || !plan.NeedsHeap)
                     continue;
                 if (plan.BasePlan is { NeedsHeap: false } bp) { bp.NeedsHeap = true; changed = true; }
-                foreach (var dp in CollectionsMarshal.AsSpan(plan.DerivedPlans))
+                foreach (ref readonly var dp in CollectionsMarshal.AsSpan(plan.DerivedPlans))
                 {
                     if (!dp.NeedsHeap) { dp.NeedsHeap = true; changed = true; }
                 }
-                foreach (var field in CollectionsMarshal.AsSpan(plan.DeclaredFields))
+                foreach (ref readonly var field in CollectionsMarshal.AsSpan(plan.DeclaredFields))
                 {
                     if (MarkReferencedClassHeap(field.Type, context))
                         changed = true;
@@ -293,13 +293,13 @@ internal static class MarkedObjectLayout
 
     private static void MarkDirectHeapReasons(MarkedContext context)
     {
-        foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
         {
             if (plan.IsValueType)
                 continue;
             if (plan.IsPolymorphic || IsSelfReferential(plan, context))
                 plan.NeedsHeap = true;
-            foreach (var field in CollectionsMarshal.AsSpan(plan.DeclaredFields))
+            foreach (ref readonly var field in CollectionsMarshal.AsSpan(plan.DeclaredFields))
             {
                 MarkTypeHeap(field.Type, context);
                 MarkContainerElementHeap(field.Type, context);
@@ -410,7 +410,7 @@ internal static class MarkedObjectLayout
         while (stack.Count > 0)
         {
             var cur = stack.Pop();
-            foreach (var field in CollectionsMarshal.AsSpan(cur.DeclaredFields))
+            foreach (ref readonly var field in CollectionsMarshal.AsSpan(cur.DeclaredFields))
             {
                 var ft = UnwrapElementType(field.Type);
                 if (SymbolEqualityComparer.Default.Equals(ft, start.Symbol))
@@ -436,17 +436,17 @@ internal static class MarkedObjectLayout
     private static void DiscoverConcreteOverrides(MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
         var methods = context.Methods.Values.Where(static m => m.IsInstanceMember && (m.Symbol.IsVirtual || m.Symbol.IsAbstract || m.Symbol.IsOverride)).ToList();
-        foreach (var method in CollectionsMarshal.AsSpan(methods))
+        foreach (ref readonly var method in CollectionsMarshal.AsSpan(methods))
             DiscoverMethodOverrides(method, context, queue);
         var props = context.PropertyPlans.Values.Where(static p => p.Symbol.IsVirtual || p.Symbol.IsAbstract || p.Symbol.IsOverride).ToList();
-        foreach (var prop in CollectionsMarshal.AsSpan(props))
+        foreach (ref readonly var prop in CollectionsMarshal.AsSpan(props))
             DiscoverPropertyOverrides(prop, context);
     }
 
     private static void DiscoverMethodOverrides(MarkedMethodPlan method, MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
         var root = GetHierarchyRoot(method.OwnerClass!);
-        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
+        foreach (ref readonly var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var impl = FindOverrideOnType(concrete.Symbol, method.Symbol);
             if (impl is null || context.Methods.ContainsKey(impl))
@@ -466,7 +466,7 @@ internal static class MarkedObjectLayout
     private static void DiscoverPropertyOverrides(MarkedPropertyPlan prop, MarkedContext context)
     {
         var root = GetHierarchyRoot(prop.Owner);
-        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
+        foreach (ref readonly var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var over = FindPropertyOverrideOnType(concrete.Symbol, prop.Symbol);
             if (over is null || context.PropertyPlans.ContainsKey(over))
@@ -525,7 +525,7 @@ internal static class MarkedObjectLayout
             var cur = stack.Pop();
             if (!cur.IsAbstract)
                 list.Add(cur);
-            foreach (var d in CollectionsMarshal.AsSpan(cur.DerivedPlans))
+            foreach (ref readonly var d in CollectionsMarshal.AsSpan(cur.DerivedPlans))
                 stack.Push(d);
         }
         list.Sort(static (a, b) => string.Compare(a.Symbol.ToDisplayString(), b.Symbol.ToDisplayString(), StringComparison.Ordinal));
@@ -560,7 +560,7 @@ internal static class MarkedObjectLayout
     private static void AssignTypeTags(MarkedContext context)
     {
         var roots = context.ClassList.Where(static c => c.IsPolymorphic && c.BasePlan is null).ToList();
-        foreach (var root in CollectionsMarshal.AsSpan(roots))
+        foreach (ref readonly var root in CollectionsMarshal.AsSpan(roots))
         {
             var concretes = GetConcreteTypes(root);
             for (var i = 0; i < concretes.Count; i++)
@@ -585,7 +585,7 @@ internal static class MarkedObjectLayout
         while (changed)
         {
             changed = false;
-            foreach (var caller in CollectionsMarshal.AsSpan(context.Methods.Values.ToList()))
+            foreach (ref readonly var caller in CollectionsMarshal.AsSpan(context.Methods.Values.ToList()))
             {
                 if (caller.IsUnspecializedTemplate)
                     continue;
@@ -602,7 +602,7 @@ internal static class MarkedObjectLayout
             }
             ScanCtorAndPropSpecializations(templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
         }
-        foreach (var template in CollectionsMarshal.AsSpan(templates))
+        foreach (ref readonly var template in CollectionsMarshal.AsSpan(templates))
             template.IsUnspecializedTemplate = hasSpecializedClone.Contains(template.Symbol) && !hasUnspecializedCaller.Contains(template.Symbol);
     }
 
@@ -816,7 +816,7 @@ internal static class MarkedObjectLayout
     {
         var result = new List<MarkedClassPlan>(context.ClassList.Count);
         var state = new Dictionary<MarkedClassPlan, int>();
-        foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
         {
             if (state.GetValueOrDefault(plan) == 0)
                 VisitTypeForEmitOrder(plan, context, state, result);
@@ -833,7 +833,7 @@ internal static class MarkedObjectLayout
         state[plan] = 1;
         if (plan.BasePlan is { } bp && state.GetValueOrDefault(bp) == 0)
             VisitTypeForEmitOrder(bp, context, state, result);
-        foreach (var field in CollectionsMarshal.AsSpan(plan.DeclaredFields))
+        foreach (ref readonly var field in CollectionsMarshal.AsSpan(plan.DeclaredFields))
         {
             if (field.Type is INamedTypeSymbol fn &&
                 context.ClassPlans.TryGetValue(fn, out var fp) &&

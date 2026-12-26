@@ -778,7 +778,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         pre.Add($"switch ({objExpr}->type)");
         pre.Add("{");
         var root = GetHierarchyRoot(basePlan.Owner);
-        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
+        foreach (ref readonly var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var over = FindPropertyOverrideOnType(concrete.Symbol, prop);
             if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan) || overPlan.GetterName is not { } gn)
@@ -829,7 +829,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         pre.Add($"switch ({objExpr}->type)");
         pre.Add("{");
         var root = GetHierarchyRoot(ownerPlan);
-        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
+        foreach (ref readonly var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var impl = FindOverrideOnType(concrete.Symbol, method);
             if (impl is null || !context.Methods.TryGetValue(impl, out var implPlan))
@@ -948,7 +948,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         pre.Add($"switch ({objExpr}->type)");
         pre.Add("{");
         var root = GetHierarchyRoot(basePlan.Owner);
-        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
+        foreach (ref readonly var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var over = FindPropertyOverrideOnType(concrete.Symbol, prop);
             if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan) || overPlan.SetterName is not { } sn)

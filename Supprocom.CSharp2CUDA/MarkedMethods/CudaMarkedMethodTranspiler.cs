@@ -227,7 +227,7 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void ScanPendingConstructors(HashSet<IMethodSymbol> scanned, MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
-        foreach (var ctor in CollectionsMarshal.AsSpan(context.ConstructorPlans.Values.ToList()))
+        foreach (ref readonly var ctor in CollectionsMarshal.AsSpan(context.ConstructorPlans.Values.ToList()))
         {
             if (!scanned.Add(ctor.Symbol))
                 continue;
@@ -244,7 +244,7 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void ScanPendingProperties(HashSet<IPropertySymbol> scanned, MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
-        foreach (var prop in CollectionsMarshal.AsSpan(context.PropertyPlans.Values.ToList()))
+        foreach (ref readonly var prop in CollectionsMarshal.AsSpan(context.PropertyPlans.Values.ToList()))
         {
             if (!scanned.Add(prop.Symbol))
                 continue;
@@ -308,7 +308,7 @@ internal static class CudaMarkedMethodTranspiler
     private static void AssignObjectMemberNames(MarkedContext context)
     {
         var usedTypes = new HashSet<string>(context.StructNames.Values, StringComparer.Ordinal);
-        foreach (var plan in CollectionsMarshal.AsSpan(context.ClassList))
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
         {
             if (!context.StructNames.TryGetValue(plan.Symbol, out var name))
             {
@@ -953,7 +953,7 @@ internal static class CudaMarkedMethodTranspiler
             return false;
         var changed = false;
         var root = GetHierarchyRoot(prop.Owner);
-        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
+        foreach (ref readonly var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var over = FindPropertyOverrideOnType(concrete.Symbol, prop.Symbol);
             if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan))
@@ -1437,7 +1437,7 @@ internal static class CudaMarkedMethodTranspiler
         if (method.IsInstanceMember && method.OwnerClass is not null && (method.Symbol.IsVirtual || method.Symbol.IsAbstract || method.Symbol.IsOverride))
         {
             var classRoot = GetHierarchyRoot(method.OwnerClass);
-            foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(classRoot)))
+            foreach (ref readonly var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(classRoot)))
             {
                 var impl = FindOverrideOnType(concrete.Symbol, method.Symbol);
                 if (impl is not null && context.Methods.TryGetValue(impl, out var implPlan) && PropagateCalleeFlags(method, implPlan))
