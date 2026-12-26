@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -120,11 +121,15 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
         if (userOperator is not null && !plan.IsCudaInt32Type(userOperator.ContainingType))
         {
             // A record's generated == calls only the Equals methods that records declare.
-            var called = CudaEmissionPlan.IsGeneratedRecordMember(userOperator)
-                ? CudaEmissionPlan.GetComparedEquals(userOperator.Parameters[0].Type)
-                : [userOperator];
-            foreach (var method in called)
-                NoteCall(method, [], access);
+            if (CudaEmissionPlan.IsGeneratedRecordMember(userOperator))
+            {
+                foreach (var method in CudaEmissionPlan.GetComparedEquals(userOperator.Parameters[0].Type))
+                    NoteCall(method, [], access);
+            }
+            else
+            {
+                NoteCall(userOperator, [], access);
+            }
         }
         // A declared Deconstruct and the conversion operators of elements are called without a node of their own.
         foreach (var method in plan.GetImplicitCalls(operation))
@@ -133,7 +138,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
 
     private void NoteCall(
         IMethodSymbol method,
-        IEnumerable<IArgumentOperation> arguments,
+        ImmutableArray<IArgumentOperation> arguments,
         CudaOperandAccess access)
     {
         if (!plan.IsPureCall(method))
@@ -143,7 +148,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
         NoteRefArguments(arguments, access);
     }
 
-    private void NoteRefArguments(IEnumerable<IArgumentOperation> arguments, CudaOperandAccess access)
+    private void NoteRefArguments(ImmutableArray<IArgumentOperation> arguments, CudaOperandAccess access)
     {
         foreach (var argument in arguments)
         {
@@ -243,34 +248,44 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
             (function.Syntax.ExpressionBody is { } arrow ? function.Model.GetOperation(arrow) : null);
         if (root is null)
             return result;
-        foreach (var operation in root.DescendantsAndSelf())
-        {
-            switch (operation)
-            {
-                case IAddressOfOperation address:
-                    AddRoot(address.Reference, result);
-                    break;
-                case IArgumentOperation { Parameter.RefKind: not RefKind.None } argument:
-                    AddRoot(argument.Value, result);
-                    break;
-                case IVariableDeclaratorOperation { Symbol.RefKind: not RefKind.None, Initializer: { } initializer }:
-                    AddRoot(initializer.Value, result);
-                    break;
-                case ISimpleAssignmentOperation { IsRef: true } assignment:
-                    AddRoot(assignment.Value, result);
-                    break;
-                case ILocalFunctionOperation or IAnonymousFunctionOperation:
-                    foreach (var inner in operation.Descendants())
-                    {
-                        if (inner is ILocalReferenceOperation local)
-                            result.Add(local.Local);
-                        else if (inner is IParameterReferenceOperation parameter)
-                            result.Add(parameter.Parameter);
-                    }
-                    break;
-            }
-        }
+        CollectEscaped(root, result);
         return result;
+    }
+
+    private static void CollectEscaped(IOperation operation, HashSet<ISymbol> result)
+    {
+        switch (operation)
+        {
+            case IAddressOfOperation address:
+                AddRoot(address.Reference, result);
+                break;
+            case IArgumentOperation { Parameter.RefKind: not RefKind.None } argument:
+                AddRoot(argument.Value, result);
+                break;
+            case IVariableDeclaratorOperation { Symbol.RefKind: not RefKind.None, Initializer: { } initializer }:
+                AddRoot(initializer.Value, result);
+                break;
+            case ISimpleAssignmentOperation { IsRef: true } assignment:
+                AddRoot(assignment.Value, result);
+                break;
+            case ILocalFunctionOperation or IAnonymousFunctionOperation:
+                CollectCapturedSymbols(operation, result);
+                return;
+        }
+        foreach (var child in operation.ChildOperations)
+            CollectEscaped(child, result);
+    }
+
+    private static void CollectCapturedSymbols(IOperation operation, HashSet<ISymbol> result)
+    {
+        foreach (var child in operation.ChildOperations)
+        {
+            if (child is ILocalReferenceOperation local)
+                result.Add(local.Local);
+            else if (child is IParameterReferenceOperation parameter)
+                result.Add(parameter.Parameter);
+            CollectCapturedSymbols(child, result);
+        }
     }
 
     private static void AddRoot(IOperation operation, HashSet<ISymbol> set)
