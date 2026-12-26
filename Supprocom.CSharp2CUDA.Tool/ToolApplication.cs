@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
-using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.CodeAnalysis;
 
 namespace Supprocom.CSharp2CUDA.Tool;
@@ -36,6 +37,11 @@ internal static class ToolApplication
                     output,
                     error,
                     cancellationToken).ConfigureAwait(false),
+                ToolCommandKind.Transpile => await TranspileAsync(
+                    command,
+                    output,
+                    error,
+                    cancellationToken).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("The command kind is not valid.")
             };
         }
@@ -63,22 +69,44 @@ internal static class ToolApplication
         return 0;
     }
 
+    private static CudaTranspilationCacheOptions CreateCacheOptions(ToolCommand command) =>
+        command.NoCache
+            ? new CudaTranspilationCacheOptions { EnableMemoryCache = false }
+            : new CudaTranspilationCacheOptions
+            {
+                EnableMemoryCache = true,
+                DiskCacheDirectory = command.CacheDirectory is null
+                    ? null
+                    : Path.GetFullPath(command.CacheDirectory)
+            };
+
     private static async Task<int> CheckAsync(
         ToolCommand command,
         TextWriter output,
         TextWriter error,
         CancellationToken cancellationToken)
     {
+        var cacheOptions = CreateCacheOptions(command);
         using var project = await CudaProjectLoader.LoadAsync(
             command.ProjectPath!,
             error,
             cancellationToken).ConfigureAwait(false);
         var method = CudaMethodSelector.Select(project.Compilation, command.Method!);
-        var rows = new[]
-        {
-            CheckMapping(project, method, CudaAdapterMapping.Elementwise, error),
-            CheckMapping(project, method, CudaAdapterMapping.SingleThread, error)
-        };
+        using var elementwiseErrors = new StringWriter();
+        using var singleThreadErrors = new StringWriter();
+        var elementwiseTask = Task.Run(
+            () => CheckMapping(project, method, CudaAdapterMapping.Elementwise, elementwiseErrors, cacheOptions),
+            cancellationToken);
+        var singleThreadTask = Task.Run(
+            () => CheckMapping(project, method, CudaAdapterMapping.SingleThread, singleThreadErrors, cacheOptions),
+            cancellationToken);
+        var rows = await Task.WhenAll(elementwiseTask, singleThreadTask).ConfigureAwait(false);
+        var firstErrors = elementwiseErrors.ToString();
+        if (firstErrors.Length > 0)
+            await error.WriteAsync(firstErrors).ConfigureAwait(false);
+        var secondErrors = singleThreadErrors.ToString();
+        if (secondErrors.Length > 0)
+            await error.WriteAsync(secondErrors).ConfigureAwait(false);
 
         await output.WriteLineAsync($"Project: {project.Model.ProjectPath}").ConfigureAwait(false);
         await output.WriteLineAsync($"Method: {method.CanonicalName}").ConfigureAwait(false);
@@ -99,7 +127,8 @@ internal static class ToolApplication
         CudaProjectContext project,
         CudaMethodSelection method,
         CudaAdapterMapping mapping,
-        TextWriter error)
+        TextWriter error,
+        CudaTranspilationCacheOptions cacheOptions)
     {
         try
         {
@@ -116,7 +145,8 @@ internal static class ToolApplication
                 Path.Combine(
                     project.Model.ProjectDirectory,
                     ".csharp2cuda",
-                    "CudaAdapter.g.cs"));
+                    "CudaAdapter.g.cs"),
+                cacheOptions);
             if (!result.Succeeded)
             {
                 // The table row holds one error; the others go to the error writer.
@@ -155,19 +185,20 @@ internal static class ToolApplication
         CancellationToken cancellationToken)
     {
         var outputDirectory = Path.GetFullPath(command.OutputPath!);
+        var cacheOptions = CreateCacheOptions(command);
         using var project = await CudaProjectLoader.LoadAsync(
             command.ProjectPath!,
             error,
             cancellationToken).ConfigureAwait(false);
         var method = CudaMethodSelector.Select(project.Compilation, command.Method!);
-        var cudaOutputPath = GetProjectOutputPath(project) ??
+        var cudaOutputPath = GetProjectOutputPath(project, cacheOptions) ??
             "cuda/" + NormalizeFileName(project.Model.ProjectName) + ".cu";
         var adapter = CudaAdapterGenerator.Generate(
             project.Compilation,
             method,
             command.Mapping!.Value,
             cudaOutputPath);
-        ValidateTranslation(project, adapter);
+        ValidateTranslation(project, adapter, cacheOptions);
         var plan = CudaScaffoldBuilder.Build(
             project.Model,
             method,
@@ -193,6 +224,7 @@ internal static class ToolApplication
         CancellationToken cancellationToken)
     {
         var outputDirectory = Path.GetFullPath(command.OutputPath!);
+        var cacheOptions = CreateCacheOptions(command);
         var previous = CudaScaffoldStore.ReadAndVerify(outputDirectory);
         var sourceProject = CudaScaffoldStore.ResolveSourceProject(
             outputDirectory,
@@ -207,8 +239,8 @@ internal static class ToolApplication
             project.Compilation,
             method,
             mapping,
-            GetProjectOutputPath(project) ?? previous.CudaOutputPath);
-        ValidateTranslation(project, adapter);
+            GetProjectOutputPath(project, cacheOptions) ?? previous.CudaOutputPath);
+        ValidateTranslation(project, adapter, cacheOptions);
         var plan = CudaScaffoldBuilder.Build(
             project.Model,
             method,
@@ -223,6 +255,69 @@ internal static class ToolApplication
         return 0;
     }
 
+    private static async Task<int> TranspileAsync(
+        ToolCommand command,
+        TextWriter output,
+        TextWriter error,
+        CancellationToken cancellationToken)
+    {
+        var outputPath = Path.GetFullPath(command.OutputPath!);
+        var cacheOptions = CreateCacheOptions(command);
+        using var project = await CudaProjectLoader.LoadAsync(
+            command.ProjectPath!,
+            error,
+            cancellationToken).ConfigureAwait(false);
+        var result = CudaTranspiler.Transpile(
+            project.Compilation,
+            new CudaTranspilationOptions
+            {
+                SourceRoot = project.Model.ProjectDirectory,
+                TranspileAttributedClassesOnly = true,
+                Cache = cacheOptions
+            });
+        if (!result.Succeeded)
+        {
+            throw new ToolException(
+                "CS2CUDA116",
+                $"Transpilation failed: {string.Join(Environment.NewLine, GetErrors(result.Diagnostics))}");
+        }
+        if (IsOutputUpToDate(outputPath, result.SourceSha256))
+        {
+            await output.WriteLineAsync($"CUDA output up to date: {outputPath}").ConfigureAwait(false);
+            return 0;
+        }
+        WriteOutputAtomically(outputPath, result.Source);
+        await output.WriteLineAsync($"Generated CUDA source: {outputPath}").ConfigureAwait(false);
+        return 0;
+    }
+
+    private static bool IsOutputUpToDate(string outputPath, string expectedSha256)
+    {
+        if (!File.Exists(outputPath))
+            return false;
+        var existingBytes = File.ReadAllBytes(outputPath);
+        var existingHash = Convert.ToHexStringLower(SHA256.HashData(existingBytes));
+        return string.Equals(existingHash, expectedSha256, StringComparison.Ordinal);
+    }
+
+    private static void WriteOutputAtomically(string outputPath, string source)
+    {
+        var directory = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+        var temporaryPath = outputPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporaryPath, source, new UTF8Encoding(false));
+            File.Move(temporaryPath, outputPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+        }
+    }
+
     private static async Task WriteWarningsAsync(CudaScaffoldPlan plan, TextWriter error)
     {
         foreach (var warning in plan.Warnings)
@@ -230,18 +325,22 @@ internal static class ToolApplication
     }
 
     // One translation has one output, so the adapter takes the path the project's classes name.
-    private static string? GetProjectOutputPath(CudaProjectContext project) =>
+    private static string? GetProjectOutputPath(
+        CudaProjectContext project,
+        CudaTranspilationCacheOptions cacheOptions) =>
         CudaTranspiler.Transpile(
             project.Compilation,
             new CudaTranspilationOptions
             {
                 SourceRoot = project.Model.ProjectDirectory,
-                TranspileAttributedClassesOnly = true
+                TranspileAttributedClassesOnly = true,
+                Cache = cacheOptions
             }).RequestedOutputPath;
 
     private static void ValidateTranslation(
         CudaProjectContext project,
-        CudaAdapterSource adapter)
+        CudaAdapterSource adapter,
+        CudaTranspilationCacheOptions cacheOptions)
     {
         var result = CudaAdapterGenerator.Transpile(
             project.Compilation,
@@ -250,7 +349,8 @@ internal static class ToolApplication
             Path.Combine(
                 project.Model.ProjectDirectory,
                 ".csharp2cuda",
-                "CudaAdapter.g.cs"));
+                "CudaAdapter.g.cs"),
+            cacheOptions);
         if (!result.Succeeded)
         {
             throw new ToolException(

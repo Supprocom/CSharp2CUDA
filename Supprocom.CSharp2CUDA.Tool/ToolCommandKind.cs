@@ -6,5 +6,6 @@ internal enum ToolCommandKind
     Check,
     Scaffold,
     Refresh,
+    Transpile,
     Help
 }

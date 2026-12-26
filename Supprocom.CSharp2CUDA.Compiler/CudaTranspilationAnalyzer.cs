@@ -60,6 +60,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
             }
 
             var entireProject = GetBoolean(globalOptions, EntireProjectProperty);
+            var designTimeBuild = GetBoolean(globalOptions, DesignTimeBuildProperty);
             if (!CudaBuildProperties.TryCreateOptions(
                     globalOptions,
                     GetProperty(globalOptions, SourceRootProperty),
@@ -74,6 +75,9 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            if (designTimeBuild && options!.Cache is { DiskCacheDirectory: not null })
+                options = WithReadOnlyDiskCache(options);
+
             ReportUnusedProjectOutputPath(context, globalOptions, entireProject);
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
                 return;
@@ -83,7 +87,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 compilation,
                 options!,
                 entireProject,
-                GetBoolean(globalOptions, DesignTimeBuildProperty));
+                designTimeBuild);
         }
         catch (Exception exception)
         {
@@ -92,6 +96,32 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 Location.None,
                 exception.Message));
         }
+    }
+
+    private static CudaTranspilationOptions WithReadOnlyDiskCache(CudaTranspilationOptions options)
+    {
+        var cache = options.Cache!;
+        return new CudaTranspilationOptions
+        {
+            SourceRoot = options.SourceRoot,
+            NewLine = options.NewLine,
+            EmitLineDirectives = options.EmitLineDirectives,
+            MaxInlineArrayLength = options.MaxInlineArrayLength,
+            RequireExternalDefinitions = options.RequireExternalDefinitions,
+            RequireExactMathOptions = options.RequireExactMathOptions,
+            RuntimeParameters = options.RuntimeParameters,
+            Specializations = options.Specializations,
+            EntryPointNames = options.EntryPointNames,
+            TranspileAttributedClassesOnly = options.TranspileAttributedClassesOnly,
+            Cache = new CudaTranspilationCacheOptions
+            {
+                EnableMemoryCache = cache.EnableMemoryCache,
+                MaxMemoryEntries = cache.MaxMemoryEntries,
+                DiskCacheDirectory = cache.DiskCacheDirectory,
+                ReadOnlyDiskCache = true,
+                SharedCache = cache.SharedCache
+            }
+        };
     }
 
     private static void ReportUnusedProjectOutputPath(
