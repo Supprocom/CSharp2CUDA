@@ -35,32 +35,32 @@ public sealed class CudaMarkedMethodSlice2BTests
     [Fact]
     public void NoiseMapCollapsesNestedLoopsWithCrossClassHelper()
     {
-        var result = CudaTranspiler.TranspileSources(
-            [
-                new CudaSourceText("NoiseMath.cs", """
-                    public static class NoiseMath
+        var compilation = CudaTestCompiler.AddSource(
+            CudaTestCompiler.CreateCompilation("""
+                public static class NoiseMath
+                {
+                    public static double Sample(int x, int y, double scale) => (x + y) * scale;
+                }
+                """, "NoiseMath.cs"),
+            """
+                using Supprocom.CSharp2CUDA;
+                public static class NoiseMap
+                {
+                    [TranspileToCUDA]
+                    public static void Generate(double[] pixels, int width, int height, double scale)
                     {
-                        public static double Sample(int x, int y, double scale) => (x + y) * scale;
-                    }
-                    """),
-                new CudaSourceText("NoiseMap.cs", """
-                    using Supprocom.CSharp2CUDA;
-                    public static class NoiseMap
-                    {
-                        [TranspileToCUDA]
-                        public static void Generate(double[] pixels, int width, int height, double scale)
+                        for (int y = 0; y < height; y++)
                         {
-                            for (int y = 0; y < height; y++)
+                            for (int x = 0; x < width; x++)
                             {
-                                for (int x = 0; x < width; x++)
-                                {
-                                    pixels[y * width + x] = NoiseMath.Sample(x, y, scale);
-                                }
+                                pixels[y * width + x] = NoiseMath.Sample(x, y, scale);
                             }
                         }
                     }
-                    """)
-            ]);
+                }
+                """,
+            "NoiseMap.cs");
+        var result = CudaTranspiler.Transpile(compilation);
 
         Assert.True(result.Succeeded, Format(result));
         Assert.Contains("NoiseMath_Sample(x, y, scale)", result.Source, StringComparison.Ordinal);

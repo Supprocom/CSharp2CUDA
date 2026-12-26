@@ -45,29 +45,29 @@ public sealed class CudaMarkedMethodTests
     [Fact]
     public void CrossFileCallAndSequenceReturnAbiEmitCleanKernel()
     {
-        var result = CudaTranspiler.TranspileSources(
-            [
-                new CudaSourceText("MathHelper.cs", """
-                    public static class MathHelper
+        var compilation = CudaTestCompiler.AddSource(
+            CudaTestCompiler.CreateCompilation("""
+                public static class MathHelper
+                {
+                    public static double Scale(double x, double factor) => x * factor;
+                }
+                """, "MathHelper.cs"),
+            """
+                using Supprocom.CSharp2CUDA;
+                public static class Entry
+                {
+                    [TranspileToCUDA]
+                    public static double[] ScaleAll(double[] values, double factor)
                     {
-                        public static double Scale(double x, double factor) => x * factor;
+                        var outValues = new double[values.Length];
+                        for (int i = 0; i < values.Length; i++)
+                            outValues[i] = MathHelper.Scale(values[i], factor);
+                        return outValues;
                     }
-                    """),
-                new CudaSourceText("Entry.cs", """
-                    using Supprocom.CSharp2CUDA;
-                    public static class Entry
-                    {
-                        [TranspileToCUDA]
-                        public static double[] ScaleAll(double[] values, double factor)
-                        {
-                            var outValues = new double[values.Length];
-                            for (int i = 0; i < values.Length; i++)
-                                outValues[i] = MathHelper.Scale(values[i], factor);
-                            return outValues;
-                        }
-                    }
-                    """)
-            ]);
+                }
+                """,
+            "Entry.cs");
+        var result = CudaTranspiler.Transpile(compilation);
 
         Assert.True(result.Succeeded, Format(result));
         Assert.DoesNotContain(result.Diagnostics, static d => d.Id is "CS2CUDA052" or "CS2CUDA053" or "CS2CUDA054");
