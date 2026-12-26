@@ -17,7 +17,7 @@ public sealed partial class CudaPublicTextHygieneTests
 
     private const string ForbiddenOldNamespaceFragment = "emul" + "at";
 
-    [GeneratedRegex(@"\b(Slice|Wave|Patch|Batch)\s*[0-9A-Za-z]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:Slice|Wave|Patch|Batch)\s*[0-9A-Za-z]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, matchTimeoutMilliseconds: 1000)]
     private static partial Regex StageNameRegex();
 
     [Fact]
@@ -135,30 +135,23 @@ public sealed partial class CudaPublicTextHygieneTests
                 public static uint Bump(uint x) => Interlocked.Increment(ref x);
             }
             """);
-
         AssertRefusalClean("helper-seq-refused", "a helper method can't return a sequence", """
             using Supprocom.CSharp2CUDA;
             public static class HelperSeqSample
             {
                 private static int[] Make(int n) => new int[n];
-
                 [TranspileToCUDA]
                 public static int First(int n) => Make(n)[0];
             }
             """);
-
         AssertRefusalClean("return-param-refused", "only the array created for 'result' can be returned", """
             using Supprocom.CSharp2CUDA;
             public static class ReturnParamSample
             {
                 [TranspileToCUDA]
-                public static int[] Echo(int[] values)
-                {
-                    return values;
-                }
+                public static int[] Echo(int[] values) => values;
             }
             """);
-
         AssertRefusalClean("linq-set-refused", "has no CUDA translation", """
             using System.Linq;
             using Supprocom.CSharp2CUDA;

@@ -126,6 +126,7 @@ public sealed class CudaCutileHintAndClusterTests
     [InlineData("[ClusterDims()]", "void __cluster_dims__() k(")]
     public void ClusterDimsSupportsAllFourConstructors(string attribute, string expected)
     {
+        ArgumentNullException.ThrowIfNull(expected);
         var result = Transpile($$"""
             [CudaGlobal(Name = "k")]
             {{attribute}}

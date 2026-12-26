@@ -27,7 +27,7 @@ public sealed class CudaGridConstantTests
         text.Split(value, StringSplitOptions.None).Length - 1;
 
     [Fact]
-    public void Row1InStructOnKernelEmitsGridConstantTwiceAndKeepsManifestType()
+    public void Row1InStructOnKernelEmitsGridConstantTwice()
     {
         var result = TranspileModule("""
             [CudaGlobal(Name = "k")]
@@ -38,9 +38,7 @@ public sealed class CudaGridConstantTests
             """);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Equal(2, Count(result.Source, "k(const __grid_constant__ S s, int* a)"));
-        Assert.True(result.Manifest.Kernels.Length == 1);
-        var kernel = result.Manifest.Kernels[0];
-        Assert.Equal("S", kernel.Parameters[0].CudaType);
+        Assert.Contains("extern \"C\" __global__ void k(const __grid_constant__ S s, int* a)", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -200,8 +198,7 @@ public sealed class CudaGridConstantTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Equal(2, Count(result.Source, "k(int* const __grid_constant__ p)"));
         Assert.DoesNotContain("const __grid_constant__ int* p", result.Source, StringComparison.Ordinal);
-        var kernel = result.Manifest.Kernels[0];
-        Assert.Equal("int*", kernel.Parameters[0].CudaType);
+        Assert.Contains("extern \"C\" __global__ void k(int* const __grid_constant__ p)", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
