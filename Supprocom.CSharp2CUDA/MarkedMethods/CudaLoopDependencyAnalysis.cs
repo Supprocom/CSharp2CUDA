@@ -525,10 +525,35 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
                 AddAccess(writes, incName, nodeLine, incIndices);
                 AddAccess(reads, incName, nodeLine, incIndices);
             }
+            else if (node is IInvocationOperation inv)
+            {
+                CollectRefOrInterlockedIndexedAccesses(inv, nodeLine, aliases, refTargets, writes, reads);
+            }
             else if (!IsDirectAssignmentTarget(node) &&
                      TryGetIndexedAccess(node, aliases, out var readName, out var readIndices))
             {
                 AddAccess(reads, readName, nodeLine, readIndices);
+            }
+        }
+    }
+
+    private static void CollectRefOrInterlockedIndexedAccesses(
+        IInvocationOperation invocation,
+        int line,
+        Dictionary<string, string> aliases,
+        Dictionary<string, (string ArrayName, List<string> Indices)> refTargets,
+        Dictionary<string, List<(int Line, List<string> Indices)>> writes,
+        Dictionary<string, List<(int Line, List<string> Indices)>> reads)
+    {
+        var isInterlocked = string.Equals(invocation.TargetMethod.ContainingType?.ToDisplayString(), "System.Threading.Interlocked", StringComparison.Ordinal);
+        foreach (var arg in invocation.Arguments)
+        {
+            if (arg.Parameter?.RefKind is not (RefKind.Ref or RefKind.Out) && !(isInterlocked && arg.Parameter?.Ordinal == 0))
+                continue;
+            if (TryResolveWriteTarget(arg.Value, aliases, refTargets, out var arrName, out var arrIndices))
+            {
+                AddAccess(writes, arrName, line, arrIndices);
+                AddAccess(reads, arrName, line, arrIndices);
             }
         }
     }
@@ -540,6 +565,8 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         out string targetName,
         out List<string> indices)
     {
+        while (target is IConversionOperation conv)
+            target = conv.Operand;
         if (target is ILocalReferenceOperation local && refTargets.TryGetValue(local.Local.Name, out var mapped))
         {
             targetName = ResolveAlias(mapped.ArrayName, aliases);

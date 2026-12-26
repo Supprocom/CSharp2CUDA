@@ -1015,7 +1015,11 @@ internal sealed class CudaMarkedMethodEmitter(MarkedContext context)
     private static ITypeSymbol ResolveCompoundOperationType(SyntaxKind kind, ITypeSymbol leftType, ITypeSymbol rightType, Microsoft.CodeAnalysis.Compilation compilation)
     {
         if (kind is SyntaxKind.LeftShiftAssignmentExpression or SyntaxKind.RightShiftAssignmentExpression or SyntaxKind.UnsignedRightShiftAssignmentExpression)
-            return leftType;
+        {
+            return leftType.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char
+                ? compilation.GetSpecialType(SpecialType.System_Int32)
+                : leftType;
+        }
         if (leftType.SpecialType == SpecialType.System_Double || rightType.SpecialType == SpecialType.System_Double)
             return leftType.SpecialType == SpecialType.System_Double ? leftType : rightType;
         if (leftType.SpecialType == SpecialType.System_Single || rightType.SpecialType == SpecialType.System_Single)

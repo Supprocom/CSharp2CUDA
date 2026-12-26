@@ -127,6 +127,9 @@ public sealed class CudaMarkedMethodReReviewTests
     [InlineData("for (int i = 0; i < n; i++) { System.Threading.Interlocked.Increment(ref shared); }")]
     [InlineData("for (int i = 0; i < n; i++) { a[0] = x[i]; }")]
     [InlineData("for (int i = 0; i < n; i++) { ref int r = ref a[0]; r += x[i]; }")]
+    [InlineData("for (int i = 0; i < n; i++) { System.Threading.Interlocked.Increment(ref a[0]); }")]
+    [InlineData("for (int i = 0; i < n; i++) { Bump(ref a[0]); }")]
+    [InlineData("for (int i = 0; i < n; i++) { ref int r = ref a[0]; System.Threading.Interlocked.Increment(ref r); }")]
     public void B5LoopOrderAnyRefusesSoundlyOnClosedGaps(string body)
     {
         var source = $$"""
@@ -136,6 +139,7 @@ public sealed class CudaMarkedMethodReReviewTests
                 private static int shared;
                 private static void HelperWriteStatic() { shared = 1; }
                 private static void HelperWriteArray(int[] target) { target[0] = 1; }
+                private static void Bump(ref int v) { v++; }
 
                 [TranspileToCUDA]
                 [CudaLoop("i", CudaLoopOrder.Any)]
@@ -209,6 +213,28 @@ public sealed class CudaMarkedMethodReReviewTests
             }
             """;
         CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(uintInterlocked), "CS2CUDA061");
+    }
+
+    [Fact]
+    public void NarrowIntegralCompoundShiftPromotesToIntAndWrapsBack()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class NarrowShift
+            {
+                [TranspileToCUDA]
+                public static int Run(sbyte sb, short sh)
+                {
+                    sb <<= 2;
+                    sh >>= 1;
+                    return sb + sh;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("csharp2cuda_i8_from_bits((unsigned int)(csharp2cuda_i32_shl(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i16_from_bits((unsigned int)(csharp2cuda_i32_shr(", result.Source, StringComparison.Ordinal);
     }
 
     private static string Format(CudaTranspilationResult result) =>
