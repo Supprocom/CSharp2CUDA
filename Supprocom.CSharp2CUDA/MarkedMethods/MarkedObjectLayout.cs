@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Microsoft.CodeAnalysis.Operations;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
 
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
