@@ -579,6 +579,7 @@ internal static class CudaMarkedLoopAdapter
                 ForStatementSyntax f => f.Statement,
                 ForEachStatementSyntax fe => fe.Statement,
                 WhileStatementSyntax w => w.Statement,
+                DoStatementSyntax d => d.Statement,
                 _ => null
             };
             if (loopBody is not null && BodyMutatesHeapOrList(loopBody, method.Model, context))

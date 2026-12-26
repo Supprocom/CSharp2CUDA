@@ -867,16 +867,14 @@ internal sealed partial class CudaMarkedMethodEmitter
         return check;
     }
 
-    private bool TryLowerPropertySetter(AssignmentExpressionSyntax assign, EmitState state, List<string> pre, out string rendered)
+    private string ResolvePropertyReceiver(
+        AssignmentExpressionSyntax assign,
+        MarkedPropertyPlan propPlan,
+        IPropertySymbol prop,
+        EmitState state,
+        List<string> pre,
+        out bool isVirtual)
     {
-        rendered = string.Empty;
-        if (state.Method.Model.GetSymbolInfo(assign.Left).Symbol is not IPropertySymbol setProp ||
-            setProp.IsStatic ||
-            !context.PropertyPlans.TryGetValue(setProp, out var setPlan) ||
-            setPlan.SetterName is not { } sn)
-        {
-            return false;
-        }
         var ma = assign.Left as MemberAccessExpressionSyntax;
         var recvType = ma is null ? state.Method.OwnerClass?.Symbol : state.Method.Model.GetTypeInfo(ma.Expression).Type;
         var isHeap = IsHeapClass(recvType, context);
@@ -887,8 +885,23 @@ internal sealed partial class CudaMarkedMethodEmitter
             : (isSelf || isHeap ? rawRecv : $"&({rawRecv})");
         if (isHeap && !isSelf)
             EmitInterfaceNullGuard(recv, assign.GetLocation(), state, pre);
+        isVirtual = propPlan.Owner.IsPolymorphic && ma?.Expression is not BaseExpressionSyntax && (prop.IsVirtual || prop.IsAbstract || prop.IsOverride);
+        return recv;
+    }
+
+    private bool TryLowerPropertySetter(AssignmentExpressionSyntax assign, EmitState state, List<string> pre, out string rendered)
+    {
+        rendered = string.Empty;
+        if (state.Method.Model.GetSymbolInfo(assign.Left).Symbol is not IPropertySymbol setProp ||
+            setProp.IsStatic ||
+            !context.PropertyPlans.TryGetValue(setProp, out var setPlan) ||
+            setPlan.SetterName is not { } sn)
+        {
+            return false;
+        }
+        var recv = ResolvePropertyReceiver(assign, setPlan, setProp, state, pre, out var isVirtual);
         var setVal = LowerExpression(assign.Right, state, pre);
-        if (setPlan.Owner.IsPolymorphic && ma?.Expression is not BaseExpressionSyntax && (setProp.IsVirtual || setProp.IsAbstract || setProp.IsOverride))
+        if (isVirtual)
         {
             EmitVirtualPropertySet(setProp, setPlan, recv, setVal, state, pre);
             return true;
@@ -910,19 +923,10 @@ internal sealed partial class CudaMarkedMethodEmitter
         {
             return false;
         }
-        var ma = assign.Left as MemberAccessExpressionSyntax;
-        var recvType = ma is null ? state.Method.OwnerClass?.Symbol : state.Method.Model.GetTypeInfo(ma.Expression).Type;
-        var isHeap = IsHeapClass(recvType, context);
-        var isSelf = ma is null || ma.Expression is ThisExpressionSyntax || ma.Expression is BaseExpressionSyntax;
-        var rawRecv = ma is null ? "c2c_this" : LowerExpression(ma.Expression, state, pre);
-        var recv = isHeap && !isSelf
-            ? BindReceiverTemp(rawRecv, FormatType(recvType!), ma!.Expression, state, pre)
-            : (isSelf || isHeap ? rawRecv : $"&({rawRecv})");
-        if (isHeap && !isSelf)
-            EmitInterfaceNullGuard(recv, assign.GetLocation(), state, pre);
+        var recv = ResolvePropertyReceiver(assign, propPlan, prop, state, pre, out var isVirtual);
         var getArgs = new List<string> { recv };
         AppendObjectExtraArgs(getArgs, propPlan.UsesMemoryArena, propPlan.UsesError, state);
-        var curExpr = propPlan.Owner.IsPolymorphic && ma?.Expression is not BaseExpressionSyntax && (prop.IsVirtual || prop.IsAbstract || prop.IsOverride)
+        var curExpr = isVirtual
             ? LowerVirtualPropertyGet(prop, propPlan, recv, state, pre)
             : $"{gn}({string.Join(", ", getArgs)})";
         var rightType = state.Method.Model.GetTypeInfo(assign.Right).Type!;
@@ -930,7 +934,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var opType = ResolveCompoundOperationType(assign.Kind(), prop.Type, rightType, state.Method.Model.Compilation);
         var computed = ComputeCompoundValue(assign.GetLocation(), assign.Kind(), opType, ConvertValueToType(curExpr, prop.Type, opType), ConvertValueToType(rawRight, rightType, opType), state, pre);
         var converted = ConvertValueToType(computed, opType, prop.Type);
-        if (propPlan.Owner.IsPolymorphic && ma?.Expression is not BaseExpressionSyntax && (prop.IsVirtual || prop.IsAbstract || prop.IsOverride))
+        if (isVirtual)
         {
             EmitVirtualPropertySet(prop, propPlan, recv, converted, state, pre);
             return true;

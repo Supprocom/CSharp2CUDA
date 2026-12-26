@@ -627,12 +627,35 @@ internal static class MarkedObjectLayout
             SpecializeCallsInBody(synthetic, body, ctor.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
         }
         foreach (var prop in context.PropertyPlans.Values)
+            ScanPropSpecializations(prop, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
+    }
+
+    private static void ScanPropSpecializations(
+        MarkedPropertyPlan prop,
+        List<MarkedMethodPlan> templates,
+        HashSet<string> usedNames,
+        HashSet<IMethodSymbol> hasUnspecializedCaller,
+        HashSet<IMethodSymbol> hasSpecializedClone,
+        MarkedContext context)
+    {
+        if (prop.Syntax.ExpressionBody?.Expression is { } exprBody && prop.Symbol.GetMethod is { } exprGetter)
         {
-            var sym = prop.Symbol.GetMethod ?? prop.Symbol.SetMethod;
-            if (sym is null)
-                continue;
-            var synthetic = CreateOwnerDummy(sym, prop.Model, prop.Owner);
-            SpecializeCallsInBody(synthetic, prop.Syntax, prop.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
+            SpecializeCallsInBody(CreateOwnerDummy(exprGetter, prop.Model, prop.Owner), exprBody, prop.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
+            return;
+        }
+        if (prop.Syntax.AccessorList is not { } accessors)
+            return;
+        for (var i = 0; i < accessors.Accessors.Count; i++)
+        {
+            var accessor = accessors.Accessors[i];
+            var sym = accessor.Kind() switch
+            {
+                SyntaxKind.GetAccessorDeclaration => prop.Symbol.GetMethod,
+                SyntaxKind.SetAccessorDeclaration or SyntaxKind.InitAccessorDeclaration => prop.Symbol.SetMethod,
+                _ => null
+            };
+            if (sym is not null)
+                SpecializeCallsInBody(CreateOwnerDummy(sym, prop.Model, prop.Owner), accessor, prop.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
         }
     }
 
@@ -733,7 +756,7 @@ internal static class MarkedObjectLayout
             {
                 kinds[i] = MarkedParamKind.WritableList;
                 tags[i] = "wlist";
-                needsSpecialize = HasCollectionInterfaceOnly(template.Symbol);
+                needsSpecialize |= HasCollectionInterfaceOnly(template.Symbol);
             }
             else
             {

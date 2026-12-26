@@ -910,17 +910,8 @@ internal static class CudaMarkedMethodTranspiler
         foreach (var ctor in context.ConstructorPlans.Values)
         {
             if (ctor.Owner.NeedsHeap && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
-            if (ctor.Owner.BasePlan is { } bp)
-            {
-                foreach (var baseCtor in context.ConstructorPlans.Values)
-                {
-                    if (baseCtor.Owner == bp && baseCtor.Symbol.Parameters.Length == 0)
-                    {
-                        if (baseCtor.UsesMemoryArena && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; changed = true; }
-                        if (baseCtor.UsesError && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
-                    }
-                }
-            }
+            if (PropagateBaseChainFlags(ctor, context))
+                changed = true;
             if (ScanCtorInitAndFields(ctor, context))
                 changed = true;
         }
@@ -932,6 +923,44 @@ internal static class CudaMarkedMethodTranspiler
                 if (ma && !prop.UsesMemoryArena) { prop.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
                 if (er && !prop.UsesError) { prop.UsesError = true; changed = true; }
             }
+            if (PropagateVirtualPropertyFlags(prop, context))
+                changed = true;
+        }
+        return changed;
+    }
+
+    private static bool PropagateBaseChainFlags(MarkedConstructorPlan ctor, MarkedContext context)
+    {
+        var changed = false;
+        for (var bp = ctor.Owner.BasePlan; bp is not null; bp = bp.BasePlan)
+        {
+            foreach (var baseCtor in context.ConstructorPlans.Values)
+            {
+                if (baseCtor.Owner == bp && baseCtor.Symbol.Parameters.Length == 0)
+                {
+                    if (baseCtor.UsesMemoryArena && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; changed = true; }
+                    if (baseCtor.UsesError && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+                }
+            }
+            if (ScanFieldInitializersHeapFlags(bp, ctor, context))
+                changed = true;
+        }
+        return changed;
+    }
+
+    private static bool PropagateVirtualPropertyFlags(MarkedPropertyPlan prop, MarkedContext context)
+    {
+        if (!prop.Symbol.IsVirtual && !prop.Symbol.IsAbstract && !prop.Symbol.IsOverride)
+            return false;
+        var changed = false;
+        var root = GetHierarchyRoot(prop.Owner);
+        foreach (var concrete in GetConcreteTypes(root))
+        {
+            var over = FindPropertyOverrideOnType(concrete.Symbol, prop.Symbol);
+            if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan))
+                continue;
+            if (overPlan.UsesMemoryArena && !prop.UsesMemoryArena) { prop.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
+            if (overPlan.UsesError && !prop.UsesError) { prop.UsesError = true; changed = true; }
         }
         return changed;
     }
@@ -951,11 +980,22 @@ internal static class CudaMarkedMethodTranspiler
             if (tp.UsesMemoryArena && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; changed = true; }
             if (tp.UsesError && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
         }
-        foreach (ref readonly var f in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(ctor.Owner.DeclaredFields))
+        if (ScanFieldInitializersHeapFlags(ctor.Owner, ctor, context))
+            changed = true;
+        return changed;
+    }
+
+    private static bool ScanFieldInitializersHeapFlags(MarkedClassPlan owner, MarkedConstructorPlan ctor, MarkedContext context)
+    {
+        var changed = false;
+        foreach (ref readonly var f in CollectionsMarshal.AsSpan(owner.DeclaredFields))
         {
             if (f.Initializer is not { } fInit)
                 continue;
-            if (ScanBodyHeapAndObjectFlags(fInit, ctor.Model, ctor.UsesMemoryArena, ctor.UsesError, out var fma, out var fer, context))
+            var fModel = fInit.SyntaxTree == ctor.Model.SyntaxTree
+                ? ctor.Model
+                : ctor.Model.Compilation.GetSemanticModel(fInit.SyntaxTree);
+            if (ScanBodyHeapAndObjectFlags(fInit, fModel, ctor.UsesMemoryArena, ctor.UsesError, out var fma, out var fer, context))
             {
                 if (fma && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
                 if (fer && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
@@ -972,40 +1012,44 @@ internal static class CudaMarkedMethodTranspiler
         if (root is null)
             return false;
         foreach (var node in root.DescendantNodesAndSelf())
+            ScanSingleNodeHeapFlags(node, model, ref needArena, ref needError, context);
+        return (needArena && !curArena) || (needError && !curError);
+    }
+
+    private static void ScanSingleNodeHeapFlags(
+        SyntaxNode node, SemanticModel model, ref bool needArena, ref bool needError, MarkedContext context)
+    {
+        if (node is BaseObjectCreationExpressionSyntax create)
         {
-            if (node is BaseObjectCreationExpressionSyntax create)
+            var ct = model.GetTypeInfo(create).Type;
+            if (IsHeapClass(ct, context) || IsListType(ct)) { needArena = true; needError = true; }
+            if (model.GetSymbolInfo(create).Symbol is IMethodSymbol cs && context.ConstructorPlans.TryGetValue(cs, out var cp))
             {
-                var ct = model.GetTypeInfo(create).Type;
-                if (IsHeapClass(ct, context) || IsListType(ct)) { needArena = true; needError = true; }
-                if (model.GetSymbolInfo(create).Symbol is IMethodSymbol cs && context.ConstructorPlans.TryGetValue(cs, out var cp))
-                {
-                    needArena |= cp.UsesMemoryArena;
-                    needError |= cp.UsesError;
-                }
-            }
-            else if (node is WithExpressionSyntax we && IsHeapClass(model.GetTypeInfo(we).Type, context))
-            {
-                needArena = true;
-                needError = true;
-            }
-            else if (node is InvocationExpressionSyntax inv && model.GetSymbolInfo(inv).Symbol is IMethodSymbol ms &&
-                     context.Methods.TryGetValue(ms, out var mp))
-            {
-                needArena |= mp.UsesMemoryArena;
-                needError |= mp.UsesError;
-            }
-            else if (node is MemberAccessExpressionSyntax ma)
-            {
-                if (IsHeapClass(model.GetTypeInfo(ma.Expression).Type, context))
-                    needError = true;
-                if (model.GetSymbolInfo(ma).Symbol is IPropertySymbol ps && context.PropertyPlans.TryGetValue(ps, out var pp))
-                {
-                    needArena |= pp.UsesMemoryArena;
-                    needError |= pp.UsesError;
-                }
+                needArena |= cp.UsesMemoryArena;
+                needError |= cp.UsesError;
             }
         }
-        return (needArena && !curArena) || (needError && !curError);
+        else if (node is WithExpressionSyntax we && IsHeapClass(model.GetTypeInfo(we).Type, context))
+        {
+            needArena = true;
+            needError = true;
+        }
+        else if (node is InvocationExpressionSyntax inv && model.GetSymbolInfo(inv).Symbol is IMethodSymbol ms &&
+                 context.Methods.TryGetValue(ms, out var mp))
+        {
+            needArena |= mp.UsesMemoryArena;
+            needError |= mp.UsesError;
+        }
+        else if (node is MemberAccessExpressionSyntax ma)
+        {
+            if (IsHeapClass(model.GetTypeInfo(ma.Expression).Type, context))
+                needError = true;
+            if (model.GetSymbolInfo(ma).Symbol is IPropertySymbol ps && context.PropertyPlans.TryGetValue(ps, out var pp))
+            {
+                needArena |= pp.UsesMemoryArena;
+                needError |= pp.UsesError;
+            }
+        }
     }
 
     private static void HandleUserConstructorDiscovery(IMethodSymbol? ctor, MarkedClassPlan owner, MarkedMethodPlan current, MarkedContext context)
