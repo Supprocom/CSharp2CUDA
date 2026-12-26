@@ -361,6 +361,9 @@ internal sealed partial class CudaOperationLowerer(
         if (plan.TryGetFixedLocalArray(syntax, out var fixedArray))
             return LowerFixedArray(syntax, fixedArray);
 
+        if (TryLowerRuntimeStackAllocDeclaration(syntax, out var runtimeStackAlloc))
+            return runtimeStackAlloc;
+
         return LowerVariableDeclaration(
             syntax.Declaration,
             syntax.Modifiers,
@@ -1231,6 +1234,8 @@ internal sealed partial class CudaOperationLowerer(
 
     private CudaExpressionIr LowerOperation(IOperation operation)
     {
+        if (TryLowerUtf8StringLiteral(operation, out var utf8Literal))
+            return utf8Literal;
         if (IsPointerIndirection(operation))
             return LowerIndirection(operation);
         if (IsPointerElement(operation))
@@ -1426,6 +1431,7 @@ internal sealed partial class CudaOperationLowerer(
         {
             if (CudaFunctionsMetadata.TryGetConstFieldCudaName(field.Field, out var constFieldName))
             {
+                plan.RecordFunctionsTypeHeaders(ResolveType(field.Field.Type));
                 return ReferenceExpression(
                     constFieldName,
                     field.Field.Type,
@@ -2142,6 +2148,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ? anonymous.Symbol
             : plan.InvokedMethod(invocation, function);
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
+        if (TryLowerConstevalInvocation(invocation, targetMethod, out var constevalInvocation))
+            return constevalInvocation;
         if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod) &&
             !CudaFunctionsMetadata.IsFunctionsNamedType(targetMethod.ContainingType))
         {
@@ -2892,8 +2900,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (creation.Type is INamedTypeSymbol structure &&
                 creation.Constructor is { } constructor)
             {
+                if (TryLowerConstevalObjectCreation(creation, structure, out var constevalCreation))
+                    return constevalCreation;
                 if (TryLowerFunctionsObjectCreation(creation, structure, out var functionsCreation))
                     return functionsCreation;
+                if (TryLowerFunctionsValueCtor(creation, structure, out var functionsValueCtor))
+                    return functionsValueCtor;
                 var isRecordConstructor = !constructor.IsImplicitlyDeclared &&
                     CudaEmissionPlan.IsGeneratedRecordMember(constructor);
                 if (isRecordConstructor &&
@@ -3704,6 +3716,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 binary.Type,
                 binary.Syntax.GetLocation());
         }
+        if (TryLowerFunctionsBuiltInBinary(binary, out var functionsBinary))
+            return functionsBinary;
         if (binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or
             BinaryOperatorKind.ConditionalOr)
         {
@@ -3856,6 +3870,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 unary.Type,
                 unary.Syntax.GetLocation());
         }
+        if (TryLowerFunctionsBuiltInUnary(unary, out var functionsUnary))
+            return functionsUnary;
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var operand = Materialize(LowerOperation(unary.Operand), prefix);
         if (!TryPlanUnary(unary, out var helper))
@@ -4920,6 +4936,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     false,
                     assignment.Syntax.GetLocation()));
         }
+        if (TryLowerFunctionsBuiltInCompound(assignment, target, current.Code, value.Code, prefix, out var functionsCompound))
+            return functionsCompound;
         if (!TryPlanCompound(assignment, out var helper))
         {
             ReportUnsupported(assignment.Syntax);
@@ -4989,6 +5007,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 prefix.ToImmutable(),
                 increment.IsPostfix ? current : updated);
         }
+        if (TryLowerFunctionsBuiltInIncrement(increment, target, place.HoldsReadOnlyPointer, prefix, out var functionsIncrement))
+            return functionsIncrement;
         if (!TryPlanIncrement(increment, out var helper))
         {
             ReportUnsupported(increment.Syntax);

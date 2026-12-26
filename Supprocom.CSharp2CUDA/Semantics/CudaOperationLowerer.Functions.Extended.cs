@@ -209,7 +209,15 @@ internal sealed partial class CudaOperationLowerer
 
     private string ReadFunctionsTemplateConstant(IOperation? argument, string callName, Location location)
     {
-        if (argument?.ConstantValue is not { HasValue: true, Value: not null } constant)
+        object? value = null;
+        if (argument is not null)
+        {
+            if (argument.ConstantValue is { HasValue: true, Value: not null } constant)
+                value = constant.Value;
+            else
+                new CudaConstevalEvaluator(semanticModel.Compilation).TryEvaluateConstant(argument, out value);
+        }
+        if (argument is null || value is null)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidTemplateArgument,
@@ -217,11 +225,12 @@ internal sealed partial class CudaOperationLowerer
                 callName));
             return "0";
         }
-        if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argument.Type, constant.Value, out var enumName))
+        plan.RecordFunctionsTypeHeaders(ResolveType(argument.Type));
+        if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argument.Type, value, out var enumName))
             return enumName;
-        if (constant.Value is bool boolean)
+        if (value is bool boolean)
             return boolean ? "true" : "false";
-        return Convert.ToString(constant.Value, CultureInfo.InvariantCulture) ?? "0";
+        return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "0";
     }
 
     private bool CheckBarrierInitCompletion(IInvocationOperation invocation, IMethodSymbol targetMethod, string cudaName)

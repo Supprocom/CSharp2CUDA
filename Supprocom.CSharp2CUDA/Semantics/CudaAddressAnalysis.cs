@@ -1473,6 +1473,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             CudaCallKind.FunctionsVolatileLoad => operands.Count > 0 ? Load(operands[0].Value) : Nothing,
             CudaCallKind.FunctionsVolatileStore => AnalyzeVolatileStore(invocation, operands),
             CudaCallKind.FunctionsAtomicRefMethod => AnalyzeAtomicRefMethod(invocation, call.Name, operands),
+            CudaCallKind.FunctionsNewArray => Unknown,
+            CudaCallKind.FunctionsDeleteArray => Nothing,
             _ => AnalyzeFunctionsPlainCall(invocation, method, call.Name, operands)
         };
 

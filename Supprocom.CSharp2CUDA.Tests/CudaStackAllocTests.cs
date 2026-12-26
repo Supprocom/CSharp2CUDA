@@ -85,7 +85,6 @@ public sealed class CudaStackAllocTests
     [InlineData("sliced", "Span<int> s = (stackalloc int[8]).Slice(2); r[0] = s.Length;")]
     [InlineData("for_initializer", "for (Span<int> s = stackalloc int[4]; r[0] < s.Length; r[0]++) { }")]
     [InlineData("implicit_declaration", "int* s = stackalloc[] { 1, 2 }; r[0] = s[0];")]
-    [InlineData("variable_length", "int* p = stackalloc int[p0]; r[0] = p[0];")]
     [InlineData("in_local_function", "int L() => Use(stackalloc int[4]); r[0] = L();")]
     public void TranspileRefusesStackAllocWhereItIsNotADeclarationInitializer(string name, string statement)
     {

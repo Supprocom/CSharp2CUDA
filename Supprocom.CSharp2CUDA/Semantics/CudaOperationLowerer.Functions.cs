@@ -32,6 +32,8 @@ internal sealed partial class CudaOperationLowerer
             CudaCallKind.FunctionsVolatileLoad => LowerFunctionsVolatileLoad(invocation),
             CudaCallKind.FunctionsVolatileStore => LowerFunctionsVolatileStore(invocation),
             CudaCallKind.FunctionsAtomicRefMethod => LowerFunctionsAtomicRefMethod(invocation, targetMethod, call),
+            CudaCallKind.FunctionsNewArray => LowerFunctionsNewArray(invocation, targetMethod),
+            CudaCallKind.FunctionsDeleteArray => LowerFunctionsDeleteArray(invocation, targetMethod),
             CudaCallKind.FunctionsCall
                 when string.Equals(call.Name, "__builtin_assume_aligned", StringComparison.Ordinal) &&
                      targetMethod.ReturnsByRef => LowerFunctionsAssumeAligned(invocation, targetMethod, preserveReference),
@@ -215,6 +217,7 @@ internal sealed partial class CudaOperationLowerer
             operation.ConstantValue is { HasValue: true, Value: not null } enumConst &&
             CudaFunctionsMetadata.TryGetEnumValueCudaName(parameterType, enumConst.Value, out var enumCudaName))
         {
+            plan.RecordFunctionsTypeHeaders(parameterType);
             return enumCudaName;
         }
         var cudaType = FormatType(parameterType, false, location);
@@ -481,6 +484,7 @@ internal sealed partial class CudaOperationLowerer
             parameter.ExplicitDefaultValue is not null &&
             CudaFunctionsMetadata.TryGetEnumValueCudaName(parameterType, parameter.ExplicitDefaultValue, out var enumName))
         {
+            plan.RecordFunctionsTypeHeaders(parameterType);
             return enumName;
         }
         var cudaType = FormatType(parameterType, false, location);
@@ -693,6 +697,7 @@ internal sealed partial class CudaOperationLowerer
             CudaStorageAnalysis.IsConstInCuda(target, function);
         var address = PinAddress(readOnly ? place with { IsConst = true } : place, prefix);
         var elementType = ResolveType(invocation.Type) ?? invocation.Type!;
+        plan.RecordFunctionsTypeHeaders(elementType);
         var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, location);
         var pointerCast = readOnly ? $"{cudaType} const volatile*" : $"{cudaType} volatile*";
         return new CudaExpressionIr(
@@ -733,6 +738,7 @@ internal sealed partial class CudaOperationLowerer
                 value = code;
         }
         var elementType = ResolveType(targetArg.Type) ?? targetArg.Type!;
+        plan.RecordFunctionsTypeHeaders(elementType);
         var cudaType = FormatType(elementType, false, location);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
@@ -1010,20 +1016,20 @@ internal sealed partial class CudaOperationLowerer
         if (conversion.OperatorMethod is { } dimMethod &&
             CudaFunctionsMetadata.IsInFunctionsNamespace(dimMethod.ContainingType) &&
             CudaFunctionsMetadata.TryGetCudaName(dimMethod, out var cudaName) &&
-            cudaName is "dim3" or "operator uint3")
+            string.Equals(cudaName, "dim3", StringComparison.Ordinal))
         {
             var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
             var value = Materialize(LowerOperation(conversion.Operand), prefix).Code;
-            var code = string.Equals(cudaName, "dim3", StringComparison.Ordinal)
-                ? conversion.Operand.Type?.SpecialType == SpecialType.System_UInt32
-                    ? $"dim3(((unsigned int)({value})))"
-                    : $"dim3({value})"
-                : $"static_cast<uint3>({value})";
+            var code = conversion.Operand.Type?.SpecialType == SpecialType.System_UInt32
+                ? $"dim3(((unsigned int)({value})))"
+                : $"dim3({value})";
             result = new CudaExpressionIr(
                 prefix.ToImmutable(),
                 new CudaValueIr(code, conversion.Type, CudaEffectIr.None, false, location));
             return true;
         }
+        if (TryLowerFunctionsExtendedConversion(conversion, out result))
+            return true;
         if (IsNativeIntegerCast(conversion))
         {
             var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();

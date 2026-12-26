@@ -120,6 +120,38 @@ internal sealed partial class CudaEmissionPlan
             RegisterDeviceScalarVariable(model, syntax, variable, symbol, kind);
     }
 
+    private bool TryRegisterPlainStaticReadOnlyScalar(SemanticModel model, FieldDeclarationSyntax syntax)
+    {
+        if (syntax.AttributeLists.Count != 0 || syntax.Declaration.Variables.Count != 1)
+            return false;
+        var variable = syntax.Declaration.Variables[0];
+        if (variable.Initializer?.Value is not { } initializer ||
+            model.GetDeclaredSymbol(variable) is not IFieldSymbol
+            {
+                IsStatic: true,
+                IsReadOnly: true,
+                IsConst: false
+            } symbol ||
+            symbol.Type is IArrayTypeSymbol ||
+            !symbol.Type.IsUnmanagedType ||
+            !TryFormatScalarInitializer(initializer, model, symbol.Type, out var literal))
+        {
+            return false;
+        }
+        var name = RegisterIdentifier(symbol, variable.Identifier.ValueText, variable.Identifier.GetLocation());
+        var entry = new CudaDeviceVariablePlan(
+            syntax,
+            variable,
+            symbol,
+            name,
+            CudaDeviceVariableKind.ConstantMemory,
+            string.Empty,
+            literal);
+        pendingDeviceVariables.Add(entry);
+        deviceVariablePlans[symbol] = entry;
+        return true;
+    }
+
     private void RegisterDeviceScalarVariable(
         SemanticModel model,
         FieldDeclarationSyntax syntax,
