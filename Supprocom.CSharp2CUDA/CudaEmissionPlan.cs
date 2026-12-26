@@ -6226,6 +6226,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         if (target.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet &&
             CudaFunctionsMetadata.IsInFunctionsNamespace(target.ContainingType))
         {
+            if (CudaFunctionsMetadata.IsRefusedFunctionsCall(target))
+            {
+                ReportUnsupportedSyntax(invocation.Syntax);
+                return false;
+            }
             var callPath = BuildCallPath(caller.Symbol, target, parents);
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.MissingReachableBody,
