@@ -132,7 +132,7 @@ internal sealed partial class CudaMarkedMethodEmitter
     {
         if (forStmt.Declaration is not { Variables.Count: 1 } ||
             forStmt.Condition is not BinaryExpressionSyntax condBin ||
-            condBin.Kind() is not (SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression) ||
+            !condBin.IsKind(SyntaxKind.LessThanExpression) ||
             !IsUnitIncrementFor(forStmt) ||
             HasDisallowedOuterControlForChecked(forStmt) ||
             HasDisallowedInnerSyntaxForChecked(forStmt.Statement))
@@ -142,9 +142,9 @@ internal sealed partial class CudaMarkedMethodEmitter
         if (!TryExtractStatements(forStmt.Statement, out var stmts))
             return false;
         if (stmts.Count == 1)
-            return IsCheckedAccumWithPureRhs(stmts[0], model, forStmt, out _, out _);
+            return IsCheckedAccumWithPureRhs(stmts[0], model, forStmt, out _, out _, out _);
         if (stmts.Count == 2 &&
-            IsCheckedAccumWithPureRhs(stmts[0], model, forStmt, out var acc, out var hasCond) &&
+            IsCheckedAccumWithPureRhs(stmts[0], model, forStmt, out var acc, out var rhs, out var hasCond) &&
             !hasCond &&
             stmts[1] is ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax outAssign } &&
             outAssign.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
@@ -152,7 +152,8 @@ internal sealed partial class CudaMarkedMethodEmitter
             SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(UnwrapParens(outAssign.Right)).Symbol, acc) &&
             IsPureElementAccess(outAccess, model) &&
             IsSingleLoopIndexAccess(outAccess, model.GetDeclaredSymbol(forStmt.Declaration.Variables[0]), model) &&
-            !ReferencesLocal(outAccess, acc, model))
+            !ReferencesLocal(outAccess, acc, model) &&
+            HasNoConflictingPrefixRead(rhs, outAccess, model.GetDeclaredSymbol(forStmt.Declaration.Variables[0]), model))
         {
             return true;
         }
@@ -200,9 +201,10 @@ internal sealed partial class CudaMarkedMethodEmitter
                 BreakStatementSyntax or ContinueStatementSyntax or ReturnStatementSyntax or
                 GotoStatementSyntax or ThrowStatementSyntax);
 
-    private static bool IsCheckedAccumWithPureRhs(StatementSyntax stmt, SemanticModel model, ForStatementSyntax forStmt, out ILocalSymbol acc, out bool hasCond)
+    private static bool IsCheckedAccumWithPureRhs(StatementSyntax stmt, SemanticModel model, ForStatementSyntax forStmt, out ILocalSymbol acc, out ExpressionSyntax rhsOut, out bool hasCond)
     {
         acc = null!;
+        rhsOut = null!;
         hasCond = false;
         if (!TryParseAccumStmt(stmt, model, out acc, out var isIncDec, out var rhs, out _, out var isChecked, out var cond) ||
             !isChecked || isIncDec ||
@@ -215,8 +217,70 @@ internal sealed partial class CudaMarkedMethodEmitter
             return false;
         if (rhs is null || !IsPureReductionExpression(rhs, model) || ReferencesLocal(rhs, acc, model))
             return false;
-        var decl = acc.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
-        return decl is null || !forStmt.Span.Contains(decl.Span);
+        if (IsInsideCheckedContext(rhs) && !IsOverflowFreeCheckedExpr(rhs, model))
+            return false;
+        if (cond is not null && IsInsideCheckedContext(cond) && !IsOverflowFreeCheckedExpr(cond, model))
+            return false;
+        var decl = acc.DeclaringSyntaxReferences.Length > 0 ? acc.DeclaringSyntaxReferences[0].GetSyntax() : null;
+        if (decl is not null && forStmt.Span.Contains(decl.Span))
+            return false;
+        rhsOut = rhs;
+        return true;
+    }
+
+    private static bool IsInsideCheckedContext(SyntaxNode node)
+    {
+        var cur = node.Parent;
+        while (cur is not null)
+        {
+            if (cur is CheckedExpressionSyntax ce)
+                return ce.IsKind(SyntaxKind.CheckedExpression);
+            if (cur is CheckedStatementSyntax cs)
+                return cs.IsKind(SyntaxKind.CheckedStatement);
+            if (cur is MethodDeclarationSyntax or LocalFunctionStatementSyntax)
+                return false;
+            cur = cur.Parent;
+        }
+        return false;
+    }
+
+    private static bool IsOverflowFreeCheckedExpr(ExpressionSyntax expr, SemanticModel model)
+    {
+        foreach (var node in expr.DescendantNodesAndSelf())
+        {
+            if (IsInsideUncheckedWithin(node, expr))
+                continue;
+            switch (node)
+            {
+                case BinaryExpressionSyntax bin
+                    when bin.Kind() is SyntaxKind.AddExpression or SyntaxKind.SubtractExpression or
+                             SyntaxKind.MultiplyExpression or SyntaxKind.DivideExpression &&
+                         CudaMarkedMethodTranspiler.IsIntegralType(model.GetTypeInfo(bin).Type):
+                    return false;
+                case PrefixUnaryExpressionSyntax pre
+                    when pre.IsKind(SyntaxKind.UnaryMinusExpression) &&
+                         CudaMarkedMethodTranspiler.IsIntegralType(model.GetTypeInfo(pre).Type):
+                    return false;
+                case CastExpressionSyntax cast
+                    when model.GetTypeInfo(cast).Type is { } castType &&
+                         CudaMarkedMethodTranspiler.IsIntegralType(castType) &&
+                         !model.ClassifyConversion(cast.Expression, castType).IsImplicit:
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsInsideUncheckedWithin(SyntaxNode node, SyntaxNode boundary)
+    {
+        var cur = node.Parent;
+        while (cur is not null && boundary.Span.Contains(cur.Span))
+        {
+            if (cur is CheckedExpressionSyntax u && u.IsKind(SyntaxKind.UncheckedExpression))
+                return true;
+            cur = cur.Parent;
+        }
+        return false;
     }
 
     internal static void ApplyPatternFlags(MarkedLoopPatternSpec spec, MarkedMethodPlan method, MarkedContext context)
@@ -368,7 +432,8 @@ internal sealed partial class CudaMarkedMethodEmitter
             !SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(UnwrapParens(outAssign.Right)).Symbol, acc) ||
             !IsPureElementAccess(outAccess, model) ||
             !IsSingleLoopIndexAccess(outAccess, loopInfo.Induction.VariableSymbol, model) ||
-            rhs is null || !IsPureReductionExpression(rhs, model) || ReferencesLocal(rhs, acc, model))
+            rhs is null || !IsPureReductionExpression(rhs, model) || ReferencesLocal(rhs, acc, model) ||
+            !HasNoConflictingPrefixRead(rhs, outAccess, loopInfo.Induction.VariableSymbol, model))
         {
             return false;
         }
@@ -722,10 +787,50 @@ internal sealed partial class CudaMarkedMethodEmitter
         return SymbolEqualityComparer.Default.Equals(idxSym, loopVar);
     }
 
+    private static bool HasNoConflictingPrefixRead(
+        ExpressionSyntax rhs,
+        ElementAccessExpressionSyntax outAccess,
+        ISymbol? loopVar,
+        SemanticModel model)
+    {
+        var outBaseSym = model.GetSymbolInfo(UnwrapParens(outAccess.Expression)).Symbol;
+        var outIsSimpleArray = outBaseSym is ILocalSymbol or IParameterSymbol or IFieldSymbol { IsStatic: true };
+        if (!outIsSimpleArray || model.GetTypeInfo(outAccess.Expression).Type is not IArrayTypeSymbol { Rank: 1 } outArrType)
+            return false;
+        foreach (var ea in rhs.DescendantNodesAndSelf().OfType<ElementAccessExpressionSyntax>())
+        {
+            if (IsSingleLoopIndexAccess(ea, loopVar, model))
+                continue;
+            var readBaseSym = model.GetSymbolInfo(UnwrapParens(ea.Expression)).Symbol;
+            if (SymbolEqualityComparer.Default.Equals(readBaseSym, outBaseSym))
+                return false;
+            var readType = model.GetTypeInfo(ea.Expression).Type;
+            if (readType is IArrayTypeSymbol { Rank: 1 } readArrType &&
+                SymbolEqualityComparer.Default.Equals(readArrType.ElementType, outArrType.ElementType) &&
+                !IsDistinctFreshLocalArray(readBaseSym, outBaseSym))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsDistinctFreshLocalArray(ISymbol? readBaseSym, ISymbol? outBaseSym)
+    {
+        if (readBaseSym is not ILocalSymbol local || SymbolEqualityComparer.Default.Equals(readBaseSym, outBaseSym))
+            return false;
+        if (local.DeclaringSyntaxReferences.Length == 0)
+            return false;
+        return local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax
+        {
+            Initializer.Value: ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax or CollectionExpressionSyntax
+        };
+    }
+
     private static bool AreEquivalentElementAccesses(ElementAccessExpressionSyntax a, ExpressionSyntax bExpr, SemanticModel model) =>
         bExpr is ElementAccessExpressionSyntax b &&
         a.ArgumentList.Arguments.Count == b.ArgumentList.Arguments.Count &&
-        SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(UnwrapParens(a.Expression)).Symbol, model.GetSymbolInfo(UnwrapParens(b.Expression)).Symbol) &&
+        AreEquivalentExpressions(a.Expression, b.Expression, model) &&
         AreEquivalentExpressions(a.ArgumentList.Arguments[0].Expression, b.ArgumentList.Arguments[0].Expression, model);
 
     private static bool AreEquivalentExpressions(ExpressionSyntax a, ExpressionSyntax b, SemanticModel model)
@@ -734,11 +839,28 @@ internal sealed partial class CudaMarkedMethodEmitter
         b = UnwrapParens(b);
         if (a is ElementAccessExpressionSyntax ea && b is ElementAccessExpressionSyntax eb)
             return AreEquivalentElementAccesses(ea, eb, model);
+        if (a is MemberAccessExpressionSyntax ma && b is MemberAccessExpressionSyntax mb)
+        {
+            return AreEquivalentExpressions(ma.Expression, mb.Expression, model) &&
+                   SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(ma).Symbol, model.GetSymbolInfo(mb).Symbol) &&
+                   string.Equals(ma.Name.Identifier.ValueText, mb.Name.Identifier.ValueText, StringComparison.Ordinal);
+        }
+        if (a is LiteralExpressionSyntax la && b is LiteralExpressionSyntax lb)
+            return la.Kind() == lb.Kind() && string.Equals(la.Token.ValueText, lb.Token.ValueText, StringComparison.Ordinal);
+        if (a is BinaryExpressionSyntax ba && b is BinaryExpressionSyntax bb)
+        {
+            return ba.Kind() == bb.Kind() &&
+                   AreEquivalentExpressions(ba.Left, bb.Left, model) &&
+                   AreEquivalentExpressions(ba.Right, bb.Right, model);
+        }
         var sa = model.GetSymbolInfo(a).Symbol;
         var sb = model.GetSymbolInfo(b).Symbol;
-        if (sa is not null && sb is not null)
+        if (sa is ILocalSymbol or IParameterSymbol or IFieldSymbol { IsStatic: true } &&
+            sb is ILocalSymbol or IParameterSymbol or IFieldSymbol { IsStatic: true })
+        {
             return SymbolEqualityComparer.Default.Equals(sa, sb);
-        return string.Equals(a.ToString(), b.ToString(), StringComparison.Ordinal);
+        }
+        return false;
     }
 
     private static bool ReferencesLocal(ExpressionSyntax expr, ILocalSymbol target, SemanticModel model) =>
@@ -1523,9 +1645,10 @@ internal sealed partial class CudaMarkedMethodEmitter
         var addPiece = is64 ? $"{runVar} = csharp2cuda_i128_add({runVar}, {sumVar}[{pVar}].total);" : $"{runVar} += {sumVar}[{pVar}].total;";
         var toTarget = is64 ? $"csharp2cuda_i128_to_i64({runVar})" : $"({cType}){runVar}";
 
+        var vpVar = s.NextTemp("c2c_vp");
         s.Body.Append(ind).Append("if (csharp2cuda_thread() == 0)").Append(nl);
         s.Body.Append(ind).Append('{').Append(nl);
-        s.Body.Append(ind).Append("    ").Append(wideType).Append(' ').Append(runVar).Append(" = ").Append(initRun).Append("; long long c2c_vp = 0LL;").Append(nl);
+        s.Body.Append(ind).Append("    ").Append(wideType).Append(' ').Append(runVar).Append(" = ").Append(initRun).Append("; long long ").Append(vpVar).Append(" = 0LL;").Append(nl);
         s.Body.Append(ind).Append("    for (long long ").Append(pVar).Append(" = 0LL; ").Append(pVar).Append(" < ").Append(piecesVar).Append("; ").Append(pVar).Append("++)").Append(nl);
         s.Body.Append(ind).Append("    {").Append(nl);
         s.Body.Append(ind).Append("        if (").Append(checkRange).Append(')').Append(nl);
@@ -1544,9 +1667,9 @@ internal sealed partial class CudaMarkedMethodEmitter
         s.Body.Append(ind).Append("            }").Append(nl);
         s.Body.Append(ind).Append("            break;").Append(nl);
         s.Body.Append(ind).Append("        }").Append(nl);
-        s.Body.Append(ind).Append("        ").Append(startsVar).Append('[').Append(pVar).Append("] = ").Append(toTarget).Append("; ").Append(addPiece).Append(" c2c_vp++;").Append(nl);
+        s.Body.Append(ind).Append("        ").Append(startsVar).Append('[').Append(pVar).Append("] = ").Append(toTarget).Append("; ").Append(addPiece).Append(' ').Append(vpVar).Append("++;").Append(nl);
         s.Body.Append(ind).Append("    }").Append(nl);
-        s.Body.Append(ind).Append("    ").Append(validVar).Append("[0] = c2c_vp; if (error == nullptr || error->code == 0) ").Append(resVar).Append("[0] = ").Append(toTarget).Append(';').Append(nl);
+        s.Body.Append(ind).Append("    ").Append(validVar).Append("[0] = ").Append(vpVar).Append("; if (error == nullptr || error->code == 0) ").Append(resVar).Append("[0] = ").Append(toTarget).Append(';').Append(nl);
         s.Body.Append(ind).Append('}').Append(nl);
         s.Body.Append(ind).Append("csharp2cuda_wait();").Append(nl);
     }
@@ -1659,7 +1782,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         s.Body.Append(ind).Append("csharp2cuda_wait();").Append(nl);
 
         var idxVar = s.NextTemp("c2c_idx");
-        s.Body.Append(ind).Append("if (csharp2cuda_thread() == 0)").Append(nl);
+        s.Body.Append(ind).Append("if (csharp2cuda_thread() == 0 && (error == nullptr || error->code == 0))").Append(nl);
         s.Body.Append(ind).Append('{').Append(nl);
         s.Body.Append(ind).Append("    for (long long ").Append(idxVar).Append(" = ").Append(startVar).Append("; ").Append(idxVar).Append(" < ").Append(endVar).Append("; ").Append(idxVar).Append("++)").Append(nl);
         s.Body.Append(ind).Append("    {").Append(nl);
@@ -1669,7 +1792,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         s.Body.Append(ind).Append("    ").Append(resVar).Append("[0] = ").Append(accName).Append(';').Append(nl);
         s.Body.Append(ind).Append('}').Append(nl);
         s.Body.Append(ind).Append("csharp2cuda_wait();").Append(nl);
-        s.Body.Append(ind).Append(accName).Append(" = ").Append(resVar).Append("[0];").Append(nl);
-        EndPatternBlock(ctx, ind, savedVar, checkErrorExit: false);
+        s.Body.Append(ind).Append("if (error == nullptr || error->code == 0) ").Append(accName).Append(" = ").Append(resVar).Append("[0];").Append(nl);
+        EndPatternBlock(ctx, ind, savedVar, checkErrorExit: true);
     }
 }

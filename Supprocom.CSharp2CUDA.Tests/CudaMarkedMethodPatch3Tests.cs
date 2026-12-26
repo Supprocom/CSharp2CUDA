@@ -518,6 +518,146 @@ public sealed class CudaMarkedMethodPatch3Tests
         AssertCooperativeNoSpinLock(result.Source);
         Assert.Contains("for (long long c2c_step_", result.Source, StringComparison.Ordinal);
         Assert.Contains("if ((dst[i] > cap)) dst[i] = cap;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_thread() == 0 && (error == nullptr || error->code == 0)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("if (error != nullptr && error->code != 0) return;", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PrefixSumWithShiftedSelfReadDoesNotUseParallelPrefixPattern()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class ShiftedPrefixSample
+            {
+                [TranspileToCUDA]
+                public static void ShiftPrefix(double[] a)
+                {
+                    double sum = 0.0;
+                    for (int i = 0; i < a.Length - 1; i++)
+                    {
+                        sum += a[i + 1];
+                        a[i] = sum;
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.DoesNotContain("csharp2cuda_f64_rule_", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_applied_", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InstanceFieldReceiversPreventUnsafeRewriteAndMinMax()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public struct Pair { public int[] Arr; public double V; }
+            public static class ReceiverSamples
+            {
+                [TranspileToCUDA]
+                public static void RewriteCheck(Pair s1, Pair s2, int n, bool cond)
+                {
+                    for (int i = 0; i < n; i++)
+                        s1.Arr[i] = cond ? 7 : s2.Arr[i];
+                }
+
+                [TranspileToCUDA]
+                public static double MinMaxCheck(Pair[] a, Pair[] b, int n)
+                {
+                    double best = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (a[i].V > best)
+                            best = b[i].V;
+                    }
+                    return best;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("s2.Arr[i]", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_local_best", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CooperativeHelperCalledUnderDivergenceIsForcedSingleThread()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class DivergentHelperSample
+            {
+                private static double Helper(double[] a)
+                {
+                    double sum = 0.0;
+                    for (int i = 0; i < a.Length; i++)
+                        sum += a[i];
+                    return sum;
+                }
+
+                [TranspileToCUDA]
+                public static double Run(double[] a, int[] b)
+                {
+                    double total = 0.0;
+                    for (int j = 0; j < b.Length; j++)
+                    {
+                        if (b[j] > 0)
+                            total += Helper(a);
+                    }
+                    return total;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.DoesNotContain("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
+        Assert.Contains("if (csharp2cuda_thread() != 0) return;", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CheckedBlockWithOverflowingRhsOrLessOrEqualBoundRefusesCs2Cuda012()
+    {
+        const string mulSource = """
+            using Supprocom.CSharp2CUDA;
+            public static class CheckedMulSample
+            {
+                [TranspileToCUDA]
+                public static int BadMul(int[] a)
+                {
+                    int total = 0;
+                    checked
+                    {
+                        for (int i = 0; i < a.Length; i++)
+                            total += a[i] * a[i];
+                    }
+                    return total;
+                }
+            }
+            """;
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(mulSource), "CS2CUDA012");
+
+        const string leqSource = """
+            using Supprocom.CSharp2CUDA;
+            public static class CheckedLeqSample
+            {
+                [TranspileToCUDA]
+                public static int BadLeq(int[] a, int last)
+                {
+                    int total = 0;
+                    checked
+                    {
+                        for (int i = 0; i <= last; i++)
+                            total += a[i];
+                    }
+                    return total;
+                }
+            }
+            """;
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(leqSource), "CS2CUDA012");
     }
 
     [Fact]

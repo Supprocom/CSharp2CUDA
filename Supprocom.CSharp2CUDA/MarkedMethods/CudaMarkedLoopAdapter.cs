@@ -52,7 +52,7 @@ internal static class CudaMarkedLoopAdapter
         var changed = true;
         while (changed)
         {
-            changed = false;
+            changed = ForceDivergentCalleesSingleThread(context);
             foreach (var method in context.Methods.Values)
             {
                 foreach (var calleeSymbol in method.Callees)
@@ -94,6 +94,47 @@ internal static class CudaMarkedLoopAdapter
             if (method.NeedsCooperativeKernel)
                 context.NeedsCooperativeKernel = true;
         }
+    }
+
+    private static bool ForceDivergentCalleesSingleThread(MarkedContext context)
+    {
+        var changed = false;
+        foreach (var method in context.Methods.Values)
+        {
+            var root = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
+            if (root is null)
+                continue;
+            foreach (var inv in root.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+            {
+                if (!IsDivergentCallSite(inv, method.Syntax) ||
+                    method.Model.GetSymbolInfo(inv).Symbol is not IMethodSymbol calleeSym ||
+                    !context.Methods.TryGetValue(calleeSym, out var callee) ||
+                    callee.ForceSingleThread)
+                {
+                    continue;
+                }
+                if (callee.NeedsCooperativeKernel || callee.UsesWait || callee.HasParallelLoops)
+                {
+                    callee.ForceSingleThread = true;
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static bool IsDivergentCallSite(SyntaxNode inv, SyntaxNode stopAt)
+    {
+        if (HasConditionalAncestor(inv, stopAt))
+            return true;
+        var cur = inv.Parent;
+        while (cur is not null && !ReferenceEquals(cur, stopAt))
+        {
+            if (cur is TryStatementSyntax)
+                return true;
+            cur = cur.Parent;
+        }
+        return false;
     }
 
     public static bool IsParallelMode(CudaLoopExecutionMode mode) =>
