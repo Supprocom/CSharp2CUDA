@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -19,6 +20,9 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     private const int SafeLocalStorageElements = 1024;
     private const int ScalarRegisterSizeLimit = 8;
 
+    private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
+    private bool? currentUsesFunctionsSyntax;
+
     public void Analyze()
     {
         foreach (var function in plan.Functions)
@@ -35,10 +39,35 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         if (root is null)
             return;
 
+        currentUsesFunctionsSyntax = null;
         var state = new FunctionState(function);
-        CollectThreadVaryingLocals(root, state);
-        CheckExcessiveLocalStorage(function, root);
+        var candidates = new List<ThreadVaryingCandidate>();
+        CollectFunctionFacts(root, function.Model, candidates, out var totalBytes, out var totalElements);
+        ResolveThreadVaryingLocals(candidates, state);
+        CheckExcessiveLocalStorage(function, totalBytes, totalElements);
         WalkOperation(root, state);
+    }
+
+    private SemanticModel GetSemanticModel(SyntaxNode syntax, CudaFunctionPlan function)
+    {
+        if (ReferenceEquals(syntax.SyntaxTree, function.Model.SyntaxTree))
+            return function.Model;
+        if (!semanticModels.TryGetValue(syntax.SyntaxTree, out var cached))
+        {
+            cached = function.Model.Compilation.GetSemanticModel(syntax.SyntaxTree);
+            semanticModels[syntax.SyntaxTree] = cached;
+        }
+        return cached;
+    }
+
+    private IOperation? GetCachedOperation(SyntaxNode syntax, FunctionState state)
+    {
+        if (!state.OperationCache.TryGetValue(syntax, out var operation))
+        {
+            operation = GetSemanticModel(syntax, state.Function).GetOperation(syntax);
+            state.OperationCache[syntax] = operation;
+        }
+        return operation;
     }
 
     private static IOperation? GetBodyOperation(CudaFunctionPlan function)
@@ -180,8 +209,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         WalkOperation(switchOperation.Value, state);
         var entry = state.Clone();
         var switchOnThreadCoord = IsIntraBlockThreadVarying(switchOperation.Value, entry);
-        var hasDefault = switchOperation.Cases.Any(static section =>
-            section.Clauses.Any(static clause => clause is IDefaultCaseClauseOperation));
+        var hasDefault = HasDefaultClause(switchOperation);
         FunctionState? merged = hasDefault ? null : entry.Clone();
 
         foreach (var section in switchOperation.Cases)
@@ -295,7 +323,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             state.SharedLocals.Add(local);
             return;
         }
-        if (TryGetStackAllocLength(unwrapped, state.Function.Model, out var stackLength, out var hasInitializers))
+        if (TryGetStackAllocLength(unwrapped, GetSemanticModel(unwrapped.Syntax, state.Function), out var stackLength, out var hasInitializers))
         {
             if (local.Type is IPointerTypeSymbol)
                 state.KnownLengths[local] = new BoundedStorage(local.Name, stackLength, 0, GetPointeeOrElementSize(local.Type));
@@ -343,7 +371,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         var isGlobal = IsGlobalPointerSource(unwrapped, state);
         var alignment = ResolvePointerAlignment(source, state);
         var targets = CollectLocalTargets(unwrapped, state);
-        var dangling = targets.FirstOrDefault(target => state.DeadLocals.Contains(target));
+        var dangling = FindFirstDeadLocal(targets, state.DeadLocals);
         return new PointerFacts(bounded, alias, isShared, isGlobal, alignment, targets, dangling);
     }
 
@@ -566,23 +594,32 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         CheckDanglingUse(target, state);
         if (target is IPropertyReferenceOperation or IArrayElementReferenceOperation or IImplicitIndexerReferenceOperation)
         {
-            if (GetElementBase(target) is { } elementBase)
+            var elementBase = GetElementBase(target);
+            if (elementBase is not null)
                 CheckDanglingUse(elementBase, state);
             foreach (var child in target.ChildOperations)
             {
-                if (!ReferenceEquals(child, GetElementBase(target)))
+                if (!ReferenceEquals(child, elementBase))
                     WalkOperation(child, state);
             }
         }
         else if (CudaStorageAnalysis.IsPointerElement(target))
         {
             if (target.Syntax is ElementAccessExpressionSyntax elementSyntax &&
-                state.Function.Model.GetOperation(elementSyntax.Expression) is { } elementBase)
+                GetCachedOperation(elementSyntax.Expression, state) is { } elementBase)
             {
                 CheckDanglingUse(elementBase, state);
             }
-            foreach (var child in target.ChildOperations.Skip(1))
+            var first = true;
+            foreach (var child in target.ChildOperations)
+            {
+                if (first)
+                {
+                    first = false;
+                    continue;
+                }
                 WalkOperation(child, state);
+            }
         }
         else if (CudaStorageAnalysis.IsPointerIndirection(target))
         {
@@ -639,8 +676,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
         if (CudaStorageAnalysis.IsPointerElement(operation) &&
             operation.Syntax is ElementAccessExpressionSyntax { ArgumentList.Arguments.Count: 1 } elementSyntax &&
-            state.Function.Model.GetOperation(elementSyntax.Expression) is { } baseOp &&
-            state.Function.Model.GetOperation(elementSyntax.ArgumentList.Arguments[0].Expression) is { } idxOp &&
+            GetCachedOperation(elementSyntax.Expression, state) is { } baseOp &&
+            GetCachedOperation(elementSyntax.ArgumentList.Arguments[0].Expression, state) is { } idxOp &&
             TryGetConstantInt(idxOp, out index) &&
             ResolveBoundedStorage(baseOp, state) is { } baseBound)
         {
@@ -670,7 +707,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             return true;
         }
         if (CudaStorageAnalysis.IsPointerIndirection(operation) &&
-            operation.ChildOperations.FirstOrDefault() is { } addrOp &&
+            GetFirstChild(operation) is { } addrOp &&
             ResolveBoundedStorage(addrOp, state) is { } ptrBound)
         {
             bounded = ptrBound;
@@ -761,14 +798,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             state.Function.Symbol.Name));
     }
 
-    private void CheckExcessiveLocalStorage(CudaFunctionPlan function, IOperation root)
+    private void CheckExcessiveLocalStorage(CudaFunctionPlan function, long totalBytes, long totalElements)
     {
-        long totalBytes = 0;
-        long totalElements = 0;
-        var seenStackAllocs = new HashSet<SyntaxNode>();
-        var seenLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-        CollectLocalStorage(root, function.Model, seenStackAllocs, seenLocals, ref totalBytes, ref totalElements);
-
         if (totalBytes <= SafeLocalStorageBytes && totalElements <= SafeLocalStorageElements)
             return;
 
@@ -787,7 +818,32 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             exceeded));
     }
 
-    private void CollectLocalStorage(
+    private void CollectFunctionFacts(
+        IOperation root,
+        SemanticModel model,
+        List<ThreadVaryingCandidate> candidates,
+        out long totalBytes,
+        out long totalElements)
+    {
+        totalBytes = 0;
+        totalElements = 0;
+        var seenStackAllocs = new HashSet<SyntaxNode>();
+        var seenLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        var stack = new Stack<(IOperation Node, bool InsideNested)>();
+        stack.Push((root, false));
+        while (stack.Count > 0)
+        {
+            var (node, insideNested) = stack.Pop();
+            RecordThreadVaryingCandidate(node, candidates);
+            var nextNested = insideNested || node is ILocalFunctionOperation or IAnonymousFunctionOperation;
+            if (!nextNested)
+                AccumulateLocalStorage(node, model, seenStackAllocs, seenLocals, ref totalBytes, ref totalElements);
+            foreach (var child in node.ChildOperations)
+                stack.Push((child, nextNested));
+        }
+    }
+
+    private void AccumulateLocalStorage(
         IOperation node,
         SemanticModel model,
         HashSet<SyntaxNode> seenStackAllocs,
@@ -795,9 +851,6 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         ref long totalBytes,
         ref long totalElements)
     {
-        if (node is ILocalFunctionOperation or IAnonymousFunctionOperation)
-            return;
-
         if (TryGetStackAllocLength(node, model, out var length, out _) &&
             seenStackAllocs.Add(node.Syntax) &&
             node.Type is { } allocType &&
@@ -819,9 +872,6 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             totalBytes += size;
             totalElements += 1;
         }
-
-        foreach (var child in node.ChildOperations)
-            CollectLocalStorage(child, model, seenStackAllocs, seenLocals, ref totalBytes, ref totalElements);
     }
 
     private static bool IsStackAllocInitializer(IVariableDeclaratorOperation declarator) =>
@@ -850,10 +900,14 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     {
         foreach (var reference in local.DeclaringSyntaxReferences)
         {
-            if (reference.GetSyntax().AncestorsAndSelf().OfType<LocalDeclarationStatementSyntax>().FirstOrDefault() is { } decl &&
-                plan.TryGetStorageDeclaration(decl, out var storage))
+            for (var node = reference.GetSyntax(); node is not null; node = node.Parent)
             {
-                return storage;
+                if (node is LocalDeclarationStatementSyntax decl)
+                {
+                    if (plan.TryGetStorageDeclaration(decl, out var storage))
+                        return storage;
+                    break;
+                }
             }
         }
         return null;
@@ -923,17 +977,18 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         {
             if (functionCall.Kind == CudaCallKind.FunctionsSharedDynamic)
             {
-                name = $"__dynamic_shared_{invocation.TargetMethod.TypeArguments.FirstOrDefault()?.Name ?? "bytes"}";
+                var typeArgs = invocation.TargetMethod.TypeArguments;
+                name = $"__dynamic_shared_{(typeArgs.Length > 0 ? typeArgs[0].Name : "bytes")}";
                 length = 0;
                 return true;
             }
             if (functionCall.Kind is CudaCallKind.FunctionsShared or CudaCallKind.FunctionsSharedArray &&
-                invocation.Arguments.FirstOrDefault(static a => a.Parameter?.Ordinal == 0)?.Value.ConstantValue is
+                FindArgumentByOrdinal(invocation.Arguments, 0)?.Value.ConstantValue is
                 { HasValue: true, Value: string sharedName })
             {
                 name = sharedName;
                 if (functionCall.Kind == CudaCallKind.FunctionsSharedArray &&
-                    invocation.Arguments.FirstOrDefault(static a => a.Parameter?.Ordinal == 1)?.Value is { } lengthArg &&
+                    FindArgumentByOrdinal(invocation.Arguments, 1)?.Value is { } lengthArg &&
                     TryGetConstantInt(lengthArg, out var len) &&
                     len is > 0 and <= int.MaxValue)
                 {
@@ -1013,7 +1068,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private static string SharedKey(string name) => "shared:" + name;
 
-    private static object? ResolveAliasKey(IOperation operation, FunctionState state)
+    private object? ResolveAliasKey(IOperation operation, FunctionState state)
     {
         var unwrapped = UnwrapExpression(operation);
         return unwrapped switch
@@ -1031,16 +1086,16 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                 ResolveAliasKey(binary.LeftOperand, state) ?? ResolveAliasKey(binary.RightOperand, state),
             _ when CudaStorageAnalysis.IsPointerElement(unwrapped) &&
                    unwrapped.Syntax is ElementAccessExpressionSyntax element &&
-                   state.Function.Model.GetOperation(element.Expression) is { } baseOp =>
+                   GetCachedOperation(element.Expression, state) is { } baseOp =>
                 ResolveAliasKey(baseOp, state),
             _ when CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
-                   unwrapped.ChildOperations.FirstOrDefault() is { } operandOp =>
+                   GetFirstChild(unwrapped) is { } operandOp =>
                 ResolveAliasKey(operandOp, state),
             _ => null
         };
     }
 
-    private static void MarkTargetWritten(IOperation target, FunctionState state)
+    private void MarkTargetWritten(IOperation target, FunctionState state)
     {
         var unwrapped = UnwrapExpression(target);
         if (unwrapped is ILocalReferenceOperation localRef)
@@ -1055,7 +1110,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         var method = invocation.TargetMethod;
         var containing = method.ContainingType;
         if (containing is null ||
-            !string.Equals(containing.ContainingNamespace?.ToDisplayString(), "System", StringComparison.Ordinal))
+            containing.ContainingNamespace is not { Name: "System", ContainingNamespace.IsGlobalNamespace: true })
         {
             return false;
         }
@@ -1157,7 +1212,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         }
     }
 
-    private static bool IsCallerMemoryWrite(IOperation target, FunctionState state)
+    private bool IsCallerMemoryWrite(IOperation target, FunctionState state)
     {
         var unwrapped = UnwrapExpression(target);
         if (unwrapped is IParameterReferenceOperation parameter &&
@@ -1167,13 +1222,13 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         }
         if (CudaStorageAnalysis.IsPointerElement(unwrapped) &&
             unwrapped.Syntax is ElementAccessExpressionSyntax element &&
-            state.Function.Model.GetOperation(element.Expression) is { } baseOp &&
+            GetCachedOperation(element.Expression, state) is { } baseOp &&
             IsGlobalPointerSource(baseOp, state))
         {
             return true;
         }
         if (CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
-            unwrapped.ChildOperations.FirstOrDefault() is { } operand &&
+            GetFirstChild(unwrapped) is { } operand &&
             IsGlobalPointerSource(operand, state))
         {
             return true;
@@ -1261,6 +1316,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         public HashSet<(ILocalSymbol, Microsoft.CodeAnalysis.Text.TextSpan)> ReportedDangling { get; private set; } = [];
         public HashSet<Microsoft.CodeAnalysis.Text.TextSpan> ReportedRaces { get; private set; } = [];
         public HashSet<Microsoft.CodeAnalysis.Text.TextSpan> ReportedMisaligned { get; private set; } = [];
+        public Dictionary<SyntaxNode, IOperation?> OperationCache { get; private set; } = [];
 
         public void PushScope() => ScopeDepth++;
 
@@ -1270,19 +1326,53 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         {
             var deadDepth = ScopeDepth;
             ScopeDepth--;
-            var dead = LocalDepths
-                .Where(pair => pair.Value == deadDepth)
-                .Select(static pair => pair.Key)
-                .ToHashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-            if (dead.Count == 0)
+            List<ILocalSymbol>? deadList = null;
+            foreach (var (local, depth) in LocalDepths)
+            {
+                if (depth == deadDepth)
+                {
+                    deadList ??= [];
+                    deadList.Add(local);
+                }
+            }
+            if (deadList is null)
                 return;
-            DeadLocals.UnionWith(dead);
+            var deadSpan = CollectionsMarshal.AsSpan(deadList);
+            if (deadSpan.Length == 1)
+            {
+                var soleDead = deadSpan[0];
+                DeadLocals.Add(soleDead);
+                MarkDanglingForSoleDead(soleDead);
+                return;
+            }
+            MarkDanglingForDeadSet(deadSpan);
+        }
+
+        private void MarkDanglingForDeadSet(Span<ILocalSymbol> deadSpan)
+        {
+            var dead = new HashSet<ILocalSymbol>(deadSpan.Length, SymbolEqualityComparer.Default);
+            foreach (ref readonly var local in deadSpan)
+            {
+                dead.Add(local);
+                DeadLocals.Add(local);
+            }
             foreach (var (pointer, targets) in PointsTo)
             {
                 if (dead.Contains(pointer))
                     continue;
-                if (targets.FirstOrDefault(target => dead.Contains(target)) is { } deadTarget)
+                if (FindFirstDeadLocal(targets, dead) is { } deadTarget)
                     DanglingLocals[pointer] = deadTarget;
+            }
+        }
+
+        private void MarkDanglingForSoleDead(ILocalSymbol soleDead)
+        {
+            foreach (var (pointer, targets) in PointsTo)
+            {
+                if (SymbolEqualityComparer.Default.Equals(pointer, soleDead))
+                    continue;
+                if (targets.Contains(soleDead))
+                    DanglingLocals[pointer] = soleDead;
             }
         }
 
