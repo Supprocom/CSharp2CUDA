@@ -10,51 +10,71 @@ internal static class MarkedHelpers
         static __device__ __forceinline__ void csharp2cuda_record_min_step(csharp2cuda_error* error, int code, long long step, long long value0 = 0, long long value1 = 0)
         {
             if (error == nullptr) return;
-            unsigned long long prev = atomicMin((unsigned long long*)&error->step, (unsigned long long)step);
-            if ((unsigned long long)step < prev || ((unsigned long long)step == prev && (error->code == 0 || code < error->code)))
+            while (atomicCAS(&error->lock, 0, 1) != 0) {}
+            __threadfence();
+            if (error->code == 0 || step < error->step || (step == error->step && code < error->code))
             {
                 error->code = code;
+                error->step = step;
                 error->value0 = value0;
                 error->value1 = value1;
             }
+            __threadfence();
+            atomicExch(&error->lock, 0);
         }
         """;
 
     public const string MemoryArenaHelpers = """
         template <typename T>
-        static __device__ __forceinline__ T* csharp2cuda_new(char* memory, long long memory_length, long long* memory_used, long long count, csharp2cuda_error* error, int oom_code)
+        static __device__ __forceinline__ T* csharp2cuda_new(char* memory, long long memory_length, unsigned long long* memory_used, long long count, csharp2cuda_error* error, int oom_code)
         {
-            if (count < 0 || memory == nullptr || memory_length < 0)
+            if (count < 0 || memory == nullptr || memory_length < 0 || memory_used == nullptr)
             {
                 csharp2cuda_throw(error, oom_code);
                 return nullptr;
             }
+            unsigned long long limit = (unsigned long long)memory_length;
             unsigned long long align = (unsigned long long)alignof(T);
-            unsigned long long used = (unsigned long long)(*memory_used);
-            unsigned long long aligned = (used + (align - 1ull)) & ~(align - 1ull);
             unsigned long long ucount = (unsigned long long)count;
-            if (sizeof(T) > 0 && ucount > (unsigned long long)memory_length / (unsigned long long)sizeof(T))
+            if (sizeof(T) > 0 && ucount > limit / (unsigned long long)sizeof(T))
             {
                 csharp2cuda_throw(error, oom_code);
                 return nullptr;
             }
             unsigned long long bytes = ucount * (unsigned long long)sizeof(T);
-            if (aligned > (unsigned long long)memory_length || bytes > (unsigned long long)memory_length - aligned)
+            unsigned long long cur = *memory_used;
+            while (true)
             {
-                csharp2cuda_throw(error, oom_code);
-                return nullptr;
+                if (cur > limit)
+                {
+                    csharp2cuda_throw(error, oom_code);
+                    return nullptr;
+                }
+                unsigned long long rem = limit - cur;
+                unsigned long long pad = (align - (cur & (align - 1ull))) & (align - 1ull);
+                if (pad > rem || bytes > rem - pad)
+                {
+                    csharp2cuda_throw(error, oom_code);
+                    return nullptr;
+                }
+                unsigned long long aligned = cur + pad;
+                unsigned long long next = aligned + bytes;
+                unsigned long long prev = atomicCAS(memory_used, cur, next);
+                if (prev == cur)
+                {
+                    T* ptr = (T*)(memory + aligned);
+                    for (long long c2c_z = 0; c2c_z < count; c2c_z++) ptr[c2c_z] = {};
+                    return ptr;
+                }
+                cur = prev;
             }
-            T* ptr = (T*)(memory + aligned);
-            for (long long c2c_z = 0; c2c_z < count; c2c_z++) ptr[c2c_z] = {};
-            *memory_used = (long long)(aligned + bytes);
-            return ptr;
         }
         """;
 
     public const string ListHelpers = """
         template <typename T> struct csharp2cuda_list { T* data; int count; int capacity; };
         template <typename T>
-        static __device__ __forceinline__ void csharp2cuda_add(csharp2cuda_list<T>* list, T value, char* memory, long long memory_length, long long* memory_used, csharp2cuda_error* error, int oom_code)
+        static __device__ __forceinline__ void csharp2cuda_add(csharp2cuda_list<T>* list, T value, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
         {
             if (list->count >= list->capacity)
             {

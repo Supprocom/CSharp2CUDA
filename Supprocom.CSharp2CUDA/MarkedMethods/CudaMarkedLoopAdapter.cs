@@ -46,12 +46,9 @@ internal static class CudaMarkedLoopAdapter
             {
                 method.UsesError = true;
                 method.UsesMinError = true;
-                context.UsesMinError = true;
-            }
-            if (loop.ExceptionRound is CudaExceptionRoundKind.TwoRoundDataDependent)
-            {
                 method.NeedsCooperativeKernel = true;
                 method.UsesWait = true;
+                context.UsesMinError = true;
                 context.NeedsCooperativeKernel = true;
                 context.UsesWait = true;
             }
@@ -61,7 +58,7 @@ internal static class CudaMarkedLoopAdapter
             }
         }
 
-        if (result.NeedsCooperativeKernel)
+        if (result.NeedsCooperativeKernel || (method.UsesMemoryArena && method.HasParallelLoops))
         {
             method.NeedsCooperativeKernel = true;
             method.UsesWait = true;

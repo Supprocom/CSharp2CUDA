@@ -10,7 +10,12 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 internal sealed partial class CudaMarkedMethodEmitter
 {
-    private sealed record TryFrame(string CatchLabel, string FinallyLabel, string ErrorVar);
+    private sealed record TryFrame(
+        string CatchLabel,
+        string FinallyLabel,
+        string ErrorVar,
+        string? ReturnValueVar,
+        string HasReturnVar);
 
     private void EmitParallelOrStructuredFor(ForStatementSyntax forStmt, CudaLoopInfo loopInfo, EmitState state, string indent)
     {
@@ -18,12 +23,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         {
             if (state.Method.HasParallelLoops && !loopInfo.Nesting.IsInsideParallelOuterLoop && !loopInfo.Nesting.RequiresCooperativeWait)
             {
-                state.Body.Append(indent).Append("if (csharp2cuda_thread() == 0)").Append(nl);
-                state.Body.Append(indent).Append('{').Append(nl);
-                EmitPlainForStatement(forStmt, state, indent + "    ");
-                state.Body.Append(indent).Append('}').Append(nl);
-                if (state.Method.NeedsCooperativeKernel)
-                    state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
+                EmitThreadZeroFallback(forStmt, state, indent);
                 return;
             }
             EmitPlainForStatement(forStmt, state, indent);
@@ -32,27 +32,37 @@ internal sealed partial class CudaMarkedMethodEmitter
 
         if (loopInfo.ExceptionRound == CudaExceptionRoundKind.SequentialRequired)
         {
-            state.Body.Append(indent).Append("if (csharp2cuda_thread() == 0)").Append(nl);
-            state.Body.Append(indent).Append('{').Append(nl);
-            EmitPlainForStatement(forStmt, state, indent + "    ");
-            state.Body.Append(indent).Append('}').Append(nl);
-            if (state.Method.NeedsCooperativeKernel)
-                state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
+            EmitThreadZeroFallback(forStmt, state, indent);
             return;
         }
 
-        if (loopInfo.Nesting.CollapsibleChain.Length >= 2 &&
-            TryGetCollapsibleInnerFor(forStmt, out var innerFor))
-        {
-            EmitCollapsedParallelFor(forStmt, innerFor, loopInfo, state, indent);
-        }
-        else
-        {
-            EmitSingleParallelFor(forStmt, loopInfo, state, indent);
-        }
+        var waited = loopInfo.Nesting.CollapsibleChain.Length >= 2 &&
+                     TryGetCollapsibleInnerFor(forStmt, out var innerFor)
+            ? EmitCollapsedParallelFor(forStmt, innerFor, loopInfo, state, indent)
+            : EmitSingleParallelFor(forStmt, loopInfo, state, indent);
 
-        if (state.Method.NeedsCooperativeKernel && !loopInfo.Nesting.IsInsideParallelOuterLoop)
+        if (!waited && state.Method.NeedsCooperativeKernel && !loopInfo.Nesting.IsInsideParallelOuterLoop)
             state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
+    }
+
+    private void EmitThreadZeroFallback(ForStatementSyntax forStmt, EmitState state, string indent)
+    {
+        var prevLabel = state.ThreadZeroExitLabel;
+        var exitLabel = state.Method.NeedsCooperativeKernel ? state.NextTemp("c2c_t0_end") : null;
+        state.ThreadZeroExitLabel = exitLabel;
+        state.Body.Append(indent).Append("if (csharp2cuda_thread() == 0)").Append(nl);
+        state.Body.Append(indent).Append('{').Append(nl);
+        EmitPlainForStatement(forStmt, state, indent + "    ");
+        if (exitLabel is not null)
+            state.Body.Append(indent).Append("    ").Append(exitLabel).Append(": ;").Append(nl);
+        state.Body.Append(indent).Append('}').Append(nl);
+        state.ThreadZeroExitLabel = prevLabel;
+        if (state.Method.NeedsCooperativeKernel)
+        {
+            state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
+            if (state.TryFrames.Count == 0 && state.Method.UsesError)
+                state.Body.Append(indent).Append("if (error != nullptr && error->code != 0) return;").Append(nl);
+        }
     }
 
     private static bool TryGetCollapsibleInnerFor(ForStatementSyntax outer, out ForStatementSyntax inner)
@@ -71,22 +81,26 @@ internal sealed partial class CudaMarkedMethodEmitter
         return false;
     }
 
-    private void EmitSingleParallelFor(ForStatementSyntax forStmt, CudaLoopInfo loopInfo, EmitState state, string indent)
+    private bool EmitSingleParallelFor(ForStatementSyntax forStmt, CudaLoopInfo loopInfo, EmitState state, string indent)
     {
         if (!TryExtractCanonicalBounds(forStmt, loopInfo, state, out var loopSym, out var varName, out var startExpr, out var endExpr, out var stepExpr))
         {
-            EmitPlainForStatement(forStmt, state, indent);
-            return;
+            EmitThreadZeroFallback(forStmt, state, indent);
+            return true;
         }
 
-        var stepVar = state.NextTemp("c2c_step");
         if (loopInfo.ExceptionRound == CudaExceptionRoundKind.LimitComputable)
         {
-            EmitLimitComputableParallelFor(forStmt, loopInfo, loopSym, varName, startExpr, endExpr, stepExpr, state, indent);
-            return;
+            if (TryCollectZeroOffsetUnitStep1DArrays(forStmt.Statement, loopSym, varName, stepExpr, state, out var lengthExprs))
+            {
+                EmitLimitComputableParallelFor(forStmt, loopInfo, loopSym, varName, startExpr, endExpr, stepExpr, lengthExprs, state, indent);
+                return false;
+            }
+            return EmitTwoRoundParallelFor(forStmt, loopSym, varName, startExpr, endExpr, stepExpr, state, indent);
         }
         if (loopInfo.ExceptionRound == CudaExceptionRoundKind.OneRoundNonEscapingWrites)
         {
+            var stepVar = state.NextTemp("c2c_step");
             EmitMinErrorPreamble(state, indent);
             state.InOneRoundMinError = true;
             state.StepExpr = stepVar;
@@ -94,29 +108,55 @@ internal sealed partial class CudaMarkedMethodEmitter
             state.InOneRoundMinError = false;
             state.StepExpr = "0";
             EmitMinErrorPostamble(state, indent);
-            return;
+            return true;
         }
         if (loopInfo.ExceptionRound == CudaExceptionRoundKind.TwoRoundDataDependent)
-        {
-            EmitMinErrorPreamble(state, indent);
-            state.InDryRun = true;
-            state.StepExpr = stepVar;
-            state.Body.Append(indent).Append("/* Phase 1: agree on earliest failing step */").Append(nl);
-            EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, stepVar, startExpr, endExpr, stepExpr, state, indent);
-            state.InDryRun = false;
-            state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
-            state.InPhaseTwoWrite = true;
-            state.Body.Append(indent).Append("/* Phase 2: execute writes strictly before earliest failing step */").Append(nl);
-            EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, stepVar, startExpr, endExpr, stepExpr, state, indent, guardWithMinStep: true);
-            state.InPhaseTwoWrite = false;
-            state.StepExpr = "0";
-            EmitMinErrorPostamble(state, indent);
-            return;
-        }
-        EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, stepVar, startExpr, endExpr, stepExpr, state, indent);
+            return EmitTwoRoundParallelFor(forStmt, loopSym, varName, startExpr, endExpr, stepExpr, state, indent);
+
+        EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, state.NextTemp("c2c_step"), startExpr, endExpr, stepExpr, state, indent);
+        return false;
     }
 
-    private void EmitCollapsedParallelFor(
+    private bool EmitTwoRoundParallelFor(
+        ForStatementSyntax forStmt,
+        ILocalSymbol? loopSym,
+        string varName,
+        string startExpr,
+        string endExpr,
+        string stepExpr,
+        EmitState state,
+        string indent)
+    {
+        if (BodyHasEffectfulUserCall(forStmt.Statement, state))
+        {
+            state.Method.NeedsCooperativeKernel = true;
+            state.Method.UsesWait = true;
+            context.NeedsCooperativeKernel = true;
+            context.UsesWait = true;
+            EmitThreadZeroFallback(forStmt, state, indent);
+            return true;
+        }
+
+        var stepVar1 = state.NextTemp("c2c_step");
+        var stepVar2 = state.NextTemp("c2c_step");
+        EmitMinErrorPreamble(state, indent);
+        state.InDryRun = true;
+        state.StepExpr = stepVar1;
+        state.Body.Append(indent).Append("/* Phase 1: agree on earliest failing step */").Append(nl);
+        EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, stepVar1, startExpr, endExpr, stepExpr, state, indent);
+        state.InDryRun = false;
+        state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
+        state.InPhaseTwoWrite = true;
+        state.StepExpr = stepVar2;
+        state.Body.Append(indent).Append("/* Phase 2: execute writes strictly before earliest failing step */").Append(nl);
+        EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, stepVar2, startExpr, endExpr, stepExpr, state, indent, guardWithMinStep: true);
+        state.InPhaseTwoWrite = false;
+        state.StepExpr = "0";
+        EmitMinErrorPostamble(state, indent);
+        return true;
+    }
+
+    private bool EmitCollapsedParallelFor(
         ForStatementSyntax outerFor,
         ForStatementSyntax innerFor,
         CudaLoopInfo outerInfo,
@@ -125,46 +165,149 @@ internal sealed partial class CudaMarkedMethodEmitter
     {
         var innerInfo = state.Method.LoopsBySyntax.TryGetValue(innerFor, out var found) ? found : null;
         if (innerInfo is null ||
-            !TryExtractCanonicalBounds(outerFor, outerInfo, state, out var outerSym, out var outerVar, out var outerStart, out var outerEnd, out _) ||
-            !TryExtractCanonicalBounds(innerFor, innerInfo, state, out var innerSym, out var innerVar, out var innerStart, out var innerEnd, out _))
+            !TryExtractCanonicalBounds(outerFor, outerInfo, state, out var outerSym, out var outerVar, out var outerStart, out var outerEnd, out var outerStep) ||
+            !TryExtractCanonicalBounds(innerFor, innerInfo, state, out var innerSym, out var innerVar, out var innerStart, out var innerEnd, out var innerStep))
         {
-            EmitSingleParallelFor(outerFor, outerInfo, state, indent);
-            return;
+            return EmitSingleParallelFor(outerFor, outerInfo, state, indent);
         }
 
-        var nOuter = state.NextTemp("c2c_n0");
-        var nInner = state.NextTemp("c2c_n1");
+        var isTwoRound = outerInfo.ExceptionRound is CudaExceptionRoundKind.TwoRoundDataDependent or CudaExceptionRoundKind.LimitComputable ||
+                         innerInfo.ExceptionRound is CudaExceptionRoundKind.TwoRoundDataDependent or CudaExceptionRoundKind.LimitComputable;
+        var isOneRound = !isTwoRound &&
+                         (outerInfo.ExceptionRound == CudaExceptionRoundKind.OneRoundNonEscapingWrites ||
+                          innerInfo.ExceptionRound == CudaExceptionRoundKind.OneRoundNonEscapingWrites);
+
+        if (isTwoRound && BodyHasEffectfulUserCall(innerFor.Statement, state))
+        {
+            state.Method.NeedsCooperativeKernel = true;
+            state.Method.UsesWait = true;
+            context.NeedsCooperativeKernel = true;
+            context.UsesWait = true;
+            EmitThreadZeroFallback(outerFor, state, indent);
+            return true;
+        }
+
+        var nOuter = AppendCollapsedAxisCount(outerStart, outerEnd, outerStep, "c2c_n0", state, indent);
+        var nInner = AppendCollapsedAxisCount(innerStart, innerEnd, innerStep, "c2c_n1", state, indent);
         var total = state.NextTemp("c2c_total");
-        var stepVar = state.NextTemp("c2c_step");
+        state.Body.Append(indent).Append("long long ").Append(total).Append(" = (").Append(nOuter).Append(" > 0 && ").Append(nInner).Append(" > 0) ? (").Append(nOuter).Append(" * ").Append(nInner).Append(") : 0LL;").Append(nl);
         var emitOuter = outerSym is not null ? state.RegisterLocal(outerSym) : outerVar;
         var emitInner = innerSym is not null ? state.RegisterLocal(innerSym) : innerVar;
 
-        state.Body.Append(indent).Append("long long ").Append(nOuter).Append(" = (long long)(").Append(outerEnd).Append(") - (long long)(").Append(outerStart).Append(");").Append(nl);
-        state.Body.Append(indent).Append("long long ").Append(nInner).Append(" = (long long)(").Append(innerEnd).Append(") - (long long)(").Append(innerStart).Append(");").Append(nl);
-        state.Body.Append(indent).Append("long long ").Append(total).Append(" = (").Append(nOuter).Append(" > 0 && ").Append(nInner).Append(" > 0) ? (").Append(nOuter).Append(" * ").Append(nInner).Append(") : 0LL;").Append(nl);
-
-        var useMinError = outerInfo.ExceptionRound is CudaExceptionRoundKind.OneRoundNonEscapingWrites or CudaExceptionRoundKind.TwoRoundDataDependent ||
-                          innerInfo.ExceptionRound is CudaExceptionRoundKind.OneRoundNonEscapingWrites or CudaExceptionRoundKind.TwoRoundDataDependent;
-        if (useMinError)
+        if (isTwoRound)
+            return EmitCollapsedTwoRound(innerFor.Statement, emitOuter, emitInner, outerStart, outerStep, innerStart, innerStep, nInner, total, state, indent);
+        if (isOneRound)
         {
+            var stepVar = state.NextTemp("c2c_step");
             EmitMinErrorPreamble(state, indent);
             state.InOneRoundMinError = true;
             state.StepExpr = stepVar;
-        }
-
-        state.Body.Append(indent).Append("for (long long ").Append(stepVar).Append(" = csharp2cuda_thread(); ").Append(stepVar).Append(" < ").Append(total).Append("; ").Append(stepVar).Append(" += csharp2cuda_threads())").Append(nl);
-        state.Body.Append(indent).Append('{').Append(nl);
-        state.Body.Append(indent).Append("    int ").Append(emitOuter).Append(" = (int)((").Append(outerStart).Append(") + ").Append(stepVar).Append(" / ").Append(nInner).Append(");").Append(nl);
-        state.Body.Append(indent).Append("    int ").Append(emitInner).Append(" = (int)((").Append(innerStart).Append(") + ").Append(stepVar).Append(" % ").Append(nInner).Append(");").Append(nl);
-        EmitStatement(innerFor.Statement, state, indent + "    ");
-        state.Body.Append(indent).Append('}').Append(nl);
-
-        if (useMinError)
-        {
+            EmitCollapsedLoopPass(innerFor.Statement, emitOuter, emitInner, outerStart, outerStep, innerStart, innerStep, nInner, total, stepVar, state, indent, guardWithMinStep: false);
             state.InOneRoundMinError = false;
             state.StepExpr = "0";
             EmitMinErrorPostamble(state, indent);
+            return true;
         }
+
+        EmitCollapsedLoopPass(innerFor.Statement, emitOuter, emitInner, outerStart, outerStep, innerStart, innerStep, nInner, total, state.NextTemp("c2c_step"), state, indent, guardWithMinStep: false);
+        return false;
+    }
+
+    private bool EmitCollapsedTwoRound(
+        StatementSyntax body,
+        string emitOuter,
+        string emitInner,
+        string outerStart,
+        string outerStep,
+        string innerStart,
+        string innerStep,
+        string nInner,
+        string total,
+        EmitState state,
+        string indent)
+    {
+        var stepVar1 = state.NextTemp("c2c_step");
+        var stepVar2 = state.NextTemp("c2c_step");
+        EmitMinErrorPreamble(state, indent);
+        state.InDryRun = true;
+        state.StepExpr = stepVar1;
+        state.Body.Append(indent).Append("/* Phase 1: agree on earliest failing step */").Append(nl);
+        EmitCollapsedLoopPass(body, emitOuter, emitInner, outerStart, outerStep, innerStart, innerStep, nInner, total, stepVar1, state, indent, guardWithMinStep: false);
+        state.InDryRun = false;
+        state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
+        state.InPhaseTwoWrite = true;
+        state.StepExpr = stepVar2;
+        state.Body.Append(indent).Append("/* Phase 2: execute writes strictly before earliest failing step */").Append(nl);
+        EmitCollapsedLoopPass(body, emitOuter, emitInner, outerStart, outerStep, innerStart, innerStep, nInner, total, stepVar2, state, indent, guardWithMinStep: true);
+        state.InPhaseTwoWrite = false;
+        state.StepExpr = "0";
+        EmitMinErrorPostamble(state, indent);
+        return true;
+    }
+
+    private string AppendCollapsedAxisCount(string start, string end, string step, string prefix, EmitState state, string indent)
+    {
+        var nVar = state.NextTemp(prefix);
+        if (string.Equals(step, "1", StringComparison.Ordinal))
+        {
+            state.Body.Append(indent).Append("long long ").Append(nVar).Append(" = (long long)(").Append(end).Append(") - (long long)(").Append(start).Append(");").Append(nl);
+            return nVar;
+        }
+        var dVar = state.NextTemp(prefix + "_span");
+        state.Body.Append(indent).Append("long long ").Append(dVar).Append(" = (long long)(").Append(end).Append(") - (long long)(").Append(start).Append(");").Append(nl);
+        state.Body.Append(indent).Append("long long ").Append(nVar).Append(" = (").Append(dVar).Append(" > 0) ? ((").Append(dVar).Append(" + (long long)(").Append(step).Append(") - 1LL) / (long long)(").Append(step).Append(")) : 0LL;").Append(nl);
+        return nVar;
+    }
+
+    private void EmitCollapsedLoopPass(
+        StatementSyntax body,
+        string emitOuter,
+        string emitInner,
+        string outerStart,
+        string outerStep,
+        string innerStart,
+        string innerStep,
+        string nInner,
+        string total,
+        string stepVar,
+        EmitState state,
+        string indent,
+        bool guardWithMinStep)
+    {
+        var outerIdx = string.Equals(outerStep, "1", StringComparison.Ordinal)
+            ? $"({stepVar} / {nInner})"
+            : $"(({stepVar} / {nInner}) * (long long)({outerStep}))";
+        var innerIdx = string.Equals(innerStep, "1", StringComparison.Ordinal)
+            ? $"({stepVar} % {nInner})"
+            : $"(({stepVar} % {nInner}) * (long long)({innerStep}))";
+
+        state.Body.Append(indent).Append("for (long long ").Append(stepVar).Append(" = csharp2cuda_thread(); ").Append(stepVar).Append(" < ").Append(total).Append("; ").Append(stepVar).Append(" += csharp2cuda_threads())").Append(nl);
+        state.Body.Append(indent).Append('{').Append(nl);
+        if (guardWithMinStep)
+            state.Body.Append(indent).Append("    if (error != nullptr && error->code != 0 && ").Append(stepVar).Append(" >= error->step) continue;").Append(nl);
+        state.Body.Append(indent).Append("    int ").Append(emitOuter).Append(" = (int)((long long)(").Append(outerStart).Append(") + ").Append(outerIdx).Append(");").Append(nl);
+        state.Body.Append(indent).Append("    int ").Append(emitInner).Append(" = (int)((long long)(").Append(innerStart).Append(") + ").Append(innerIdx).Append(");").Append(nl);
+        var prevParallel = state.InParallelBody;
+        state.InParallelBody = true;
+        state.ControlDepth++;
+        EmitStatement(body, state, indent + "    ");
+        state.ControlDepth--;
+        state.InParallelBody = prevParallel;
+        state.Body.Append(indent).Append('}').Append(nl);
+    }
+
+    private bool BodyHasEffectfulUserCall(StatementSyntax body, EmitState state)
+    {
+        foreach (var invocation in body.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            if (state.Method.Model.GetSymbolInfo(invocation).Symbol is IMethodSymbol sym &&
+                context.Methods.TryGetValue(sym, out var callee) &&
+                (callee.WritesAnyStatic || callee.WrittenParamIndices.Count > 0 || callee.UsesMemoryArena))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void EmitLimitComputableParallelFor(
@@ -175,6 +318,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         string startExpr,
         string endExpr,
         string stepExpr,
+        List<string> lengthExprs,
         EmitState state,
         string indent)
     {
@@ -184,11 +328,11 @@ internal sealed partial class CudaMarkedMethodEmitter
         state.Body.Append(indent).Append("long long ").Append(execEnd).Append(" = (long long)(").Append(endExpr).Append(");").Append(nl);
         state.Body.Append(indent).Append("bool ").Append(failFlag).Append(" = false;").Append(nl);
 
-        foreach (ref readonly var arrName in CollectionsMarshal.AsSpan(CollectIndexedArrayNames(forStmt.Statement, state)))
+        foreach (ref readonly var lenExpr in CollectionsMarshal.AsSpan(lengthExprs))
         {
-            state.Body.Append(indent).Append("if (").Append(arrName).Append("_length < ").Append(execEnd).Append(") { ").Append(execEnd).Append(" = (long long)").Append(arrName).Append("_length; ").Append(failFlag).Append(" = true; }").Append(nl);
+            state.Body.Append(indent).Append("if ((long long)(").Append(lenExpr).Append(") < ").Append(execEnd).Append(") { ").Append(execEnd).Append(" = (long long)(").Append(lenExpr).Append("); ").Append(failFlag).Append(" = true; }").Append(nl);
         }
-        state.Body.Append(indent).Append("if ((").Append(startExpr).Append(") < 0 && ").Append(execEnd).Append(" > 0) { ").Append(execEnd).Append(" = 0; ").Append(failFlag).Append(" = true; }").Append(nl);
+        state.Body.Append(indent).Append("if ((").Append(startExpr).Append(") < 0 && (long long)(").Append(startExpr).Append(") < ").Append(execEnd).Append(") { ").Append(execEnd).Append(" = (long long)(").Append(startExpr).Append("); ").Append(failFlag).Append(" = true; }").Append(nl);
 
         var stepVar = state.NextTemp("c2c_step");
         EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, stepVar, startExpr, execEnd, stepExpr, state, indent);
@@ -197,36 +341,138 @@ internal sealed partial class CudaMarkedMethodEmitter
         state.Body.Append(indent).Append("if (").Append(failFlag).Append(" && csharp2cuda_thread() == 0) { csharp2cuda_throw(error, ").Append(failCode).Append(", ").Append(execEnd).Append("); }").Append(nl);
     }
 
-    private static List<string> CollectIndexedArrayNames(StatementSyntax body, EmitState state)
+    private bool TryCollectZeroOffsetUnitStep1DArrays(
+        StatementSyntax body,
+        ILocalSymbol? loopSym,
+        string varName,
+        string stepExpr,
+        EmitState state,
+        out List<string> lengthExprs)
     {
+        lengthExprs = [];
+        if (!string.Equals(stepExpr, "1", StringComparison.Ordinal))
+            return false;
+        if (BodyMayThrowOutsideUnitArrayBounds(body, state))
+            return false;
+
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        var names = new List<string>();
         foreach (var access in body.DescendantNodes().OfType<ElementAccessExpressionSyntax>())
         {
-            if (access.Expression is IdentifierNameSyntax id)
+            if (access.ArgumentList.Arguments.Count != 1)
+                return false;
+            var baseExpr = UnwrapParens(access.Expression);
+            if (baseExpr is not IdentifierNameSyntax id)
+                return false;
+            if (state.Method.Model.GetTypeInfo(id).Type is not IArrayTypeSymbol { Rank: 1 })
+                return false;
+            var idxExpr = UnwrapParens(access.ArgumentList.Arguments[0].Expression);
+            if (idxExpr is not IdentifierNameSyntax idxId)
+                return false;
+            var idxSym = state.Method.Model.GetSymbolInfo(idxId).Symbol;
+            var matchesLoop = loopSym is not null
+                ? SymbolEqualityComparer.Default.Equals(idxSym, loopSym)
+                : string.Equals(idxId.Identifier.ValueText, varName, StringComparison.Ordinal);
+            if (!matchesLoop)
+                return false;
+            if (!TryResolveArrayLengthExpr(id, state, out var lenExpr))
+                return false;
+            if (seen.Add(lenExpr))
+                lengthExprs.Add(lenExpr);
+        }
+        return lengthExprs.Count > 0;
+    }
+
+    private static ExpressionSyntax UnwrapParens(ExpressionSyntax expr)
+    {
+        while (expr is ParenthesizedExpressionSyntax paren)
+            expr = paren.Expression;
+        return expr;
+    }
+
+    private static bool BodyMayThrowOutsideUnitArrayBounds(StatementSyntax body, EmitState state)
+    {
+        foreach (var node in body.DescendantNodes())
+        {
+            switch (node)
             {
-                var sym = state.Method.Model.GetSymbolInfo(id).Symbol;
-                var type = state.Method.Model.GetTypeInfo(id).Type;
-                if (type is IArrayTypeSymbol { Rank: 1 })
-                {
-                    var name = sym is not null && state.Aliases.TryGetValue(sym, out var alias)
-                        ? alias
-                        : sym is not null && state.LocalNames.TryGetValue(sym, out var local)
-                            ? local
-                            : id.Identifier.ValueText;
-                    if (seen.Add(name))
-                        names.Add(name);
-                }
+                case ThrowStatementSyntax:
+                case TryStatementSyntax:
+                case ObjectCreationExpressionSyntax:
+                case ArrayCreationExpressionSyntax:
+                    return true;
+                case BinaryExpressionSyntax bin
+                    when bin.Kind() is SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression &&
+                         CudaMarkedMethodTranspiler.IsIntegralType(state.Method.Model.GetTypeInfo(bin).Type):
+                    return true;
+                case AssignmentExpressionSyntax assign
+                    when assign.Kind() is SyntaxKind.DivideAssignmentExpression or SyntaxKind.ModuloAssignmentExpression &&
+                         CudaMarkedMethodTranspiler.IsIntegralType(state.Method.Model.GetTypeInfo(assign.Left).Type):
+                    return true;
+                case MemberAccessExpressionSyntax ma
+                    when string.Equals(ma.Name.Identifier.ValueText, "Value", StringComparison.Ordinal) &&
+                         CudaMarkedMethodTranspiler.IsNullableType(state.Method.Model.GetTypeInfo(ma.Expression).Type):
+                    return true;
+                case InvocationExpressionSyntax inv:
+                    if (state.Method.Model.GetSymbolInfo(inv).Symbol is not IMethodSymbol invSym ||
+                        !IsNonThrowingPureIntrinsic(invSym))
+                    {
+                        return true;
+                    }
+                    break;
             }
         }
-        return names;
+        return false;
+    }
+
+    private static bool IsNonThrowingPureIntrinsic(IMethodSymbol method)
+    {
+        if (MarkedContext.IsExactMathMethod(method))
+            return true;
+        return method.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
+               method.Name is "IsNaN" or "IsInfinity" or "IsFinite" or "IsPositiveInfinity" or
+                   "IsNegativeInfinity" or "IsNegative" or "IsNormal" or "IsSubnormal";
+    }
+
+    private bool TryResolveArrayLengthExpr(IdentifierNameSyntax id, EmitState state, out string lengthExpr)
+    {
+        var sym = state.Method.Model.GetSymbolInfo(id).Symbol;
+        if (sym is not null && state.LengthNames.TryGetValue(sym, out var localLen))
+        {
+            lengthExpr = localLen;
+            return true;
+        }
+        if (sym is IParameterSymbol paramSym)
+        {
+            var mapped = state.Method.Parameters.FirstOrDefault(p => SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym));
+            if (mapped is { Kind: MarkedParamKind.ReadOnlySequence or MarkedParamKind.WritableSequence })
+            {
+                lengthExpr = $"{mapped.Name}_length";
+                return true;
+            }
+        }
+        if (sym is IFieldSymbol { IsStatic: true } field &&
+            context.Statics.TryGetValue(field, out var staticEntry) &&
+            staticEntry.IsArray)
+        {
+            lengthExpr = staticEntry.Kind == MarkedStaticKind.LiteralDeviceConst
+                ? staticEntry.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : $"{staticEntry.CudaName}_length";
+            return true;
+        }
+        lengthExpr = string.Empty;
+        return false;
     }
 
     private void EmitMinErrorPreamble(EmitState state, string indent)
     {
         state.Method.UsesError = true;
         state.Method.UsesMinError = true;
+        state.Method.NeedsCooperativeKernel = true;
+        state.Method.UsesWait = true;
         context.UsesMinError = true;
+        context.NeedsCooperativeKernel = true;
+        context.UsesWait = true;
+        state.Body.Append(indent).Append("if (error != nullptr && error->code != 0) return;").Append(nl);
         state.Body.Append(indent).Append("if (csharp2cuda_thread() == 0 && error != nullptr) error->step = 0x7fffffffffffffffLL;").Append(nl);
         state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
     }
@@ -234,7 +480,8 @@ internal sealed partial class CudaMarkedMethodEmitter
     private void EmitMinErrorPostamble(EmitState state, string indent)
     {
         state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
-        state.Body.Append(indent).Append("if (csharp2cuda_thread() == 0 && error != nullptr && error->step == 0x7fffffffffffffffLL) error->step = 0;").Append(nl);
+        state.Body.Append(indent).Append("if (csharp2cuda_thread() == 0 && error != nullptr && error->code == 0) error->step = 0;").Append(nl);
+        state.Body.Append(indent).Append("if (error != nullptr && error->code != 0) return;").Append(nl);
     }
 
     private void EmitThreadStridedLoop(
@@ -260,9 +507,14 @@ internal sealed partial class CudaMarkedMethodEmitter
         state.Body.Append(indent).Append("for (long long ").Append(stepVar).Append(" = (long long)(").Append(startExpr).Append(") + ").Append(startOff).Append("; ").Append(stepVar).Append(" < (long long)(").Append(endExpr).Append("); ").Append(stepVar).Append(" += ").Append(stride).Append(')').Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
         if (guardWithMinStep)
-            state.Body.Append(indent).Append("    if (error != nullptr && ").Append(stepVar).Append(" >= error->step) continue;").Append(nl);
+            state.Body.Append(indent).Append("    if (error != nullptr && error->code != 0 && ").Append(stepVar).Append(" >= error->step) continue;").Append(nl);
         state.Body.Append(indent).Append("    int ").Append(emitVar).Append(" = (int)").Append(stepVar).Append(';').Append(nl);
+        var prevParallel = state.InParallelBody;
+        state.InParallelBody = true;
+        state.ControlDepth++;
         EmitStatement(body, state, indent + "    ");
+        state.ControlDepth--;
+        state.InParallelBody = prevParallel;
         state.Body.Append(indent).Append('}').Append(nl);
     }
 
@@ -280,10 +532,16 @@ internal sealed partial class CudaMarkedMethodEmitter
         varName = info.Induction.VariableName ?? "i";
         startExpr = "0";
         endExpr = "0";
-        stepExpr = info.Induction.StepConstant is > 0 and var s ? s.ToString(System.Globalization.CultureInfo.InvariantCulture) : "1";
+        stepExpr = "1";
 
-        if (!info.Induction.IsCanonical || info.Induction.StepDirection != CudaLoopStepDirection.Ascending)
+        if (!info.Induction.IsCanonical ||
+            info.Induction.StepDirection != CudaLoopStepDirection.Ascending ||
+            info.Induction.StepConstant is not { } stepConstant ||
+            stepConstant <= 0)
+        {
             return false;
+        }
+        stepExpr = stepConstant.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (forStmt.Declaration is not { Variables.Count: 1 } decl)
             return false;
         loopSym = state.Method.Model.GetDeclaredSymbol(decl.Variables[0]) as ILocalSymbol;
@@ -298,9 +556,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         endExpr = bin.IsKind(SyntaxKind.LessThanOrEqualExpression)
             ? $"((long long)({rawBound}) + 1LL)"
             : rawBound;
-        if (pre.Count > 0)
-            return false;
-        return true;
+        return pre.Count == 0;
     }
 
     private void EmitThrowStatement(ThrowStatementSyntax throwStmt, EmitState state, string indent, List<string> pre)
@@ -345,9 +601,18 @@ internal sealed partial class CudaMarkedMethodEmitter
                 }
                 else if (content is InterpolationSyntax interp)
                 {
+                    if (idx >= 2)
+                    {
+                        context.Diagnostics.Add(Diagnostic.Create(
+                            CudaDiagnostics.NoTranslation,
+                            interp.GetLocation(),
+                            "throw",
+                            "interpolated throw messages support at most 2 format arguments",
+                            "Reduce the interpolated values to 2 or fewer"));
+                        return (exName, sb.ToString(), args);
+                    }
                     sb.Append('{').Append(idx++).Append('}');
-                    if (args.Count < 2)
-                        args.Add(LowerExpression(interp.Expression, state, pre));
+                    args.Add(LowerExpression(interp.Expression, state, pre));
                 }
             }
             return (exName, sb.ToString(), args);
@@ -367,12 +632,14 @@ internal sealed partial class CudaMarkedMethodEmitter
             var frame = state.TryFrames.Peek();
             return $"{{ if (error != nullptr) {{ error->code = {code}; error->step = {state.StepExpr}; error->value0 = {v0}; error->value1 = {v1}; }} {frame.ErrorVar} = {code}; goto {frame.CatchLabel}; }}";
         }
-        if (state.InDryRun)
-            return $"{{ if (error != nullptr) atomicMin((unsigned long long*)&error->step, (unsigned long long)({state.StepExpr})); continue; }}";
-        if (state.InOneRoundMinError)
+        if (state.InDryRun || state.InOneRoundMinError)
             return $"{{ csharp2cuda_record_min_step(error, {code}, {state.StepExpr}, {v0}, {v1}); continue; }}";
         if (state.InPhaseTwoWrite)
-            return $"{{ if (error != nullptr && (long long)({state.StepExpr}) == error->step && error->code == 0) {{ error->code = {code}; error->value0 = {v0}; error->value1 = {v1}; }} continue; }}";
+            return "continue;";
+        if (state.ThreadZeroExitLabel is { } t0Label && state.Method.NeedsCooperativeKernel)
+            return $"{{ csharp2cuda_throw(error, {code}, {state.StepExpr}, {v0}, {v1}); goto {t0Label}; }}";
+        if (state.InParallelBody && state.Method.NeedsCooperativeKernel)
+            return $"{{ csharp2cuda_throw(error, {code}, {state.StepExpr}, {v0}, {v1}); continue; }}";
         return $"{{ csharp2cuda_throw(error, {code}, {state.StepExpr}, {v0}, {v1}); {ErrorReturnStatement(state)} }}";
     }
 
@@ -380,50 +647,116 @@ internal sealed partial class CudaMarkedMethodEmitter
     {
         state.Method.UsesError = true;
         var errVar = state.NextTemp("c2c_err");
+        var needsRetVar = !state.Method.IsEntryPoint && state.Method.ReturnKind != MarkedReturnKind.Void;
+        var retVar = needsRetVar ? state.NextTemp("c2c_ret") : null;
+        var hasRetVar = state.NextTemp("c2c_has_ret");
         var catchLabel = state.NextTemp("c2c_catch");
         var finallyLabel = state.NextTemp("c2c_finally");
-        var frame = new TryFrame(catchLabel, finallyLabel, errVar);
+        var frame = new TryFrame(catchLabel, finallyLabel, errVar, retVar, hasRetVar);
 
         state.Body.Append(indent).Append("int ").Append(errVar).Append(" = 0;").Append(nl);
+        if (retVar is not null)
+            state.Body.Append(indent).Append(FormatType(state.Method.Symbol.ReturnType)).Append(' ').Append(retVar).Append(" = {};").Append(nl);
+        state.Body.Append(indent).Append("bool ").Append(hasRetVar).Append(" = false;").Append(nl);
+
         state.TryFrames.Push(frame);
         EmitStatement(tryStmt.Block, state, indent);
         state.TryFrames.Pop();
         state.Body.Append(indent).Append("goto ").Append(finallyLabel).Append(';').Append(nl);
 
         state.Body.Append(indent).Append(catchLabel).Append(": ;").Append(nl);
-        var hasCatchAll = false;
         foreach (var clause in tryStmt.Catches)
-        {
-            if (clause.Declaration is null)
-            {
-                hasCatchAll = true;
-                state.Body.Append(indent).Append("if (").Append(errVar).Append(" != 0) { ").Append(errVar).Append(" = 0; if (error != nullptr) { error->code = 0; error->step = 0; } }").Append(nl);
-                EmitStatement(clause.Block, state, indent);
-            }
-            else
-            {
-                var caughtType = state.Method.Model.GetTypeInfo(clause.Declaration.Type).Type?.Name ?? "Exception";
-                var matchingCodes = context.Errors
-                    .Where(e => string.Equals(e.ExceptionName, caughtType, StringComparison.Ordinal) ||
-                                string.Equals(caughtType, "Exception", StringComparison.Ordinal))
-                    .Select(e => $"{errVar} == {e.Code}")
-                    .ToList();
-                var cond = matchingCodes.Count > 0 ? string.Join(" || ", matchingCodes) : "true";
-                state.Body.Append(indent).Append("if (").Append(cond).Append(')').Append(nl);
-                state.Body.Append(indent).Append('{').Append(nl);
-                state.Body.Append(indent).Append("    ").Append(errVar).Append(" = 0; if (error != nullptr) { error->code = 0; error->step = 0; }").Append(nl);
-                EmitStatement(clause.Block, state, indent + "    ");
-                state.Body.Append(indent).Append("    goto ").Append(finallyLabel).Append(';').Append(nl);
-                state.Body.Append(indent).Append('}').Append(nl);
-            }
-        }
-        if (hasCatchAll)
-            state.Body.Append(indent).Append("/* catch-all handled */").Append(nl);
+            EmitCatchClause(clause, errVar, finallyLabel, retVar, hasRetVar, state, indent);
 
         state.Body.Append(indent).Append(finallyLabel).Append(": ;").Append(nl);
         if (tryStmt.Finally is not null)
             EmitStatement(tryStmt.Finally.Block, state, indent);
-        state.Body.Append(indent).Append("if (").Append(errVar).Append(" != 0) { ").Append(ErrorReturnStatement(state)).Append(" }").Append(nl);
+        EmitTryExitPropagation(errVar, retVar, hasRetVar, state, indent);
+    }
+
+    private void EmitCatchClause(
+        CatchClauseSyntax clause,
+        string errVar,
+        string finallyLabel,
+        string? retVar,
+        string hasRetVar,
+        EmitState state,
+        string indent)
+    {
+        var cond = BuildCatchCondition(clause, errVar, state);
+        state.Body.Append(indent).Append("if (").Append(cond).Append(')').Append(nl);
+        state.Body.Append(indent).Append('{').Append(nl);
+        state.Body.Append(indent).Append("    ").Append(errVar).Append(" = 0; if (error != nullptr) { error->code = 0; error->step = 0; error->value0 = 0; error->value1 = 0; }").Append(nl);
+        state.TryFrames.Push(new TryFrame(finallyLabel, finallyLabel, errVar, retVar, hasRetVar));
+        EmitStatement(clause.Block, state, indent + "    ");
+        state.TryFrames.Pop();
+        state.Body.Append(indent).Append("    goto ").Append(finallyLabel).Append(';').Append(nl);
+        state.Body.Append(indent).Append('}').Append(nl);
+    }
+
+    private string BuildCatchCondition(CatchClauseSyntax clause, string errVar, EmitState state)
+    {
+        string cond;
+        if (clause.Declaration is null)
+        {
+            cond = $"{errVar} != 0";
+        }
+        else
+        {
+            var caughtTypeSymbol = state.Method.Model.GetTypeInfo(clause.Declaration.Type).Type;
+            var caughtType = caughtTypeSymbol?.Name ?? "Exception";
+            if (string.Equals(caughtTypeSymbol?.ToDisplayString(), "System.Exception", StringComparison.Ordinal))
+            {
+                cond = $"{errVar} != 0";
+            }
+            else
+            {
+                var matchingCodes = context.Errors
+                    .Where(e => string.Equals(e.ExceptionName, caughtType, StringComparison.Ordinal))
+                    .Select(e => $"{errVar} == {e.Code}")
+                    .ToList();
+                cond = matchingCodes.Count > 0 ? string.Join(" || ", matchingCodes) : "false";
+            }
+        }
+        if (clause.Filter is null)
+            return cond;
+        var filterPre = new List<string>();
+        var filterExpr = LowerExpression(clause.Filter.FilterExpression, state, filterPre);
+        if (filterPre.Count > 0)
+        {
+            context.Diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.NoTranslation,
+                clause.Filter.GetLocation(),
+                "catch when",
+                "exception filter expressions that require helper statements are not supported",
+                "Use a pure boolean filter expression or move the check inside the catch block"));
+            return "false";
+        }
+        return $"({cond}) && ({filterExpr})";
+    }
+
+    private void EmitTryExitPropagation(string errVar, string? retVar, string hasRetVar, EmitState state, string indent)
+    {
+        if (state.TryFrames.Count > 0)
+        {
+            var outer = state.TryFrames.Peek();
+            state.Body.Append(indent).Append("if (").Append(errVar).Append(" != 0) { ").Append(outer.ErrorVar).Append(" = ").Append(errVar).Append("; goto ").Append(outer.CatchLabel).Append("; }").Append(nl);
+            state.Body.Append(indent).Append("if (").Append(hasRetVar).Append(") { ");
+            if (retVar is not null)
+                state.Body.Append(outer.ReturnValueVar).Append(" = ").Append(retVar).Append("; ");
+            state.Body.Append(outer.HasReturnVar).Append(" = true; goto ").Append(outer.FinallyLabel).Append("; }").Append(nl);
+            return;
+        }
+        if (state.ThreadZeroExitLabel is { } t0Label && state.Method.NeedsCooperativeKernel)
+            state.Body.Append(indent).Append("if (").Append(errVar).Append(" != 0) goto ").Append(t0Label).Append(';').Append(nl);
+        else
+            state.Body.Append(indent).Append("if (").Append(errVar).Append(" != 0) { ").Append(ErrorReturnStatement(state)).Append(" }").Append(nl);
+
+        state.Body.Append(indent).Append("if (").Append(hasRetVar).Append(") ");
+        if (retVar is not null)
+            state.Body.Append("return ").Append(retVar).Append(';').Append(nl);
+        else
+            state.Body.Append("return;").Append(nl);
     }
 
     private string LowerTupleSwap(TupleExpressionSyntax lhs, TupleExpressionSyntax rhs, EmitState state, List<string> pre)
@@ -441,8 +774,12 @@ internal sealed partial class CudaMarkedMethodEmitter
         }
         for (var i = 0; i < count; i++)
         {
-            var lVal = LowerExpression(lhs.Arguments[i].Expression, state, pre);
-            pre.Add($"{lVal} = {temps[i]};");
+            var lExpr = lhs.Arguments[i].Expression;
+            var lVal = LowerExpression(lExpr, state, pre);
+            if (state.InDryRun && IsNonLocalWriteTarget(lExpr, state))
+                pre.Add($"(void){temps[i]};");
+            else
+                pre.Add($"{lVal} = {temps[i]};");
         }
         return string.Empty;
     }
@@ -474,14 +811,14 @@ internal sealed partial class CudaMarkedMethodEmitter
             {
                 state.Method.UsesMemoryArena = true;
                 context.UsesMemoryArena = true;
-                var memUsed = state.Method.IsEntryPoint ? "&c2c_mem_used" : "memory_used";
+                var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
                 pre.Add($"csharp2cuda_add(&{listExpr}, {value}, memory, memory_length, {memUsed}, error, {oomCode});");
             }
             else
             {
                 pre.Add($"csharp2cuda_param_list_add({listExpr}, {listExpr}_length, {listExpr}_count, {value}, error, {oomCode});");
             }
-            pre.Add($"if (error != nullptr && error->code != 0) {{ {ErrorReturnStatement(state)} }}");
+            pre.Add($"if (error != nullptr && error->code != 0) {BuildErrorActionStatement(state, oomCode)}");
             return string.Empty;
         }
         context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported List<T> member", "Use Add, Clear, Count, or indexer");
