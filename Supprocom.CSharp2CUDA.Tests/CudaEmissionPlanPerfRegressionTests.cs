@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -121,7 +123,7 @@ public sealed class CudaEmissionPlanPerfRegressionTests
         Assert.True(first.Succeeded, string.Join(Environment.NewLine, first.Diagnostics));
         Assert.True(second.Succeeded, string.Join(Environment.NewLine, second.Diagnostics));
         Assert.Equal(first.Source, second.Source);
-        Assert.Equal(first.SourceSha256, second.SourceSha256);
+        Assert.Equal(Sha256Hex(first.Source), Sha256Hex(second.Source));
         Assert.Contains("csharp2cuda_tuple2<int, float>", first.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_readonly_array_view<int>", first.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_array_view<int>", first.Source, StringComparison.Ordinal);
@@ -180,7 +182,7 @@ public sealed class CudaEmissionPlanPerfRegressionTests
         Assert.True(first.Succeeded, string.Join(Environment.NewLine, first.Diagnostics));
         Assert.True(second.Succeeded, string.Join(Environment.NewLine, second.Diagnostics));
         Assert.Equal(first.Source, second.Source);
-        Assert.Equal(first.SourceSha256, second.SourceSha256);
+        Assert.Equal(Sha256Hex(first.Source), Sha256Hex(second.Source));
         Assert.Contains("#include <cuda_fp16.h>", first.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda_bf16.h>", first.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda/atomic>", first.Source, StringComparison.Ordinal);
@@ -207,7 +209,7 @@ public sealed class CudaEmissionPlanPerfRegressionTests
         Assert.True(first.Succeeded, string.Join(Environment.NewLine, first.Diagnostics));
         Assert.True(second.Succeeded, string.Join(Environment.NewLine, second.Diagnostics));
         Assert.Equal(first.Source, second.Source);
-        Assert.Equal(first.SourceSha256, second.SourceSha256);
+        Assert.Equal(Sha256Hex(first.Source), Sha256Hex(second.Source));
         int structDefs = first.Source.Split("struct Sample\n{").Length - 1;
         Assert.Equal(1, structDefs);
     }
@@ -231,7 +233,15 @@ public sealed class CudaEmissionPlanPerfRegressionTests
             """;
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.False(result.Succeeded);
-        int count = result.Diagnostics.Count(static d => string.Equals(d.Id, "CS2CUDA026", StringComparison.Ordinal));
+        var count = 0;
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            if (string.Equals(diagnostic.Id, "CS2CUDA026", StringComparison.Ordinal))
+                count++;
+        }
         Assert.True(count >= 2, $"Expected at least 2 CS2CUDA026 diagnostics, got {count}: {string.Join(Environment.NewLine, result.Diagnostics)}");
     }
+
+    private static string Sha256Hex(string text) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 }

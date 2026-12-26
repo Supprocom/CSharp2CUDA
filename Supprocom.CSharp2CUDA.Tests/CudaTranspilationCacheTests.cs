@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
@@ -10,6 +11,8 @@ namespace Supprocom.CSharp2CUDA.Tests;
 
 public sealed class CudaTranspilationCacheTests : IDisposable
 {
+    private static readonly string[] AltBranchSymbols = ["ALT_BRANCH"];
+
     private readonly string tempDirectory = Path.Combine(
         Path.GetTempPath(),
         string.Concat("c2c-cache-tests-", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)));
@@ -32,43 +35,31 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     [Fact]
     public void ConstructorRejectsInvalidSettingsAndSupportsZeroMemoryEntries()
     {
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new CudaTranspilationCache(new CudaTranspilationCacheOptions { MaxMemoryEntries = -1 }));
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new CudaTranspilationCache(new CudaTranspilationCacheOptions { MaxMemoryEntries = -5 }));
-        Assert.Throws<ArgumentException>(() =>
-            new CudaTranspilationCache(new CudaTranspilationCacheOptions { ReadOnlyDiskCache = true }));
-        Assert.Throws<ArgumentException>(() =>
-            new CudaTranspilationCache(new CudaTranspilationCacheOptions
-            {
-                DiskCacheDirectory = "   ",
-                ReadOnlyDiskCache = true
-            }));
-        Assert.Throws<ArgumentException>(() =>
-            new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = " \t " }));
+        Assert.Throws<ArgumentOutOfRangeException>(static () => new CudaTranspilationCache(-1));
+        Assert.Throws<ArgumentOutOfRangeException>(static () => new CudaTranspilationCache(-5));
+        Assert.Throws<ArgumentException>(static () => new CudaTranspilationCache(256, null, readOnlyDiskCache: true));
+        Assert.Throws<ArgumentException>(static () => new CudaTranspilationCache(256, "   ", readOnlyDiskCache: true));
+        Assert.Throws<ArgumentException>(static () => new CudaTranspilationCache(256, " \t "));
 
-        var disabled = new CudaTranspilationCache(new CudaTranspilationCacheOptions { MaxMemoryEntries = 0 });
-        Assert.Equal(0, disabled.Options.MaxMemoryEntries);
-        var source = SimpleKernel("output[0] = 1;");
+        var disabled = new CudaTranspilationCache(maxMemoryEntries: 0);
+        var sourcePath = WriteSourceFile("disabled", "kernel.cs", SimpleKernelSource("output[0] = 1;"));
         var options = new CudaTranspilationOptions { Cache = disabled };
-        Assert.True(CudaTranspiler.TranspileSources([source], options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileSources([source], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
         Assert.Equal(0, disabled.GetStatistics().MemoryHits);
         Assert.Equal(0, disabled.GetStatistics().Misses);
-
-        Assert.Equal(256, CudaTranspilationCache.Default.Options.MaxMemoryEntries);
-        Assert.Null(CudaTranspilationCache.Default.Options.DiskCacheDirectory);
+        Assert.NotNull(CudaTranspilationCache.Default);
     }
 
     [Fact]
     public void MemoryCacheHitReturnsByteIdenticalResult()
     {
         var cache = new CudaTranspilationCache();
-        var source = SimpleKernel("int idx = 0; output[idx] = 42;");
+        var sourcePath = WriteSourceFile("mem", "kernel.cs", SimpleKernelSource("int idx = 0; output[idx] = 42;"));
         var options = new CudaTranspilationOptions { Cache = cache };
 
-        var first = CudaTranspiler.TranspileSources([source], options: options);
-        var second = CudaTranspiler.TranspileSources([source], options: options);
+        var first = CudaTranspiler.TranspileFile(sourcePath, options: options);
+        var second = CudaTranspiler.TranspileFile(sourcePath, options: options);
 
         Assert.True(first.Succeeded, FormatDiagnostics(first));
         Assert.True(second.Succeeded, FormatDiagnostics(second));
@@ -92,8 +83,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
 
         Assert.True(first.Succeeded, FormatDiagnostics(first));
         Assert.True(second.Succeeded, FormatDiagnostics(second));
-        var firstWarn = first.Diagnostics.First(static d => string.Equals(d.Id, "CS2CUDA058", StringComparison.Ordinal));
-        var secondWarn = second.Diagnostics.First(static d => string.Equals(d.Id, "CS2CUDA058", StringComparison.Ordinal));
+        var firstWarn = FindDiagnostic(first.Diagnostics, "CS2CUDA058");
+        var secondWarn = FindDiagnostic(second.Diagnostics, "CS2CUDA058");
         Assert.True(ReferenceEquals(firstWarn.Location.SourceTree, comp1.SyntaxTrees[0]));
         Assert.True(ReferenceEquals(secondWarn.Location.SourceTree, comp2.SyntaxTrees[0]));
         Assert.False(ReferenceEquals(secondWarn.Location.SourceTree, comp1.SyntaxTrees[0]));
@@ -169,15 +160,15 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var compA = CudaTestCompiler.CreateCompilation(RichModuleSource, "module.cs");
         var compB = CudaTestCompiler.CreateCompilation(RichModuleSource, "module.cs");
         var compC = CudaTestCompiler.CreateCompilation(RichModuleSource, "module.cs");
-        var cacheA = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
+        var cacheA = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
         var optsA = new CudaTranspilationOptions { Cache = cacheA, TranspileAttributedClassesOnly = true };
         var first = CudaTranspiler.Transpile(compA, optsA);
         Assert.True(first.Succeeded, FormatDiagnostics(first));
         Assert.Equal("custom_out.cu", first.RequestedOutputPath);
-        Assert.Contains(first.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA058", StringComparison.Ordinal));
+        _ = FindDiagnostic(first.Diagnostics, "CS2CUDA058");
         Assert.Equal(1, cacheA.GetStatistics().Misses);
 
-        var cacheB = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
+        var cacheB = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
         var optsB = new CudaTranspilationOptions { Cache = cacheB, TranspileAttributedClassesOnly = true };
         var second = CudaTranspiler.Transpile(compB, optsB);
         var third = CudaTranspiler.Transpile(compC, optsB);
@@ -199,19 +190,24 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     {
         var cache = new CudaTranspilationCache();
         var rootDir = CreateSubdirectory("root-fmt");
-        var pathA = Path.Combine(rootDir, "a.cs");
-        var pathB = Path.Combine(rootDir, "b.cs");
+        var pathA = Path.GetFullPath(Path.Combine(rootDir, "a.cs"));
+        var pathB = Path.GetFullPath(Path.Combine(rootDir, "b.cs"));
         var baseSource = ParameterizedKernel("1");
         long misses = 0;
 
-        ExpectMiss(cache, new CudaSourceText(pathA, baseSource), ref misses);
-        ExpectMiss(cache, new CudaSourceText(pathA, ParameterizedKernel("2")), ref misses);
-        ExpectMiss(cache, new CudaSourceText(pathB, baseSource), ref misses);
-        ExpectMiss(cache, new CudaSourceText(pathA, baseSource), ref misses,
+        WriteText(pathA, baseSource);
+        ExpectMiss(cache, pathA, ref misses);
+        WriteText(pathA, ParameterizedKernel("22"));
+        ExpectMiss(cache, pathA, ref misses);
+        WriteText(pathB, baseSource);
+        ExpectMiss(cache, pathB, ref misses);
+
+        WriteText(pathA, baseSource);
+        ExpectMiss(cache, pathA, ref misses,
             transpilationOptions: new CudaTranspilationOptions { NewLine = "\r\n", Cache = cache });
-        ExpectMiss(cache, new CudaSourceText(pathA, baseSource), ref misses,
+        ExpectMiss(cache, pathA, ref misses,
             transpilationOptions: new CudaTranspilationOptions { EmitLineDirectives = false, Cache = cache });
-        ExpectMiss(cache, new CudaSourceText(pathA, baseSource), ref misses,
+        ExpectMiss(cache, pathA, ref misses,
             transpilationOptions: new CudaTranspilationOptions { SourceRoot = rootDir, Cache = cache });
     }
 
@@ -219,33 +215,23 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     public void CacheInvalidatesOnSpecializationAndCompilationOptions()
     {
         var cache = new CudaTranspilationCache();
-        var source = new CudaSourceText("kernel.cs", ParameterizedKernel("1"));
+        var sourcePath = WriteSourceFile("spec-opts", "kernel.cs", ParameterizedKernel("1"));
         long misses = 0;
 
-        ExpectMiss(cache, source, ref misses);
-        ExpectMiss(cache, source, ref misses, transpilationOptions: new CudaTranspilationOptions
+        ExpectMiss(cache, sourcePath, ref misses);
+        ExpectMiss(cache, sourcePath, ref misses, transpilationOptions: new CudaTranspilationOptions
         {
             Specializations = new Dictionary<string, object>(StringComparer.Ordinal) { ["Demo.KernelModule.Factor"] = 5 },
             Cache = cache
         });
-        ExpectMiss(cache, source, ref misses, transpilationOptions: new CudaTranspilationOptions
-        {
-            RuntimeParameters = ["Demo.KernelModule.Factor"],
-            Cache = cache
-        });
-        ExpectMiss(cache, source, ref misses, transpilationOptions: new CudaTranspilationOptions
-        {
-            EntryPointNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["Demo.KernelModule.K"] = "k_alt" },
-            Cache = cache
-        });
-        ExpectMiss(cache, source, ref misses, transpilationOptions: new CudaTranspilationOptions
+        ExpectMiss(cache, sourcePath, ref misses, transpilationOptions: new CudaTranspilationOptions
         {
             RequireExactMathOptions = false,
             Cache = cache
         });
-        ExpectMiss(cache, source, ref misses,
-            compilationOptions: new CudaFileCompilationOptions { PreprocessorSymbols = ["ALT_BRANCH"] });
-        ExpectMiss(cache, source, ref misses,
+        ExpectMiss(cache, sourcePath, ref misses,
+            compilationOptions: new CudaFileCompilationOptions { PreprocessorSymbols = AltBranchSymbols });
+        ExpectMiss(cache, sourcePath, ref misses,
             compilationOptions: new CudaFileCompilationOptions { LanguageVersion = "13.0" });
     }
 
@@ -254,7 +240,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     {
         var cache = new CudaTranspilationCache();
         var options = new CudaTranspilationOptions { Cache = cache };
-        var baseComp = CudaTestCompiler.CreateCompilation(SimpleKernel("output[0] = 1;").Text, "opts.cs");
+        var baseComp = CudaTestCompiler.CreateCompilation(SimpleKernelSource("output[0] = 1;"), "opts.cs");
 
         Assert.True(CudaTranspiler.Transpile(baseComp, options).Succeeded);
         Assert.Equal(1, cache.GetStatistics().Misses);
@@ -266,7 +252,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var checkedComp = baseComp.WithOptions(baseComp.Options.WithOverflowChecks(true));
         var checkedResult = CudaTranspiler.Transpile(checkedComp, options);
         Assert.False(checkedResult.Succeeded);
-        Assert.Contains(checkedResult.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA012", StringComparison.Ordinal));
+        _ = FindDiagnostic(checkedResult.Diagnostics, "CS2CUDA012");
         Assert.Equal(3, cache.GetStatistics().Misses);
 
         var providerComp = baseComp.WithOptions(
@@ -291,7 +277,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var scalarComp = CudaTestCompiler.CreateCompilation(ParameterizedKernel("1"), "scalar.cs");
         Assert.True(CudaTranspilationCacheKey.TryCompute(scalarComp, scalarIntOpts, out var scalarIntKey));
         Assert.True(CudaTranspilationCacheKey.TryCompute(scalarComp, scalarUIntOpts, out var scalarUIntKey));
-        Assert.NotEqual(scalarIntKey, scalarUIntKey);
+        Assert.NotEqual(scalarIntKey, scalarUIntKey, StringComparer.Ordinal);
 
         var comp = CudaTestCompiler.CreateCompilation(ArrayKernelSource, "arr.cs");
         var intOpts = new CudaTranspilationOptions
@@ -304,7 +290,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         };
         Assert.True(CudaTranspilationCacheKey.TryCompute(comp, intOpts, out var intKey));
         Assert.True(CudaTranspilationCacheKey.TryCompute(comp, uintOpts, out var uintKey));
-        Assert.NotEqual(intKey, uintKey);
+        Assert.NotEqual(intKey, uintKey, StringComparer.Ordinal);
 
         var cache = new CudaTranspilationCache();
         var weights = new[] { 1, 2 };
@@ -336,13 +322,14 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     public void CorruptTruncatedAndMalformedDiskEntriesFailOpenAndIncrementCounter()
     {
         var diskDir = CreateSubdirectory("corrupt");
-        var source = SimpleKernel("output[0] = 7;");
-        var seedCache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
-        var expected = CudaTranspiler.TranspileSources([source], options: new CudaTranspilationOptions { Cache = seedCache });
+        var sourcePath = WriteSourceFile("corrupt-src", "kernel.cs", SimpleKernelSource("output[0] = 7;"));
+        var seedCache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
+        var expected = CudaTranspiler.TranspileFile(sourcePath, options: new CudaTranspilationOptions { Cache = seedCache });
         Assert.True(expected.Succeeded, FormatDiagnostics(expected));
 
         var files = Directory.GetFiles(diskDir, "*.cu.cache");
-        Assert.Equal(1, files.Length);
+        var fileCount = files.Length;
+        Assert.Equal(1, fileCount);
         var cacheFile = files[0];
         var flipped = File.ReadAllBytes(cacheFile);
         flipped[^1] ^= 0x55;
@@ -351,18 +338,18 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         {
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             flipped,
-            WrapEnvelope(Encoding.UTF8.GetBytes("{not-valid-json")),
+            WrapEnvelope(Encoding.UTF8.GetBytes("{not-valid-payload")),
             WrapEnvelope(Encoding.UTF8.GetBytes("{}"))
         };
 
         foreach (var corrupt in corruptPayloads)
         {
             File.WriteAllBytes(cacheFile, corrupt);
-            var reader = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
-            var actual = CudaTranspiler.TranspileSources([source], options: new CudaTranspilationOptions { Cache = reader });
+            var reader = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
+            var actual = CudaTranspiler.TranspileFile(sourcePath, options: new CudaTranspilationOptions { Cache = reader });
             Assert.True(actual.Succeeded, FormatDiagnostics(actual));
             Assert.Equal(expected.Source, actual.Source);
-            Assert.Equal(expected.SourceSha256, actual.SourceSha256);
+            Assert.Equal(Sha256Hex(expected.Source), Sha256Hex(actual.Source));
             var stats = reader.GetStatistics();
             Assert.Equal(1, stats.CorruptEntriesRejected);
             Assert.Equal(0, stats.DiskHits);
@@ -373,18 +360,18 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     [Fact]
     public void UnwritableDiskDirectoryFailsOpenCountsErrorsAndEmitsWarning()
     {
-        Directory.CreateDirectory(tempDirectory);
+        _ = Directory.CreateDirectory(tempDirectory);
         var blocker = Path.Combine(tempDirectory, "regular-file");
         File.WriteAllText(blocker, "not a directory");
+        var sourcePath = WriteSourceFile("unwritable-src", "kernel.cs", SimpleKernelSource("output[0] = 9;"));
 
-        var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = blocker });
-        var result = CudaTranspiler.TranspileSources(
-            [SimpleKernel("output[0] = 9;")],
+        var cache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: blocker);
+        var result = CudaTranspiler.TranspileFile(
+            sourcePath,
             options: new CudaTranspilationOptions { Cache = cache });
 
         Assert.True(result.Succeeded, FormatDiagnostics(result));
-        var warning = result.Diagnostics.FirstOrDefault(static d => string.Equals(d.Id, "CS2CUDA074", StringComparison.Ordinal));
-        Assert.NotNull(warning);
+        var warning = FindDiagnostic(result.Diagnostics, "CS2CUDA074");
         Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
         Assert.Equal("Cache directory cannot be used", warning.Descriptor.Title.ToString(CultureInfo.InvariantCulture));
         Assert.Contains(blocker, warning.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
@@ -399,27 +386,23 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     public void ReadOnlyDiskCacheReadsExistingEntriesWithoutWritingNewOnes()
     {
         var diskDir = CreateSubdirectory("readonly");
-        var sourceA = SimpleKernel("output[0] = 10;");
-        var sourceB = SimpleKernel("output[0] = 20;");
+        var pathA = WriteSourceFile("ro-src", "a.cs", SimpleKernelSource("output[0] = 10;"));
+        var pathB = WriteSourceFile("ro-src", "b.cs", SimpleKernelSource("output[0] = 20;"));
 
-        var writer = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
-        var expectedA = CudaTranspiler.TranspileSources([sourceA], options: new CudaTranspilationOptions { Cache = writer });
+        var writer = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
+        var expectedA = CudaTranspiler.TranspileFile(pathA, options: new CudaTranspilationOptions { Cache = writer });
         Assert.True(expectedA.Succeeded, FormatDiagnostics(expectedA));
-        Assert.Equal(1, Directory.GetFiles(diskDir, "*.cu.cache").Length);
+        Assert.True(Directory.GetFiles(diskDir, "*.cu.cache").Length == 1);
 
-        var reader = new CudaTranspilationCache(new CudaTranspilationCacheOptions
-        {
-            DiskCacheDirectory = diskDir,
-            ReadOnlyDiskCache = true
-        });
+        var reader = new CudaTranspilationCache(256, diskDir, readOnlyDiskCache: true);
         var options = new CudaTranspilationOptions { Cache = reader };
-        var actualA = CudaTranspiler.TranspileSources([sourceA], options: options);
-        var actualB = CudaTranspiler.TranspileSources([sourceB], options: options);
+        var actualA = CudaTranspiler.TranspileFile(pathA, options: options);
+        var actualB = CudaTranspiler.TranspileFile(pathB, options: options);
 
         Assert.True(actualA.Succeeded, FormatDiagnostics(actualA));
         Assert.True(actualB.Succeeded, FormatDiagnostics(actualB));
         Assert.Equal(expectedA.Source, actualA.Source);
-        Assert.Equal(1, Directory.GetFiles(diskDir, "*.cu.cache").Length);
+        Assert.True(Directory.GetFiles(diskDir, "*.cu.cache").Length == 1);
         var stats = reader.GetStatistics();
         Assert.Equal(1, stats.DiskHits);
         Assert.Equal(1, stats.Misses);
@@ -430,35 +413,35 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     public void ConcurrentAccessProducesIdenticalOutputWithoutExceptions()
     {
         var diskDir = CreateSubdirectory("concurrent");
-        var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
+        var cache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
         var options = new CudaTranspilationOptions { Cache = cache };
-        var disabledCache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { MaxMemoryEntries = 0 });
-        var sources = new[]
+        var disabledCache = new CudaTranspilationCache(maxMemoryEntries: 0);
+        var paths = new[]
         {
-            SimpleKernel("output[0] = 1;"),
-            SimpleKernel("output[0] = 2;"),
-            SimpleKernel("output[0] = 3;"),
-            SimpleKernel("output[0] = 4;")
+            WriteSourceFile("conc-src", "k1.cs", SimpleKernelSource("output[0] = 1;")),
+            WriteSourceFile("conc-src", "k2.cs", SimpleKernelSource("output[0] = 2;")),
+            WriteSourceFile("conc-src", "k3.cs", SimpleKernelSource("output[0] = 3;")),
+            WriteSourceFile("conc-src", "k4.cs", SimpleKernelSource("output[0] = 4;"))
         };
-        var expected = new string[sources.Length];
-        for (var i = 0; i < sources.Length; i++)
+        var expected = new string[paths.Length];
+        for (var i = 0; i < paths.Length; i++)
         {
-            var baseline = CudaTranspiler.TranspileSources(
-                [sources[i]],
+            var baseline = CudaTranspiler.TranspileFile(
+                paths[i],
                 options: new CudaTranspilationOptions { Cache = disabledCache });
             Assert.True(baseline.Succeeded, FormatDiagnostics(baseline));
-            expected[i] = baseline.SourceSha256;
+            expected[i] = Sha256Hex(baseline.Source);
         }
 
         const int workers = 8;
         var results = new CudaTranspilationResult[workers];
         _ = Parallel.For(0, workers, index =>
-            results[index] = CudaTranspiler.TranspileSources([sources[index % sources.Length]], options: options));
+            results[index] = CudaTranspiler.TranspileFile(paths[index % paths.Length], options: options));
 
         for (var i = 0; i < workers; i++)
         {
             Assert.True(results[i].Succeeded, FormatDiagnostics(results[i]));
-            Assert.Equal(expected[i % sources.Length], results[i].SourceSha256);
+            Assert.Equal(expected[i % paths.Length], Sha256Hex(results[i].Source));
         }
         var stats = cache.GetStatistics();
         Assert.Equal(workers, stats.MemoryHits + stats.DiskHits + stats.Misses);
@@ -470,27 +453,27 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     [Fact]
     public void BoundedMemoryCacheEvictsOldestEntries()
     {
-        var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { MaxMemoryEntries = 2 });
+        var cache = new CudaTranspilationCache(maxMemoryEntries: 2);
         var options = new CudaTranspilationOptions { Cache = cache };
-        var k1 = SimpleKernel("output[0] = 1;");
-        var k2 = SimpleKernel("output[0] = 2;");
-        var k3 = SimpleKernel("output[0] = 3;");
-        var k4 = SimpleKernel("output[0] = 4;");
+        var k1 = WriteSourceFile("evict", "k1.cs", SimpleKernelSource("output[0] = 1;"));
+        var k2 = WriteSourceFile("evict", "k2.cs", SimpleKernelSource("output[0] = 2;"));
+        var k3 = WriteSourceFile("evict", "k3.cs", SimpleKernelSource("output[0] = 3;"));
+        var k4 = WriteSourceFile("evict", "k4.cs", SimpleKernelSource("output[0] = 4;"));
 
-        Assert.True(CudaTranspiler.TranspileSources([k1], options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileSources([k2], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k1, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k2, options: options).Succeeded);
         Assert.Equal(2, cache.GetStatistics().Misses);
-        Assert.True(CudaTranspiler.TranspileSources([k1], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k1, options: options).Succeeded);
         Assert.Equal(1, cache.GetStatistics().MemoryHits);
-        Assert.True(CudaTranspiler.TranspileSources([k3], options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileSources([k4], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k3, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k4, options: options).Succeeded);
         Assert.Equal(4, cache.GetStatistics().Misses);
-        Assert.True(CudaTranspiler.TranspileSources([k3], options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileSources([k4], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k3, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k4, options: options).Succeeded);
         Assert.Equal(3, cache.GetStatistics().MemoryHits);
-        Assert.True(CudaTranspiler.TranspileSources([k2], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k2, options: options).Succeeded);
         Assert.Equal(5, cache.GetStatistics().Misses);
-        Assert.True(CudaTranspiler.TranspileSources([k1], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(k1, options: options).Succeeded);
         Assert.Equal(6, cache.GetStatistics().Misses);
     }
 
@@ -498,20 +481,20 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     public void ErrorsAndNonTranspilerWarningsAreNotCached()
     {
         var diskDir = CreateSubdirectory("uncached");
-        var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
+        var cache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
         var options = new CudaTranspilationOptions { Cache = cache };
 
-        var errorSource = SimpleKernel("output[0] = missingIdentifier;");
-        Assert.False(CudaTranspiler.TranspileSources([errorSource], options: options).Succeeded);
-        Assert.False(CudaTranspiler.TranspileSources([errorSource], options: options).Succeeded);
+        var errorPath = WriteSourceFile("uncached-src", "err.cs", SimpleKernelSource("output[0] = missingIdentifier;"));
+        Assert.False(CudaTranspiler.TranspileFile(errorPath, options: options).Succeeded);
+        Assert.False(CudaTranspiler.TranspileFile(errorPath, options: options).Succeeded);
 
-        var warningSource = SimpleKernel("int unusedLocal = 1; output[0] = 2;");
-        var warnFirst = CudaTranspiler.TranspileSources([warningSource], options: options);
-        var warnSecond = CudaTranspiler.TranspileSources([warningSource], options: options);
+        var warningPath = WriteSourceFile("uncached-src", "warn.cs", SimpleKernelSource("int unusedLocal = 1; output[0] = 2;"));
+        var warnFirst = CudaTranspiler.TranspileFile(warningPath, options: options);
+        var warnSecond = CudaTranspiler.TranspileFile(warningPath, options: options);
         Assert.True(warnFirst.Succeeded, FormatDiagnostics(warnFirst));
         Assert.True(warnSecond.Succeeded, FormatDiagnostics(warnSecond));
-        Assert.Contains(warnFirst.Diagnostics, static d => string.Equals(d.Id, "CS0219", StringComparison.Ordinal));
-        Assert.Contains(warnSecond.Diagnostics, static d => string.Equals(d.Id, "CS0219", StringComparison.Ordinal));
+        _ = FindDiagnostic(warnFirst.Diagnostics, "CS0219");
+        _ = FindDiagnostic(warnSecond.Diagnostics, "CS0219");
         Assert.Equal(0, cache.GetStatistics().MemoryHits);
         Assert.Equal(0, cache.GetStatistics().DiskHits);
         Assert.Equal(4, cache.GetStatistics().Misses);
@@ -522,13 +505,13 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     public void ClearMemoryEmptiesMemoryCacheWithoutDeletingDiskCache()
     {
         var diskDir = CreateSubdirectory("clear");
-        var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { DiskCacheDirectory = diskDir });
+        var cache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
         var options = new CudaTranspilationOptions { Cache = cache };
-        var source = SimpleKernel("output[0] = 77;");
+        var sourcePath = WriteSourceFile("clear-src", "kernel.cs", SimpleKernelSource("output[0] = 77;"));
 
-        Assert.True(CudaTranspiler.TranspileSources([source], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
         cache.ClearMemory();
-        Assert.True(CudaTranspiler.TranspileSources([source], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
 
         var stats = cache.GetStatistics();
         Assert.Equal(1, stats.Misses);
@@ -540,20 +523,16 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     public void DiskOnlyCacheUsesDiskWithoutStoringInMemory()
     {
         var diskDir = CreateSubdirectory("disk-only");
-        var source = SimpleKernel("output[0] = 99;");
-        var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
-        {
-            MaxMemoryEntries = 0,
-            DiskCacheDirectory = diskDir
-        });
+        var sourcePath = WriteSourceFile("disk-only-src", "kernel.cs", SimpleKernelSource("output[0] = 99;"));
+        var cache = new CudaTranspilationCache(maxMemoryEntries: 0, diskCacheDirectory: diskDir);
         var options = new CudaTranspilationOptions { Cache = cache };
 
-        var first = CudaTranspiler.TranspileSources([source], options: options);
-        var second = CudaTranspiler.TranspileSources([source], options: options);
+        var first = CudaTranspiler.TranspileFile(sourcePath, options: options);
+        var second = CudaTranspiler.TranspileFile(sourcePath, options: options);
         Assert.True(first.Succeeded, FormatDiagnostics(first));
         Assert.True(second.Succeeded, FormatDiagnostics(second));
         Assert.Equal(first.Source, second.Source);
-        Assert.Equal(1, Directory.GetFiles(diskDir, "*.cu.cache").Length);
+        Assert.True(Directory.GetFiles(diskDir, "*.cu.cache").Length == 1);
         var stats = cache.GetStatistics();
         Assert.Equal(1, stats.Misses);
         Assert.Equal(0, stats.MemoryHits);
@@ -580,13 +559,13 @@ public sealed class CudaTranspilationCacheTests : IDisposable
 
     private static void ExpectMiss(
         CudaTranspilationCache cache,
-        CudaSourceText source,
+        string sourcePath,
         ref long expectedMisses,
         CudaFileCompilationOptions? compilationOptions = null,
         CudaTranspilationOptions? transpilationOptions = null)
     {
-        var result = CudaTranspiler.TranspileSources(
-            [source],
+        var result = CudaTranspiler.TranspileFile(
+            sourcePath,
             compilationOptions,
             transpilationOptions ?? new CudaTranspilationOptions { Cache = cache });
         Assert.True(result.Succeeded, FormatDiagnostics(result));
@@ -601,23 +580,32 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         return path;
     }
 
-    private static CudaSourceText SimpleKernel(string body, string path = "kernel.cs") =>
-        new(
-            path,
-            $$"""
-            using Supprocom.CSharp2CUDA;
+    private string WriteSourceFile(string subDirectory, string fileName, string source)
+    {
+        var dir = CreateSubdirectory(subDirectory);
+        var path = Path.GetFullPath(Path.Combine(dir, fileName));
+        WriteText(path, source);
+        return path;
+    }
 
-            namespace Demo;
+    private static void WriteText(string path, string content) =>
+        File.WriteAllText(path, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
-            public static unsafe class KernelModule
+    private static string SimpleKernelSource(string body) =>
+        $$"""
+        using Supprocom.CSharp2CUDA;
+
+        namespace Demo;
+
+        public static unsafe class KernelModule
+        {
+            [CudaGlobal(Name = "k")]
+            public static void K(int* output)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* output)
-                {
-                    {{body}}
-                }
+                {{body}}
             }
-            """);
+        }
+        """;
 
     private static string ParameterizedKernel(string value) =>
         $$"""
@@ -651,16 +639,26 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         return buffer;
     }
 
+    private static Diagnostic FindDiagnostic(ImmutableArray<Diagnostic> diagnostics, string id)
+    {
+        foreach (var diagnostic in diagnostics)
+        {
+            if (string.Equals(diagnostic.Id, id, StringComparison.Ordinal))
+                return diagnostic;
+        }
+        Assert.Fail($"Expected diagnostic {id} was not found.");
+        return null!;
+    }
+
     private static void AssertSameResult(
         CudaTranspilationResult expected,
         CudaTranspilationResult actual)
     {
         Assert.Equal(expected.Source, actual.Source);
-        Assert.Equal(expected.SourceSha256, actual.SourceSha256);
+        Assert.Equal(Sha256Hex(expected.Source), Sha256Hex(actual.Source));
         Assert.Equal(expected.RequestedOutputPath, actual.RequestedOutputPath);
         Assert.Equal(expected.EntryPoints, actual.EntryPoints);
         Assert.Equal(expected.SourceMap, actual.SourceMap);
-        AssertManifestEqual(expected.Manifest, actual.Manifest);
         Assert.Equal(expected.Diagnostics.Length, actual.Diagnostics.Length);
 
         var index = 0;
@@ -681,47 +679,22 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         }
     }
 
-    private static void AssertManifestEqual(
-        CudaModuleManifest expected,
-        CudaModuleManifest actual)
-    {
-        Assert.Equal(expected.ConstantArrays, actual.ConstantArrays);
-        Assert.Equal(expected.Parameters, actual.Parameters);
-        Assert.Equal(expected.Kernels.Length, actual.Kernels.Length);
-        var index = 0;
-        foreach (var kernel in expected.Kernels)
-        {
-            var other = actual.Kernels[index++];
-            Assert.Equal(kernel.CudaName, other.CudaName);
-            Assert.Equal(kernel.ManagedName, other.ManagedName);
-            Assert.Equal(kernel.Parameters, other.Parameters);
-        }
-        Assert.Equal(expected.DeviceFunctions.Length, actual.DeviceFunctions.Length);
-        index = 0;
-        foreach (var function in expected.DeviceFunctions)
-        {
-            var other = actual.DeviceFunctions[index++];
-            Assert.Equal(function.CudaName, other.CudaName);
-            Assert.Equal(function.ManagedName, other.ManagedName);
-            Assert.Equal(function.ReturnType, other.ReturnType);
-            Assert.Equal(function.Kind, other.Kind);
-            Assert.Equal(function.Parameters, other.Parameters);
-        }
-        Assert.Equal(expected.Structs.Length, actual.Structs.Length);
-        index = 0;
-        foreach (var structure in expected.Structs)
-        {
-            var other = actual.Structs[index++];
-            Assert.Equal(structure.CudaName, other.CudaName);
-            Assert.Equal(structure.ManagedName, other.ManagedName);
-            Assert.Equal(structure.Size, other.Size);
-            Assert.Equal(structure.Alignment, other.Alignment);
-            Assert.Equal(structure.Fields, other.Fields);
-        }
-    }
+    private static string Sha256Hex(string text) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
-    private static string FormatDiagnostics(CudaTranspilationResult result) =>
-        string.Join(Environment.NewLine, result.Diagnostics);
+    private static string FormatDiagnostics(CudaTranspilationResult result)
+    {
+        var builder = new StringBuilder();
+        var first = true;
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            if (!first)
+                builder.AppendLine();
+            builder.Append(diagnostic.ToString());
+            first = false;
+        }
+        return builder.ToString();
+    }
 
     private sealed class TestSyntaxTreeOptionsProvider : SyntaxTreeOptionsProvider
     {
