@@ -34,6 +34,7 @@ internal enum CudaCallKind
     CopyView,
     TryCopyView,
     Unroll,
+    AnyOrder,
     FunctionsCall,
     FunctionsLaunch,
     FunctionsClusterLaunch,

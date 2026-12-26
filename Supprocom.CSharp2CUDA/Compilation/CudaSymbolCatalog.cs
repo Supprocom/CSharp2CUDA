@@ -75,6 +75,8 @@ internal sealed class CudaSymbolCatalog
             "System.Runtime.InteropServices.FieldOffsetAttribute");
         InlineArrayStructAttributeType = compilation.GetTypeByMetadataName(
             CudaEmissionPlan.InlineArrayStructAttributeName);
+        MethodImplAttributeType = compilation.GetTypeByMetadataName(
+            CudaEmissionPlan.MethodImplAttributeName);
         CudaLogMethod = ResolveMethod(
             CudaType,
             nameof(Cuda.Log),
@@ -101,17 +103,15 @@ internal sealed class CudaSymbolCatalog
         AddPackageAttribute(compilation, CudaEmissionPlan.InlineArrayAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ConstantAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ParameterAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.InlineAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.InlineHintAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.DeviceAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.GlobalAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ReadOnlyAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.RestrictAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.LaunchBoundsAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.MaxRegistersAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.GridConstantAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.DeviceMemoryAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ManagedAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ConstantMemoryAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.TileMemoryAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.NvPureAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.NvAbiAttributeName);
@@ -396,6 +396,8 @@ internal sealed class CudaSymbolCatalog
 
     public INamedTypeSymbol? InlineArrayStructAttributeType { get; }
 
+    public INamedTypeSymbol? MethodImplAttributeType { get; }
+
     public IMethodSymbol? CudaLogMethod { get; }
 
     public bool IsCudaType(ITypeSymbol? type) => IsType(type, CudaType);
@@ -440,6 +442,8 @@ internal sealed class CudaSymbolCatalog
         AttributeData? resolved = null;
         if (IsFunctionsLayoutAttribute(metadataName))
             resolved = CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, metadataName);
+        else if (string.Equals(metadataName, CudaEmissionPlan.MethodImplAttributeName, StringComparison.Ordinal))
+            resolved = GetExactAttribute(symbol, MethodImplAttributeType);
         else if (packageAttributes.TryGetValue(metadataName, out var attributeType))
             resolved = GetExactAttribute(symbol, attributeType);
         attributeCache[key] = resolved;
@@ -457,6 +461,7 @@ internal sealed class CudaSymbolCatalog
             "System.Runtime.InteropServices.StructLayoutAttribute" => IsType(type, StructLayoutAttributeType),
             "System.Runtime.InteropServices.FieldOffsetAttribute" => IsType(type, FieldOffsetAttributeType),
             CudaEmissionPlan.InlineArrayStructAttributeName => IsType(type, InlineArrayStructAttributeType),
+            CudaEmissionPlan.MethodImplAttributeName => IsType(type, MethodImplAttributeType),
             CudaEmissionPlan.FunctionsAlignAttributeName => MatchesAttributeFullName(type, "CudaAlignAttribute", metadataName),
             CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName => MatchesAttributeFullName(type, "CudaNoUniqueAddressAttribute", metadataName),
             CudaEmissionPlan.FunctionsTemplateArgumentAttributeName => MatchesAttributeFullName(type, "CudaTemplateArgumentAttribute", metadataName),

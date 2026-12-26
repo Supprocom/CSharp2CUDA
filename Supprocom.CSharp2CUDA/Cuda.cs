@@ -195,7 +195,7 @@ public static unsafe class Cuda
     public static void Unroll() { }
 
     /// <summary>Requests unrolling the loop directly following this call by <paramref name="count"/>. Does nothing on the CPU.</summary>
-    /// <param name="count">The compile-time non-negative unroll factor.</param>
+    /// <param name="count">The compile-time unroll factor (1 or more).</param>
     public static void Unroll(int count) => _ = count;
 
     /// <summary>Allows the loop directly following this call to run its iterations in any order. Does nothing on the CPU.</summary>

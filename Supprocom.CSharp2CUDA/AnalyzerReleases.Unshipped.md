@@ -34,9 +34,9 @@ CS2CUDA062 | Supprocom.CSharp2CUDA | Info | Reports a floating-point sum loop th
 CS2CUDA063 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDAOutputPath that is not used.
 CS2CUDA064 | Supprocom.CSharp2CUDA | Error | Reports an address of a member that is not aligned for CUDA.
 CS2CUDA065 | Supprocom.CSharp2CUDA | Error | Reports CudaRestrict used on a parameter that is not a pointer.
-CS2CUDA066 | Supprocom.CSharp2CUDA | Error | Reports Cuda.Unroll that does not stand directly before a loop, is duplicated, or does not take a non-negative constant.
+CS2CUDA066 | Supprocom.CSharp2CUDA | Error | Reports Cuda.Unroll or Cuda.AnyOrder that does not stand directly before a loop, is duplicated, has a factor below 1, or uses Cuda.AnyOrder outside [TranspileToCUDA].
 CS2CUDA067 | Supprocom.CSharp2CUDA | Error | Reports an invalid kernel or device function qualifier or launch attribute.
-CS2CUDA069 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaDeviceMemory, CudaManaged, or CudaConstantMemory field.
+CS2CUDA069 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaDeviceMemory, CudaManaged, CudaConstant, or CudaTileMemory field.
 CS2CUDA070 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaAsm method or CudaAsmOperand parameter.
 CS2CUDA071 | Supprocom.CSharp2CUDA | Error | Reports a non-constant string argument or string with embedded null character passed to a device function.
 CS2CUDA072 | Supprocom.CSharp2CUDA | Error | Reports a non-constant argument passed to a template argument parameter.

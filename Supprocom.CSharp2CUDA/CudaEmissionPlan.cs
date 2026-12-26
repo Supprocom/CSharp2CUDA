@@ -880,6 +880,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             nameof(Cuda.Pow) => new(CudaCallKind.Direct, "pow"),
             nameof(Cuda.NaN) => new(CudaCallKind.NaN, "nan"),
             nameof(Cuda.Unroll) => new(CudaCallKind.Unroll, string.Empty),
+            nameof(Cuda.AnyOrder) => new(CudaCallKind.AnyOrder, string.Empty),
             _ => null
         };
 
