@@ -259,11 +259,15 @@ internal sealed partial class CudaEmissionPlan
         }
         if (CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var functionsTypeName))
         {
+            if (functionsTypeName is "cuda::binary_semaphore" or "cuda::counting_semaphore" or "cuda::aligned_size_t")
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.InvalidTemplateArgument,
+                    location,
+                    functionsTypeName));
+                return "csharp2cuda_invalid";
+            }
             CudaFunctionsMetadata.CollectHeadersForTypeName(functionsTypeName, this);
-            if (functionsTypeName is "cuda::binary_semaphore" or "cuda::counting_semaphore")
-                return $"{functionsTypeName}<cuda::thread_scope_block>";
-            if (string.Equals(functionsTypeName, "cuda::aligned_size_t", StringComparison.Ordinal))
-                return "cuda::aligned_size_t<1>";
             if (type is INamedTypeSymbol { IsGenericType: true } generic)
             {
                 var args = generic.TypeArguments.Select(arg => FormatType(arg, false, location));
@@ -4363,7 +4367,41 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 declaration.Kind().ToString()));
             return;
         }
+        ValidateLocalType(declaration, type, model);
+    }
+
+    private void ValidateLocalType(
+        LocalDeclarationStatementSyntax declaration,
+        ITypeSymbol type,
+        SemanticModel model)
+    {
+        if (CudaFunctionsMetadata.IsTemplateConstructorType(type))
+        {
+            if (IsDirectTemplateConstructorLocal(declaration, model))
+            {
+                RecordFunctionsTypeHeaders(type);
+                return;
+            }
+            CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var name);
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidTemplateArgument,
+                declaration.Declaration.Type.GetLocation(),
+                name));
+            return;
+        }
         FormatType(type, false, declaration.Declaration.Type.GetLocation());
+    }
+
+    private static bool IsDirectTemplateConstructorLocal(
+        LocalDeclarationStatementSyntax declaration,
+        SemanticModel model)
+    {
+        if (declaration.Declaration.Variables is not [{ Initializer.Value: { } init }])
+            return false;
+        while (init is ParenthesizedExpressionSyntax parenthesized)
+            init = parenthesized.Expression;
+        return model.GetOperation(init) is IObjectCreationOperation creation &&
+            CudaFunctionsMetadata.HasTemplateArgumentParameters(creation.Constructor);
     }
 
     private void AddParameterNames(Dictionary<string, Location> names)

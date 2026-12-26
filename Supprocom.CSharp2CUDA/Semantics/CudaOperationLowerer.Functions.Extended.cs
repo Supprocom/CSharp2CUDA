@@ -217,21 +217,8 @@ internal sealed partial class CudaOperationLowerer
         Location location,
         SyntaxNode? fallbackKey = null)
     {
-        object? value = null;
-        var valueType = argument?.Type;
-        if (argument is not null)
-        {
-            if (argument.ConstantValue is { HasValue: true, Value: not null } constant)
-                value = constant.Value;
-            else
-                new CudaConstevalEvaluator(semanticModel.Compilation).TryEvaluateConstant(argument, out value);
-        }
-        else if (parameter is { HasExplicitDefaultValue: true, ExplicitDefaultValue: not null })
-        {
-            value = parameter.ExplicitDefaultValue;
-            valueType = parameter.Type;
-        }
-        if (valueType is not { } argumentType || value is null || IsNonFiniteOrNegativeZero(value))
+        if (!TryResolveTemplateConstantValue(argument, parameter, out var value, out var argumentType) ||
+            IsNonFiniteOrNegativeZero(value))
         {
             var diagnosticKey = argument?.Syntax ?? fallbackKey;
             if (diagnosticKey is null || reportedInvalidTemplateCreations.Add(diagnosticKey))
@@ -247,6 +234,31 @@ internal sealed partial class CudaOperationLowerer
         if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argumentType, value, out var enumName))
             return enumName;
         return CudaOperationLowerer.FormatConstant(value, argumentType);
+    }
+
+    private bool TryResolveTemplateConstantValue(
+        IOperation? argument,
+        IParameterSymbol? parameter,
+        out object value,
+        out ITypeSymbol argumentType)
+    {
+        object? resolvedValue = null;
+        var resolvedType = argument?.Type;
+        if (argument is not null)
+        {
+            if (argument.ConstantValue is { HasValue: true, Value: not null } constant)
+                resolvedValue = constant.Value;
+            else
+                new CudaConstevalEvaluator(semanticModel.Compilation).TryEvaluateConstant(argument, out resolvedValue);
+        }
+        else if (parameter is { HasExplicitDefaultValue: true, ExplicitDefaultValue: not null })
+        {
+            resolvedValue = parameter.ExplicitDefaultValue;
+            resolvedType = parameter.Type;
+        }
+        value = resolvedValue!;
+        argumentType = resolvedType!;
+        return resolvedValue is not null && resolvedType is not null;
     }
 
     private static bool IsNonFiniteOrNegativeZero(object value) => value switch

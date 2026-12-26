@@ -108,7 +108,7 @@ internal static partial class CudaFunctionsMetadata
             return true;
         }
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Enum or TypeKind.Class, IsStatic: false } named &&
-            !(named.TypeKind == TypeKind.Class && IsAttributeClass(named)) &&
+            !(named.TypeKind == TypeKind.Class && (!named.IsSealed || IsAttributeClass(named))) &&
             IsInFunctionsNamespace(named) &&
             TryGetCudaName(named, out var name) &&
             (IsValidCudaName(name) ||
@@ -122,7 +122,7 @@ internal static partial class CudaFunctionsMetadata
     }
 
     public static bool IsFunctionsClassType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } named &&
+        type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false, IsSealed: true } named &&
         !IsAttributeClass(named) &&
         IsInFunctionsNamespace(named) &&
         TryGetCudaName(named, out var name) &&

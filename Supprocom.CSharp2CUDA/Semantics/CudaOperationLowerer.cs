@@ -4006,7 +4006,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return LowerPropertySetter(property, assignment.Value, resolvedSetter, setterCall);
         }
 
-        if (CudaFunctionsMetadata.IsAtomicRefType(assignment.Type))
+        if (CudaFunctionsMetadata.IsAtomicRefType(assignment.Type) ||
+            CudaFunctionsMetadata.IsTemplateConstructorType(assignment.Target.Type))
         {
             ReportUnsupported(assignment.Syntax);
             return InvalidExpression(assignment.Syntax.GetLocation());

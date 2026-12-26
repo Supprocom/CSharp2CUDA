@@ -70,38 +70,8 @@ internal sealed partial class CudaOperationLowerer
             : $"{callee}{templateSuffix}({string.Join(", ", argList)})";
         var resultType = ResolveType(invocation.Type);
         plan.RecordFunctionsTypeHeaders(resultType);
-        if (resultType is not null && plan.IsArrayViewType(resultType) && spanViewCode is not null)
-        {
-            var isReadOnlyView = (plan.IsSpanType(resultType, out var readOnlySpan) && readOnlySpan) ||
-                spanViewMutability == CudaViewMutability.ReadOnly;
-            var elementSymbol = resultType is IArrayTypeSymbol arrayResult
-                ? arrayResult.ElementType
-                : ((INamedTypeSymbol)resultType).TypeArguments[0];
-            var elemType = FormatType(elementSymbol, false, location);
-            plan.RequireArrayViews();
-            var viewTypeName = isReadOnlyView
-                ? "csharp2cuda_readonly_array_view"
-                : "csharp2cuda_array_view";
-            return new CudaExpressionIr(
-                prefix.ToImmutable(),
-                new CudaValueIr($"{viewTypeName}<{elemType}>({callCode}, {spanViewCode}.length)", resultType, CudaEffectIr.Call, false, location)
-                {
-                    ViewMutability = isReadOnlyView ? CudaViewMutability.ReadOnly : CudaViewMutability.Writable
-                });
-        }
-        if (targetMethod.ReturnsByRef || targetMethod.ReturnsByRefReadonly)
-        {
-            if (preserveReference)
-                resultType = semanticModel.Compilation.CreatePointerTypeSymbol(targetMethod.ReturnType);
-            else
-                callCode = $"*({callCode})";
-        }
-        return new CudaExpressionIr(
-            prefix.ToImmutable(),
-            new CudaValueIr(callCode, resultType, CudaEffectIr.Call, false, location)
-            {
-                PointsToReadOnly = preserveReference && targetMethod.ReturnsByRefReadonly
-            });
+        return FinalizeFunctionsCallResult(
+            targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, location);
     }
 
     private string? LowerFunctionsInstanceReceiver(
@@ -222,6 +192,8 @@ internal sealed partial class CudaOperationLowerer
             plan.RecordFunctionsTypeHeaders(parameterType);
             return enumCudaName;
         }
+        if (CudaFunctionsMetadata.IsTemplateConstructorType(parameterType))
+            return LowerFunctionsTemplateConstructorArgument(operation, parameter, prefix);
         var cudaType = FormatType(parameterType, false, location);
         if (parameter.RefKind == RefKind.None)
             return LowerFunctionsValueArgument(operation, parameter, parameterType, cudaType, callName, prefix, out usedSpanView, out usedSpanMutability);
@@ -511,55 +483,12 @@ internal sealed partial class CudaOperationLowerer
         while (initializerSyntax is ParenthesizedExpressionSyntax parenthesized)
             initializerSyntax = parenthesized.Expression;
         if (CudaFunctionsMetadata.IsPipelineSharedStateType(local.Type))
-        {
-            if (initializerSyntax is not null)
-            {
-                var stateOperation = semanticModel.GetOperation(initializerSyntax);
-                while (stateOperation is IParenthesizedOperation parenthesizedStateOp)
-                    stateOperation = parenthesizedStateOp.Operand;
-                if (stateOperation is IObjectCreationOperation stateCreation)
-                {
-                    var stateType = FormatPipelineSharedStateTypeName(stateCreation, location, out _);
-                    functionsPipelineStateTypes[local] = stateType;
-                    return stateType;
-                }
-                if (stateOperation is ILocalReferenceOperation { Local: var prev } &&
-                    functionsPipelineStateTypes.TryGetValue(prev, out var prevType))
-                {
-                    functionsPipelineStateTypes[local] = prevType;
-                    return prevType;
-                }
-            }
-            return FormatType(local.Type, false, location);
-        }
+            return TryGetPipelineStateLocalTypeName(local, initializerSyntax, location);
         if (CudaFunctionsMetadata.IsTemplateConstructorType(local.Type))
-            return TryGetFunctionsTemplateLocalTypeName(local, initializerSyntax, location);
+            return TryGetFunctionsTemplateLocalTypeName(local, initializerSyntax);
         if (!CudaFunctionsMetadata.IsAtomicRefType(local.Type))
             return null;
-        if (initializerSyntax is not null)
-        {
-            var operation = semanticModel.GetOperation(initializerSyntax);
-            while (operation is IParenthesizedOperation parenthesizedOp)
-                operation = parenthesizedOp.Operand;
-            if (operation is IObjectCreationOperation creation &&
-                CudaFunctionsMetadata.IsAtomicRefCtor(creation.Constructor))
-            {
-                var createdType = FormatAtomicRefTypeName(creation, (INamedTypeSymbol)local.Type, location, out _);
-                functionsAtomicRefTypes[local] = createdType;
-                return createdType;
-            }
-            if (operation is ILocalReferenceOperation { Local: var source } &&
-                functionsAtomicRefTypes.TryGetValue(source, out var sourceType))
-            {
-                functionsAtomicRefTypes[local] = sourceType;
-                return sourceType;
-            }
-            ReportUnsupported(initializerSyntax);
-            return FormatType(local.Type, false, location);
-        }
-        var defaultType = FormatType(local.Type, false, location);
-        functionsAtomicRefTypes[local] = defaultType;
-        return defaultType;
+        return TryGetAtomicRefLocalTypeName(local, initializerSyntax, location);
     }
 
     private bool RejectScopedAtomicRefArgument(IOperation argumentValue, IParameterSymbol parameter)

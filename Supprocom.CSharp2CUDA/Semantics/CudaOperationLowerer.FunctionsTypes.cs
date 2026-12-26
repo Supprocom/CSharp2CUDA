@@ -239,7 +239,6 @@ internal sealed partial class CudaOperationLowerer
         BinaryOperatorKind.ExclusiveOr => "^",
         BinaryOperatorKind.LeftShift => "<<",
         BinaryOperatorKind.RightShift => ">>",
-        BinaryOperatorKind.UnsignedRightShift => ">>",
         BinaryOperatorKind.Equals => "==",
         BinaryOperatorKind.NotEquals => "!=",
         BinaryOperatorKind.LessThan => "<",
@@ -627,10 +626,135 @@ internal sealed partial class CudaOperationLowerer
         return callName;
     }
 
-    private string? TryGetFunctionsTemplateLocalTypeName(
+    private CudaExpressionIr FinalizeFunctionsCallResult(
+        IMethodSymbol targetMethod,
+        ITypeSymbol? resultType,
+        string callCode,
+        string? spanViewCode,
+        CudaViewMutability spanViewMutability,
+        bool preserveReference,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        Location location)
+    {
+        if (resultType is not null && plan.IsArrayViewType(resultType) && spanViewCode is not null)
+            return WrapFunctionsSpanViewResult(resultType, callCode, spanViewCode, spanViewMutability, prefix, location);
+        if (targetMethod.ReturnsByRef || targetMethod.ReturnsByRefReadonly)
+        {
+            if (preserveReference)
+                resultType = semanticModel.Compilation.CreatePointerTypeSymbol(targetMethod.ReturnType);
+            else
+                callCode = $"*({callCode})";
+        }
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr(callCode, resultType, CudaEffectIr.Call, false, location)
+            {
+                PointsToReadOnly = preserveReference && targetMethod.ReturnsByRefReadonly
+            });
+    }
+
+    private CudaExpressionIr WrapFunctionsSpanViewResult(
+        ITypeSymbol resultType,
+        string callCode,
+        string spanViewCode,
+        CudaViewMutability spanViewMutability,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        Location location)
+    {
+        var isReadOnlyView = (plan.IsSpanType(resultType, out var readOnlySpan) && readOnlySpan) ||
+            spanViewMutability == CudaViewMutability.ReadOnly;
+        var elementSymbol = resultType is IArrayTypeSymbol arrayResult
+            ? arrayResult.ElementType
+            : ((INamedTypeSymbol)resultType).TypeArguments[0];
+        var elemType = FormatType(elementSymbol, false, location);
+        plan.RequireArrayViews();
+        var viewTypeName = isReadOnlyView ? "csharp2cuda_readonly_array_view" : "csharp2cuda_array_view";
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr($"{viewTypeName}<{elemType}>({callCode}, {spanViewCode}.length)", resultType, CudaEffectIr.Call, false, location)
+            {
+                ViewMutability = isReadOnlyView ? CudaViewMutability.ReadOnly : CudaViewMutability.Writable
+            });
+    }
+
+    private string? TryGetPipelineStateLocalTypeName(
         ILocalSymbol local,
         ExpressionSyntax? initializerSyntax,
         Location location)
+    {
+        if (initializerSyntax is not null)
+        {
+            var stateOperation = semanticModel.GetOperation(initializerSyntax);
+            while (stateOperation is IParenthesizedOperation parenthesizedStateOp)
+                stateOperation = parenthesizedStateOp.Operand;
+            if (stateOperation is IObjectCreationOperation stateCreation)
+            {
+                var stateType = FormatPipelineSharedStateTypeName(stateCreation, location, out _);
+                functionsPipelineStateTypes[local] = stateType;
+                return stateType;
+            }
+            if (stateOperation is ILocalReferenceOperation { Local: var prev } &&
+                functionsPipelineStateTypes.TryGetValue(prev, out var prevType))
+            {
+                functionsPipelineStateTypes[local] = prevType;
+                return prevType;
+            }
+        }
+        return FormatType(local.Type, false, location);
+    }
+
+    private string TryGetAtomicRefLocalTypeName(
+        ILocalSymbol local,
+        ExpressionSyntax? initializerSyntax,
+        Location location)
+    {
+        if (initializerSyntax is not null)
+        {
+            var operation = semanticModel.GetOperation(initializerSyntax);
+            while (operation is IParenthesizedOperation parenthesizedOp)
+                operation = parenthesizedOp.Operand;
+            if (operation is IObjectCreationOperation creation &&
+                CudaFunctionsMetadata.IsAtomicRefCtor(creation.Constructor))
+            {
+                var createdType = FormatAtomicRefTypeName(creation, (INamedTypeSymbol)local.Type, location, out _);
+                functionsAtomicRefTypes[local] = createdType;
+                return createdType;
+            }
+            if (operation is ILocalReferenceOperation { Local: var source } &&
+                functionsAtomicRefTypes.TryGetValue(source, out var sourceType))
+            {
+                functionsAtomicRefTypes[local] = sourceType;
+                return sourceType;
+            }
+            ReportUnsupported(initializerSyntax);
+            return FormatType(local.Type, false, location);
+        }
+        var defaultType = FormatType(local.Type, false, location);
+        functionsAtomicRefTypes[local] = defaultType;
+        return defaultType;
+    }
+
+    private string LowerFunctionsTemplateConstructorArgument(
+        IOperation operation,
+        IParameterSymbol parameter,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        while (operation is IParenthesizedOperation parenthesized)
+            operation = parenthesized.Operand;
+        var isDirectCreation = operation is IObjectCreationOperation creation &&
+            CudaFunctionsMetadata.HasTemplateArgumentParameters(creation.Constructor);
+        var isTrackedStructLocal = !parameter.Type.IsReferenceType &&
+            operation is ILocalReferenceOperation { Local: var local } &&
+            functionsTemplateLocalTypes.ContainsKey(local);
+        if (parameter.RefKind == RefKind.None && (isDirectCreation || isTrackedStructLocal))
+            return Materialize(LowerOperation(operation), prefix).Code;
+        ReportUnsupported(operation.Syntax);
+        return "csharp2cuda_invalid";
+    }
+
+    private string TryGetFunctionsTemplateLocalTypeName(
+        ILocalSymbol local,
+        ExpressionSyntax? initializerSyntax)
     {
         if (initializerSyntax is not null)
         {
@@ -640,18 +764,12 @@ internal sealed partial class CudaOperationLowerer
             if (operation is IObjectCreationOperation creation &&
                 CudaFunctionsMetadata.HasTemplateArgumentParameters(creation.Constructor))
             {
-                var templateType = FormatFunctionsTemplateCreationType(creation, location, out _);
+                var templateType = FormatFunctionsTemplateCreationType(creation, initializerSyntax.GetLocation(), out _);
                 functionsTemplateLocalTypes[local] = templateType;
                 return templateType;
             }
-            if (operation is ILocalReferenceOperation { Local: var previous } &&
-                functionsTemplateLocalTypes.TryGetValue(previous, out var previousType))
-            {
-                functionsTemplateLocalTypes[local] = previousType;
-                return previousType;
-            }
         }
-        return FormatType(local.Type, false, location);
+        return "csharp2cuda_invalid";
     }
 
     private string FormatFunctionsTemplateCreationType(

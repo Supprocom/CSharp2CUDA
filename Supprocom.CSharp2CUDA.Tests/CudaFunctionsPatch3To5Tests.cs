@@ -163,6 +163,10 @@ public sealed class CudaFunctionsPatch3To5Tests
                 [CudaName("real")] public readonly Half real() => re;
                 [CudaName("imag")] public readonly Half imag() => im;
                 public static explicit operator CudaComplexHalf(CudaComplexFloat value) => default;
+                public static CudaComplexHalf operator +(CudaComplexHalf left, CudaComplexHalf right) => left;
+                public static CudaComplexHalf operator -(CudaComplexHalf left, CudaComplexHalf right) => left;
+                public static CudaComplexHalf operator *(CudaComplexHalf left, CudaComplexHalf right) => left;
+                public static CudaComplexHalf operator /(CudaComplexHalf left, CudaComplexHalf right) => left;
             }
 
             [CudaName("cuda::std::complex<__nv_bfloat16>")]
@@ -175,6 +179,10 @@ public sealed class CudaFunctionsPatch3To5Tests
                 [CudaName("real")] public readonly BFloat16 real() => re;
                 [CudaName("imag")] public readonly BFloat16 imag() => im;
                 public static explicit operator CudaComplexBFloat16(CudaComplexFloat value) => default;
+                public static CudaComplexBFloat16 operator +(CudaComplexBFloat16 left, CudaComplexBFloat16 right) => left;
+                public static CudaComplexBFloat16 operator -(CudaComplexBFloat16 left, CudaComplexBFloat16 right) => left;
+                public static CudaComplexBFloat16 operator *(CudaComplexBFloat16 left, CudaComplexBFloat16 right) => left;
+                public static CudaComplexBFloat16 operator /(CudaComplexBFloat16 left, CudaComplexBFloat16 right) => left;
             }
 
             [CudaName("cudaChannelFormatKind")]
@@ -252,6 +260,7 @@ public sealed class CudaFunctionsPatch3To5Tests
                 public static tile<bool, TShape> operator >=(tile<T, TShape> left, tile<T, TShape> right) => default;
                 public static tile<bool, TShape> operator ==(tile<T, TShape> left, tile<T, TShape> right) => default;
                 public static tile<bool, TShape> operator !=(tile<T, TShape> left, tile<T, TShape> right) => default;
+                public static tile<T, TShape> operator >>>(tile<T, TShape> left, int shift) => left;
                 public override bool Equals(object? obj) => false;
                 public override int GetHashCode() => 0;
             }
@@ -609,9 +618,11 @@ public sealed class CudaFunctionsPatch3To5Tests
                 public static void K(Half* outH, BFloat16* outB, Half h, BFloat16 b)
                 {
                     var zh = new CudaComplexHalf(h, h);
+                    var zh2 = (zh + zh - zh) * zh / zh;
                     var zb = new CudaComplexBFloat16(b, b);
-                    outH[0] = zh.real();
-                    outB[0] = zb.imag();
+                    var zb2 = (zb + zb - zb) * zb / zb;
+                    outH[0] = zh2.real();
+                    outB[0] = zb2.imag();
                 }
             }
             """);
@@ -619,6 +630,8 @@ public sealed class CudaFunctionsPatch3To5Tests
         Assert.Contains("#include <cuda/std/complex>", halfBfResult.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda_fp16.h>", halfBfResult.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda_bf16.h>", halfBfResult.Source, StringComparison.Ordinal);
+        Assert.Contains("cuda::std::complex<__half>(", halfBfResult.Source, StringComparison.Ordinal);
+        Assert.Contains("cuda::std::complex<__nv_bfloat16>(", halfBfResult.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -801,6 +814,7 @@ public sealed class CudaFunctionsPatch3To5Tests
                     var align = new aligned_size_t(16, bytes);
                     var pipe = CudaCalls.make_pipeline();
                     CudaCalls.memcpy_async(dst, src, align, ref pipe);
+                    CudaCalls.memcpy_async(dst, src, new aligned_size_t(16, bytes), ref pipe);
                     CUtensorMap map;
                     _ = CudaCalls.cuTensorMapEncodeTiled(out map, CUtensorMapDataType.CU_TENSOR_MAP_DATA_TYPE_FLOAT32);
                     CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 0, ref bar);
@@ -887,5 +901,122 @@ public sealed class CudaFunctionsPatch3To5Tests
         Assert.Contains("cuda::device::warp_shuffle_idx<16>(", result.Source, StringComparison.Ordinal);
         Assert.Contains("static_cast<int>(", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("static_cast<T>(", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TemplateConstructorTypesRefuseNonConstructorUses()
+    {
+        var semParam = TranspileModule("""
+            [TranspileToCUDA]
+            public static class SemParamModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(CudaBinarySemaphore s) => s.release();
+            }
+            """);
+        Assert.False(semParam.Succeeded);
+        Assert.Contains(semParam.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
+        Assert.DoesNotContain("cuda::binary_semaphore<cuda::thread_scope_block>", semParam.Source, StringComparison.Ordinal);
+
+        var uninitCounting = TranspileModule("""
+            [TranspileToCUDA]
+            public static class UninitCountModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K()
+                {
+                    CudaCountingSemaphore s;
+                    s = new CudaCountingSemaphore(cuda_thread_scope.block, 0);
+                    _ = s;
+                }
+            }
+            """);
+        Assert.False(uninitCounting.Succeeded);
+        Assert.Contains(uninitCounting.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
+        Assert.DoesNotContain("cuda::counting_semaphore<cuda::thread_scope_block>", uninitCounting.Source, StringComparison.Ordinal);
+
+        var alignedField = TranspileModule("""
+            [TranspileToCUDA]
+            public static class AlignedFieldModule
+            {
+                public struct Holder { public aligned_size_t Align; }
+                [CudaGlobal(Name = "k")]
+                public static void K(Holder h) { _ = h; }
+            }
+            """);
+        Assert.False(alignedField.Succeeded);
+        Assert.Contains(alignedField.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
+        Assert.DoesNotContain("cuda::aligned_size_t<1>", alignedField.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TemplateConstructorTypesRefuseCopiesAndReassignment()
+    {
+        var semCopy = TranspileModule("""
+            [TranspileToCUDA]
+            public static class SemCopyModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K()
+                {
+                    var s1 = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
+                    var s2 = s1;
+                    s2.release();
+                }
+            }
+            """);
+        Assert.False(semCopy.Succeeded);
+        Assert.Contains(semCopy.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
+
+        var alignCopy = TranspileModule("""
+            [TranspileToCUDA]
+            public static unsafe class AlignCopyModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(void* dst, void* src, nuint bytes)
+                {
+                    var a1 = new aligned_size_t(16, bytes);
+                    var a2 = a1;
+                    var pipe = CudaCalls.make_pipeline();
+                    CudaCalls.memcpy_async(dst, src, a2, ref pipe);
+                }
+            }
+            """);
+        Assert.False(alignCopy.Succeeded);
+        Assert.Contains(alignCopy.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
+
+        var semReassign = TranspileModule("""
+            [TranspileToCUDA]
+            public static class SemReassignModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K()
+                {
+                    var s = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
+                    s = new CudaBinarySemaphore(cuda_thread_scope.block, 0);
+                    s.release();
+                }
+            }
+            """);
+        Assert.False(semReassign.Succeeded);
+    }
+
+    [Fact]
+    public void TileUnsignedRightShiftOperatorIsRefused()
+    {
+        var result = TranspileModule("""
+            [TranspileToCUDA]
+            public static class TileUshrModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K()
+                {
+                    var a = CudaCalls.zeros<int, Dim16>();
+                    var b = a >>> 1;
+                    _ = b;
+                }
+            }
+            """);
+        Assert.False(result.Succeeded);
     }
 }
