@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
+using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
@@ -16,6 +17,16 @@ internal static class MarkedLambdaAnalyzer
         Lambda,
         AnonymousMethod,
         MethodGroup
+    }
+
+    internal enum MarkedCapturedKind
+    {
+        Value,
+        MutatedPointer,
+        ReadOnlySequence,
+        WritableSequence,
+        WritableListParam,
+        LocalListPointer
     }
 
     internal sealed record MarkedLambdaParameter(
@@ -29,6 +40,7 @@ internal static class MarkedLambdaAnalyzer
         string Name,
         string CudaParamName,
         ITypeSymbol Type,
+        MarkedCapturedKind Kind,
         bool IsMutated,
         bool IsPassedByPointer,
         bool IsSequence,
@@ -38,6 +50,7 @@ internal static class MarkedLambdaAnalyzer
     internal sealed class MarkedLambdaPlan(
         string emittedName,
         string shortTag,
+        string uniqueKey,
         int ordinal,
         MarkedDelegateTargetKind targetKind,
         MarkedMethodPlan ownerMethod,
@@ -55,6 +68,7 @@ internal static class MarkedLambdaAnalyzer
     {
         public string EmittedName { get; } = emittedName;
         public string ShortTag { get; } = shortTag;
+        public string UniqueKey { get; } = uniqueKey;
         public int Ordinal { get; } = ordinal;
         public MarkedDelegateTargetKind TargetKind { get; } = targetKind;
         public MarkedMethodPlan OwnerMethod { get; } = ownerMethod;
@@ -78,6 +92,7 @@ internal static class MarkedLambdaAnalyzer
     internal sealed class MarkedDelegateDispatchPlan(
         ILocalSymbol variable,
         string tagVariableName,
+        string uniqueKey,
         MarkedMethodPlan ownerMethod,
         INamedTypeSymbol delegateType,
         IMethodSymbol invokeMethod,
@@ -88,6 +103,7 @@ internal static class MarkedLambdaAnalyzer
     {
         public ILocalSymbol Variable { get; } = variable;
         public string TagVariableName { get; } = tagVariableName;
+        public string UniqueKey { get; } = uniqueKey;
         public MarkedMethodPlan OwnerMethod { get; } = ownerMethod;
         public INamedTypeSymbol DelegateType { get; } = delegateType;
         public IMethodSymbol InvokeMethod { get; } = invokeMethod;
@@ -108,6 +124,7 @@ internal static class MarkedLambdaAnalyzer
     internal sealed class MarkedDelegateHelperSpecializationPlan(
         MarkedMethodPlan templateMethod,
         string specializationKey,
+        string cacheKey,
         string emittedName,
         ImmutableArray<MarkedDelegateParamBinding> delegateBindings,
         ImmutableArray<MarkedCapturedVariable> allInjectedCaptures,
@@ -116,6 +133,7 @@ internal static class MarkedLambdaAnalyzer
     {
         public MarkedMethodPlan TemplateMethod { get; } = templateMethod;
         public string SpecializationKey { get; } = specializationKey;
+        public string CacheKey { get; } = cacheKey;
         public string EmittedName { get; } = emittedName;
         public ImmutableArray<MarkedDelegateParamBinding> DelegateBindings { get; } = delegateBindings;
         public ImmutableArray<MarkedCapturedVariable> AllInjectedCaptures { get; } = allInjectedCaptures;
@@ -139,16 +157,51 @@ internal static class MarkedLambdaAnalyzer
 
     internal sealed class MarkedLambdaAnalysisResult
     {
+        private readonly Dictionary<InvocationExpressionSyntax, Dictionary<string, MarkedDelegateHelperSpecializationPlan>> callSpecMap = [];
+
         public List<MarkedLambdaPlan> Lambdas { get; } = [];
         public Dictionary<SyntaxNode, MarkedLambdaPlan> LambdasBySyntax { get; } = [];
         public List<MarkedDelegateDispatchPlan> DispatchPlans { get; } = [];
         public Dictionary<ILocalSymbol, MarkedDelegateDispatchPlan> DispatchByLocal { get; } = new(SymbolEqualityComparer.Default);
         public List<MarkedDelegateHelperSpecializationPlan> HelperSpecializations { get; } = [];
-        public Dictionary<InvocationExpressionSyntax, MarkedDelegateHelperSpecializationPlan> CallSpecializations { get; } = [];
         public Dictionary<InvocationExpressionSyntax, MarkedDelegateDispatchPlan> LocalDelegateInvocations { get; } = [];
         public Dictionary<InvocationExpressionSyntax, MarkedLambdaPlan> DirectLambdaInvocations { get; } = [];
         public HashSet<IMethodSymbol> UnspecializedDelegateTemplates { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<IMethodSymbol> ReferencedMethodGroups { get; } = new(SymbolEqualityComparer.Default);
+
+        public void SetCallSpecialization(
+            IMethodSymbol caller,
+            string? callerCacheKey,
+            InvocationExpressionSyntax invocation,
+            MarkedDelegateHelperSpecializationPlan target)
+        {
+            if (!callSpecMap.TryGetValue(invocation, out var perCaller))
+            {
+                perCaller = new Dictionary<string, MarkedDelegateHelperSpecializationPlan>(StringComparer.Ordinal);
+                callSpecMap[invocation] = perCaller;
+            }
+            perCaller[BuildCallerSiteKey(caller, callerCacheKey)] = target;
+        }
+
+        public bool TryGetCallSpecialization(
+            IMethodSymbol caller,
+            string? callerCacheKey,
+            InvocationExpressionSyntax invocation,
+            out MarkedDelegateHelperSpecializationPlan target)
+        {
+            if (callSpecMap.TryGetValue(invocation, out var perCaller) &&
+                perCaller.TryGetValue(BuildCallerSiteKey(caller, callerCacheKey), out target!))
+            {
+                return true;
+            }
+            target = null!;
+            return false;
+        }
+
+        private static string BuildCallerSiteKey(IMethodSymbol caller, string? callerCacheKey) =>
+            string.IsNullOrEmpty(callerCacheKey)
+                ? caller.ToDisplayString()
+                : $"{caller.ToDisplayString()}|{callerCacheKey}";
     }
 
     private sealed class LocalDispatchCollector(ILocalSymbol variable, INamedTypeSymbol delegateType, MarkedMethodPlan ownerMethod)
@@ -202,6 +255,7 @@ internal static class MarkedLambdaAnalyzer
             FinalizeMethodDispatchPlans(states[method.Symbol], result);
 
         SpecializeDelegateHelpers(methods, states, usedNames, result, context);
+        PropagateLambdaEffectsToContext(result, context);
         return result;
     }
 
@@ -294,10 +348,10 @@ internal static class MarkedLambdaAnalyzer
             switch (node)
             {
                 case AnonymousFunctionExpressionSyntax anon:
-                    RegisterAnonymousFunction(anon, state, usedNames, result);
+                    RegisterAnonymousFunction(anon, state, usedNames, result, context);
                     break;
                 case VariableDeclaratorSyntax decl:
-                    RegisterDelegateLocalDeclaration(decl, state, usedNames, result);
+                    RegisterDelegateLocalDeclaration(decl, state, usedNames, result, context);
                     break;
                 case AssignmentExpressionSyntax assign:
                     RegisterDelegateAssignment(assign, state, usedNames, result, context);
@@ -316,7 +370,8 @@ internal static class MarkedLambdaAnalyzer
         AnonymousFunctionExpressionSyntax anon,
         MethodLambdaState state,
         HashSet<string> usedNames,
-        MarkedLambdaAnalysisResult result)
+        MarkedLambdaAnalysisResult result,
+        MarkedContext context)
     {
         if (result.LambdasBySyntax.TryGetValue(anon, out var existing))
             return existing;
@@ -331,13 +386,14 @@ internal static class MarkedLambdaAnalyzer
             ? MarkedDelegateTargetKind.AnonymousMethod
             : MarkedDelegateTargetKind.Lambda;
         var parameters = ExtractLambdaParameters(anon, state.Method.Model, invokeMethod);
-        var captures = AnalyzeCaptures(anon, state.Method.Model, parameters);
-        var (usesError, usesArena) = ScanBodyEffects(anon.Body, state.Method.Model);
+        var captures = AnalyzeCaptures(anon, state.Method, parameters);
+        var (usesError, usesArena) = ScanBodyEffects(anon.Body, state.Method.Model, context);
         var canInline = anon.Body is ExpressionSyntax && !usesArena && !HasRefOrOutParam(parameters);
         var anonMethodSym = state.Method.Model.GetSymbolInfo(anon).Symbol as IMethodSymbol;
         var plan = new MarkedLambdaPlan(
             emittedName,
             shortTag,
+            emittedName,
             ordinal,
             targetKind,
             state.Method,
@@ -354,7 +410,19 @@ internal static class MarkedLambdaAnalyzer
             usesArena);
         result.Lambdas.Add(plan);
         result.LambdasBySyntax[anon] = plan;
+        ApplyEffectsToMethod(state.Method, usesError, usesArena, context);
         return plan;
+    }
+
+    private static void ApplyEffectsToMethod(MarkedMethodPlan method, bool usesError, bool usesArena, MarkedContext context)
+    {
+        if (usesError)
+            method.UsesError = true;
+        if (usesArena)
+        {
+            method.UsesMemoryArena = true;
+            context.UsesMemoryArena = true;
+        }
     }
 
     private static IMethodSymbol? ResolveDelegateInvokeMethod(ExpressionSyntax expr, SemanticModel model)
@@ -418,23 +486,23 @@ internal static class MarkedLambdaAnalyzer
 
     private static ImmutableArray<MarkedCapturedVariable> AnalyzeCaptures(
         AnonymousFunctionExpressionSyntax anon,
-        SemanticModel model,
+        MarkedMethodPlan ownerMethod,
         ImmutableArray<MarkedLambdaParameter> ownParameters)
     {
-        if (model.AnalyzeDataFlow(anon) is not { Succeeded: true } dataFlow)
+        if (ownerMethod.Model.AnalyzeDataFlow(anon) is not { Succeeded: true } dataFlow)
             return [];
 
         var ownSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        var reservedNames = new HashSet<string>(StringComparer.Ordinal);
+        var reservedNames = CreateReservedCudaNames();
         foreach (var p in ownParameters)
         {
-            reservedNames.Add(p.Name);
+            ReserveParamNameFamily(p.Name, reservedNames);
             if (p.Symbol is not null)
                 ownSymbols.Add(p.Symbol);
         }
 
-        var writtenDirect = CollectDirectWrites(anon.Body, model, dataFlow);
-        var writtenElements = CollectSequenceElementWrites(anon.Body, model);
+        var writtenDirect = CollectDirectWrites(anon.Body, ownerMethod.Model, dataFlow);
+        var writtenElements = CollectSequenceElementWrites(anon.Body, ownerMethod.Model);
         var capturedSymbols = new List<ISymbol>();
         var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
@@ -451,39 +519,153 @@ internal static class MarkedLambdaAnalyzer
         capturedSymbols.Sort(static (a, b) => string.Compare(a.Name, b.Name, StringComparison.Ordinal));
         var builder = ImmutableArray.CreateBuilder<MarkedCapturedVariable>(capturedSymbols.Count);
         foreach (ref readonly var symbol in CollectionsMarshal.AsSpan(capturedSymbols))
-            builder.Add(BuildCapturedVariable(symbol, writtenDirect, writtenElements, reservedNames));
+            builder.Add(BuildCapturedVariable(symbol, ownerMethod, writtenDirect, writtenElements, reservedNames));
         return builder.MoveToImmutable();
     }
 
     private static MarkedCapturedVariable BuildCapturedVariable(
         ISymbol symbol,
+        MarkedMethodPlan ownerMethod,
         HashSet<ISymbol> writtenDirect,
         HashSet<ISymbol> writtenElements,
         HashSet<string> reservedNames)
     {
         var type = symbol is ILocalSymbol local ? local.Type : ((IParameterSymbol)symbol).Type;
-        var isLocalList = CudaMarkedMethodTranspiler.IsListType(type);
-        var isSequence = !isLocalList && CudaMarkedMethodTranspiler.IsSequenceType(type, out var elemType);
-        var isMutated = isSequence
-            ? writtenElements.Contains(symbol) || writtenDirect.Contains(symbol)
-            : writtenDirect.Contains(symbol) || isLocalList;
-        var isPassedByPointer = isLocalList || (isMutated && !isSequence);
-        var baseName = SanitizeIdentifier(symbol.Name);
-        if (string.IsNullOrEmpty(baseName))
-            baseName = "cap";
-        var cudaParamName = reservedNames.Contains(baseName)
-            ? MakeUnique($"cap_{baseName}", reservedNames)
-            : MakeUnique(baseName, reservedNames);
+        var (kind, isMutated, isPtr, isSeq, isLocalList, elemType) =
+            ClassifyCapturedVariable(symbol, type, ownerMethod, writtenDirect, writtenElements);
+        var cudaParamName = AllocateCaptureParamName(symbol.Name, isSeq || kind == MarkedCapturedKind.WritableListParam, reservedNames);
         return new MarkedCapturedVariable(
             symbol,
             symbol.Name,
             cudaParamName,
             type,
+            kind,
             isMutated,
-            isPassedByPointer,
-            isSequence,
+            isPtr,
+            isSeq,
             isLocalList,
-            isSequence ? elemType : null);
+            elemType);
+    }
+
+    private static (
+        MarkedCapturedKind Kind,
+        bool IsMutated,
+        bool IsPassedByPointer,
+        bool IsSequence,
+        bool IsLocalList,
+        ITypeSymbol? ElementType)
+        ClassifyCapturedVariable(
+            ISymbol symbol,
+            ITypeSymbol type,
+            MarkedMethodPlan ownerMethod,
+            HashSet<ISymbol> writtenDirect,
+            HashSet<ISymbol> writtenElements)
+    {
+        var elemWritten = writtenElements.Contains(symbol);
+        var directWritten = writtenDirect.Contains(symbol);
+        if (symbol is ILocalSymbol && CudaMarkedMethodTranspiler.IsListType(type))
+        {
+            var listElem = ((INamedTypeSymbol)type).TypeArguments[0];
+            return (MarkedCapturedKind.LocalListPointer, true, true, false, true, listElem);
+        }
+        if (symbol is IParameterSymbol paramSym)
+            return ClassifyCapturedParameter(paramSym, type, ownerMethod, directWritten, elemWritten);
+        if (CudaMarkedMethodTranspiler.IsSequenceType(type, out var localElem))
+        {
+            var seqMutated = elemWritten || directWritten;
+            var seqKind = seqMutated ? MarkedCapturedKind.WritableSequence : MarkedCapturedKind.ReadOnlySequence;
+            return (seqKind, seqMutated, false, true, false, localElem);
+        }
+        return directWritten
+            ? (MarkedCapturedKind.MutatedPointer, true, true, false, false, null)
+            : (MarkedCapturedKind.Value, false, false, false, false, null);
+    }
+
+    private static (
+        MarkedCapturedKind Kind,
+        bool IsMutated,
+        bool IsPassedByPointer,
+        bool IsSequence,
+        bool IsLocalList,
+        ITypeSymbol? ElementType)
+        ClassifyCapturedParameter(
+            IParameterSymbol paramSym,
+            ITypeSymbol type,
+            MarkedMethodPlan ownerMethod,
+            bool directWritten,
+            bool elemWritten)
+    {
+        var ownerParam = FindOwnerParam(ownerMethod, paramSym);
+        if (ownerParam is { Kind: MarkedParamKind.LocalListRef })
+        {
+            var listElem = type is INamedTypeSymbol { TypeArguments.Length: 1 } lt ? lt.TypeArguments[0] : ownerParam.ElementType;
+            return (MarkedCapturedKind.LocalListPointer, true, true, false, true, listElem);
+        }
+        if (CudaMarkedMethodTranspiler.IsListType(type))
+        {
+            var listElem = ((INamedTypeSymbol)type).TypeArguments[0];
+            var writableList = ownerParam is { Kind: MarkedParamKind.WritableList } || elemWritten || directWritten;
+            return writableList
+                ? (MarkedCapturedKind.WritableListParam, true, false, true, false, listElem)
+                : (MarkedCapturedKind.ReadOnlySequence, false, false, true, false, listElem);
+        }
+        if (CudaMarkedMethodTranspiler.IsSequenceType(type, out var seqElem))
+        {
+            var seqMutated = elemWritten || directWritten || ownerParam is { IsReadOnly: false };
+            var seqKind = seqMutated ? MarkedCapturedKind.WritableSequence : MarkedCapturedKind.ReadOnlySequence;
+            return (seqKind, seqMutated, false, true, false, seqElem);
+        }
+        return directWritten
+            ? (MarkedCapturedKind.MutatedPointer, true, true, false, false, null)
+            : (MarkedCapturedKind.Value, false, false, false, false, null);
+    }
+
+    private static MarkedParam? FindOwnerParam(MarkedMethodPlan ownerMethod, IParameterSymbol paramSym)
+    {
+        foreach (var p in ownerMethod.Parameters)
+        {
+            if (SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym))
+                return p;
+        }
+        return null;
+    }
+
+    private static string AllocateCaptureParamName(string rawName, bool reserveSequenceSuffixes, HashSet<string> reservedNames)
+    {
+        var baseName = SanitizeIdentifier(rawName);
+        if (string.IsNullOrEmpty(baseName))
+            baseName = "cap";
+        var needsDisambiguation = reservedNames.Contains(baseName) ||
+            baseName.StartsWith("c2c_", StringComparison.Ordinal) ||
+            baseName.StartsWith("csharp2cuda_", StringComparison.Ordinal);
+        var cudaParamName = needsDisambiguation
+            ? MakeUnique($"{baseName}_cap", reservedNames)
+            : MakeUnique(baseName, reservedNames);
+        if (reserveSequenceSuffixes)
+            ReserveParamNameFamily(cudaParamName, reservedNames);
+        return cudaParamName;
+    }
+
+    private static HashSet<string> CreateReservedCudaNames() => new(StringComparer.Ordinal)
+    {
+        "error",
+        "memory",
+        "memory_length",
+        "memory_used",
+        "c2c_this",
+        "c2c_mem_used",
+        "result",
+        "result_length",
+        "result_count"
+    };
+
+    private static void ReserveParamNameFamily(string name, HashSet<string> reserved)
+    {
+        reserved.Add(name);
+        reserved.Add($"{name}_length");
+        reserved.Add($"{name}_count");
+        reserved.Add($"{name}_rows");
+        reserved.Add($"{name}_columns");
     }
 
     private static HashSet<ISymbol> CollectDirectWrites(CSharpSyntaxNode body, SemanticModel model, DataFlowAnalysis dataFlow)
@@ -499,13 +681,13 @@ internal static class MarkedLambdaAnalyzer
                 case AssignmentExpressionSyntax assign:
                     AddRootWriteSymbol(assign.Left, model, written);
                     break;
-                case PrefixUnaryExpressionSyntax prefix when prefix.IsKind(SyntaxKind.PreIncrementExpression) || prefix.IsKind(SyntaxKind.PreDecrementExpression):
+                case PrefixUnaryExpressionSyntax prefix when prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression:
                     AddRootWriteSymbol(prefix.Operand, model, written);
                     break;
-                case PostfixUnaryExpressionSyntax postfix when postfix.IsKind(SyntaxKind.PostIncrementExpression) || postfix.IsKind(SyntaxKind.PostDecrementExpression):
+                case PostfixUnaryExpressionSyntax postfix when postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression:
                     AddRootWriteSymbol(postfix.Operand, model, written);
                     break;
-                case ArgumentSyntax arg when arg.RefKindKeyword.IsKind(SyntaxKind.RefKeyword) || arg.RefKindKeyword.IsKind(SyntaxKind.OutKeyword):
+                case ArgumentSyntax arg when arg.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword:
                     AddRootWriteSymbol(arg.Expression, model, written);
                     break;
             }
@@ -532,56 +714,201 @@ internal static class MarkedLambdaAnalyzer
         var written = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         foreach (var node in body.DescendantNodesAndSelf())
         {
-            if (node is AssignmentExpressionSyntax { Left: ElementAccessExpressionSyntax elem } &&
-                model.GetSymbolInfo(elem.Expression).Symbol is { } sym)
+            switch (node)
             {
-                written.Add(sym);
-            }
-            else if (node is PrefixUnaryExpressionSyntax { Operand: ElementAccessExpressionSyntax pElem } &&
-                model.GetSymbolInfo(pElem.Expression).Symbol is { } pSym)
-            {
-                written.Add(pSym);
-            }
-            else if (node is PostfixUnaryExpressionSyntax { Operand: ElementAccessExpressionSyntax postElem } &&
-                model.GetSymbolInfo(postElem.Expression).Symbol is { } postSym)
-            {
-                written.Add(postSym);
+                case AssignmentExpressionSyntax assign:
+                    AddElementWriteOwner(assign.Left, model, written);
+                    break;
+                case PrefixUnaryExpressionSyntax prefix when prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression:
+                    AddElementWriteOwner(prefix.Operand, model, written);
+                    break;
+                case PostfixUnaryExpressionSyntax postfix when postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression:
+                    AddElementWriteOwner(postfix.Operand, model, written);
+                    break;
+                case ArgumentSyntax arg when arg.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword:
+                    AddElementWriteOwner(arg.Expression, model, written);
+                    break;
+                case RefExpressionSyntax refExpr:
+                    AddElementWriteOwner(refExpr.Expression, model, written);
+                    break;
+                case InvocationExpressionSyntax inv:
+                    AddSequenceMutatingCallOwner(inv, model, written);
+                    break;
             }
         }
         return written;
     }
 
-    private static (bool UsesError, bool UsesMemoryArena) ScanBodyEffects(CSharpSyntaxNode body, SemanticModel model)
+    private static void AddElementWriteOwner(ExpressionSyntax target, SemanticModel model, HashSet<ISymbol> written)
+    {
+        var current = UnwrapParens(target);
+        while (current is MemberAccessExpressionSyntax ma)
+            current = UnwrapParens(ma.Expression);
+        if (current is ElementAccessExpressionSyntax elem &&
+            model.GetSymbolInfo(UnwrapParens(elem.Expression)).Symbol is { } sym)
+        {
+            written.Add(sym);
+        }
+    }
+
+    private static void AddSequenceMutatingCallOwner(InvocationExpressionSyntax inv, SemanticModel model, HashSet<ISymbol> written)
+    {
+        if (model.GetSymbolInfo(inv).Symbol is not IMethodSymbol sym)
+            return;
+        if (sym.ContainingType?.SpecialType == SpecialType.System_Array &&
+            sym.Name is "Fill" or "Clear" &&
+            inv.ArgumentList.Arguments.Count > 0 &&
+            model.GetSymbolInfo(UnwrapParens(inv.ArgumentList.Arguments[0].Expression)).Symbol is { } arrSym)
+        {
+            written.Add(arrSym);
+            return;
+        }
+        if ((CudaMarkedMethodTranspiler.IsListType(sym.ContainingType) || IsCollectionInterface(sym.ContainingType, out _)) &&
+            sym.Name is "Add" or "Clear" &&
+            inv.Expression is MemberAccessExpressionSyntax ma &&
+            model.GetSymbolInfo(UnwrapParens(ma.Expression)).Symbol is { } listSym)
+        {
+            written.Add(listSym);
+        }
+    }
+
+    private static (bool UsesError, bool UsesMemoryArena) ScanBodyEffects(
+        CSharpSyntaxNode body,
+        SemanticModel model,
+        MarkedContext context)
     {
         var usesError = false;
         var usesArena = false;
         foreach (var node in body.DescendantNodesAndSelf())
+            ScanSingleEffectNode(node, model, context, ref usesError, ref usesArena);
+        return (usesError, usesArena);
+    }
+
+    private static void ScanSingleEffectNode(
+        SyntaxNode node,
+        SemanticModel model,
+        MarkedContext context,
+        ref bool usesError,
+        ref bool usesArena)
+    {
+        switch (node)
         {
-            switch (node)
+            case ThrowStatementSyntax:
+            case ThrowExpressionSyntax:
+            case TryStatementSyntax:
+                usesError = true;
+                break;
+            case ArrayCreationExpressionSyntax:
+                usesArena = true;
+                usesError = true;
+                break;
+            case BinaryExpressionSyntax bin when bin.Kind() is SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression:
+                if (CudaMarkedMethodTranspiler.IsIntegralType(model.GetTypeInfo(bin).Type))
+                    usesError = true;
+                break;
+            case AssignmentExpressionSyntax assign when assign.Kind() is SyntaxKind.DivideAssignmentExpression or SyntaxKind.ModuloAssignmentExpression:
+                if (CudaMarkedMethodTranspiler.IsIntegralType(model.GetTypeInfo(assign.Left).Type))
+                    usesError = true;
+                break;
+            case BaseObjectCreationExpressionSyntax create:
+                ScanObjectCreationEffects(create, model, context, ref usesError, ref usesArena);
+                break;
+            case ElementAccessExpressionSyntax elem:
+                var elemBase = model.GetTypeInfo(elem.Expression).Type;
+                if (elemBase is IArrayTypeSymbol { Rank: 2 } || CudaMarkedMethodTranspiler.IsListType(elemBase))
+                    usesError = true;
+                break;
+            case MemberAccessExpressionSyntax ma:
+                ScanMemberAccessEffects(ma, model, context, ref usesError, ref usesArena);
+                break;
+            case InvocationExpressionSyntax inv:
+                ScanInvocationEffects(inv, model, context, ref usesError, ref usesArena);
+                break;
+        }
+    }
+
+    private static void ScanObjectCreationEffects(
+        BaseObjectCreationExpressionSyntax create,
+        SemanticModel model,
+        MarkedContext context,
+        ref bool usesError,
+        ref bool usesArena)
+    {
+        var type = model.GetTypeInfo(create).Type;
+        if (CudaMarkedMethodTranspiler.IsListType(type))
+        {
+            usesArena = true;
+            usesError = true;
+            context.UsesListHelper = true;
+        }
+        else if (IsHeapClass(type, context))
+        {
+            usesArena = true;
+            usesError = true;
+        }
+        if (model.GetSymbolInfo(create).Symbol is IMethodSymbol ctorSym &&
+            context.ConstructorPlans.TryGetValue(ctorSym, out var ctorPlan))
+        {
+            usesArena |= ctorPlan.UsesMemoryArena;
+            usesError |= ctorPlan.UsesError;
+        }
+    }
+
+    private static void ScanMemberAccessEffects(
+        MemberAccessExpressionSyntax ma,
+        SemanticModel model,
+        MarkedContext context,
+        ref bool usesError,
+        ref bool usesArena)
+    {
+        var recvType = model.GetTypeInfo(ma.Expression).Type;
+        if ((CudaMarkedMethodTranspiler.IsNullableType(recvType) && string.Equals(ma.Name.Identifier.ValueText, "Value", StringComparison.Ordinal)) ||
+            IsHeapClass(recvType, context))
+        {
+            usesError = true;
+        }
+        if (model.GetSymbolInfo(ma).Symbol is IPropertySymbol propSym &&
+            context.PropertyPlans.TryGetValue(propSym, out var propPlan))
+        {
+            usesArena |= propPlan.UsesMemoryArena;
+            usesError |= propPlan.UsesError;
+        }
+    }
+
+    private static void ScanInvocationEffects(
+        InvocationExpressionSyntax inv,
+        SemanticModel model,
+        MarkedContext context,
+        ref bool usesError,
+        ref bool usesArena)
+    {
+        if (model.GetSymbolInfo(inv).Symbol is not IMethodSymbol sym)
+            return;
+        if (CudaMarkedMethodTranspiler.IsListType(sym.ContainingType))
+        {
+            if (string.Equals(sym.Name, "Add", StringComparison.Ordinal))
             {
-                case ThrowStatementSyntax:
-                case ThrowExpressionSyntax:
-                case TryStatementSyntax:
-                    usesError = true;
-                    break;
-                case ArrayCreationExpressionSyntax:
-                    usesArena = true;
-                    usesError = true;
-                    break;
-                case BinaryExpressionSyntax bin when bin.Kind() is SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression:
-                    if (CudaMarkedMethodTranspiler.IsIntegralType(model.GetTypeInfo(bin).Type))
-                        usesError = true;
-                    break;
-                case BaseObjectCreationExpressionSyntax create:
-                    if (CudaMarkedMethodTranspiler.IsListType(model.GetTypeInfo(create).Type))
-                    {
-                        usesArena = true;
-                        usesError = true;
-                    }
-                    break;
+                usesError = true;
+                usesArena = true;
+                context.UsesListHelper = true;
+            }
+            else if (string.Equals(sym.Name, "ToArray", StringComparison.Ordinal))
+            {
+                usesError = true;
+                usesArena = true;
             }
         }
-        return (usesError, usesArena);
+        var typeName = sym.ContainingType?.ToDisplayString();
+        if (typeName is "System.ArgumentNullException" or "System.ArgumentOutOfRangeException" ||
+            (sym.ContainingType?.SpecialType == SpecialType.System_Array && sym.Name is "Fill" or "Clear"))
+        {
+            usesError = true;
+        }
+        if (context.Methods.TryGetValue(sym, out var callee))
+        {
+            usesError |= callee.UsesError;
+            usesArena |= callee.UsesMemoryArena;
+        }
     }
 
     private static bool HasRefOrOutParam(ImmutableArray<MarkedLambdaParameter> parameters)
@@ -598,7 +925,8 @@ internal static class MarkedLambdaAnalyzer
         VariableDeclaratorSyntax decl,
         MethodLambdaState state,
         HashSet<string> usedNames,
-        MarkedLambdaAnalysisResult result)
+        MarkedLambdaAnalysisResult result,
+        MarkedContext context)
     {
         if (state.Method.Model.GetDeclaredSymbol(decl) is not ILocalSymbol local ||
             local.Type is not INamedTypeSymbol { TypeKind: TypeKind.Delegate, DelegateInvokeMethod: not null } delType)
@@ -607,7 +935,7 @@ internal static class MarkedLambdaAnalyzer
         }
         var collector = GetOrCreateLocalCollector(local, delType, state);
         if (decl.Initializer?.Value is { } initExpr)
-            CollectAssignedDelegateTargets(initExpr, collector, state, usedNames, result);
+            CollectAssignedDelegateTargets(initExpr, collector, state, usedNames, result, context);
         else
             collector.MayBeNull = true;
     }
@@ -632,13 +960,21 @@ internal static class MarkedLambdaAnalyzer
                 "Assign a single lambda or call each target explicitly"));
             return;
         }
-        if (assign.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
-            state.Method.Model.GetSymbolInfo(assign.Left).Symbol is ILocalSymbol local &&
+        if (!assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
+            return;
+        if (state.Method.Model.GetSymbolInfo(assign.Left).Symbol is ILocalSymbol local &&
             local.Type is INamedTypeSymbol delType)
         {
             var collector = GetOrCreateLocalCollector(local, delType, state);
-            CollectAssignedDelegateTargets(assign.Right, collector, state, usedNames, result);
+            CollectAssignedDelegateTargets(assign.Right, collector, state, usedNames, result, context);
+            return;
         }
+        context.Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.NoTranslation,
+            assign.GetLocation(),
+            assign.Left.ToString(),
+            "Storing a delegate outside a local variable is not supported in CUDA",
+            "Keep the delegate in a local variable or pass it directly to a helper method"));
     }
 
     private static void CheckMulticastDelegateCall(InvocationExpressionSyntax inv, MarkedMethodPlan method, MarkedContext context)
@@ -676,7 +1012,8 @@ internal static class MarkedLambdaAnalyzer
         LocalDispatchCollector collector,
         MethodLambdaState state,
         HashSet<string> usedNames,
-        MarkedLambdaAnalysisResult result)
+        MarkedLambdaAnalysisResult result,
+        MarkedContext context)
     {
         var unwrapped = UnwrapDelegateWrapper(expr, state.Method.Model);
         if (unwrapped.IsKind(SyntaxKind.NullLiteralExpression) ||
@@ -688,13 +1025,13 @@ internal static class MarkedLambdaAnalyzer
         }
         if (unwrapped is ConditionalExpressionSyntax cond)
         {
-            CollectAssignedDelegateTargets(cond.WhenTrue, collector, state, usedNames, result);
-            CollectAssignedDelegateTargets(cond.WhenFalse, collector, state, usedNames, result);
+            CollectAssignedDelegateTargets(cond.WhenTrue, collector, state, usedNames, result, context);
+            CollectAssignedDelegateTargets(cond.WhenFalse, collector, state, usedNames, result, context);
             return;
         }
         if (unwrapped is AnonymousFunctionExpressionSyntax anon)
         {
-            var plan = RegisterAnonymousFunction(anon, state, usedNames, result);
+            var plan = RegisterAnonymousFunction(anon, state, usedNames, result, context);
             if (plan is not null)
                 AddCollectorTarget(collector, expr, unwrapped, plan);
             return;
@@ -707,7 +1044,16 @@ internal static class MarkedLambdaAnalyzer
             return;
         }
         if (TryResolveMethodGroupPlan(unwrapped, collector.DelegateType, state, usedNames, result, out var mgPlan))
+        {
             AddCollectorTarget(collector, expr, unwrapped, mgPlan);
+            return;
+        }
+        context.Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.NoTranslation,
+            expr.GetLocation(),
+            collector.Variable.Name,
+            "The delegate value is not statically resolvable at build time",
+            "Assign a lambda expression, method group, or local delegate variable with statically known targets"));
     }
 
     private static void AddCollectorTarget(
@@ -748,6 +1094,7 @@ internal static class MarkedLambdaAnalyzer
         var shortTag = SanitizeIdentifier(methodSym.Name);
         if (string.IsNullOrEmpty(shortTag))
             shortTag = string.Create(CultureInfo.InvariantCulture, $"mg{ordinal}");
+        var uniqueKey = BuildMethodGroupSignatureKey(methodSym);
         var emittedName = MakeUnique($"{state.Method.EmittedName}_{shortTag}", usedNames);
         var paramBuilder = ImmutableArray.CreateBuilder<MarkedLambdaParameter>(methodSym.Parameters.Length);
         foreach (var p in methodSym.Parameters)
@@ -756,6 +1103,7 @@ internal static class MarkedLambdaAnalyzer
         plan = new MarkedLambdaPlan(
             emittedName,
             shortTag,
+            uniqueKey,
             ordinal,
             MarkedDelegateTargetKind.MethodGroup,
             state.Method,
@@ -776,8 +1124,19 @@ internal static class MarkedLambdaAnalyzer
         return true;
     }
 
+    private static string BuildMethodGroupSignatureKey(IMethodSymbol methodSym)
+    {
+        var paramParts = new List<string>(methodSym.Parameters.Length);
+        foreach (var p in methodSym.Parameters)
+            paramParts.Add(p.Type.ToDisplayString());
+        var raw = $"mg_{methodSym.ContainingType?.ToDisplayString()}_{methodSym.Name}_{string.Join("_", paramParts)}";
+        return SanitizeIdentifier(raw);
+    }
+
     private static IMethodSymbol? ResolveMethodGroupSymbol(ExpressionSyntax expr, SemanticModel model)
     {
+        if (expr is not (NameSyntax or MemberAccessExpressionSyntax))
+            return null;
         var op = model.GetOperation(expr);
         if (op is IDelegateCreationOperation { Target: IMethodReferenceOperation mr })
             return mr.Method;
@@ -791,7 +1150,9 @@ internal static class MarkedLambdaAnalyzer
         return null;
     }
 
-    private static void FinalizeMethodDispatchPlans(MethodLambdaState state, MarkedLambdaAnalysisResult result)
+    private static void FinalizeMethodDispatchPlans(
+        MethodLambdaState state,
+        MarkedLambdaAnalysisResult result)
     {
         PropagateLocalDelegateAliases(state);
         var tagMaps = AssignUnifiedTagMaps(state);
@@ -889,12 +1250,14 @@ internal static class MarkedLambdaAnalyzer
         MarkedLambdaAnalysisResult result)
     {
         var targetBuilder = ImmutableArray.CreateBuilder<MarkedDelegateDispatchTarget>(collector.Targets.Count);
+        var targetKeys = new List<string>(collector.Targets.Count);
         var requiresSwitch = collector.Targets.Count > 1 || collector.MayBeNull;
         foreach (ref readonly var lambda in CollectionsMarshal.AsSpan(collector.Targets))
         {
             if (requiresSwitch && lambda.TargetKind != MarkedDelegateTargetKind.MethodGroup)
                 lambda.NeedsStaticHelper = true;
             targetBuilder.Add(new MarkedDelegateDispatchTarget(tagMap[lambda], lambda));
+            targetKeys.Add(lambda.UniqueKey);
         }
         var targets = targetBuilder.MoveToImmutable();
         var syntaxTags = new Dictionary<SyntaxNode, int>();
@@ -904,9 +1267,13 @@ internal static class MarkedLambdaAnalyzer
                 syntaxTags[pair.Key] = tag;
         }
         var tagVarName = SanitizeIdentifier(collector.Variable.Name) + "_tag";
+        var uniqueKey = $"{collector.OwnerMethod.EmittedName}_{tagVarName}_{string.Join("_", targetKeys)}";
+        if (collector.MayBeNull)
+            collector.OwnerMethod.UsesError = true;
         var plan = new MarkedDelegateDispatchPlan(
             collector.Variable,
             tagVarName,
+            uniqueKey,
             collector.OwnerMethod,
             collector.DelegateType,
             collector.DelegateType.DelegateInvokeMethod!,
@@ -931,13 +1298,9 @@ internal static class MarkedLambdaAnalyzer
                     bySymbol[cap.Symbol] = cap;
                     ordered.Add(cap.Symbol);
                 }
-                else if (cap.IsMutated && !existing.IsMutated)
+                else
                 {
-                    bySymbol[cap.Symbol] = existing with
-                    {
-                        IsMutated = true,
-                        IsPassedByPointer = existing.IsLocalList || !existing.IsSequence
-                    };
+                    bySymbol[cap.Symbol] = MergeSingleCaptured(existing, cap);
                 }
             }
         }
@@ -946,6 +1309,25 @@ internal static class MarkedLambdaAnalyzer
         foreach (ref readonly var sym in CollectionsMarshal.AsSpan(ordered))
             builder.Add(bySymbol[sym]);
         return builder.MoveToImmutable();
+    }
+
+    private static MarkedCapturedVariable MergeSingleCaptured(MarkedCapturedVariable existing, MarkedCapturedVariable incoming)
+    {
+        if (!incoming.IsMutated || existing.IsMutated)
+            return existing;
+        var upgradedKind = existing.Kind switch
+        {
+            MarkedCapturedKind.Value => MarkedCapturedKind.MutatedPointer,
+            MarkedCapturedKind.ReadOnlySequence when CudaMarkedMethodTranspiler.IsListType(existing.Type) => MarkedCapturedKind.WritableListParam,
+            MarkedCapturedKind.ReadOnlySequence => MarkedCapturedKind.WritableSequence,
+            _ => existing.Kind
+        };
+        return existing with
+        {
+            Kind = upgradedKind,
+            IsMutated = true,
+            IsPassedByPointer = upgradedKind is MarkedCapturedKind.MutatedPointer or MarkedCapturedKind.LocalListPointer
+        };
     }
 
     private static void DiscoverDelegateInvocationsInMethod(MethodLambdaState state, MarkedLambdaAnalysisResult result)
@@ -1050,7 +1432,13 @@ internal static class MarkedLambdaAnalyzer
             }
             if (TryBuildHelperSpecialization(inv, caller, callerSpec, template, callerState, specCache, usedNames, result, context, out var specPlan, out var isNew))
             {
-                result.CallSpecializations[inv] = specPlan;
+                result.SetCallSpecialization(caller.Symbol, callerSpec?.CacheKey, inv, specPlan);
+                ApplyEffectsToMethod(caller, specPlan.UsesError, specPlan.UsesMemoryArena, context);
+                if (callerSpec is not null)
+                {
+                    callerSpec.UsesError |= specPlan.UsesError;
+                    callerSpec.UsesMemoryArena |= specPlan.UsesMemoryArena;
+                }
                 if (isNew)
                     added = true;
             }
@@ -1072,14 +1460,15 @@ internal static class MarkedLambdaAnalyzer
         out bool isNew)
     {
         var bindings = ImmutableArray.CreateBuilder<MarkedDelegateParamBinding>();
-        var keyPieces = new List<string>();
+        var shortKeyPieces = new List<string>();
+        var cacheKeyPieces = new List<string>();
         foreach (var param in template.Symbol.Parameters)
         {
             if (!IsDelegateType(param.Type))
                 continue;
             var argExpr = FindArgumentForParameter(inv, param);
             if (argExpr is null ||
-                !TryResolveDelegateArgumentBinding(argExpr, param, caller, callerSpec, callerState, usedNames, result, out var binding, out var keyPiece))
+                !TryResolveDelegateArgumentBinding(argExpr, param, caller, callerSpec, callerState, usedNames, result, context, out var binding, out var shortPiece, out var cachePiece))
             {
                 ReportUnresolvableDelegateArgument(template, param, argExpr ?? (SyntaxNode)inv, context);
                 specPlan = null!;
@@ -1087,16 +1476,18 @@ internal static class MarkedLambdaAnalyzer
                 return false;
             }
             bindings.Add(binding);
-            keyPieces.Add(keyPiece);
+            shortKeyPieces.Add(shortPiece);
+            cacheKeyPieces.Add(cachePiece);
         }
 
-        var specKey = string.Join("_", keyPieces);
+        var shortKey = string.Join("_", shortKeyPieces);
+        var cacheKey = string.Join("__", cacheKeyPieces);
         if (!specCache.TryGetValue(template.Symbol, out var byKey))
         {
             byKey = new Dictionary<string, MarkedDelegateHelperSpecializationPlan>(StringComparer.Ordinal);
             specCache[template.Symbol] = byKey;
         }
-        if (byKey.TryGetValue(specKey, out specPlan!))
+        if (byKey.TryGetValue(cacheKey, out specPlan!))
         {
             isNew = false;
             return true;
@@ -1104,16 +1495,17 @@ internal static class MarkedLambdaAnalyzer
 
         var (normalizedBindings, injectedCaptures, usesError, usesArena) =
             CollectSpecializationCapturesAndEffects(template, bindings.MoveToImmutable());
-        var emittedName = MakeUnique($"{template.EmittedName}_{specKey}", usedNames);
+        var emittedName = MakeUnique($"{template.EmittedName}_{shortKey}", usedNames);
         specPlan = new MarkedDelegateHelperSpecializationPlan(
             template,
-            specKey,
+            shortKey,
+            cacheKey,
             emittedName,
             normalizedBindings,
             injectedCaptures,
             usesError,
             usesArena);
-        byKey[specKey] = specPlan;
+        byKey[cacheKey] = specPlan;
         result.HelperSpecializations.Add(specPlan);
         if (usesArena)
             context.UsesMemoryArena = true;
@@ -1141,17 +1533,20 @@ internal static class MarkedLambdaAnalyzer
         MethodLambdaState callerState,
         HashSet<string> usedNames,
         MarkedLambdaAnalysisResult result,
+        MarkedContext context,
         out MarkedDelegateParamBinding binding,
-        out string keyPiece)
+        out string shortPiece,
+        out string cachePiece)
     {
         var unwrapped = UnwrapDelegateWrapper(argExpr, caller.Model);
         if (unwrapped is AnonymousFunctionExpressionSyntax anon)
         {
-            var lambda = RegisterAnonymousFunction(anon, callerState, usedNames, result);
+            var lambda = RegisterAnonymousFunction(anon, callerState, usedNames, result, context);
             if (lambda is not null)
             {
                 binding = new MarkedDelegateParamBinding(targetParam.Ordinal, targetParam.Name, lambda, DispatchPlan: null, lambda.Captures);
-                keyPiece = lambda.ShortTag;
+                shortPiece = lambda.ShortTag;
+                cachePiece = lambda.UniqueKey;
                 return true;
             }
         }
@@ -1159,7 +1554,8 @@ internal static class MarkedLambdaAnalyzer
         if (sym is IParameterSymbol callerParam && callerSpec is not null && callerSpec.TryGetBinding(callerParam, out var forwarded))
         {
             binding = forwarded with { ParameterOrdinal = targetParam.Ordinal, ParameterName = targetParam.Name };
-            keyPiece = forwarded.SingleLambda?.ShortTag ?? forwarded.DispatchPlan?.TagVariableName ?? "delegate";
+            shortPiece = forwarded.SingleLambda?.ShortTag ?? $"dispatch_{forwarded.DispatchPlan?.TagVariableName ?? "delegate"}";
+            cachePiece = forwarded.SingleLambda?.UniqueKey ?? forwarded.DispatchPlan?.UniqueKey ?? "delegate";
             return true;
         }
         if (sym is ILocalSymbol local && result.DispatchByLocal.TryGetValue(local, out var dispatch))
@@ -1168,22 +1564,26 @@ internal static class MarkedLambdaAnalyzer
             {
                 var single = dispatch.Targets[0].Lambda;
                 binding = new MarkedDelegateParamBinding(targetParam.Ordinal, targetParam.Name, single, DispatchPlan: null, single.Captures);
-                keyPiece = single.ShortTag;
+                shortPiece = single.ShortTag;
+                cachePiece = single.UniqueKey;
                 return true;
             }
             binding = new MarkedDelegateParamBinding(targetParam.Ordinal, targetParam.Name, SingleLambda: null, dispatch, dispatch.AllCaptures);
-            keyPiece = $"dispatch_{dispatch.TagVariableName}";
+            shortPiece = $"dispatch_{dispatch.TagVariableName}";
+            cachePiece = dispatch.UniqueKey;
             return true;
         }
         var delType = targetParam.Type as INamedTypeSymbol;
         if (TryResolveMethodGroupPlan(unwrapped, delType, callerState, usedNames, result, out var mgPlan))
         {
             binding = new MarkedDelegateParamBinding(targetParam.Ordinal, targetParam.Name, mgPlan, DispatchPlan: null, []);
-            keyPiece = mgPlan.ShortTag;
+            shortPiece = mgPlan.ShortTag;
+            cachePiece = mgPlan.UniqueKey;
             return true;
         }
         binding = null!;
-        keyPiece = string.Empty;
+        shortPiece = string.Empty;
+        cachePiece = string.Empty;
         return false;
     }
 
@@ -1196,11 +1596,13 @@ internal static class MarkedLambdaAnalyzer
             MarkedMethodPlan template,
             ImmutableArray<MarkedDelegateParamBinding> bindings)
     {
-        var reserved = new HashSet<string>(StringComparer.Ordinal);
+        var reserved = CreateReservedCudaNames();
         foreach (var param in template.Parameters)
         {
             if (!IsDelegateType(param.Symbol.Type))
-                reserved.Add(param.Name);
+                ReserveParamNameFamily(param.Name, reserved);
+            else
+                reserved.Add($"{param.Name}_tag");
         }
         var usesError = template.UsesError;
         var usesArena = template.UsesMemoryArena;
@@ -1258,18 +1660,22 @@ internal static class MarkedLambdaAnalyzer
     {
         if (!mergedBySymbol.TryGetValue(cap.Symbol, out var existing))
         {
-            var name = MakeUnique(cap.CudaParamName, reserved);
+            var name = AllocateCaptureParamName(cap.CudaParamName, cap.IsSequence || cap.Kind == MarkedCapturedKind.WritableListParam, reserved);
             mergedBySymbol[cap.Symbol] = cap with { CudaParamName = name };
             orderedSymbols.Add(cap.Symbol);
             return;
         }
-        if (cap.IsMutated && !existing.IsMutated)
+        mergedBySymbol[cap.Symbol] = MergeSingleCaptured(existing, cap);
+    }
+
+    private static void PropagateLambdaEffectsToContext(MarkedLambdaAnalysisResult result, MarkedContext context)
+    {
+        foreach (ref readonly var lambda in CollectionsMarshal.AsSpan(result.Lambdas))
+            ApplyEffectsToMethod(lambda.OwnerMethod, lambda.UsesError, lambda.UsesMemoryArena, context);
+        foreach (ref readonly var spec in CollectionsMarshal.AsSpan(result.HelperSpecializations))
         {
-            mergedBySymbol[cap.Symbol] = existing with
-            {
-                IsMutated = true,
-                IsPassedByPointer = existing.IsLocalList || !existing.IsSequence
-            };
+            if (spec.UsesMemoryArena)
+                context.UsesMemoryArena = true;
         }
     }
 

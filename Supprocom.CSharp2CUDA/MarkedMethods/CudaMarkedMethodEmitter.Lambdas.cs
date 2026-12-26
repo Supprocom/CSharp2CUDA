@@ -95,8 +95,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var template = spec.TemplateMethod;
         var body = new StringBuilder();
         var reserved = BuildReservedNames(template);
-        foreach (var cap in spec.AllInjectedCaptures)
-            reserved.Add(cap.CudaParamName);
+        ReserveSpecializedNames(spec, reserved);
         var state = new EmitState(template, body, reserved);
         BindSpecializedCaptures(spec, state);
 
@@ -245,7 +244,10 @@ internal sealed partial class CudaMarkedMethodEmitter
         var analysis = GetOrAnalyzeLambdas();
         if (TryLowerActiveSpecializationDelegateParamCall(invocation, state, pre, out rendered))
             return true;
-        if (analysis.CallSpecializations.TryGetValue(invocation, out var specCall))
+        var callerCacheKey = activeDelegateSpecializations.Count > 0
+            ? activeDelegateSpecializations.Peek().CacheKey
+            : null;
+        if (analysis.TryGetCallSpecialization(state.Method.Symbol, callerCacheKey, invocation, out var specCall))
         {
             rendered = LowerSpecializedHelperCall(specCall, invocation, state, pre);
             return true;
@@ -259,14 +261,13 @@ internal sealed partial class CudaMarkedMethodEmitter
                 args,
                 invocation.GetLocation(),
                 state,
-                pre,
-                fromSpecializedHelper: false);
+                pre);
             return true;
         }
         if (analysis.DirectLambdaInvocations.TryGetValue(invocation, out var directLambda))
         {
             var args = LowerInvocationArguments(invocation, state, pre);
-            rendered = LowerSingleLambdaTargetCall(directLambda, args, state, pre, fromSpecializedHelper: false);
+            rendered = LowerSingleLambdaTargetCall(directLambda, args, state, pre);
             return true;
         }
         rendered = string.Empty;
@@ -300,7 +301,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var args = LowerInvocationArguments(invocation, state, pre);
         if (binding.SingleLambda is { } single)
         {
-            rendered = LowerSingleLambdaTargetCall(single, args, state, pre, fromSpecializedHelper: true);
+            rendered = LowerSingleLambdaTargetCall(single, args, state, pre);
             return true;
         }
         if (binding.DispatchPlan is { } dispatch)
@@ -311,8 +312,7 @@ internal sealed partial class CudaMarkedMethodEmitter
                 args,
                 invocation.GetLocation(),
                 state,
-                pre,
-                fromSpecializedHelper: true);
+                pre);
             return true;
         }
         rendered = string.Empty;
@@ -325,11 +325,20 @@ internal sealed partial class CudaMarkedMethodEmitter
         List<string> argExprs,
         Location location,
         EmitState state,
-        List<string> pre,
-        bool fromSpecializedHelper)
+        List<string> pre)
     {
+        if (dispatch.Targets.Length == 0 && !dispatch.MayBeNull)
+        {
+            context.Diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.NoTranslation,
+                location,
+                dispatch.Variable.Name,
+                "Delegate has no statically known targets",
+                "Assign a lambda expression or method group before invoking the delegate"));
+            return dispatch.InvokeMethod.ReturnsVoid ? string.Empty : "{}";
+        }
         if (dispatch.IsSingleTarget)
-            return LowerSingleLambdaTargetCall(dispatch.Targets[0].Lambda, argExprs, state, pre, fromSpecializedHelper);
+            return LowerSingleLambdaTargetCall(dispatch.Targets[0].Lambda, argExprs, state, pre);
 
         var returnsVoid = dispatch.InvokeMethod.ReturnsVoid;
         var resultVar = returnsVoid ? string.Empty : state.NextTemp("c2c_del");
@@ -339,7 +348,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         pre.Add("{");
         foreach (var target in dispatch.Targets)
         {
-            var call = BuildStaticOrMethodGroupCall(target.Lambda, argExprs, state, fromSpecializedHelper);
+            var call = BuildStaticOrMethodGroupCall(target.Lambda, argExprs, state);
             var bodyStmt = returnsVoid ? $"{call};" : $"{resultVar} = {call};";
             pre.Add(string.Create(CultureInfo.InvariantCulture, $"    case {target.Tag}: {bodyStmt} break;"));
         }
@@ -362,24 +371,22 @@ internal sealed partial class CudaMarkedMethodEmitter
         MarkedLambdaPlan lambda,
         List<string> argExprs,
         EmitState state,
-        List<string> pre,
-        bool fromSpecializedHelper)
+        List<string> pre)
     {
         if (lambda.TargetKind == MarkedDelegateTargetKind.MethodGroup)
             return BuildMethodGroupCall(lambda, argExprs, state);
         if (lambda.CanInline && lambda.BodySyntax is ExpressionSyntax)
             return LowerInlineLambdaInvocation(lambda, argExprs, state, pre);
-        return BuildStaticLambdaCall(lambda, argExprs, state, fromSpecializedHelper);
+        return BuildStaticLambdaCall(lambda, argExprs, state);
     }
 
     private string BuildStaticOrMethodGroupCall(
         MarkedLambdaPlan lambda,
         List<string> argExprs,
-        EmitState state,
-        bool fromSpecializedHelper) =>
+        EmitState state) =>
         lambda.TargetKind == MarkedDelegateTargetKind.MethodGroup
             ? BuildMethodGroupCall(lambda, argExprs, state)
-            : BuildStaticLambdaCall(lambda, argExprs, state, fromSpecializedHelper);
+            : BuildStaticLambdaCall(lambda, argExprs, state);
 
     private string BuildMethodGroupCall(
         MarkedLambdaPlan lambda,
@@ -398,12 +405,11 @@ internal sealed partial class CudaMarkedMethodEmitter
     private static string BuildStaticLambdaCall(
         MarkedLambdaPlan lambda,
         List<string> argExprs,
-        EmitState state,
-        bool fromSpecializedHelper)
+        EmitState state)
     {
         var callArgs = new List<string>();
         foreach (var cap in lambda.Captures)
-            AppendCaptureCallArg(cap, state, callArgs, fromSpecializedHelper);
+            AppendCaptureCallArg(cap, state, callArgs);
         foreach (ref readonly var arg in CollectionsMarshal.AsSpan(argExprs))
             callArgs.Add(arg);
         AppendObjectExtraArgs(callArgs, lambda.UsesMemoryArena, lambda.UsesError, state);
@@ -417,36 +423,85 @@ internal sealed partial class CudaMarkedMethodEmitter
         List<string> pre)
     {
         if (lambda.BodySyntax is not ExpressionSyntax bodyExpr)
-            return BuildStaticLambdaCall(lambda, argExprs, outerState, fromSpecializedHelper: false);
+            return BuildStaticLambdaCall(lambda, argExprs, outerState);
 
         var evalState = CreateInlineEvalState(lambda, outerState);
-        var savedAliases = new List<(ISymbol Symbol, bool HadPrevious, string? Previous)>();
-        var index = 0;
-        foreach (var param in lambda.Parameters)
-        {
-            if (param.Symbol is not null && index < argExprs.Count)
-            {
-                var boundValue = BindInlineArgument(param, argExprs[index], bodyExpr, evalState, pre);
-                var hadPrev = evalState.Aliases.TryGetValue(param.Symbol, out var prev);
-                savedAliases.Add((param.Symbol, hadPrev, prev));
-                evalState.Aliases[param.Symbol] = boundValue;
-            }
-            index++;
-        }
+        var hasMutatedCapture = HasAnyMutatedCapture(lambda);
+        var savedAliases = BindAllInlineArguments(lambda, argExprs, bodyExpr, hasMutatedCapture, evalState, pre);
         try
         {
             return LowerExpression(bodyExpr, evalState, pre);
         }
         finally
         {
-            for (var i = savedAliases.Count - 1; i >= 0; i--)
+            RestoreSavedAliases(evalState, savedAliases);
+            PropagateInlineStateEffects(evalState, outerState);
+            if (!ReferenceEquals(evalState, outerState))
+                AdvanceTempCounterToMatch(outerState, ReadNextTempIndex(evalState));
+        }
+    }
+
+    private List<(ISymbol Symbol, bool HadPrevious, string? Previous)> BindAllInlineArguments(
+        MarkedLambdaPlan lambda,
+        List<string> argExprs,
+        ExpressionSyntax bodyExpr,
+        bool hasMutatedCapture,
+        EmitState evalState,
+        List<string> pre)
+    {
+        var savedAliases = new List<(ISymbol Symbol, bool HadPrevious, string? Previous)>();
+        var index = 0;
+        foreach (var param in lambda.Parameters)
+        {
+            if (index < argExprs.Count)
             {
-                var entry = savedAliases[i];
-                if (entry.HadPrevious)
-                    evalState.Aliases[entry.Symbol] = entry.Previous!;
-                else
-                    evalState.Aliases.Remove(entry.Symbol);
+                var boundValue = BindInlineArgument(param, argExprs[index], bodyExpr, hasMutatedCapture, evalState, pre);
+                if (param.Symbol is not null && boundValue is not null)
+                {
+                    var hadPrev = evalState.Aliases.TryGetValue(param.Symbol, out var prev);
+                    savedAliases.Add((param.Symbol, hadPrev, prev));
+                    evalState.Aliases[param.Symbol] = boundValue;
+                }
             }
+            index++;
+        }
+        return savedAliases;
+    }
+
+    private static void RestoreSavedAliases(
+        EmitState evalState,
+        List<(ISymbol Symbol, bool HadPrevious, string? Previous)> savedAliases)
+    {
+        for (var i = savedAliases.Count - 1; i >= 0; i--)
+        {
+            var entry = savedAliases[i];
+            if (entry.HadPrevious)
+                evalState.Aliases[entry.Symbol] = entry.Previous!;
+            else
+                evalState.Aliases.Remove(entry.Symbol);
+        }
+    }
+
+    private void PropagateInlineStateEffects(EmitState evalState, EmitState outerState)
+    {
+        if (ReferenceEquals(evalState, outerState))
+            return;
+        if (evalState.Method.UsesError)
+            outerState.Method.UsesError = true;
+        if (evalState.Method.UsesMemoryArena)
+        {
+            outerState.Method.UsesMemoryArena = true;
+            context.UsesMemoryArena = true;
+        }
+        if (evalState.Method.UsesListHelper)
+        {
+            outerState.Method.UsesListHelper = true;
+            context.UsesListHelper = true;
+        }
+        if (evalState.Method.UsesNullable)
+        {
+            outerState.Method.UsesNullable = true;
+            context.UsesNullable = true;
         }
     }
 
@@ -455,32 +510,97 @@ internal sealed partial class CudaMarkedMethodEmitter
         if (lambda.Model.SyntaxTree == outerState.Method.Model.SyntaxTree)
             return outerState;
         var synthetic = CreateLambdaSyntheticMethodPlan(lambda);
-        var child = new EmitState(synthetic, outerState.Body, BuildLambdaReservedNames(lambda));
-        foreach (var pair in outerState.Aliases)
-            child.Aliases[pair.Key] = pair.Value;
-        foreach (var pair in outerState.LocalNames)
-            child.LocalNames[pair.Key] = pair.Value;
-        foreach (var pair in outerState.LengthNames)
-            child.LengthNames[pair.Key] = pair.Value;
-        foreach (var item in outerState.LocalLists)
-            child.LocalLists.Add(item);
-        foreach (var item in outerState.LocalArrays)
-            child.LocalArrays.Add(item);
+        var reserved = BuildLambdaReservedNames(lambda);
+        foreach (var val in outerState.LocalNames.Values)
+            reserved.Add(val);
+        foreach (var val in outerState.LengthNames.Values)
+            reserved.Add(val);
+        var child = new EmitState(synthetic, outerState.Body, reserved)
+        {
+            InDryRun = outerState.InDryRun,
+            InCaptureWinningError = outerState.InCaptureWinningError,
+            InOneRoundMinError = outerState.InOneRoundMinError,
+            InPhaseTwoWrite = outerState.InPhaseTwoWrite,
+            InParallelBody = outerState.InParallelBody,
+            InsideThreadZeroFallback = outerState.InsideThreadZeroFallback,
+            ControlDepth = outerState.ControlDepth,
+            BranchDepth = outerState.BranchDepth,
+            ThreadZeroExitLabel = outerState.ThreadZeroExitLabel,
+            CaptureExitLabel = outerState.CaptureExitLabel,
+            StepExpr = outerState.StepExpr
+        };
+        CopyEmitStateMaps(outerState, child);
+        AdvanceTempCounterToMatch(child, ReadNextTempIndex(outerState));
         return child;
     }
 
-    private string BindInlineArgument(
+    private static int ReadNextTempIndex(EmitState state)
+    {
+        var probe = state.NextTemp("c2c_sync");
+        var sep = probe.LastIndexOf('_');
+        return sep >= 0 && int.TryParse(probe[(sep + 1)..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var num)
+            ? num + 1
+            : 1;
+    }
+
+    private static void AdvanceTempCounterToMatch(EmitState state, int targetIndex)
+    {
+        var current = ReadNextTempIndex(state);
+        while (current < targetIndex)
+            current = ReadNextTempIndex(state);
+    }
+
+    private static void CopyEmitStateMaps(EmitState source, EmitState target)
+    {
+        foreach (var pair in source.Aliases)
+            target.Aliases[pair.Key] = pair.Value;
+        foreach (var pair in source.LocalNames)
+            target.LocalNames[pair.Key] = pair.Value;
+        foreach (var pair in source.LengthNames)
+            target.LengthNames[pair.Key] = pair.Value;
+        foreach (var item in source.LocalLists)
+            target.LocalLists.Add(item);
+        foreach (var item in source.LocalArrays)
+            target.LocalArrays.Add(item);
+        var frames = source.TryFrames.ToArray();
+        for (var i = frames.Length - 1; i >= 0; i--)
+            target.TryFrames.Push(frames[i]);
+    }
+
+    private string? BindInlineArgument(
         MarkedLambdaParameter param,
         string argExpr,
         ExpressionSyntax bodyExpr,
-        EmitState state,
+        bool hasMutatedCapture,
+        EmitState evalState,
         List<string> pre)
     {
-        if (IsSimpleTrivialExpression(argExpr) || CountSymbolReferences(bodyExpr, param.Symbol!, state.Method.Model) <= 1)
+        var refCount = param.Symbol is null ? 0 : CountSymbolReferences(bodyExpr, param.Symbol, evalState.Method.Model);
+        var isPureSimple = IsPureSimpleArgument(argExpr);
+        if (refCount == 0)
+        {
+            if (!isPureSimple)
+            {
+                var unusedTemp = evalState.NextTemp($"c2c_{param.Name}");
+                pre.Add($"{FormatType(param.Type)} {unusedTemp} = {argExpr};");
+            }
+            return null;
+        }
+        if (isPureSimple && !hasMutatedCapture)
             return argExpr;
-        var temp = state.NextTemp($"c2c_{param.Name}");
+        var temp = evalState.NextTemp($"c2c_{param.Name}");
         pre.Add($"{FormatType(param.Type)} {temp} = {argExpr};");
         return temp;
+    }
+
+    private static bool HasAnyMutatedCapture(MarkedLambdaPlan lambda)
+    {
+        foreach (var cap in lambda.Captures)
+        {
+            if (cap.IsMutated)
+                return true;
+        }
+        return false;
     }
 
     private string LowerSpecializedHelperCall(
@@ -529,7 +649,6 @@ internal sealed partial class CudaMarkedMethodEmitter
         List<string> pre,
         List<string> callArgs)
     {
-        var fromSpecialized = activeDelegateSpecializations.Count > 0;
         if (binding.DispatchPlan is { } dispatch)
         {
             var argExpr = FindArgumentForParameter(invocation, paramSymbol);
@@ -541,7 +660,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         foreach (var cap in binding.ExtraCaptures)
         {
             if (passedCaptures.Add(cap.Symbol))
-                AppendCaptureCallArg(cap, state, callArgs, fromSpecialized);
+                AppendCaptureCallArg(cap, state, callArgs);
         }
     }
 
@@ -659,7 +778,7 @@ internal sealed partial class CudaMarkedMethodEmitter
 
     private void AppendCaptureParamSignature(MarkedCapturedVariable cap, List<string> parts)
     {
-        var tuples = new List<(string Type, string Name)>(2);
+        var tuples = new List<(string Type, string Name)>(3);
         AppendCaptureParamTuple(cap, tuples);
         foreach (ref readonly var item in CollectionsMarshal.AsSpan(tuples))
             parts.Add($"{item.Type} {item.Name}");
@@ -667,59 +786,84 @@ internal sealed partial class CudaMarkedMethodEmitter
 
     private void AppendCaptureParamTuple(MarkedCapturedVariable cap, List<(string Type, string Name)> list)
     {
-        if (cap.IsLocalList && cap.Type is INamedTypeSymbol { TypeArguments.Length: 1 } listType)
+        switch (cap.Kind)
         {
-            context.UsesListHelper = true;
-            list.Add(($"csharp2cuda_list<{FormatType(listType.TypeArguments[0])}>*", cap.CudaParamName));
-            return;
+            case MarkedCapturedKind.LocalListPointer:
+                context.UsesListHelper = true;
+                var listElem = cap.SequenceElementType ?? ((INamedTypeSymbol)cap.Type).TypeArguments[0];
+                list.Add(($"csharp2cuda_list<{FormatType(listElem)}>*", cap.CudaParamName));
+                break;
+            case MarkedCapturedKind.WritableListParam:
+                list.Add(($"{FormatType(cap.SequenceElementType!)}*", cap.CudaParamName));
+                list.Add(("int", $"{cap.CudaParamName}_length"));
+                list.Add(("int*", $"{cap.CudaParamName}_count"));
+                break;
+            case MarkedCapturedKind.WritableSequence:
+                list.Add(($"{FormatType(cap.SequenceElementType!)}*", cap.CudaParamName));
+                list.Add(("int", $"{cap.CudaParamName}_length"));
+                break;
+            case MarkedCapturedKind.ReadOnlySequence:
+                list.Add(($"const {FormatType(cap.SequenceElementType!)}*", cap.CudaParamName));
+                list.Add(("int", $"{cap.CudaParamName}_length"));
+                break;
+            case MarkedCapturedKind.MutatedPointer:
+                list.Add(($"{FormatType(cap.Type)}*", cap.CudaParamName));
+                break;
+            default:
+                list.Add((FormatType(cap.Type), cap.CudaParamName));
+                break;
         }
-        if (cap.IsSequence && cap.SequenceElementType is { } elemType)
-        {
-            var prefix = cap.IsMutated ? string.Empty : "const ";
-            list.Add(($"{prefix}{FormatType(elemType)}*", cap.CudaParamName));
-            list.Add(("int", $"{cap.CudaParamName}_length"));
-            return;
-        }
-        var cType = FormatType(cap.Type);
-        list.Add((cap.IsPassedByPointer ? $"{cType}*" : cType, cap.CudaParamName));
     }
 
     private static void AppendCaptureCallArg(
         MarkedCapturedVariable cap,
         EmitState state,
-        List<string> args,
-        bool fromSpecializedHelper)
+        List<string> args)
     {
-        var baseName = ResolveCapturedSymbolExpr(cap, state, out var isDerefPointer);
-        if (cap.IsLocalList)
+        var baseName = ResolveCapturedSymbolExpr(cap, state, out var isDerefPointer, out var isAlreadyPointer);
+        switch (cap.Kind)
         {
-            args.Add(fromSpecializedHelper || isDerefPointer ? UnwrapDereference(baseName) : $"&{baseName}");
-            return;
+            case MarkedCapturedKind.LocalListPointer:
+            case MarkedCapturedKind.MutatedPointer:
+                if (isDerefPointer)
+                    args.Add(StripDereference(baseName));
+                else if (isAlreadyPointer)
+                    args.Add(baseName);
+                else
+                    args.Add($"&{baseName}");
+                break;
+            case MarkedCapturedKind.WritableListParam:
+                args.Add(baseName);
+                args.Add(state.LengthNames.TryGetValue(cap.Symbol, out var wlLen) ? wlLen : $"{baseName}_length");
+                args.Add($"{baseName}_count");
+                break;
+            case MarkedCapturedKind.ReadOnlySequence:
+            case MarkedCapturedKind.WritableSequence:
+                args.Add(baseName);
+                args.Add(state.LengthNames.TryGetValue(cap.Symbol, out var seqLen) ? seqLen : $"{baseName}_length");
+                break;
+            default:
+                args.Add(baseName);
+                break;
         }
-        if (cap.IsSequence)
-        {
-            args.Add(baseName);
-            args.Add(state.LengthNames.TryGetValue(cap.Symbol, out var lenName) ? lenName : $"{baseName}_length");
-            return;
-        }
-        if (cap.IsPassedByPointer)
-        {
-            args.Add(isDerefPointer ? UnwrapDereference(baseName) : $"&{baseName}");
-            return;
-        }
-        args.Add(baseName);
     }
 
-    private static string ResolveCapturedSymbolExpr(MarkedCapturedVariable cap, EmitState state, out bool isDerefPointer)
+    private static string ResolveCapturedSymbolExpr(
+        MarkedCapturedVariable cap,
+        EmitState state,
+        out bool isDerefPointer,
+        out bool isAlreadyPointer)
     {
         if (state.Aliases.TryGetValue(cap.Symbol, out var alias))
         {
             isDerefPointer = alias.StartsWith("(*", StringComparison.Ordinal) && alias.EndsWith(')');
+            isAlreadyPointer = false;
             return alias;
         }
         if (state.LocalNames.TryGetValue(cap.Symbol, out var localName))
         {
             isDerefPointer = false;
+            isAlreadyPointer = false;
             return localName;
         }
         if (cap.Symbol is IParameterSymbol paramSym)
@@ -728,19 +872,24 @@ internal sealed partial class CudaMarkedMethodEmitter
             {
                 if (SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym))
                 {
-                    isDerefPointer = p.Kind == MarkedParamKind.RefOrOutScalar;
-                    return isDerefPointer ? $"(*{p.Name})" : p.Name;
+                    if (p.Kind == MarkedParamKind.RefOrOutScalar)
+                    {
+                        isDerefPointer = true;
+                        isAlreadyPointer = false;
+                        return $"(*{p.Name})";
+                    }
+                    isDerefPointer = false;
+                    isAlreadyPointer = p.Kind is MarkedParamKind.LocalListRef or MarkedParamKind.HeapObject or MarkedParamKind.ValueObjectRef;
+                    return p.Name;
                 }
             }
         }
         isDerefPointer = false;
+        isAlreadyPointer = false;
         return cap.Name;
     }
 
-    private static string UnwrapDereference(string expr) =>
-        expr.StartsWith("(*", StringComparison.Ordinal) && expr.EndsWith(')')
-            ? expr[2..^1]
-            : $"&({expr})";
+    private static string StripDereference(string expr) => expr[2..^1];
 
     private static void BindLambdaStateAliases(MarkedLambdaPlan lambda, EmitState state)
     {
@@ -764,21 +913,25 @@ internal sealed partial class CudaMarkedMethodEmitter
 
     private static void BindSingleCapturedAlias(MarkedCapturedVariable cap, EmitState state)
     {
-        if (cap.IsLocalList)
+        switch (cap.Kind)
         {
-            state.Aliases[cap.Symbol] = $"(*{cap.CudaParamName})";
-            state.LocalLists.Add(cap.Symbol);
-            return;
+            case MarkedCapturedKind.LocalListPointer:
+                state.Aliases[cap.Symbol] = $"(*{cap.CudaParamName})";
+                state.LocalLists.Add(cap.Symbol);
+                break;
+            case MarkedCapturedKind.WritableListParam:
+            case MarkedCapturedKind.ReadOnlySequence:
+            case MarkedCapturedKind.WritableSequence:
+                state.Aliases[cap.Symbol] = cap.CudaParamName;
+                state.LengthNames[cap.Symbol] = $"{cap.CudaParamName}_length";
+                break;
+            case MarkedCapturedKind.MutatedPointer:
+                state.Aliases[cap.Symbol] = $"(*{cap.CudaParamName})";
+                break;
+            default:
+                state.Aliases[cap.Symbol] = cap.CudaParamName;
+                break;
         }
-        if (cap.IsSequence)
-        {
-            state.Aliases[cap.Symbol] = cap.CudaParamName;
-            state.LengthNames[cap.Symbol] = $"{cap.CudaParamName}_length";
-            return;
-        }
-        state.Aliases[cap.Symbol] = cap.IsPassedByPointer
-            ? $"(*{cap.CudaParamName})"
-            : cap.CudaParamName;
     }
 
     private void EmitLambdaBody(MarkedLambdaPlan lambda, EmitState state)
@@ -842,29 +995,75 @@ internal sealed partial class CudaMarkedMethodEmitter
     {
         var reserved = new HashSet<string>(StringComparer.Ordinal)
         {
-            "result", "result_length", "result_count", "error", "memory", "memory_length", "memory_used"
+            "result", "result_length", "result_count", "error", "memory", "memory_length", "memory_used", "c2c_this", "c2c_mem_used"
         };
         foreach (var cap in lambda.Captures)
         {
             reserved.Add(cap.CudaParamName);
             reserved.Add($"{cap.CudaParamName}_length");
+            reserved.Add($"{cap.CudaParamName}_count");
         }
         foreach (var param in lambda.Parameters)
             reserved.Add(param.Name);
         return reserved;
     }
 
-    private static bool IsSimpleTrivialExpression(string expr)
+    private static void ReserveSpecializedNames(MarkedDelegateHelperSpecializationPlan spec, HashSet<string> reserved)
+    {
+        foreach (var cap in spec.AllInjectedCaptures)
+        {
+            reserved.Add(cap.CudaParamName);
+            reserved.Add($"{cap.CudaParamName}_length");
+            reserved.Add($"{cap.CudaParamName}_count");
+        }
+        foreach (var binding in spec.DelegateBindings)
+            reserved.Add($"{binding.ParameterName}_tag");
+    }
+
+    private static bool IsPureSimpleArgument(string expr) =>
+        IsPureIdentifier(expr) || IsPureNumericLiteral(expr);
+
+    private static bool IsPureIdentifier(string expr)
     {
         if (string.IsNullOrEmpty(expr))
             return false;
-        for (var i = 0; i < expr.Length; i++)
+        if (!(char.IsLetter(expr[0]) || expr[0] == '_'))
+            return false;
+        for (var i = 1; i < expr.Length; i++)
         {
-            var c = expr[i];
-            if (!(char.IsLetterOrDigit(c) || c == '_' || c == '.'))
+            if (!(char.IsLetterOrDigit(expr[i]) || expr[i] == '_'))
                 return false;
         }
         return true;
+    }
+
+    private static bool IsPureNumericLiteral(string expr)
+    {
+        if (string.IsNullOrEmpty(expr))
+            return false;
+        var hasDigit = false;
+        var dotSeen = false;
+        for (var i = 0; i < expr.Length; i++)
+        {
+            var c = expr[i];
+            if (char.IsDigit(c))
+            {
+                hasDigit = true;
+            }
+            else if (c == '.' && !dotSeen)
+            {
+                dotSeen = true;
+            }
+            else if (i >= expr.Length - 3 && c is 'f' or 'F' or 'u' or 'U' or 'l' or 'L')
+            {
+                continue;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        return hasDigit;
     }
 
     private static int CountSymbolReferences(SyntaxNode root, ISymbol target, SemanticModel model)

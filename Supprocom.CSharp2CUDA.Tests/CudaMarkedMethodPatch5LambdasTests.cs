@@ -26,7 +26,7 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, _) = AnalyzeSource(source);
-        Assert.Equal(1, context.Diagnostics.Count);
+        Assert.True(context.Diagnostics.Count == 1);
         var diagnostic = context.Diagnostics[0];
         Assert.Equal("CS2CUDA061", diagnostic.Id);
         var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
@@ -81,13 +81,13 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.Lambdas.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.Lambdas.Count == 1);
 
         var lambda = analysis.Lambdas[0];
         Assert.Equal("Compute_lambda1", lambda.EmittedName);
         Assert.Equal(MarkedDelegateTargetKind.Lambda, lambda.TargetKind);
-        Assert.Equal(1, lambda.Parameters.Length);
+        Assert.True(lambda.Parameters.Length == 1);
         Assert.Equal("x", lambda.Parameters[0].Name);
         Assert.Equal(2, lambda.Captures.Length);
 
@@ -129,8 +129,8 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.Lambdas.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.Lambdas.Count == 1);
 
         var lambda = analysis.Lambdas[0];
         Assert.Equal(2, lambda.Captures.Length);
@@ -167,9 +167,9 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
+        Assert.Empty(context.Diagnostics);
         Assert.Equal(2, analysis.Lambdas.Count);
-        Assert.Equal(1, analysis.DispatchPlans.Count);
+        Assert.True(analysis.DispatchPlans.Count == 1);
 
         var dispatch = analysis.DispatchPlans[0];
         Assert.Equal("fn_tag", dispatch.TagVariableName);
@@ -220,8 +220,8 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.DispatchPlans.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.DispatchPlans.Count == 1);
 
         var dispatch = analysis.DispatchPlans[0];
         Assert.True(dispatch.MayBeNull);
@@ -262,8 +262,8 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.DispatchPlans.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.DispatchPlans.Count == 1);
         Assert.True(analysis.DispatchPlans[0].IsSingleTarget);
         Assert.True(analysis.Lambdas[0].CanInline);
 
@@ -304,8 +304,8 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.HelperSpecializations.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.HelperSpecializations.Count == 1);
 
         var spec = analysis.HelperSpecializations[0];
         Assert.Equal("lambda1", spec.SpecializationKey);
@@ -346,13 +346,13 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.HelperSpecializations.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.HelperSpecializations.Count == 1);
 
         var spec = analysis.HelperSpecializations[0];
         Assert.Equal("Square", spec.SpecializationKey);
         Assert.Equal("Apply_Square", spec.EmittedName);
-        Assert.Equal(1, analysis.ReferencedMethodGroups.Count);
+        Assert.True(analysis.ReferencedMethodGroups.Count == 1);
 
         var emitter = CreateEmitter(context, analysis);
         Assert.Equal("__device__ double Apply_Square(double x);", emitter.BuildSpecializedHelperPrototype(spec));
@@ -388,7 +388,7 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
+        Assert.Empty(context.Diagnostics);
         Assert.Equal(2, analysis.Lambdas.Count);
         Assert.Equal(MarkedDelegateTargetKind.AnonymousMethod, analysis.Lambdas[0].TargetKind);
         Assert.Equal(MarkedDelegateTargetKind.Lambda, analysis.Lambdas[1].TargetKind);
@@ -431,13 +431,13 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.HelperSpecializations.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.HelperSpecializations.Count == 1);
 
         var spec = analysis.HelperSpecializations[0];
         Assert.Equal("lambda1_lambda2", spec.SpecializationKey);
         Assert.Equal("Combine_lambda1_lambda2", spec.EmittedName);
-        Assert.Equal(1, spec.AllInjectedCaptures.Length);
+        Assert.True(spec.AllInjectedCaptures.Length == 1);
 
         var emitter = CreateEmitter(context, analysis);
         Assert.Equal("__device__ double Combine_lambda1_lambda2(double k, double v);", emitter.BuildSpecializedHelperPrototype(spec));
@@ -468,9 +468,272 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, _) = AnalyzeSource(source);
-        Assert.Equal(1, context.Diagnostics.Count);
+        Assert.True(context.Diagnostics.Count == 1);
         Assert.Equal("CS2CUDA061", context.Diagnostics[0].Id);
         Assert.Contains("Multicast", context.Diagnostics[0].GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CrossCallerHelperSpecializationsWithDifferentLambdasDoNotCollide()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class CrossCallerSample
+            {
+                private static double Integrate(Func<double, double> f, double x) => f(x);
+
+                [TranspileToCUDA]
+                public static double CallerA(double v) => Integrate(x => x * x, v);
+
+                [TranspileToCUDA]
+                public static double CallerB(double k, double v) => Integrate(x => x + k, v);
+            }
+            """;
+
+        var (context, analysis) = AnalyzeSource(source);
+        Assert.Empty(context.Diagnostics);
+        Assert.Equal(2, analysis.HelperSpecializations.Count);
+        Assert.NotEqual(analysis.HelperSpecializations[0].CacheKey, analysis.HelperSpecializations[1].CacheKey);
+        Assert.NotEqual(analysis.HelperSpecializations[0].EmittedName, analysis.HelperSpecializations[1].EmittedName);
+
+        var emitter = CreateEmitter(context, analysis);
+        var callerA = FindMethodPlan(context, "CallerA");
+        var callerB = FindMethodPlan(context, "CallerB");
+        var callA = emitter.EmitDelegateInvocationForTest(FindFirstNode<InvocationExpressionSyntax>(callerA.Syntax), callerA);
+        var callB = emitter.EmitDelegateInvocationForTest(FindFirstNode<InvocationExpressionSyntax>(callerB.Syntax), callerB);
+
+        Assert.Equal($"{analysis.HelperSpecializations[0].EmittedName}(v)", callA);
+        Assert.Equal($"{analysis.HelperSpecializations[1].EmittedName}(k, v)", callB);
+    }
+
+    [Fact]
+    public void TransitiveHelperSpecializationPreservesPerSpecializationCallTarget()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class TransitiveHelperSample
+            {
+                private static double Inner(Func<double, double> f, double x) => f(x);
+
+                private static double Outer(Func<double, double> f, double x) => Inner(f, x);
+
+                [TranspileToCUDA]
+                public static double CallerA(double v) => Outer(x => x * x, v);
+
+                [TranspileToCUDA]
+                public static double CallerB(double k, double v) => Outer(x => x + k, v);
+            }
+            """;
+
+        var (context, analysis) = AnalyzeSource(source);
+        Assert.Empty(context.Diagnostics);
+        Assert.Equal(4, analysis.HelperSpecializations.Count);
+
+        var outerMethod = FindMethodPlan(context, "Outer");
+        var innerCall = FindFirstNode<InvocationExpressionSyntax>(outerMethod.Syntax);
+        var outerSpecs = analysis.HelperSpecializations
+            .Where(static s => string.Equals(s.TemplateMethod.Symbol.Name, "Outer", StringComparison.Ordinal))
+            .ToList();
+        Assert.Equal(2, outerSpecs.Count);
+
+        var emitter = CreateEmitter(context, analysis);
+        var callFromOuter1 = emitter.EmitDelegateInvocationForTest(innerCall, outerMethod, activeSpec: outerSpecs[0]);
+        var callFromOuter2 = emitter.EmitDelegateInvocationForTest(innerCall, outerMethod, activeSpec: outerSpecs[1]);
+
+        Assert.NotEqual(callFromOuter1, callFromOuter2);
+        Assert.StartsWith("Inner_lambda1(", callFromOuter1, StringComparison.Ordinal);
+        Assert.Contains("(k, x)", callFromOuter2, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CapturedListParameterAndLocalListEmitCorrectPointerAndSequenceSignatures()
+    {
+        const string source = """
+            using System;
+            using System.Collections.Generic;
+            using Supprocom.CSharp2CUDA;
+            public static class CapturedListModesSample
+            {
+                [TranspileToCUDA]
+                public static int Process(List<int> roParam, int idx)
+                {
+                    var localList = new List<int>();
+                    Func<int, int> fn = i =>
+                    {
+                        localList.Add(roParam[i]);
+                        return localList.Count;
+                    };
+                    return fn(idx);
+                }
+            }
+            """;
+
+        var (context, analysis) = AnalyzeSource(source);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.Lambdas.Count == 1);
+
+        var lambda = analysis.Lambdas[0];
+        Assert.Equal(2, lambda.Captures.Length);
+        Assert.Equal(MarkedCapturedKind.LocalListPointer, lambda.Captures[0].Kind);
+        Assert.Equal(MarkedCapturedKind.ReadOnlySequence, lambda.Captures[1].Kind);
+
+        var emitter = CreateEmitter(context, analysis);
+        var proto = emitter.BuildLambdaHelperPrototype(lambda);
+        Assert.Contains("csharp2cuda_list<int>* localList", proto, StringComparison.Ordinal);
+        Assert.Contains("const int* roParam, int roParam_length", proto, StringComparison.Ordinal);
+
+        var host = FindMethodPlan(context, "Process");
+        var call = emitter.EmitDelegateInvocationForTest(FindFirstNode<InvocationExpressionSyntax>(host.Syntax), host);
+        Assert.Contains("&localList, roParam, roParam_length", call, StringComparison.Ordinal);
+        Assert.DoesNotContain("&roParam", call, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnaryMinusAndLogicalNotOnIndexedSequenceDoNotMarkCaptureAsMutated()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class UnarySequenceReadSample
+            {
+                public struct Point { public int X; }
+
+                [TranspileToCUDA]
+                public static double Eval(double[] weights, bool[] flags, int[] counts, Point[] points, int i)
+                {
+                    Func<int, double> fn = idx =>
+                    {
+                        ++counts[idx];
+                        points[idx].X = 1;
+                        return !flags[idx] ? -weights[idx] : weights[idx];
+                    };
+                    return fn(i);
+                }
+            }
+            """;
+
+        var (context, analysis) = AnalyzeSource(source);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.Lambdas.Count == 1);
+
+        var captures = analysis.Lambdas[0].Captures;
+        Assert.Equal(4, captures.Length);
+        Assert.Equal("counts", captures[0].Name);
+        Assert.True(captures[0].IsMutated);
+        Assert.Equal("flags", captures[1].Name);
+        Assert.False(captures[1].IsMutated);
+        Assert.Equal("points", captures[2].Name);
+        Assert.True(captures[2].IsMutated);
+        Assert.Equal("weights", captures[3].Name);
+        Assert.False(captures[3].IsMutated);
+
+        var emitter = CreateEmitter(context, analysis);
+        var proto = emitter.BuildLambdaHelperPrototype(analysis.Lambdas[0]);
+        Assert.Contains("const bool* flags, int flags_length", proto, StringComparison.Ordinal);
+        Assert.Contains("const double* weights, int weights_length", proto, StringComparison.Ordinal);
+        Assert.Contains("int* counts, int counts_length", proto, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InlineLambdaPreservesSideEffectsOnUnusedArgAndCapturesPreCallValueOnMutatedCapture()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class InlineSemanticsSample
+            {
+                private static int SideEffect(int v) => v + 1;
+
+                [TranspileToCUDA]
+                public static int UnusedArg(int v)
+                {
+                    Func<int, int> f = _ => 42;
+                    return f(SideEffect(v));
+                }
+
+                [TranspileToCUDA]
+                public static int MutatedCapture(int x)
+                {
+                    Func<int, int> f = p => (x = 10) + p;
+                    return f(x);
+                }
+            }
+            """;
+
+        var (context, analysis) = AnalyzeSource(source);
+        Assert.Empty(context.Diagnostics);
+        var emitter = CreateEmitter(context, analysis);
+
+        var unusedHost = FindMethodPlan(context, "UnusedArg");
+        var unusedCall = emitter.EmitDelegateInvocationForTest(FindFirstNode<InvocationExpressionSyntax>(unusedHost.Syntax), unusedHost);
+        Assert.Contains("int c2c_arg0_0 = SideEffect(v);", unusedCall, StringComparison.Ordinal);
+        Assert.Contains("42", unusedCall, StringComparison.Ordinal);
+
+        var mutatedHost = FindMethodPlan(context, "MutatedCapture");
+        var mutatedCall = emitter.EmitDelegateInvocationForTest(FindFirstNode<InvocationExpressionSyntax>(mutatedHost.Syntax), mutatedHost);
+        Assert.Contains("int c2c_p_0 = x;", mutatedCall, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i32_add((x = 10), c2c_p_0)", mutatedCall, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnsupportedDelegateAssignmentAndFieldStoreAreRefusedWithCS2CUDA061()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class UnsupportedDelegateSourceSample
+            {
+                private static Func<int, int> MakeOp() => x => x + 1;
+
+                [TranspileToCUDA]
+                public static int Run(int v)
+                {
+                    Func<int, int> fn = MakeOp();
+                    return fn(v);
+                }
+            }
+            """;
+
+        var (context, _) = AnalyzeSource(source);
+        Assert.Contains(context.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA061", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void CapturedLocalNamedErrorOrMemoryIsDisambiguatedFromCudaInfrastructureParams()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class ReservedCaptureNamesSample
+            {
+                [TranspileToCUDA]
+                public static int Run(int v)
+                {
+                    int error = 3;
+                    int memory = 4;
+                    Func<int, int> fn = x =>
+                    {
+                        return x / (error + memory);
+                    };
+                    return fn(v);
+                }
+            }
+            """;
+
+        var (context, analysis) = AnalyzeSource(source);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.Lambdas.Count == 1);
+
+        var lambda = analysis.Lambdas[0];
+        Assert.True(lambda.UsesError);
+        Assert.Equal("error_cap", lambda.Captures[0].CudaParamName);
+        Assert.Equal("memory_cap", lambda.Captures[1].CudaParamName);
+
+        var emitter = CreateEmitter(context, analysis);
+        var proto = emitter.BuildLambdaHelperPrototype(lambda);
+        Assert.Equal("static __device__ int Run_lambda1(int error_cap, int memory_cap, int x, csharp2cuda_error* error);", proto);
     }
 
     // WIRING-INTEGRATION: Ready for end-to-end CudaTestCompiler.Transpile(source) once the Supervisor
@@ -506,9 +769,9 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
             """;
 
         var (context, analysis) = AnalyzeSource(source);
-        Assert.Equal(0, context.Diagnostics.Count);
-        Assert.Equal(1, analysis.HelperSpecializations.Count);
-        Assert.Equal(1, analysis.DispatchPlans.Count);
+        Assert.Empty(context.Diagnostics);
+        Assert.True(analysis.HelperSpecializations.Count == 1);
+        Assert.True(analysis.DispatchPlans.Count == 1);
 
         var emitter = CreateEmitter(context, analysis);
         var prototypes = emitter.BuildLambdaPrototypes();
@@ -526,7 +789,7 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
         var compileErrors = compilation.GetDiagnostics()
             .Where(static d => d.Severity == DiagnosticSeverity.Error)
             .ToList();
-        Assert.Equal(0, compileErrors.Count);
+        Assert.Empty(compileErrors);
 
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
         var context = new MarkedContext(compilation, new CudaTranspilationOptions { NewLine = "\n" }, diagnostics);
