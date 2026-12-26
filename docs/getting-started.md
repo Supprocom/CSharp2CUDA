@@ -10,7 +10,7 @@ Install the .NET 10 SDK. Use Visual Studio 2026 or the `dotnet` command when you
 You do not need the CUDA toolkit to translate C# source. You need a CUDA toolchain later when you compile and run the generated `.cu` file.
 
 Add the `Supprocom.CSharp2CUDA` package to a .NET 10 project.
-Version 0.3.7 supplies the file APIs and build integration in this guide.
+Version 0.3.8 supplies the file APIs and build integration in this guide.
 
 Add the package directly to each project that uses automatic build transpilation.
 
@@ -29,11 +29,11 @@ Set `TranspileToCUDA` to select the complete project for CUDA emission.
     <TranspileToCUDA>true</TranspileToCUDA>
     <TranspileToCUDAOutputPath>cuda/HelloCuda.cu</TranspileToCUDAOutputPath>
   </PropertyGroup>
-
-  <ItemGroup>
-    <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.7" />
-  </ItemGroup>
 </Project>
+```
+
+```bash
+dotnet add package Supprocom.CSharp2CUDA
 ```
 
 The project still passes through Roslyn compile checking.
@@ -97,6 +97,9 @@ A missing payload for a marked class produces `CS2CUDA023`.
 The output path must identify a relative `.cu` file below the assembly output
 directory.
 An absolute path or directory traversal produces `CS2CUDA021`.
+With `TranspileToCUDAOutputPath` set and `TranspileToCUDA` not true, the path
+is not used (`CS2CUDA063`). A `TranspileToCUDA` value that is not a boolean is
+read as false (`CS2CUDA051`).
 
 ## Mark a class in a managed project
 
@@ -262,7 +265,11 @@ public struct EvolutionNode
 ```
 
 The generated CUDA field is `int operands[3]`. Primitive and user-structure element types
-support indexed reads, indexed writes, and pointer access.
+support indexed reads, indexed writes, and pointer access. Pointer ordering
+operators (`<`, `<=`, `>`, `>=`) are supported. Comparing, subtracting, or
+ordering inline-array addresses is allowed only when both operands surely come
+from the same unchanged struct value; otherwise translation fails with
+`CS2CUDA005`.
 
 The user structure must be in the emitted module. The element cannot be `void`, another
 pointer, an enum, an external structure, or an unsupported managed type.
@@ -372,7 +379,7 @@ the bounded framework and language features listed in the
 ordinary reference types, exceptions, dynamic dispatch, and unlisted .NET
 members remain unsupported.
 
-Keep every emitted identifier within the CUDA identifier rules. Avoid C++ keywords, CUDA runtime names, double underscores, and names that start with `csharp2cuda_`.
+Keep every emitted identifier within the CUDA identifier rules. Avoid C++ keywords, CUDA runtime names, double underscores, and names that start with `csharp2cuda_`. A device method named like a CUDA math function, such as `sin` or `max`, is emitted as `Type_sin`. A kernel, or an explicit `Name`, cannot use such a name (`CS2CUDA010`).
 
 Keep expression effects visible when C# and C++ can evaluate operands in different orders. The validator rejects unsafe calls, assignments, mutations, and pointer expressions instead of emitting uncertain source.
 
@@ -390,10 +397,8 @@ Build a package only when the repository provenance properties are available.
 
 ```powershell
 $commit = git rev-parse HEAD
-$branch = git branch --show-current
 dotnet pack Supprocom.CSharp2CUDA/Supprocom.CSharp2CUDA.csproj -c Release `
-    -p:RepositoryCommit=$commit `
-    -p:RepositoryBranch=$branch
+    -p:RepositoryCommit=$commit
 ```
 
 The package is written to `artifacts/packages`. The package ID is `Supprocom.CSharp2CUDA`.

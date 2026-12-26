@@ -1,6 +1,6 @@
 # Portable C# profile
 
-CSharp2CUDA 0.3.7 translates a deliberately bounded, value-oriented subset of
+CSharp2CUDA 0.3.8 translates a deliberately bounded, value-oriented subset of
 regular C#. Start with an ordinary static algorithm and call it from a small
 `[CudaGlobal]` adapter. Only the adapter needs to know about thread indexes,
 pointers, and the CUDA launch boundary.
@@ -14,9 +14,9 @@ a diagnostic and emits no partial CUDA source.
 | Area | Portable forms | Boundary |
 | --- | --- | --- |
 | Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, and supported unmanaged structs | No `decimal`, native-sized integers, nullable values, strings, `object`, boxing, or ordinary managed classes |
-| Methods | Statically reachable static and struct instance methods, closed generic methods, optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | No virtual dispatch, runtime interface dispatch, arbitrary recursion, exceptions, async methods, iterators, or reflection |
+| Methods | Statically reachable static and struct instance methods, closed generic methods, calls through a generic interface constraint on a struct (`where T : unmanaged, IBump`), optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | No virtual dispatch, runtime interface dispatch, arbitrary recursion, exceptions, async methods, iterators, or reflection |
 | Arrays and views | One-dimensional array views, `Span<T>`, `ReadOnlySpan<T>`, indexing, slicing, ranges, fixed local collections, and bounded span operations | No multidimensional or jagged arrays, `Memory<T>`, runtime-sized local allocation, or observable managed array identity |
-| Value types | Ordinary portable structs, closed portable generic structs, device-internal tuples of arity 2–7, and record structs | Tuples and record structs cannot cross a global or external CUDA ABI |
+| Value types | Ordinary portable structs with field and property initializers and `this(...)`, structs that implement interfaces, closed portable generic structs, device-internal tuples of arity 2–7, and record structs | Tuples and record structs cannot cross a global or external CUDA ABI |
 | Functional forms | Nonescaping local functions with portable captures and directly invoked lambdas | No general delegates, escaping closures, events, LINQ, or observable delegate identity |
 | Control flow | Conditional and loop statements, constant and relational/logical patterns, `var` patterns, guards, switch statements, and switch expressions | No type, property, positional, recursive, or list patterns |
 | References | `ref` and `ref readonly` locals, ref reassignment, constrained ref returns, `scoped`, and ref iteration over arrays or spans | A ref cannot outlive its storage or gain write access through a read-only root; ref fields are not supported |
@@ -49,7 +49,8 @@ internal static unsafe class StatisticsGpu
 `[CudaGlobal]` parameters use the stable launch ABI. Use supported primitive
 values, pointers, or ABI-approved structures. Arrays, spans, `ref` parameters,
 tuples, and record structs are device-internal; construct their
-views or values after entering the kernel.
+views or values after entering the kernel. A kernel may be declared in a nested
+class. A local function cannot be a kernel.
 
 ## Scalar framework mappings
 
@@ -116,8 +117,11 @@ Expanded `params T[]` and `params ReadOnlySpan<T>` calls use the same fixed
 storage. An empty expanded call is a non-null empty view; an explicit `null`
 passed to `params T[]` remains null. `CS2CUDA033` reports storage whose identity
 or lifetime could escape—for example by returning it, storing it in a field,
-comparing it by reference, boxing it, or passing it to an unknown call.
+comparing it by reference, boxing it, or passing it to an unknown call, or when
+an array created in a loop has holders that cannot be counted.
 Each fixed declaration or expanded argument list is limited to 1,024 elements;
+for an array created in a loop whose earlier iterations remain reachable, the
+limit counts all allocated rows including one padding element per row.
 `CS2CUDA040` reports a larger declaration instead of silently creating
 unbounded per-thread local storage. Empty collection expressions are represented
 as non-null empty views without a zero-length CUDA array.

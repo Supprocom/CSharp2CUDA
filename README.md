@@ -54,10 +54,10 @@ from ordinary managed code.
   <LangVersion>14.0</LangVersion>
   <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 </PropertyGroup>
+```
 
-<ItemGroup>
-  <PackageReference Include="Supprocom.CSharp2CUDA" Version="0.3.7" />
-</ItemGroup>
+```bash
+dotnet add package Supprocom.CSharp2CUDA
 ```
 
 Build normally with `dotnet build`. A marked class keeps the managed assembly
