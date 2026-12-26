@@ -79,10 +79,7 @@ internal static class ToolApplication
             var combined = !Path.IsPathFullyQualified(trimmed) && !string.IsNullOrWhiteSpace(baseDirectory)
                 ? Path.Combine(baseDirectory, trimmed)
                 : trimmed;
-            return new CudaTranspilationCache(new CudaTranspilationCacheOptions
-            {
-                DiskCacheDirectory = Path.GetFullPath(combined)
-            });
+            return new CudaTranspilationCache(diskCacheDirectory: Path.GetFullPath(combined));
         }
         catch (Exception exception) when (
             exception is ArgumentException or NotSupportedException or PathTooLongException)
@@ -104,7 +101,7 @@ internal static class ToolApplication
         if (after.DiskReadErrors > before.DiskReadErrors || after.DiskWriteErrors > before.DiskWriteErrors)
         {
             await error.WriteLineAsync(
-                $"CS2CUDA074: The cache directory '{cache.Options.DiskCacheDirectory}' cannot be used: " +
+                $"CS2CUDA074: The cache directory '{cache.DiskCacheDirectory}' cannot be used: " +
                 $"{cache.LastDiskError ?? "I/O error"}").ConfigureAwait(false);
         }
     }
@@ -325,7 +322,8 @@ internal static class ToolApplication
                 await error.WriteLineAsync(message).ConfigureAwait(false);
             return 1;
         }
-        if (IsOutputUpToDate(outputPath, result.SourceSha256))
+        var expectedSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(result.Source)));
+        if (IsOutputUpToDate(outputPath, expectedSha256))
         {
             await output.WriteLineAsync($"CUDA output up to date: {outputPath}").ConfigureAwait(false);
             return 0;

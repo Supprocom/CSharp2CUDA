@@ -36,14 +36,8 @@ internal sealed record CudaProjectModel(
 {
     private static readonly string[] TranspilerPropertyNames =
     [
-        "SupprocomCSharp2CUDANewLine",
-        "SupprocomCSharp2CUDAEmitLineDirectives",
-        "SupprocomCSharp2CUDAMaxInlineArrayLength",
-        "SupprocomCSharp2CUDARequireExternalDefinitions",
+        "SupprocomCSharp2CUDASourceRoot",
         "SupprocomCSharp2CUDARequireExactMathOptions",
-        "SupprocomCSharp2CUDARuntimeParameters",
-        "SupprocomCSharp2CUDASpecializations",
-        "SupprocomCSharp2CUDAEntryPointNames",
         "SupprocomCSharp2CUDACacheDirectory"
     ];
 
