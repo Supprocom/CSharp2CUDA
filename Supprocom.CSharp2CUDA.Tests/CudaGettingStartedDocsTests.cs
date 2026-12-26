@@ -44,10 +44,10 @@ public sealed class CudaGettingStartedDocsTests
         internal static class NumericalWork
         {
             [TranspileToCUDA]
-            [CudaLoop("i", CudaLoopOrder.Any)]
             public static double Sum(double[] values)
             {
                 double total = 0.0;
+                Cuda.AnyOrder();
                 for (int i = 0; i < values.Length; i++)
                     total += values[i];
                 return total;

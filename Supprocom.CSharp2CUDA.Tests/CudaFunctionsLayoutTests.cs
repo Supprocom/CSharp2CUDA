@@ -83,6 +83,9 @@ public sealed class CudaFunctionsLayoutTests
 
             [CudaDevice]
             static int Run() => CudaCalls.@sizeof<Aligned16>() + CudaCalls.@sizeof<EmptyAligned16>();
+
+            [CudaGlobal]
+            static void Kernel(Aligned16* a, EmptyAligned16* b) { }
             """);
 
         AssertSucceeded(result);
@@ -90,14 +93,10 @@ public sealed class CudaFunctionsLayoutTests
         Assert.Contains("struct __align__(16) EmptyAligned16", result.Source, StringComparison.Ordinal);
         Assert.Contains("((int)sizeof(Aligned16))", result.Source, StringComparison.Ordinal);
         Assert.Contains("((int)sizeof(EmptyAligned16))", result.Source, StringComparison.Ordinal);
-
-        var aligned = FindStruct(result.Manifest.Structs, "Aligned16");
-        Assert.Equal(16, aligned.Size);
-        Assert.Equal(16, aligned.Alignment);
-
-        var emptyAligned = FindStruct(result.Manifest.Structs, "EmptyAligned16");
-        Assert.Equal(16, emptyAligned.Size);
-        Assert.Equal(16, emptyAligned.Alignment);
+        Assert.Contains("static_assert(sizeof(Aligned16) == 16,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(alignof(Aligned16) == 16,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(sizeof(EmptyAligned16) == 16,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(alignof(EmptyAligned16) == 16,", result.Source, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -136,6 +135,9 @@ public sealed class CudaFunctionsLayoutTests
                 CudaCalls.@sizeof<Holder>() +
                 CudaCalls.@sizeof<TwoTags>() +
                 CudaCalls.@sizeof<WithNonEmpty>();
+
+            [CudaGlobal]
+            static void Kernel(Holder* h, TwoTags* t, WithNonEmpty* w) { }
             """);
 
         AssertSucceeded(result);
@@ -144,20 +146,17 @@ public sealed class CudaFunctionsLayoutTests
         Assert.Contains("[[no_unique_address]] Empty Second;", result.Source, StringComparison.Ordinal);
         Assert.Contains("[[no_unique_address]] NonEmpty First;", result.Source, StringComparison.Ordinal);
 
-        var holder = FindStruct(result.Manifest.Structs, "Holder");
-        Assert.Equal(4, holder.Size);
-        Assert.Equal(4, holder.Alignment);
-        Assert.Equal(0, FindField(holder, "Value").Offset);
+        Assert.Contains("static_assert(sizeof(Holder) == 4,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(alignof(Holder) == 4,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(Holder, Value) == 0,", result.Source, StringComparison.Ordinal);
 
-        var twoTags = FindStruct(result.Manifest.Structs, "TwoTags");
-        Assert.Equal(2, twoTags.Size);
-        Assert.Equal(1, twoTags.Alignment);
-        Assert.Equal(0, FindField(twoTags, "First").Offset);
-        Assert.Equal(1, FindField(twoTags, "Second").Offset);
+        Assert.Contains("static_assert(sizeof(TwoTags) == 2,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(alignof(TwoTags) == 1,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(TwoTags, First) == 0,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(TwoTags, Second) == 1,", result.Source, StringComparison.Ordinal);
 
-        var withNonEmpty = FindStruct(result.Manifest.Structs, "WithNonEmpty");
-        Assert.Equal(8, withNonEmpty.Size);
-        Assert.Equal(4, withNonEmpty.Alignment);
+        Assert.Contains("static_assert(sizeof(WithNonEmpty) == 8,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(alignof(WithNonEmpty) == 4,", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -175,19 +174,17 @@ public sealed class CudaFunctionsLayoutTests
                 CudaCalls.@sizeof<RegularThenEmpty>() +
                 CudaCalls.@sizeof<Outer>() +
                 CudaCalls.@sizeof<AfterInt>();
+
+            [CudaGlobal]
+            static void Kernel(RegularThenEmpty* r, Outer* o, AfterInt* a) { }
             """);
 
         AssertSucceeded(result);
-        var regular = FindStruct(result.Manifest.Structs, "RegularThenEmpty");
-        Assert.Equal(2, regular.Size);
-        Assert.Equal(0, FindField(regular, "First").Offset);
-        Assert.Equal(1, FindField(regular, "Second").Offset);
-
-        var outer = FindStruct(result.Manifest.Structs, "Outer");
-        Assert.Equal(4, FindField(outer, "Second").Offset);
-
-        var afterInt = FindStruct(result.Manifest.Structs, "AfterInt");
-        Assert.Equal(4, FindField(afterInt, "Tag").Offset);
+        Assert.Contains("static_assert(sizeof(RegularThenEmpty) == 2,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(RegularThenEmpty, First) == 0,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(RegularThenEmpty, Second) == 1,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(Outer, Second) == 4,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(AfterInt, Tag) == 4,", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -209,28 +206,27 @@ public sealed class CudaFunctionsLayoutTests
                 CudaCalls.@sizeof<RevEmpty>() +
                 CudaCalls.@sizeof<WithEmptyArray>() +
                 CudaCalls.@sizeof<ReverseWithEmptyArray>();
+
+            [CudaGlobal]
+            static void Kernel(Reverse* r, RevEmpty* re, WithEmptyArray* w, ReverseWithEmptyArray* rw) { }
             """);
 
         AssertSucceeded(result);
-        var reverse = FindStruct(result.Manifest.Structs, "Reverse");
-        Assert.Equal(0, FindField(reverse, "First").Offset);
-        Assert.Equal(4, FindField(reverse, "Second").Offset);
-        Assert.Equal(8, reverse.Size);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(Reverse, First) == 0,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(Reverse, Second) == 4,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(sizeof(Reverse) == 8,", result.Source, StringComparison.Ordinal);
 
-        var revEmpty = FindStruct(result.Manifest.Structs, "RevEmpty");
-        Assert.Equal(0, FindField(revEmpty, "First").Offset);
-        Assert.Equal(1, FindField(revEmpty, "Second").Offset);
-        Assert.Equal(2, revEmpty.Size);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(RevEmpty, First) == 0,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(RevEmpty, Second) == 1,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(sizeof(RevEmpty) == 2,", result.Source, StringComparison.Ordinal);
 
-        var withArray = FindStruct(result.Manifest.Structs, "WithEmptyArray");
-        Assert.Equal(0, FindField(withArray, "Arr").Offset);
-        Assert.Equal(2, FindField(withArray, "Tag").Offset);
-        Assert.Equal(3, withArray.Size);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(WithEmptyArray, Arr) == 0,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(WithEmptyArray, Tag) == 2,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(sizeof(WithEmptyArray) == 3,", result.Source, StringComparison.Ordinal);
 
-        var reverseWithArray = FindStruct(result.Manifest.Structs, "ReverseWithEmptyArray");
-        Assert.Equal(0, FindField(reverseWithArray, "First").Offset);
-        Assert.Equal(1, FindField(reverseWithArray, "Arr").Offset);
-        Assert.Equal(3, reverseWithArray.Size);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(ReverseWithEmptyArray, First) == 0,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(ReverseWithEmptyArray, Arr) == 1,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(sizeof(ReverseWithEmptyArray) == 3,", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -267,6 +263,9 @@ public sealed class CudaFunctionsLayoutTests
                     CudaCalls.@sizeof<WithCLong>() +
                     CudaCalls.@sizeof<WithWChar>();
             }
+
+            [CudaGlobal]
+            static void Kernel(Padded* p, WithCLong* l, WithWChar* w) { }
             """);
 
         AssertSucceeded(result);
@@ -278,12 +277,11 @@ public sealed class CudaFunctionsLayoutTests
         Assert.Contains("((int)sizeof(WithCLong))", result.Source, StringComparison.Ordinal);
         Assert.Contains("((int)sizeof(WithWChar))", result.Source, StringComparison.Ordinal);
 
-        Assert.Equal(24, FindStruct(result.Manifest.Structs, "Padded").Size);
-        Assert.Equal(16, FindStruct(result.Manifest.Structs, "WithCLong").Size);
-        var withWChar = FindStruct(result.Manifest.Structs, "WithWChar");
-        Assert.Equal(8, withWChar.Size);
-        Assert.Equal(4, withWChar.Alignment);
-        Assert.Equal(4, FindField(withWChar, "W").Offset);
+        Assert.Contains("static_assert(sizeof(Padded) == 24,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(sizeof(WithCLong) == 16,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(sizeof(WithWChar) == 8,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(alignof(WithWChar) == 4,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_assert(CSHARP2CUDA_OFFSETOF(WithWChar, W) == 4,", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -574,9 +572,10 @@ public sealed class CudaFunctionsLayoutTests
         });
         AssertSucceeded(result);
         Assert.Contains("struct ExternalPadded", result.Source, StringComparison.Ordinal);
+        Assert.Contains("unsigned char A;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("double B;", result.Source, StringComparison.Ordinal);
         Assert.Contains("((int)sizeof(ExternalPadded))", result.Source, StringComparison.Ordinal);
         Assert.Contains("std::is_standard_layout_v<ExternalPadded>", result.Source, StringComparison.Ordinal);
-        Assert.Equal(16, FindStruct(result.Manifest.Structs, "ExternalPadded").Size);
     }
 
     private static CudaTranspilationResult Transpile(string members)
@@ -584,7 +583,7 @@ public sealed class CudaFunctionsLayoutTests
         var source = Stubs + $$"""
 
             [TranspileToCUDA]
-            internal static class Module
+            internal static unsafe class Module
             {
                 {{members}}
             }
@@ -610,25 +609,5 @@ public sealed class CudaFunctionsLayoutTests
             result.Diagnostics,
             diagnostic => diagnostic.Severity == DiagnosticSeverity.Error &&
                 string.Equals(diagnostic.Id, expectedId, StringComparison.Ordinal));
-    }
-
-    private static CudaManifestStruct FindStruct(IEnumerable<CudaManifestStruct> structs, string name)
-    {
-        foreach (var candidate in structs)
-        {
-            if (string.Equals(candidate.CudaName, name, StringComparison.Ordinal))
-                return candidate;
-        }
-        throw new InvalidOperationException($"Struct '{name}' was not found in manifest.");
-    }
-
-    private static CudaManifestField FindField(CudaManifestStruct structure, string name)
-    {
-        foreach (var candidate in structure.Fields)
-        {
-            if (string.Equals(candidate.Name, name, StringComparison.Ordinal))
-                return candidate;
-        }
-        throw new InvalidOperationException($"Field '{name}' was not found on struct '{structure.CudaName}'.");
     }
 }

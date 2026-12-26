@@ -73,7 +73,7 @@ public sealed class PortabilityCorpusTests
     }
 
     [Fact]
-    public void TranspileSourcesFollowsAllOrdinaryAlgorithmsFromSeparateAdapter()
+    public void TranspileFilesFollowsAllOrdinaryAlgorithmsFromSeparateAdapter()
     {
         var result = TranspileCorpus();
 
@@ -114,8 +114,8 @@ public sealed class PortabilityCorpusTests
         var corpus = Path.Combine(AppContext.BaseDirectory, "PortabilityCorpus");
         var paths = Directory.GetFiles(corpus, "*.cs", SearchOption.AllDirectories);
         Assert.Equal(25, paths.Length);
-        return CudaTranspiler.TranspileSources(
-            paths.Select(static path => new CudaSourceText(path, File.ReadAllText(path))),
+        return CudaTranspiler.TranspileFiles(
+            paths,
             options: new CudaTranspilationOptions
             {
                 SourceRoot = corpus,

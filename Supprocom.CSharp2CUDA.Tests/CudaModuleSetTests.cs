@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
@@ -29,10 +29,13 @@ public sealed class CudaModuleSetTests
 
     private static CudaTranspilationResult Set(
         CudaTranspilationOptions? options = null,
-        params string[] sources) =>
-        CudaTranspiler.TranspileSources(
-            sources.Select((text, index) => new CudaSourceText($"/set/u{index}.cs", text)),
-            options: options);
+        params string[] sources)
+    {
+        var compilation = CudaTestCompiler.CreateCompilation(sources[0], "/set/u0.cs");
+        for (var i = 1; i < sources.Length; i++)
+            compilation = CudaTestCompiler.AddSource(compilation, sources[i], string.Create(CultureInfo.InvariantCulture, $"/set/u{i}.cs"));
+        return CudaTranspiler.Transpile(compilation, options);
+    }
 
     private static Diagnostic Only(CudaTranspilationResult result, string id)
     {
@@ -54,7 +57,6 @@ public sealed class CudaModuleSetTests
 
         Assert.True(result.Succeeded, Ids(result));
         Assert.Equal(1, Count(result.Source, "struct Entry\n{"));
-        Assert.Equal(1, result.Manifest.Structs.Count(s => string.Equals(s.CudaName, "Entry", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -64,7 +66,6 @@ public sealed class CudaModuleSetTests
 
         Assert.True(result.Succeeded, Ids(result));
         Assert.Equal(1, Count(result.Source, "struct Entry\n{"));
-        Assert.True(result.Manifest.Structs.Length == 1);
     }
 
     [Fact]
@@ -74,7 +75,6 @@ public sealed class CudaModuleSetTests
 
         Assert.True(result.Succeeded, Ids(result));
         Assert.DoesNotContain("struct Entry\n{", result.Source, StringComparison.Ordinal);
-        Assert.Empty(result.Manifest.Structs);
     }
 
     [Theory]
@@ -152,7 +152,6 @@ public sealed class CudaModuleSetTests
         Assert.True(result.Succeeded, Ids(result));
         Assert.Equal(2, Count(result.Source, "__device__ int Shared(int value)")); // prototype and definition, once each
         Assert.Contains("Shared(1)", result.Source, StringComparison.Ordinal);
-        Assert.Equal(1, result.Manifest.DeviceFunctions.Count(f => string.Equals(f.CudaName, "Shared", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -185,53 +184,11 @@ public sealed class CudaModuleSetTests
     }
 
     [Fact]
-    public void RequireExternalDefinitionsIsOffByDefault()
+    public void UnresolvedExternalStubIsAllowed()
     {
         var result = Set(null, Caller("User"));
 
         Assert.True(result.Succeeded, Ids(result));
-    }
-
-    [Fact]
-    public void RequireExternalDefinitionsReportsAnUnresolvedStubWithItsCallPath()
-    {
-        var result = Set(new CudaTranspilationOptions { RequireExternalDefinitions = true }, Caller("User"));
-
-        var diagnostic = Only(result, "CS2CUDA047");
-        Assert.Contains("'Shared'", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-        Assert.Equal("KernelUser -> Shared", diagnostic.Properties["CallPath"]);
-    }
-
-    [Fact]
-    public void RequireExternalDefinitionsAcceptsABoundStub()
-    {
-        var result = Set(
-            new CudaTranspilationOptions { RequireExternalDefinitions = true },
-            Definition("Owner"),
-            Caller("User"));
-
-        Assert.True(result.Succeeded, Ids(result));
-    }
-
-    [Fact]
-    public void RequireExternalDefinitionsReportsAnUnresolvedExternalStruct()
-    {
-        var result = Set(
-            new CudaTranspilationOptions { RequireExternalDefinitions = true },
-            StructUnit("A", Fields, true));
-
-        var diagnostic = Only(result, "CS2CUDA047");
-        Assert.Contains("'Entry'", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RequireExternalDefinitionsIgnoresAnExternalDeviceDeclaration()
-    {
-        var result = Set(
-            new CudaTranspilationOptions { RequireExternalDefinitions = true },
-            Caller("User", attribute: "[CudaExternalDevice]"));
-
-        Assert.DoesNotContain(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA047", StringComparison.Ordinal));
     }
 
     private const string FullFields = "        public int Id;\n        public double Weight;\n        public float Extra;";
@@ -268,7 +225,7 @@ public sealed class CudaModuleSetTests
             StructUnit("B", "        public double Weight;", external: true));
 
         Assert.True(result.Succeeded, Ids(result));
-        Assert.Empty(result.Manifest.Structs);
+        Assert.DoesNotContain("struct Entry\n{", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -322,27 +279,5 @@ public sealed class CudaModuleSetTests
 
         var collision = Only(result, "CS2CUDA011");
         Assert.True(collision.AdditionalLocations.Count == 1);
-    }
-
-    [Fact]
-    public void ExternalDeviceDeclarationResolvesAMatchingPlainStub()
-    {
-        var result = Set(
-            new CudaTranspilationOptions { RequireExternalDefinitions = true },
-            Caller("User"),
-            Caller("Dev", attribute: "[CudaExternalDevice]"));
-
-        Assert.DoesNotContain(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA047", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void ExternalDeviceDeclarationWithOtherParametersDoesNotResolveAPlainStub()
-    {
-        var result = Set(
-            new CudaTranspilationOptions { RequireExternalDefinitions = true },
-            Caller("User"),
-            Caller("Dev", parameter: "double", attribute: "[CudaExternalDevice]"));
-
-        Assert.Contains(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA047", StringComparison.Ordinal));
     }
 }
