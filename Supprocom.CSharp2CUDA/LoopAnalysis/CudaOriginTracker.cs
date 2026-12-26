@@ -510,8 +510,12 @@ internal sealed class CudaOriginTracker
                     _swapAssignmentOps.Add(swap1);
                 if (ops[i + 2] is IExpressionStatementOperation { Operation: ISimpleAssignmentOperation swap2 })
                     _swapAssignmentOps.Add(swap2);
-                if (_localRefCounts.TryGetValue(temp, out var tempRefCount) && tempRefCount == 1)
+                if (temp is ILocalSymbol tempLocal &&
+                    _localRefCounts.TryGetValue(tempLocal, out var tempRefCount) &&
+                    tempRefCount == 1)
+                {
                     _swapTempSymbols.Add(temp);
+                }
             }
         }
     }
