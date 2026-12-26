@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
-using Supprocom.CSharp2CUDA.LoopAnalysis;
 using Supprocom.CSharp2CUDA.MarkedMethods;
 using Xunit;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
@@ -248,12 +247,15 @@ public sealed class CudaMarkedMethodPatch6StringsRecursionTests
         Assert.Equal(RecursionKind.DirectTailRecursive, gcdLowered.Kind);
         Assert.False(gcdLowered.UsesMemoryArena);
         Assert.False(gcdLowered.UsesStackHelper);
+        Assert.True(gcdLowered.UsesDivHelpers);
+        Assert.True(gcdLowered.UsesError);
         Assert.Equal(string.Empty, gcdLowered.FrameStructDefinition);
         Assert.Contains("while (true)", gcdLowered.LoweredBody, StringComparison.Ordinal);
-        Assert.Contains("c2c_tail_0", gcdLowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("c2c_tail_start:", gcdLowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i32_rem(a, b, error,", gcdLowered.LoweredBody, StringComparison.Ordinal);
         Assert.Contains("a = c2c_tail_0;", gcdLowered.LoweredBody, StringComparison.Ordinal);
         Assert.Contains("b = c2c_tail_1;", gcdLowered.LoweredBody, StringComparison.Ordinal);
-        Assert.Contains("continue;", gcdLowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("goto c2c_tail_start;", gcdLowered.LoweredBody, StringComparison.Ordinal);
         Assert.DoesNotContain("csharp2cuda_push", gcdLowered.LoweredBody, StringComparison.Ordinal);
     }
 
@@ -279,10 +281,12 @@ public sealed class CudaMarkedMethodPatch6StringsRecursionTests
         Assert.Equal(RecursionKind.DirectTailRecursive, factLowered.Kind);
         Assert.False(factLowered.UsesMemoryArena);
         Assert.False(factLowered.UsesStackHelper);
+        Assert.False(factLowered.UsesError);
         Assert.Contains("while (true)", factLowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("c2c_tail_start:", factLowered.LoweredBody, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_i32_sub(n, 1)", factLowered.LoweredBody, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_i32_mul(acc, n)", factLowered.LoweredBody, StringComparison.Ordinal);
-        Assert.Contains("continue;", factLowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("goto c2c_tail_start;", factLowered.LoweredBody, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -411,6 +415,244 @@ public sealed class CudaMarkedMethodPatch6StringsRecursionTests
         Assert.Equal(RecursionKind.DirectGeneralRecursive, analysis.GetKind(FindMethod(context, "Nested").Symbol));
         Assert.Equal(RecursionKind.DirectGeneralRecursive, analysis.GetKind(FindMethod(context, "PlusOne").Symbol));
         Assert.Equal(RecursionKind.DirectGeneralRecursive, analysis.GetKind(FindMethod(context, "InTry").Symbol));
+    }
+
+    [Fact]
+    public void TailRecursionInsideNestedLoopUsesGotoTailStartLabel()
+    {
+        const string source = """
+            public static class NestedLoopTailSample
+            {
+                public static int Search(int n)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (i == 3)
+                            return Search(n - 1);
+                    }
+                    return n;
+                }
+            }
+            """;
+
+        var context = BuildContextFromSource(source);
+        var analysis = Analyze(context);
+        var lowered = LowerMethod(FindMethod(context, "Search"), analysis, context);
+
+        Assert.Equal(RecursionKind.DirectTailRecursive, lowered.Kind);
+        Assert.Contains("c2c_tail_start:", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("goto c2c_tail_start;", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("continue;", lowered.LoweredBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void VoidTailRecursionEmitsTrailingReturnAndNestedLambdaIsNotTailRecursive()
+    {
+        const string source = """
+            using System;
+            public static class VoidTailAndLambdaSample
+            {
+                public static void CountDown(int n)
+                {
+                    if (n > 0)
+                        CountDown(n - 1);
+                }
+
+                public static int WithLambda(int n)
+                {
+                    Func<int, int> f = x => WithLambda(x - 1);
+                    return n <= 0 ? 0 : f(n);
+                }
+            }
+            """;
+
+        var context = BuildContextFromSource(source);
+        var analysis = Analyze(context);
+        var lowered = LowerMethod(FindMethod(context, "CountDown"), analysis, context);
+
+        Assert.Equal(RecursionKind.DirectTailRecursive, lowered.Kind);
+        Assert.Contains("goto c2c_tail_start;", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("        return;\n    }", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Equal(RecursionKind.DirectGeneralRecursive, analysis.GetKind(FindMethod(context, "WithLambda").Symbol));
+    }
+
+    [Fact]
+    public void ForLoopWithRecursiveCallUsesDedicatedIncrementorCaseAndLoopJumps()
+    {
+        const string source = """
+            public static class ForRecSample
+            {
+                public static int SumTree(int n)
+                {
+                    if (n <= 0)
+                        return 1;
+                    int sum = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (i == 1)
+                            continue;
+                        if (i == 4)
+                            break;
+                        sum += SumTree(i);
+                    }
+                    return sum;
+                }
+            }
+            """;
+
+        var context = BuildContextFromSource(source);
+        var analysis = Analyze(context);
+        var lowered = LowerMethod(FindMethod(context, "SumTree"), analysis, context);
+
+        Assert.Equal(RecursionKind.DirectGeneralRecursive, lowered.Kind);
+        Assert.Contains("csharp2cuda_i32_post_inc(call->i);", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("call->sum = csharp2cuda_i32_add(call->sum, value);", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("call->place = 2; break;", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("call->place = 3; break;", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("continue;", lowered.LoweredBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NestedIfInsideBaseCaseRewritesFrameAccessesAndReturns()
+    {
+        const string source = """
+            public static class NestedBaseCaseSample
+            {
+                public static int Calc(int n)
+                {
+                    if (n <= 1)
+                    {
+                        if (n == 0)
+                            return 0;
+                        return 1;
+                    }
+                    return Calc(n - 1) + Calc(n - 2);
+                }
+            }
+            """;
+
+        var context = BuildContextFromSource(source);
+        var analysis = Analyze(context);
+        var lowered = LowerMethod(FindMethod(context, "Calc"), analysis, context);
+
+        Assert.Contains("if ((call->n == 0))", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("value = 0;", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("value = 1;", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("return 0;", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("return 1;", lowered.LoweredBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MutualRecursionHandlesVoidPlusIntAndHeterogeneousReturnTypes()
+    {
+        const string voidIntSource = """
+            public static class VoidIntMutual
+            {
+                public static void StepA(int n)
+                {
+                    if (n > 0)
+                    {
+                        int v = StepB(n - 1);
+                        n = v;
+                    }
+                }
+
+                public static int StepB(int n)
+                {
+                    if (n <= 0)
+                        return 0;
+                    StepA(n - 1);
+                    return n;
+                }
+            }
+            """;
+
+        var ctx1 = BuildContextFromSource(voidIntSource);
+        var analysis1 = Analyze(ctx1);
+        var comp1 = Assert.Single(analysis1.RecursiveComponents);
+        var disp1 = LowerMutualComponent(comp1, ctx1);
+        var memberB = LowerMethod(FindMethod(ctx1, "StepB"), analysis1, ctx1);
+
+        Assert.Contains("__device__ int StepA_StepB_dispatch(", disp1.DispatcherDefinition, StringComparison.Ordinal);
+        Assert.DoesNotContain("void value", disp1.DispatcherDefinition, StringComparison.Ordinal);
+        Assert.True(memberB.UsesIntHelpers);
+    }
+
+    [Fact]
+    public void MutualRecursionWithIntAndDoubleEmitsTypedReturnCarrierStruct()
+    {
+        const string heteroSource = """
+            public static class HeteroMutual
+            {
+                public static int IntStep(int n) => n <= 0 ? 1 : (int)DoubleStep(n - 1);
+                public static double DoubleStep(int n) => n <= 0 ? 2.5 : IntStep(n - 1) + 0.5;
+            }
+            """;
+
+        var ctx = BuildContextFromSource(heteroSource);
+        var analysis = Analyze(ctx);
+        var comp = Assert.Single(analysis.RecursiveComponents);
+        var disp = LowerMutualComponent(comp, ctx);
+        var intWrap = LowerMethod(FindMethod(ctx, "IntStep"), analysis, ctx);
+        var dblWrap = LowerMethod(FindMethod(ctx, "DoubleStep"), analysis, ctx);
+
+        Assert.Contains("struct DoubleStep_IntStep_ret", disp.FrameStructDefinition, StringComparison.Ordinal);
+        Assert.Contains("double ret_0;", disp.FrameStructDefinition, StringComparison.Ordinal);
+        Assert.Contains("int ret_1;", disp.FrameStructDefinition, StringComparison.Ordinal);
+        Assert.Contains(".ret_1;", intWrap.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains(".ret_0;", dblWrap.LoweredBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShortCircuitLogicalAndAndBlockContinuationLowerSoundly()
+    {
+        const string source = """
+            public static class ShortCircuitAndBlockSample
+            {
+                public static bool AllPos(int n) => n > 0 && AllPos(n - 1);
+
+                public static int BlockFlow(int n)
+                {
+                    int x = 1;
+                    {
+                        if (n > 1)
+                            x = BlockFlow(n - 1);
+                    }
+                    return x;
+                }
+            }
+            """;
+
+        var context = BuildContextFromSource(source);
+        var analysis = Analyze(context);
+        var scLowered = LowerMethod(FindMethod(context, "AllPos"), analysis, context);
+        var blkLowered = LowerMethod(FindMethod(context, "BlockFlow"), analysis, context);
+
+        Assert.Contains("if (!((call->n > 0))) { call->c2c_r0 = false;", scLowered.LoweredBody, StringComparison.Ordinal);
+        Assert.Contains("value = call->x;", blkLowered.LoweredBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("else { csharp2cuda_pop(calls); break; }", blkLowered.LoweredBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CheckedDivisionHelpersAndInt64UnaryNegationAreEmitted()
+    {
+        const string source = """
+            public static class DivAndNegSample
+            {
+                public static long NegSum(long n) => n <= 0 ? 0L : -NegSum(n - 1L);
+            }
+            """;
+
+        var context = BuildContextFromSource(source);
+        var analysis = Analyze(context);
+        var lowered = LowerMethod(FindMethod(context, "NegSum"), analysis, context);
+
+        Assert.Contains("csharp2cuda_i64_neg(value)", lowered.LoweredBody, StringComparison.Ordinal);
+        Assert.True(lowered.UsesIntHelpers);
+        Assert.Contains("csharp2cuda_i32_div(", DivHelpers, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i32_rem(", DivHelpers, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i64_div(", DivHelpers, StringComparison.Ordinal);
+        Assert.Contains("(-2147483647 - 1) && b == -1", DivHelpers, StringComparison.Ordinal);
     }
 
     private static void AssertAllExpectedStringOperations(List<StringOperationKind> ops)

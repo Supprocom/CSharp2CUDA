@@ -50,7 +50,8 @@ internal static class MarkedRecursionLowerer
         bool UsesStackHelper,
         bool UsesMemoryArena,
         bool UsesError,
-        bool UsesIntHelpers);
+        bool UsesIntHelpers,
+        bool UsesDivHelpers = false);
 
     public const string StackHelper = """
         template <typename T>
@@ -89,6 +90,53 @@ internal static class MarkedRecursionLowerer
         static __device__ __forceinline__ void csharp2cuda_pop(csharp2cuda_stack<T>* stack)
         {
             if (stack->count > 0) stack->count--;
+        }
+        """;
+
+    public const string DivHelpers = """
+        static __device__ __forceinline__ int csharp2cuda_i32_div(int a, int b, csharp2cuda_error* error, int div0_code, int ovf_code)
+        {
+            if (b == 0) { csharp2cuda_throw(error, div0_code); return 0; }
+            if (a == (-2147483647 - 1) && b == -1) { csharp2cuda_throw(error, ovf_code); return 0; }
+            return a / b;
+        }
+        static __device__ __forceinline__ int csharp2cuda_i32_rem(int a, int b, csharp2cuda_error* error, int div0_code, int ovf_code)
+        {
+            if (b == 0) { csharp2cuda_throw(error, div0_code); return 0; }
+            if (a == (-2147483647 - 1) && b == -1) { csharp2cuda_throw(error, ovf_code); return 0; }
+            return a % b;
+        }
+        static __device__ __forceinline__ long long csharp2cuda_i64_div(long long a, long long b, csharp2cuda_error* error, int div0_code, int ovf_code)
+        {
+            if (b == 0LL) { csharp2cuda_throw(error, div0_code); return 0LL; }
+            if (a == (-9223372036854775807LL - 1LL) && b == -1LL) { csharp2cuda_throw(error, ovf_code); return 0LL; }
+            return a / b;
+        }
+        static __device__ __forceinline__ long long csharp2cuda_i64_rem(long long a, long long b, csharp2cuda_error* error, int div0_code, int ovf_code)
+        {
+            if (b == 0LL) { csharp2cuda_throw(error, div0_code); return 0LL; }
+            if (a == (-9223372036854775807LL - 1LL) && b == -1LL) { csharp2cuda_throw(error, ovf_code); return 0LL; }
+            return a % b;
+        }
+        static __device__ __forceinline__ unsigned int csharp2cuda_u32_div(unsigned int a, unsigned int b, csharp2cuda_error* error, int div0_code)
+        {
+            if (b == 0u) { csharp2cuda_throw(error, div0_code); return 0u; }
+            return a / b;
+        }
+        static __device__ __forceinline__ unsigned int csharp2cuda_u32_rem(unsigned int a, unsigned int b, csharp2cuda_error* error, int div0_code)
+        {
+            if (b == 0u) { csharp2cuda_throw(error, div0_code); return 0u; }
+            return a % b;
+        }
+        static __device__ __forceinline__ unsigned long long csharp2cuda_u64_div(unsigned long long a, unsigned long long b, csharp2cuda_error* error, int div0_code)
+        {
+            if (b == 0ull) { csharp2cuda_throw(error, div0_code); return 0ull; }
+            return a / b;
+        }
+        static __device__ __forceinline__ unsigned long long csharp2cuda_u64_rem(unsigned long long a, unsigned long long b, csharp2cuda_error* error, int div0_code)
+        {
+            if (b == 0ull) { csharp2cuda_throw(error, div0_code); return 0ull; }
+            return a % b;
         }
         """;
 
@@ -143,7 +191,7 @@ internal static class MarkedRecursionLowerer
         var kind = analysis.GetKind(method.Symbol);
         if (kind == RecursionKind.DirectTailRecursive)
         {
-            var tail = new TailLowerer(method, typeFormatter, context.Options.NewLine);
+            var tail = new TailLowerer(method, context, typeFormatter);
             return tail.Lower();
         }
 
@@ -233,13 +281,9 @@ internal static class MarkedRecursionLowerer
             SortSymbolsDeterministically(scc, methods);
             var members = scc.ToImmutableArray();
             if (scc.Count > 1)
-            {
                 AddMutualComponent(componentId++, members, recursiveBuilder, mapBuilder);
-            }
             else if (scc.Count == 1)
-            {
                 AddSingleComponent(scc[0], methods, ref componentId, recursiveBuilder, mapBuilder);
-            }
         }
 
         return new RecursionAnalysisResult(recursiveBuilder.ToImmutable(), mapBuilder.ToImmutable());
@@ -326,21 +370,23 @@ internal static class MarkedRecursionLowerer
 
     private static bool IsStrictTailCall(InvocationExpressionSyntax call, MarkedMethodPlan method)
     {
-        if (IsInsideProtectedBlock(call, method.Syntax))
+        if (IsInsideBlockedEnclosingNode(call, method.Syntax))
             return false;
 
-        if (method.Symbol.ReturnsVoid)
-            return IsVoidTailCall(call, method.Syntax);
-
-        return IsValueTailCall(call, method.Syntax);
+        return method.Symbol.ReturnsVoid
+            ? IsVoidTailCall(call, method.Syntax)
+            : IsValueTailCall(call, method.Syntax);
     }
 
-    private static bool IsInsideProtectedBlock(SyntaxNode node, MethodDeclarationSyntax owner)
+    private static bool IsInsideBlockedEnclosingNode(SyntaxNode node, MethodDeclarationSyntax owner)
     {
         for (var cur = node.Parent; cur is not null && !ReferenceEquals(cur, owner); cur = cur.Parent)
         {
-            if (cur is TryStatementSyntax or UsingStatementSyntax)
+            if (cur is TryStatementSyntax or UsingStatementSyntax or
+                AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -351,6 +397,8 @@ internal static class MarkedRecursionLowerer
         while (current.Parent is not null)
         {
             var parent = current.Parent;
+            if (parent is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)
+                return false;
             if (parent is ParenthesizedExpressionSyntax)
             {
                 current = parent;
@@ -362,8 +410,8 @@ internal static class MarkedRecursionLowerer
                 current = parent;
                 continue;
             }
-            if (parent is ArrowExpressionClauseSyntax arrow && ReferenceEquals(arrow.Parent, owner))
-                return true;
+            if (parent is ArrowExpressionClauseSyntax arrow)
+                return ReferenceEquals(arrow.Parent, owner);
             return parent is ReturnStatementSyntax;
         }
         return false;
@@ -375,8 +423,8 @@ internal static class MarkedRecursionLowerer
         while (current.Parent is ParenthesizedExpressionSyntax paren)
             current = paren;
 
-        if (current.Parent is ArrowExpressionClauseSyntax arrow && ReferenceEquals(arrow.Parent, owner))
-            return true;
+        if (current.Parent is ArrowExpressionClauseSyntax arrow)
+            return ReferenceEquals(arrow.Parent, owner);
         if (current.Parent is not ExpressionStatementSyntax exprStmt || owner.Body is null)
             return false;
         return IsTailStatement(exprStmt, owner.Body);
@@ -412,6 +460,16 @@ internal static class MarkedRecursionLowerer
             }
             return false;
         }
+    }
+
+    private static void RefuseUnsupportedNode(SyntaxNode node, IMethodSymbol caller, MarkedContext context, string kindName)
+    {
+        context.RefuseMethod(
+            caller,
+            caller,
+            node.GetLocation(),
+            $"recursive lowering does not support syntax '{kindName}'",
+            "Rewrite the recursive method using supported expressions and control flow");
     }
 
     private sealed class TarjanState(IReadOnlyDictionary<IMethodSymbol, MarkedMethodPlan> methods)
@@ -486,28 +544,74 @@ internal static class MarkedRecursionLowerer
     }
 
     private sealed class ExprFormatter(
-        SemanticModel model,
+        MarkedMethodPlan owner,
+        MarkedContext context,
         Func<ITypeSymbol, string> formatType,
         Dictionary<ISymbol, string> symbolMap)
     {
+        private readonly SemanticModel model = owner.Model;
+
         public bool UsesIntHelpers { get; private set; }
+        public bool UsesDivHelpers { get; private set; }
+        public bool UsesError { get; private set; }
 
         public string Format(ExpressionSyntax expr) => expr switch
         {
             ParenthesizedExpressionSyntax p => $"({Format(p.Expression)})",
             LiteralExpressionSyntax lit => FormatLiteral(lit),
             IdentifierNameSyntax id => FormatIdentifier(id),
-            BinaryExpressionSyntax bin => FormatBinary(bin),
-            PrefixUnaryExpressionSyntax pre => FormatPrefixUnary(pre),
+            BinaryExpressionSyntax bin => FormatBinaryOperands(bin, Format(bin.Left), Format(bin.Right)),
+            PrefixUnaryExpressionSyntax pre => FormatPrefixUnaryOperand(pre, Format(pre.Operand)),
             PostfixUnaryExpressionSyntax post => FormatPostfixUnary(post),
             ConditionalExpressionSyntax cond => $"({Format(cond.Condition)} ? {Format(cond.WhenTrue)} : {Format(cond.WhenFalse)})",
-            CastExpressionSyntax cast => FormatCast(cast),
+            CastExpressionSyntax cast => FormatCastOperand(cast, Format(cast.Expression)),
             ElementAccessExpressionSyntax elem => FormatElementAccess(elem),
             MemberAccessExpressionSyntax mem => FormatMemberAccess(mem),
             InvocationExpressionSyntax inv => FormatInvocation(inv),
             AssignmentExpressionSyntax assign => FormatAssignment(assign),
-            _ => expr.ToString()
+            _ => RefuseExpression(expr)
         };
+
+        public string FormatBinaryOperands(BinaryExpressionSyntax bin, string left, string right)
+        {
+            var type = model.GetTypeInfo(bin).Type?.SpecialType ?? SpecialType.None;
+            if (TryFormatTypedBinary(bin, type, left, right, out var helperCall))
+                return helperCall;
+            if (IsDirectBinaryKind(bin.Kind()))
+                return $"({left} {bin.OperatorToken.ValueText} {right})";
+            return RefuseExpression(bin);
+        }
+
+        public string FormatPrefixUnaryOperand(PrefixUnaryExpressionSyntax pre, string operand)
+        {
+            var type = model.GetTypeInfo(pre).Type?.SpecialType ?? SpecialType.None;
+            if (pre.IsKind(SyntaxKind.UnaryMinusExpression))
+                return FormatUnaryMinus(type, operand);
+            if (pre.IsKind(SyntaxKind.PreIncrementExpression) || pre.IsKind(SyntaxKind.PreDecrementExpression))
+                return FormatIncDec(pre.Kind(), type, operand, pre);
+            if (pre.IsKind(SyntaxKind.LogicalNotExpression) || pre.IsKind(SyntaxKind.BitwiseNotExpression) || pre.IsKind(SyntaxKind.UnaryPlusExpression))
+                return $"({pre.OperatorToken.ValueText}{operand})";
+            return RefuseExpression(pre);
+        }
+
+        public string FormatCastOperand(CastExpressionSyntax cast, string inner)
+        {
+            var target = model.GetTypeInfo(cast).Type is { } t ? formatType(t) : cast.Type.ToString();
+            return $"({target})({inner})";
+        }
+
+        public string FormatCompoundAssignment(AssignmentExpressionSyntax assign, string left, string right)
+        {
+            if (assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
+                return $"{left} = {right}";
+            var opKind = MapCompoundToBinaryKind(assign.Kind());
+            if (opKind == SyntaxKind.None)
+                return RefuseExpression(assign);
+            var type = model.GetTypeInfo(assign.Left).Type?.SpecialType ?? SpecialType.None;
+            if (TryFormatTypedBinaryKind(opKind, type, left, right, assign, out var rhs))
+                return $"{left} = {rhs}";
+            return $"{left} {assign.OperatorToken.ValueText} {right}";
+        }
 
         private string FormatLiteral(LiteralExpressionSyntax lit)
         {
@@ -515,7 +619,7 @@ internal static class MarkedRecursionLowerer
             var constant = model.GetConstantValue(lit);
             return constant.HasValue
                 ? MarkedLiteralFormatter.Format(constant.Value, type)
-                : lit.Token.Text;
+                : RefuseExpression(lit);
         }
 
         private string FormatIdentifier(IdentifierNameSyntax id)
@@ -526,38 +630,19 @@ internal static class MarkedRecursionLowerer
             return id.Identifier.ValueText;
         }
 
-        public string FormatBinaryOperands(BinaryExpressionSyntax bin, string left, string right)
-        {
-            var type = model.GetTypeInfo(bin).Type?.SpecialType ?? SpecialType.None;
-            if (TryFormatTypedBinary(bin.Kind(), type, left, right, out var helperCall))
-                return helperCall;
-            return $"({left} {bin.OperatorToken.ValueText} {right})";
-        }
+        private bool TryFormatTypedBinary(BinaryExpressionSyntax bin, SpecialType type, string left, string right, out string text) =>
+            TryFormatTypedBinaryKind(bin.Kind(), type, left, right, bin, out text);
 
-        private string FormatBinary(BinaryExpressionSyntax bin) =>
-            FormatBinaryOperands(bin, Format(bin.Left), Format(bin.Right));
-
-        private string FormatCast(CastExpressionSyntax cast)
-        {
-            var target = model.GetTypeInfo(cast).Type is { } t ? formatType(t) : cast.Type.ToString();
-            return $"({target})({Format(cast.Expression)})";
-        }
-
-        private bool TryFormatTypedBinary(SyntaxKind kind, SpecialType type, string left, string right, out string text)
+        private bool TryFormatTypedBinaryKind(SyntaxKind kind, SpecialType type, string left, string right, SyntaxNode node, out string text)
         {
             text = string.Empty;
-            if (type == SpecialType.System_Int32 && TryMapInt32Binary(kind, out var i32))
+            if (kind is SyntaxKind.DivideExpression or SyntaxKind.ModuloExpression &&
+                TryFormatCheckedIntDivRem(kind, type, left, right, node, out text))
             {
-                UsesIntHelpers = true;
-                text = $"{i32}({left}, {right})";
                 return true;
             }
-            if (type == SpecialType.System_Int64 && TryMapInt64Binary(kind, out var i64))
-            {
-                UsesIntHelpers = true;
-                text = $"{i64}({left}, {right})";
+            if (TryFormatIntOrShiftBinary(kind, type, left, right, out text))
                 return true;
-            }
             if (type == SpecialType.System_Double && TryMapFloatBinary(kind, isDouble: true, out var f64))
             {
                 text = $"{f64}({left}, {right})";
@@ -569,6 +654,112 @@ internal static class MarkedRecursionLowerer
                 return true;
             }
             return false;
+        }
+
+        private bool TryFormatIntOrShiftBinary(SyntaxKind kind, SpecialType type, string left, string right, out string text)
+        {
+            var fn = type switch
+            {
+                SpecialType.System_Int32 when TryMapInt32Binary(kind, out var i32) => i32,
+                SpecialType.System_Int64 when TryMapInt64Binary(kind, out var i64) => i64,
+                SpecialType.System_UInt32 when TryMapUInt32Shift(kind, out var u32) => u32,
+                SpecialType.System_UInt64 when TryMapUInt64Shift(kind, out var u64) => u64,
+                _ => string.Empty
+            };
+            if (fn.Length == 0)
+            {
+                text = string.Empty;
+                return false;
+            }
+            UsesIntHelpers = true;
+            text = $"{fn}({left}, {right})";
+            return true;
+        }
+
+        private bool TryFormatCheckedIntDivRem(SyntaxKind kind, SpecialType type, string left, string right, SyntaxNode node, out string text)
+        {
+            text = string.Empty;
+            var isDiv = kind == SyntaxKind.DivideExpression;
+            var line = node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            if (type is SpecialType.System_Int32 or SpecialType.System_Int64)
+            {
+                var div0 = context.RegisterError("DivideByZeroException", line, "integer division by zero");
+                var ovf = context.RegisterError("OverflowException", line, "signed integer division overflow");
+                var fn = type == SpecialType.System_Int32
+                    ? (isDiv ? "csharp2cuda_i32_div" : "csharp2cuda_i32_rem")
+                    : (isDiv ? "csharp2cuda_i64_div" : "csharp2cuda_i64_rem");
+                UsesDivHelpers = true;
+                UsesError = true;
+                text = string.Create(CultureInfo.InvariantCulture, $"{fn}({left}, {right}, error, {div0}, {ovf})");
+                return true;
+            }
+            if (type is SpecialType.System_UInt32 or SpecialType.System_UInt64)
+            {
+                var div0 = context.RegisterError("DivideByZeroException", line, "unsigned integer division by zero");
+                var fn = type == SpecialType.System_UInt32
+                    ? (isDiv ? "csharp2cuda_u32_div" : "csharp2cuda_u32_rem")
+                    : (isDiv ? "csharp2cuda_u64_div" : "csharp2cuda_u64_rem");
+                UsesDivHelpers = true;
+                UsesError = true;
+                text = string.Create(CultureInfo.InvariantCulture, $"{fn}({left}, {right}, error, {div0})");
+                return true;
+            }
+            return false;
+        }
+
+        private string FormatUnaryMinus(SpecialType type, string operand)
+        {
+            if (type == SpecialType.System_Int32)
+            {
+                UsesIntHelpers = true;
+                return $"csharp2cuda_i32_neg({operand})";
+            }
+            if (type == SpecialType.System_Int64)
+            {
+                UsesIntHelpers = true;
+                return $"csharp2cuda_i64_neg({operand})";
+            }
+            return $"(-{operand})";
+        }
+
+        private string FormatPostfixUnary(PostfixUnaryExpressionSyntax post)
+        {
+            var operand = Format(post.Operand);
+            var type = model.GetTypeInfo(post).Type?.SpecialType ?? SpecialType.None;
+            return FormatIncDec(post.Kind(), type, operand, post);
+        }
+
+        private string FormatIncDec(SyntaxKind kind, SpecialType type, string operand, ExpressionSyntax node)
+        {
+            var fn = (type, kind) switch
+            {
+                (SpecialType.System_Int32, SyntaxKind.PreIncrementExpression) => "csharp2cuda_i32_pre_inc",
+                (SpecialType.System_Int32, SyntaxKind.PostIncrementExpression) => "csharp2cuda_i32_post_inc",
+                (SpecialType.System_Int32, SyntaxKind.PreDecrementExpression) => "csharp2cuda_i32_pre_dec",
+                (SpecialType.System_Int32, SyntaxKind.PostDecrementExpression) => "csharp2cuda_i32_post_dec",
+                (SpecialType.System_Int64, SyntaxKind.PreIncrementExpression) => "csharp2cuda_i64_pre_inc",
+                (SpecialType.System_Int64, SyntaxKind.PostIncrementExpression) => "csharp2cuda_i64_post_inc",
+                (SpecialType.System_Int64, SyntaxKind.PreDecrementExpression) => "csharp2cuda_i64_pre_dec",
+                (SpecialType.System_Int64, SyntaxKind.PostDecrementExpression) => "csharp2cuda_i64_post_dec",
+                _ => string.Empty
+            };
+            if (fn.Length > 0)
+            {
+                UsesIntHelpers = true;
+                return $"{fn}({operand})";
+            }
+            if (type is SpecialType.System_UInt32 or SpecialType.System_UInt64)
+            {
+                return kind switch
+                {
+                    SyntaxKind.PreIncrementExpression => $"(++{operand})",
+                    SyntaxKind.PostIncrementExpression => $"({operand}++)",
+                    SyntaxKind.PreDecrementExpression => $"(--{operand})",
+                    SyntaxKind.PostDecrementExpression => $"({operand}--)",
+                    _ => RefuseExpression(node)
+                };
+            }
+            return RefuseExpression(node);
         }
 
         private static bool TryMapInt32Binary(SyntaxKind kind, out string fn)
@@ -601,6 +792,28 @@ internal static class MarkedRecursionLowerer
             return fn.Length > 0;
         }
 
+        private static bool TryMapUInt32Shift(SyntaxKind kind, out string fn)
+        {
+            fn = kind switch
+            {
+                SyntaxKind.LeftShiftExpression => "csharp2cuda_u32_shl",
+                SyntaxKind.RightShiftExpression or SyntaxKind.UnsignedRightShiftExpression => "csharp2cuda_u32_shr",
+                _ => string.Empty
+            };
+            return fn.Length > 0;
+        }
+
+        private static bool TryMapUInt64Shift(SyntaxKind kind, out string fn)
+        {
+            fn = kind switch
+            {
+                SyntaxKind.LeftShiftExpression => "csharp2cuda_u64_shl",
+                SyntaxKind.RightShiftExpression or SyntaxKind.UnsignedRightShiftExpression => "csharp2cuda_u64_shr",
+                _ => string.Empty
+            };
+            return fn.Length > 0;
+        }
+
         private static bool TryMapFloatBinary(SyntaxKind kind, bool isDouble, out string fn)
         {
             var p = isDouble ? "__d" : "__f";
@@ -615,31 +828,42 @@ internal static class MarkedRecursionLowerer
             return fn.Length > 0;
         }
 
-        private string FormatPrefixUnary(PrefixUnaryExpressionSyntax pre)
-        {
-            var operand = Format(pre.Operand);
-            var type = model.GetTypeInfo(pre).Type?.SpecialType ?? SpecialType.None;
-            if (pre.IsKind(SyntaxKind.UnaryMinusExpression) && type == SpecialType.System_Int32)
-            {
-                UsesIntHelpers = true;
-                return $"csharp2cuda_i32_neg({operand})";
-            }
-            if (pre.IsKind(SyntaxKind.UnaryMinusExpression) && type == SpecialType.System_Int64)
-            {
-                UsesIntHelpers = true;
-                return $"csharp2cuda_i64_neg({operand})";
-            }
-            return $"({pre.OperatorToken.ValueText}{operand})";
-        }
+        private static bool IsDirectBinaryKind(SyntaxKind kind) => kind is
+            SyntaxKind.EqualsExpression or SyntaxKind.NotEqualsExpression or
+            SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression or
+            SyntaxKind.GreaterThanExpression or SyntaxKind.GreaterThanOrEqualExpression or
+            SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression or
+            SyntaxKind.BitwiseAndExpression or SyntaxKind.BitwiseOrExpression or
+            SyntaxKind.ExclusiveOrExpression or SyntaxKind.AddExpression or
+            SyntaxKind.SubtractExpression or SyntaxKind.MultiplyExpression;
 
-        private string FormatPostfixUnary(PostfixUnaryExpressionSyntax post) =>
-            $"({Format(post.Operand)}{post.OperatorToken.ValueText})";
+        private static SyntaxKind MapCompoundToBinaryKind(SyntaxKind kind) => kind switch
+        {
+            SyntaxKind.AddAssignmentExpression => SyntaxKind.AddExpression,
+            SyntaxKind.SubtractAssignmentExpression => SyntaxKind.SubtractExpression,
+            SyntaxKind.MultiplyAssignmentExpression => SyntaxKind.MultiplyExpression,
+            SyntaxKind.DivideAssignmentExpression => SyntaxKind.DivideExpression,
+            SyntaxKind.ModuloAssignmentExpression => SyntaxKind.ModuloExpression,
+            SyntaxKind.AndAssignmentExpression => SyntaxKind.BitwiseAndExpression,
+            SyntaxKind.OrAssignmentExpression => SyntaxKind.BitwiseOrExpression,
+            SyntaxKind.ExclusiveOrAssignmentExpression => SyntaxKind.ExclusiveOrExpression,
+            SyntaxKind.LeftShiftAssignmentExpression => SyntaxKind.LeftShiftExpression,
+            SyntaxKind.RightShiftAssignmentExpression => SyntaxKind.RightShiftExpression,
+            SyntaxKind.UnsignedRightShiftAssignmentExpression => SyntaxKind.UnsignedRightShiftExpression,
+            _ => SyntaxKind.None
+        };
 
         private string FormatElementAccess(ElementAccessExpressionSyntax elem)
         {
             var target = Format(elem.Expression);
-            var idx = string.Join(", ", elem.ArgumentList.Arguments.Select(a => Format(a.Expression)));
-            return $"{target}[{idx}]";
+            var sb = new StringBuilder();
+            for (var i = 0; i < elem.ArgumentList.Arguments.Count; i++)
+            {
+                if (i > 0)
+                    sb.Append(", ");
+                sb.Append(Format(elem.ArgumentList.Arguments[i].Expression));
+            }
+            return $"{target}[{sb}]";
         }
 
         private string FormatMemberAccess(MemberAccessExpressionSyntax mem)
@@ -655,20 +879,33 @@ internal static class MarkedRecursionLowerer
             var name = model.GetSymbolInfo(inv).Symbol is IMethodSymbol ms
                 ? (ms.ContainingType is not null ? $"{ms.ContainingType.Name}_{ms.Name}" : ms.Name)
                 : Format(inv.Expression);
-            var args = string.Join(", ", inv.ArgumentList.Arguments.Select(a => Format(a.Expression)));
-            return $"{name}({args})";
+            var sb = new StringBuilder();
+            for (var i = 0; i < inv.ArgumentList.Arguments.Count; i++)
+            {
+                if (i > 0)
+                    sb.Append(", ");
+                sb.Append(Format(inv.ArgumentList.Arguments[i].Expression));
+            }
+            return $"{name}({sb})";
         }
 
         private string FormatAssignment(AssignmentExpressionSyntax assign) =>
-            $"{Format(assign.Left)} {assign.OperatorToken.ValueText} {Format(assign.Right)}";
+            FormatCompoundAssignment(assign, Format(assign.Left), Format(assign.Right));
+
+        private string RefuseExpression(ExpressionSyntax expr)
+        {
+            RefuseUnsupportedNode(expr, owner.Symbol, context, expr.Kind().ToString());
+            return "0";
+        }
     }
 
     private sealed class TailLowerer(
         MarkedMethodPlan method,
-        Func<ITypeSymbol, string> formatType,
-        string newLine)
+        MarkedContext context,
+        Func<ITypeSymbol, string> formatType)
     {
-        private readonly ExprFormatter expr = new(method.Model, formatType, BuildIdentityParamMap(method));
+        private readonly string newLine = context.Options.NewLine;
+        private readonly ExprFormatter expr = new(method, context, formatType, BuildIdentityParamMap(method));
         private readonly StringBuilder sb = new();
         private int tempCounter;
 
@@ -676,10 +913,13 @@ internal static class MarkedRecursionLowerer
         {
             sb.Append("    while (true)").Append(newLine);
             sb.Append("    {").Append(newLine);
+            sb.Append("    c2c_tail_start:").Append(newLine);
             if (method.Syntax.ExpressionBody is { } arrow)
                 EmitTailReturnExpression(arrow.Expression, 2);
             else if (method.Syntax.Body is { } block)
                 EmitStatements(block.Statements, 2);
+            if (method.Symbol.ReturnsVoid)
+                AppendLine(2, "return;");
             sb.Append("    }").Append(newLine);
 
             return new RecursionLowerResult(
@@ -689,8 +929,9 @@ internal static class MarkedRecursionLowerer
                 LoweredBody: sb.ToString(),
                 UsesStackHelper: false,
                 UsesMemoryArena: false,
-                UsesError: false,
-                UsesIntHelpers: expr.UsesIntHelpers);
+                UsesError: expr.UsesError,
+                UsesIntHelpers: expr.UsesIntHelpers,
+                UsesDivHelpers: expr.UsesDivHelpers);
         }
 
         private static Dictionary<ISymbol, string> BuildIdentityParamMap(MarkedMethodPlan plan)
@@ -726,14 +967,35 @@ internal static class MarkedRecursionLowerer
                 case ExpressionStatementSyntax exprStmt:
                     EmitExpressionStatement(exprStmt, indent);
                     break;
+                default:
+                    EmitLoopOrControlStatement(stmt, indent);
+                    break;
+            }
+        }
+
+        private void EmitLoopOrControlStatement(StatementSyntax stmt, int indent)
+        {
+            switch (stmt)
+            {
                 case WhileStatementSyntax whileStmt:
                     EmitWhileStatement(whileStmt, indent);
+                    break;
+                case DoStatementSyntax doStmt:
+                    EmitDoStatement(doStmt, indent);
                     break;
                 case ForStatementSyntax forStmt:
                     EmitForStatement(forStmt, indent);
                     break;
+                case BreakStatementSyntax:
+                    AppendLine(indent, "break;");
+                    break;
+                case ContinueStatementSyntax:
+                    AppendLine(indent, "continue;");
+                    break;
+                case EmptyStatementSyntax:
+                    break;
                 default:
-                    AppendLine(indent, stmt.ToString());
+                    RefuseUnsupportedNode(stmt, method.Symbol, context, stmt.Kind().ToString());
                     break;
             }
         }
@@ -806,7 +1068,7 @@ internal static class MarkedRecursionLowerer
             }
             for (var i = 0; i < temps.Count; i++)
                 AppendLine(indent, $"{method.Parameters[i].Name} = {temps[i]};");
-            AppendLine(indent, "continue;");
+            AppendLine(indent, "goto c2c_tail_start;");
         }
 
         private void EmitIfStatement(IfStatementSyntax ifStmt, int indent)
@@ -843,11 +1105,19 @@ internal static class MarkedRecursionLowerer
             AppendLine(indent, "}");
         }
 
+        private void EmitDoStatement(DoStatementSyntax doStmt, int indent)
+        {
+            AppendLine(indent, "do");
+            AppendLine(indent, "{");
+            EmitStatement(doStmt.Statement, indent + 1);
+            AppendLine(indent, $"}} while ({expr.Format(doStmt.Condition)});");
+        }
+
         private void EmitForStatement(ForStatementSyntax forStmt, int indent)
         {
             var init = FormatForInitializer(forStmt);
             var cond = forStmt.Condition is not null ? expr.Format(forStmt.Condition) : string.Empty;
-            var inc = string.Join(", ", forStmt.Incrementors.Select(i => expr.Format(i)));
+            var inc = FormatExpressionList(forStmt.Incrementors);
             AppendLine(indent, $"for ({init}; {cond}; {inc})");
             AppendLine(indent, "{");
             EmitStatement(forStmt.Statement, indent + 1);
@@ -864,7 +1134,19 @@ internal static class MarkedRecursionLowerer
                 var init = first.Initializer is not null ? $" = {expr.Format(first.Initializer.Value)}" : " = {}";
                 return $"{cType} {first.Identifier.ValueText}{init}";
             }
-            return string.Join(", ", forStmt.Initializers.Select(i => expr.Format(i)));
+            return FormatExpressionList(forStmt.Initializers);
+        }
+
+        private string FormatExpressionList(SeparatedSyntaxList<ExpressionSyntax> list)
+        {
+            var part = new StringBuilder();
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (i > 0)
+                    part.Append(", ");
+                part.Append(expr.Format(list[i]));
+            }
+            return part.ToString();
         }
 
         private bool IsSelfCall(InvocationExpressionSyntax inv) =>
@@ -891,28 +1173,43 @@ internal static class MarkedRecursionLowerer
 
     private sealed class GeneralStateMachineLowerer
     {
+        private enum ReturnStorageKind
+        {
+            Void,
+            Single,
+            Heterogeneous
+        }
+
         private sealed record FrameField(string CType, string Name);
         private sealed record CaseArm(int Place, List<string> Lines);
+        private readonly record struct LoopTargets(int BreakPlace, int ContinuePlace);
 
         private readonly List<MarkedMethodPlan> members;
+        private readonly MarkedContext context;
         private readonly Func<ITypeSymbol, string> formatType;
         private readonly string newLine;
         private readonly Dictionary<IMethodSymbol, int> memberIndexMap = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<IMethodSymbol, int> entryPlaces = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<IMethodSymbol, List<string>> memberParamFields = new(SymbolEqualityComparer.Default);
+        private readonly Dictionary<IMethodSymbol, string> memberReturnSlots = new(SymbolEqualityComparer.Default);
         private readonly Dictionary<ISymbol, string> frameSymbolMap = new(SymbolEqualityComparer.Default);
         private readonly List<FrameField> frameFields = [];
+        private readonly List<FrameField> returnFields = [];
         private readonly HashSet<string> usedFieldNames = new(StringComparer.Ordinal) { "place" };
         private readonly List<CaseArm> cases = [];
+        private readonly Stack<LoopTargets> loopStack = new();
         private readonly string frameStructName;
+        private readonly string returnStructName;
         private readonly string dispatcherName;
-        private readonly string returnValueType;
-        private readonly bool isVoidReturn;
+        private readonly ReturnStorageKind returnStorageKind;
+        private readonly string dispatcherReturnType;
         private readonly int oomErrorCode;
         private int nextPlace;
         private int nextTempId;
         private int nextCallId;
         private bool usesIntHelpers;
+        private bool usesDivHelpers;
+        private bool usesNextStepLabel;
 
         public GeneralStateMachineLowerer(
             List<MarkedMethodPlan> members,
@@ -920,17 +1217,122 @@ internal static class MarkedRecursionLowerer
             Func<ITypeSymbol, string> formatType)
         {
             this.members = members;
+            this.context = context;
             this.formatType = formatType;
             newLine = context.Options.NewLine;
             var baseName = BuildComponentBaseName(members);
             frameStructName = baseName + "_call";
+            returnStructName = baseName + "_ret";
             dispatcherName = baseName + "_dispatch";
-            isVoidReturn = AreAllVoid(members);
-            returnValueType = isVoidReturn ? "void" : formatType(members[0].Symbol.ReturnType);
+            (returnStorageKind, dispatcherReturnType) = ClassifyReturnStorage();
             var line = members[0].Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             oomErrorCode = context.RegisterError("OutOfMemoryException", line, "recursion stack exhausted memory arena");
             InitializeMembers();
         }
+
+        public RecursionLowerResult LowerSingle()
+        {
+            BuildAllCases();
+            var structDef = EmitFrameAndReturnStructs();
+            var body = EmitSingleMethodBody(members[0]);
+            return new RecursionLowerResult(
+                RecursionKind.DirectGeneralRecursive,
+                structDef,
+                DispatcherDefinition: string.Empty,
+                body,
+                UsesStackHelper: true,
+                UsesMemoryArena: true,
+                UsesError: true,
+                UsesIntHelpers: usesIntHelpers,
+                UsesDivHelpers: usesDivHelpers);
+        }
+
+        public RecursionLowerResult LowerMutualDispatcher()
+        {
+            BuildAllCases();
+            var structDef = EmitFrameAndReturnStructs();
+            var dispatchDef = EmitDispatcherDefinition();
+            return new RecursionLowerResult(
+                RecursionKind.MutualRecursive,
+                structDef,
+                dispatchDef,
+                LoweredBody: string.Empty,
+                UsesStackHelper: true,
+                UsesMemoryArena: true,
+                UsesError: true,
+                UsesIntHelpers: usesIntHelpers,
+                UsesDivHelpers: usesDivHelpers);
+        }
+
+        public RecursionLowerResult LowerMutualMember(MarkedMethodPlan member)
+        {
+            BuildAllCases();
+            var sb = new StringBuilder();
+            var entry = entryPlaces[member.Symbol];
+            var paramFields = memberParamFields[member.Symbol];
+            sb.Append("    ").Append(frameStructName).Append(" init_call = {};").Append(newLine);
+            sb.Append("    init_call.place = ").Append(entry.ToString(CultureInfo.InvariantCulture)).Append(';').Append(newLine);
+            for (var i = 0; i < member.Parameters.Length; i++)
+                sb.Append("    init_call.").Append(paramFields[i]).Append(" = ").Append(member.Parameters[i].Name).Append(';').Append(newLine);
+
+            var dispatchCall = $"{dispatcherName}(init_call, memory, memory_length, memory_used, error)";
+            if (member.Symbol.ReturnsVoid)
+                sb.Append("    ").Append(dispatchCall).Append(';').Append(newLine);
+            else if (returnStorageKind == ReturnStorageKind.Heterogeneous)
+                sb.Append("    return ").Append(dispatchCall).Append('.').Append(memberReturnSlots[member.Symbol]).Append(';').Append(newLine);
+            else
+                sb.Append("    return ").Append(dispatchCall).Append(';').Append(newLine);
+
+            return new RecursionLowerResult(
+                RecursionKind.MutualRecursive,
+                FrameStructDefinition: string.Empty,
+                DispatcherDefinition: string.Empty,
+                LoweredBody: sb.ToString(),
+                UsesStackHelper: true,
+                UsesMemoryArena: true,
+                UsesError: true,
+                UsesIntHelpers: usesIntHelpers,
+                UsesDivHelpers: usesDivHelpers);
+        }
+
+        private (ReturnStorageKind Kind, string DispatcherType) ClassifyReturnStorage()
+        {
+            string? singleType = null;
+            var heterogeneous = false;
+            for (var i = 0; i < members.Count; i++)
+            {
+                if (members[i].Symbol.ReturnsVoid)
+                    continue;
+                var formatted = formatType(members[i].Symbol.ReturnType);
+                if (singleType is null)
+                    singleType = formatted;
+                else if (!string.Equals(singleType, formatted, StringComparison.Ordinal))
+                    heterogeneous = true;
+            }
+            if (singleType is null)
+                return (ReturnStorageKind.Void, "void");
+            if (!heterogeneous)
+                return (ReturnStorageKind.Single, singleType);
+            for (var i = 0; i < members.Count; i++)
+            {
+                if (members[i].Symbol.ReturnsVoid)
+                    continue;
+                var slot = string.Create(CultureInfo.InvariantCulture, $"ret_{i}");
+                returnFields.Add(new FrameField(formatType(members[i].Symbol.ReturnType), slot));
+                memberReturnSlots[members[i].Symbol] = slot;
+            }
+            return (ReturnStorageKind.Heterogeneous, returnStructName);
+        }
+
+        private string GetReturnValueExpr(IMethodSymbol callee) =>
+            returnStorageKind == ReturnStorageKind.Heterogeneous
+                ? $"value.{memberReturnSlots[callee]}"
+                : "value";
+
+        private string FormatReturnAssignment(MarkedMethodPlan plan, string valueExpr) =>
+            returnStorageKind == ReturnStorageKind.Heterogeneous
+                ? $"value.{memberReturnSlots[plan.Symbol]} = {valueExpr};"
+                : $"value = {valueExpr};";
 
         private static string BuildComponentBaseName(List<MarkedMethodPlan> plans)
         {
@@ -944,72 +1346,6 @@ internal static class MarkedRecursionLowerer
                 sb.Append(plans[i].EmittedName);
             }
             return sb.ToString();
-        }
-
-        private static bool AreAllVoid(List<MarkedMethodPlan> plans)
-        {
-            for (var i = 0; i < plans.Count; i++)
-            {
-                if (!plans[i].Symbol.ReturnsVoid)
-                    return false;
-            }
-            return true;
-        }
-
-        public RecursionLowerResult LowerSingle()
-        {
-            BuildAllCases();
-            var structDef = EmitFrameStruct();
-            var body = EmitSingleMethodBody(members[0]);
-            return new RecursionLowerResult(
-                RecursionKind.DirectGeneralRecursive,
-                structDef,
-                DispatcherDefinition: string.Empty,
-                body,
-                UsesStackHelper: true,
-                UsesMemoryArena: true,
-                UsesError: true,
-                UsesIntHelpers: usesIntHelpers);
-        }
-
-        public RecursionLowerResult LowerMutualDispatcher()
-        {
-            BuildAllCases();
-            var structDef = EmitFrameStruct();
-            var dispatchDef = EmitDispatcherDefinition();
-            return new RecursionLowerResult(
-                RecursionKind.MutualRecursive,
-                structDef,
-                dispatchDef,
-                LoweredBody: string.Empty,
-                UsesStackHelper: true,
-                UsesMemoryArena: true,
-                UsesError: true,
-                UsesIntHelpers: usesIntHelpers);
-        }
-
-        public RecursionLowerResult LowerMutualMember(MarkedMethodPlan member)
-        {
-            var sb = new StringBuilder();
-            var entry = entryPlaces[member.Symbol];
-            var paramFields = memberParamFields[member.Symbol];
-            sb.Append("    ").Append(frameStructName).Append(" init_call = {};").Append(newLine);
-            sb.Append("    init_call.place = ").Append(entry.ToString(CultureInfo.InvariantCulture)).Append(';').Append(newLine);
-            for (var i = 0; i < member.Parameters.Length; i++)
-                sb.Append("    init_call.").Append(paramFields[i]).Append(" = ").Append(member.Parameters[i].Name).Append(';').Append(newLine);
-
-            var callText = $"{dispatcherName}(init_call, memory, memory_length, memory_used, error);";
-            sb.Append(member.Symbol.ReturnsVoid ? "    " : "    return ").Append(callText).Append(newLine);
-
-            return new RecursionLowerResult(
-                RecursionKind.MutualRecursive,
-                FrameStructDefinition: string.Empty,
-                DispatcherDefinition: string.Empty,
-                LoweredBody: sb.ToString(),
-                UsesStackHelper: true,
-                UsesMemoryArena: true,
-                UsesError: true,
-                UsesIntHelpers: usesIntHelpers);
         }
 
         private void InitializeMembers()
@@ -1070,7 +1406,7 @@ internal static class MarkedRecursionLowerer
             for (var i = 0; i < members.Count; i++)
             {
                 var plan = members[i];
-                var formatter = new ExprFormatter(plan.Model, formatType, frameSymbolMap);
+                var formatter = new ExprFormatter(plan, context, formatType, frameSymbolMap);
                 var currentCase = AddCase(entryPlaces[plan.Symbol]);
                 if (plan.Syntax.ExpressionBody is { } arrow)
                 {
@@ -1078,11 +1414,12 @@ internal static class MarkedRecursionLowerer
                 }
                 else if (plan.Syntax.Body is { } block)
                 {
-                    LowerStatementSequence(block.Statements, 0, plan, formatter, ref currentCase, exitPlace: null);
+                    LowerStatementSequence(block.Statements, plan, formatter, ref currentCase, hasOuterFollowing: false, exitPlace: null);
                     if (plan.Symbol.ReturnsVoid && !EndsWithControlTransfer(currentCase.Lines))
                         EmitPopAndBreak(currentCase.Lines, 0);
                 }
                 usesIntHelpers |= formatter.UsesIntHelpers;
+                usesDivHelpers |= formatter.UsesDivHelpers;
             }
             cases.Sort(static (a, b) => a.Place.CompareTo(b.Place));
         }
@@ -1098,17 +1435,16 @@ internal static class MarkedRecursionLowerer
 
         private void LowerStatementSequence(
             SyntaxList<StatementSyntax> statements,
-            int startIndex,
             MarkedMethodPlan plan,
             ExprFormatter formatter,
             ref CaseArm currentCase,
+            bool hasOuterFollowing,
             int? exitPlace)
         {
-            for (var i = startIndex; i < statements.Count; i++)
+            for (var i = 0; i < statements.Count; i++)
             {
-                var stmt = statements[i];
-                var hasFollowing = i + 1 < statements.Count;
-                LowerStatement(stmt, hasFollowing, plan, formatter, ref currentCase, exitPlace);
+                var hasFollowing = (i + 1 < statements.Count) || hasOuterFollowing;
+                LowerStatement(statements[i], hasFollowing, plan, formatter, ref currentCase, exitPlace);
             }
         }
 
@@ -1123,7 +1459,7 @@ internal static class MarkedRecursionLowerer
             switch (stmt)
             {
                 case BlockSyntax block:
-                    LowerStatementSequence(block.Statements, 0, plan, formatter, ref currentCase, exitPlace);
+                    LowerStatementSequence(block.Statements, plan, formatter, ref currentCase, hasFollowing, exitPlace);
                     break;
                 case ReturnStatementSyntax ret:
                     LowerReturnStatement(ret, plan, formatter, ref currentCase);
@@ -1137,16 +1473,49 @@ internal static class MarkedRecursionLowerer
                 case IfStatementSyntax ifStmt:
                     LowerIfStatement(ifStmt, hasFollowing, plan, formatter, ref currentCase, exitPlace);
                     break;
+                default:
+                    LowerLoopOrControlStatement(stmt, plan, formatter, ref currentCase);
+                    break;
+            }
+        }
+
+        private void LowerLoopOrControlStatement(
+            StatementSyntax stmt,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            ref CaseArm currentCase)
+        {
+            switch (stmt)
+            {
                 case WhileStatementSyntax whileStmt:
                     LowerWhileStatement(whileStmt, plan, formatter, ref currentCase);
+                    break;
+                case DoStatementSyntax doStmt:
+                    LowerDoStatement(doStmt, plan, formatter, ref currentCase);
                     break;
                 case ForStatementSyntax forStmt:
                     LowerForStatement(forStmt, plan, formatter, ref currentCase);
                     break;
+                case BreakStatementSyntax or ContinueStatementSyntax:
+                    LowerLoopJump(stmt, plan, currentCase.Lines);
+                    break;
+                case EmptyStatementSyntax:
+                    break;
                 default:
-                    currentCase.Lines.Add(stmt.ToString());
+                    RefuseUnsupportedNode(stmt, plan.Symbol, context, stmt.Kind().ToString());
                     break;
             }
+        }
+
+        private void LowerLoopJump(StatementSyntax stmt, MarkedMethodPlan plan, List<string> lines)
+        {
+            if (loopStack.Count == 0)
+            {
+                RefuseUnsupportedNode(stmt, plan.Symbol, context, stmt.Kind().ToString());
+                return;
+            }
+            var target = stmt is BreakStatementSyntax ? loopStack.Peek().BreakPlace : loopStack.Peek().ContinuePlace;
+            lines.Add($"call->place = {target.ToString(CultureInfo.InvariantCulture)}; break;");
         }
 
         private void LowerReturnStatement(
@@ -1179,13 +1548,15 @@ internal static class MarkedRecursionLowerer
             if (expression is InvocationExpressionSyntax inv && TryGetComponentCallee(inv, plan.Model, out var callee))
             {
                 EmitPushAndResume(inv, callee, plan, formatter, ref currentCase);
+                if (!plan.Symbol.ReturnsVoid && returnStorageKind == ReturnStorageKind.Heterogeneous)
+                    currentCase.Lines.Add(FormatReturnAssignment(plan, GetReturnValueExpr(callee)));
                 EmitPopAndBreak(currentCase.Lines, 0);
                 return;
             }
 
             var valueExpr = LowerValueExpression(expression, plan, formatter, ref currentCase);
-            if (!isVoidReturn)
-                currentCase.Lines.Add($"value = {valueExpr};");
+            if (!plan.Symbol.ReturnsVoid)
+                currentCase.Lines.Add(FormatReturnAssignment(plan, valueExpr));
             EmitPopAndBreak(currentCase.Lines, 0);
         }
 
@@ -1203,8 +1574,8 @@ internal static class MarkedRecursionLowerer
             {
                 currentCase.Lines.Add($"if ({condExpr})");
                 currentCase.Lines.Add("{");
-                if (!isVoidReturn)
-                    currentCase.Lines.Add($"    value = {formatter.Format(cond.WhenTrue)};");
+                if (!plan.Symbol.ReturnsVoid)
+                    currentCase.Lines.Add($"    {FormatReturnAssignment(plan, formatter.Format(cond.WhenTrue))}");
                 EmitPopAndBreak(currentCase.Lines, 1);
                 currentCase.Lines.Add("}");
                 LowerReturnExpression(cond.WhenFalse, plan, formatter, ref currentCase);
@@ -1235,15 +1606,10 @@ internal static class MarkedRecursionLowerer
                 if (plan.Model.GetDeclaredSymbol(v) is not ILocalSymbol sym)
                     continue;
                 var target = frameSymbolMap[sym];
-                if (v.Initializer is not null)
-                {
-                    var rhs = LowerValueExpression(v.Initializer.Value, plan, formatter, ref currentCase);
-                    currentCase.Lines.Add($"{target} = {rhs};");
-                }
-                else
-                {
-                    currentCase.Lines.Add($"{target} = {{}};");
-                }
+                var rhs = v.Initializer is not null
+                    ? LowerValueExpression(v.Initializer.Value, plan, formatter, ref currentCase)
+                    : "{}";
+                currentCase.Lines.Add($"{target} = {rhs};");
             }
         }
 
@@ -1256,8 +1622,9 @@ internal static class MarkedRecursionLowerer
             var inner = UnwrapParens(exprStmt.Expression);
             if (inner is AssignmentExpressionSyntax assign && ContainsComponentCall(assign.Right, plan.Model))
             {
+                var left = formatter.Format(assign.Left);
                 var rhs = LowerValueExpression(assign.Right, plan, formatter, ref currentCase);
-                currentCase.Lines.Add($"{formatter.Format(assign.Left)} {assign.OperatorToken.ValueText} {rhs};");
+                currentCase.Lines.Add(formatter.FormatCompoundAssignment(assign, left, rhs) + ";");
                 return;
             }
             if (inner is InvocationExpressionSyntax inv && TryGetComponentCallee(inv, plan.Model, out var callee))
@@ -1283,7 +1650,7 @@ internal static class MarkedRecursionLowerer
 
             if (!bodyHasRec && !elseHasRec)
             {
-                EmitInlineIf(condExpr, ifStmt, plan, formatter, currentCase.Lines);
+                EmitInlineIf(condExpr, ifStmt, plan, formatter, currentCase.Lines, inNativeLoop: false, indent: 0);
                 return;
             }
 
@@ -1312,18 +1679,21 @@ internal static class MarkedRecursionLowerer
             IfStatementSyntax ifStmt,
             MarkedMethodPlan plan,
             ExprFormatter formatter,
-            List<string> lines)
+            List<string> lines,
+            bool inNativeLoop,
+            int indent)
         {
-            lines.Add($"if ({condExpr})");
-            lines.Add("{");
-            EmitNonRecursiveStatement(ifStmt.Statement, plan, formatter, lines, 1);
-            lines.Add("}");
+            var pad = new string(' ', indent * 4);
+            lines.Add($"{pad}if ({condExpr})");
+            lines.Add($"{pad}{{");
+            EmitNonRecursiveStatement(ifStmt.Statement, plan, formatter, lines, inNativeLoop, indent + 1);
+            lines.Add($"{pad}}}");
             if (ifStmt.Else is not null)
             {
-                lines.Add("else");
-                lines.Add("{");
-                EmitNonRecursiveStatement(ifStmt.Else.Statement, plan, formatter, lines, 1);
-                lines.Add("}");
+                lines.Add($"{pad}else");
+                lines.Add($"{pad}{{");
+                EmitNonRecursiveStatement(ifStmt.Else.Statement, plan, formatter, lines, inNativeLoop, indent + 1);
+                lines.Add($"{pad}}}");
             }
         }
 
@@ -1332,30 +1702,184 @@ internal static class MarkedRecursionLowerer
             MarkedMethodPlan plan,
             ExprFormatter formatter,
             List<string> lines,
+            bool inNativeLoop,
+            int indent)
+        {
+            switch (stmt)
+            {
+                case BlockSyntax block:
+                    for (var i = 0; i < block.Statements.Count; i++)
+                        EmitNonRecursiveStatement(block.Statements[i], plan, formatter, lines, inNativeLoop, indent);
+                    break;
+                case ReturnStatementSyntax ret:
+                    EmitNonRecursiveReturn(ret, plan, formatter, lines, inNativeLoop, indent);
+                    break;
+                case IfStatementSyntax nestedIf:
+                    EmitInlineIf(formatter.Format(nestedIf.Condition), nestedIf, plan, formatter, lines, inNativeLoop, indent);
+                    break;
+                case WhileStatementSyntax whileStmt:
+                    EmitNonRecursiveWhile(whileStmt, plan, formatter, lines, indent);
+                    break;
+                case DoStatementSyntax doStmt:
+                    EmitNonRecursiveDo(doStmt, plan, formatter, lines, indent);
+                    break;
+                case ForStatementSyntax forStmt:
+                    EmitNonRecursiveFor(forStmt, plan, formatter, lines, indent);
+                    break;
+                default:
+                    EmitNonRecursiveLeafStatement(stmt, plan, formatter, lines, inNativeLoop, indent);
+                    break;
+            }
+        }
+
+        private void EmitNonRecursiveLeafStatement(
+            StatementSyntax stmt,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            List<string> lines,
+            bool inNativeLoop,
             int indent)
         {
             var pad = new string(' ', indent * 4);
             switch (stmt)
             {
-                case BlockSyntax block:
-                    for (var i = 0; i < block.Statements.Count; i++)
-                        EmitNonRecursiveStatement(block.Statements[i], plan, formatter, lines, indent);
-                    break;
-                case ReturnStatementSyntax ret:
-                    if (ret.Expression is not null && !isVoidReturn)
-                        lines.Add($"{pad}value = {formatter.Format(ret.Expression)};");
-                    EmitPopAndBreak(lines, indent);
-                    break;
                 case LocalDeclarationStatementSyntax local:
                     EmitNonRecursiveLocal(local, plan, formatter, lines, pad);
                     break;
                 case ExpressionStatementSyntax exprStmt:
                     lines.Add($"{pad}{formatter.Format(exprStmt.Expression)};");
                     break;
+                case BreakStatementSyntax or ContinueStatementSyntax:
+                    EmitNonRecursiveLoopJump(stmt, plan, lines, inNativeLoop, pad);
+                    break;
+                case EmptyStatementSyntax:
+                    break;
                 default:
-                    lines.Add(pad + stmt.ToString());
+                    RefuseUnsupportedNode(stmt, plan.Symbol, context, stmt.Kind().ToString());
                     break;
             }
+        }
+
+        private void EmitNonRecursiveLoopJump(
+            StatementSyntax stmt,
+            MarkedMethodPlan plan,
+            List<string> lines,
+            bool inNativeLoop,
+            string pad)
+        {
+            if (inNativeLoop)
+            {
+                lines.Add(stmt is BreakStatementSyntax ? $"{pad}break;" : $"{pad}continue;");
+                return;
+            }
+            if (loopStack.Count == 0)
+            {
+                RefuseUnsupportedNode(stmt, plan.Symbol, context, stmt.Kind().ToString());
+                return;
+            }
+            var target = stmt is BreakStatementSyntax ? loopStack.Peek().BreakPlace : loopStack.Peek().ContinuePlace;
+            lines.Add($"{pad}call->place = {target.ToString(CultureInfo.InvariantCulture)}; break;");
+        }
+
+        private void EmitNonRecursiveReturn(
+            ReturnStatementSyntax ret,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            List<string> lines,
+            bool inNativeLoop,
+            int indent)
+        {
+            var pad = new string(' ', indent * 4);
+            if (ret.Expression is not null && !plan.Symbol.ReturnsVoid)
+                lines.Add($"{pad}{FormatReturnAssignment(plan, formatter.Format(ret.Expression))}");
+            lines.Add($"{pad}csharp2cuda_pop(calls);");
+            if (inNativeLoop)
+            {
+                usesNextStepLabel = true;
+                lines.Add($"{pad}goto c2c_next_step;");
+            }
+            else
+            {
+                lines.Add($"{pad}break;");
+            }
+        }
+
+        private void EmitNonRecursiveWhile(
+            WhileStatementSyntax whileStmt,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            List<string> lines,
+            int indent)
+        {
+            var pad = new string(' ', indent * 4);
+            lines.Add($"{pad}while ({formatter.Format(whileStmt.Condition)})");
+            lines.Add($"{pad}{{");
+            EmitNonRecursiveStatement(whileStmt.Statement, plan, formatter, lines, inNativeLoop: true, indent + 1);
+            lines.Add($"{pad}}}");
+        }
+
+        private void EmitNonRecursiveDo(
+            DoStatementSyntax doStmt,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            List<string> lines,
+            int indent)
+        {
+            var pad = new string(' ', indent * 4);
+            lines.Add($"{pad}do");
+            lines.Add($"{pad}{{");
+            EmitNonRecursiveStatement(doStmt.Statement, plan, formatter, lines, inNativeLoop: true, indent + 1);
+            lines.Add($"{pad}}} while ({formatter.Format(doStmt.Condition)});");
+        }
+
+        private void EmitNonRecursiveFor(
+            ForStatementSyntax forStmt,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            List<string> lines,
+            int indent)
+        {
+            var pad = new string(' ', indent * 4);
+            var init = FormatNonRecursiveForInit(forStmt, plan, formatter);
+            var cond = forStmt.Condition is not null ? formatter.Format(forStmt.Condition) : string.Empty;
+            var inc = FormatExprCommaList(forStmt.Incrementors, formatter);
+            lines.Add($"{pad}for ({init}; {cond}; {inc})");
+            lines.Add($"{pad}{{");
+            EmitNonRecursiveStatement(forStmt.Statement, plan, formatter, lines, inNativeLoop: true, indent + 1);
+            lines.Add($"{pad}}}");
+        }
+
+        private string FormatNonRecursiveForInit(ForStatementSyntax forStmt, MarkedMethodPlan plan, ExprFormatter formatter)
+        {
+            if (forStmt.Declaration is { Variables.Count: > 0 } decl)
+            {
+                var sb = new StringBuilder();
+                for (var i = 0; i < decl.Variables.Count; i++)
+                {
+                    if (plan.Model.GetDeclaredSymbol(decl.Variables[i]) is not ILocalSymbol sym)
+                        continue;
+                    if (sb.Length > 0)
+                        sb.Append(", ");
+                    var rhs = decl.Variables[i].Initializer is { } init
+                        ? formatter.Format(init.Value)
+                        : "{}";
+                    sb.Append(frameSymbolMap[sym]).Append(" = ").Append(rhs);
+                }
+                return sb.ToString();
+            }
+            return FormatExprCommaList(forStmt.Initializers, formatter);
+        }
+
+        private static string FormatExprCommaList(SeparatedSyntaxList<ExpressionSyntax> list, ExprFormatter formatter)
+        {
+            var sb = new StringBuilder();
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (i > 0)
+                    sb.Append(", ");
+                sb.Append(formatter.Format(list[i]));
+            }
+            return sb.ToString();
         }
 
         private void EmitNonRecursiveLocal(
@@ -1387,8 +1911,36 @@ internal static class MarkedRecursionLowerer
             var headCase = AddCase(headPlace);
             var condExpr = LowerValueExpression(whileStmt.Condition, plan, formatter, ref headCase);
             headCase.Lines.Add($"if (!({condExpr})) {{ call->place = {exitPlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
+
+            loopStack.Push(new LoopTargets(exitPlace, headPlace));
             LowerStatement(whileStmt.Statement, hasFollowing: false, plan, formatter, ref headCase, headPlace);
+            loopStack.Pop();
             TerminateBranch(headCase.Lines, headPlace);
+
+            currentCase = AddCase(exitPlace);
+        }
+
+        private void LowerDoStatement(
+            DoStatementSyntax doStmt,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            ref CaseArm currentCase)
+        {
+            var bodyPlace = AllocatePlace();
+            var condPlace = AllocatePlace();
+            var exitPlace = AllocatePlace();
+            currentCase.Lines.Add($"call->place = {bodyPlace.ToString(CultureInfo.InvariantCulture)}; break;");
+
+            var bodyCase = AddCase(bodyPlace);
+            loopStack.Push(new LoopTargets(exitPlace, condPlace));
+            LowerStatement(doStmt.Statement, hasFollowing: false, plan, formatter, ref bodyCase, condPlace);
+            loopStack.Pop();
+            TerminateBranch(bodyCase.Lines, condPlace);
+
+            var condCase = AddCase(condPlace);
+            var condExpr = LowerValueExpression(doStmt.Condition, plan, formatter, ref condCase);
+            condCase.Lines.Add($"if ({condExpr}) {{ call->place = {bodyPlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
+            condCase.Lines.Add($"else {{ call->place = {exitPlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
 
             currentCase = AddCase(exitPlace);
         }
@@ -1401,6 +1953,7 @@ internal static class MarkedRecursionLowerer
         {
             EmitForInitIntoCase(forStmt, plan, formatter, ref currentCase);
             var headPlace = AllocatePlace();
+            var incrementPlace = AllocatePlace();
             var exitPlace = AllocatePlace();
             currentCase.Lines.Add($"call->place = {headPlace.ToString(CultureInfo.InvariantCulture)}; break;");
 
@@ -1410,10 +1963,18 @@ internal static class MarkedRecursionLowerer
                 var condExpr = LowerValueExpression(forStmt.Condition, plan, formatter, ref headCase);
                 headCase.Lines.Add($"if (!({condExpr})) {{ call->place = {exitPlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
             }
-            LowerStatement(forStmt.Statement, hasFollowing: false, plan, formatter, ref headCase, headPlace);
+            loopStack.Push(new LoopTargets(exitPlace, incrementPlace));
+            LowerStatement(forStmt.Statement, hasFollowing: false, plan, formatter, ref headCase, incrementPlace);
+            loopStack.Pop();
+            TerminateBranch(headCase.Lines, incrementPlace);
+
+            var incCase = AddCase(incrementPlace);
             for (var i = 0; i < forStmt.Incrementors.Count; i++)
-                headCase.Lines.Add(formatter.Format(forStmt.Incrementors[i]) + ";");
-            TerminateBranch(headCase.Lines, headPlace);
+            {
+                var incExpr = LowerValueExpression(forStmt.Incrementors[i], plan, formatter, ref incCase);
+                incCase.Lines.Add(incExpr + ";");
+            }
+            incCase.Lines.Add($"call->place = {headPlace.ToString(CultureInfo.InvariantCulture)}; break;");
 
             currentCase = AddCase(exitPlace);
         }
@@ -1437,7 +1998,10 @@ internal static class MarkedRecursionLowerer
                 }
             }
             for (var i = 0; i < forStmt.Initializers.Count; i++)
-                currentCase.Lines.Add(formatter.Format(forStmt.Initializers[i]) + ";");
+            {
+                var initExpr = LowerValueExpression(forStmt.Initializers[i], plan, formatter, ref currentCase);
+                currentCase.Lines.Add(initExpr + ";");
+            }
         }
 
         private string LowerValueExpression(
@@ -1454,10 +2018,41 @@ internal static class MarkedRecursionLowerer
                 ParenthesizedExpressionSyntax p => $"({LowerValueExpression(p.Expression, plan, formatter, ref currentCase)})",
                 InvocationExpressionSyntax inv => LowerInvocationValue(inv, plan, formatter, ref currentCase),
                 BinaryExpressionSyntax bin => LowerBinaryValue(bin, plan, formatter, ref currentCase),
-                PrefixUnaryExpressionSyntax pre => LowerPrefixUnaryValue(pre, plan, formatter, ref currentCase),
-                CastExpressionSyntax cast => LowerCastValue(cast, plan, formatter, ref currentCase),
+                ConditionalExpressionSyntax cond => LowerConditionalValue(cond, plan, formatter, ref currentCase),
+                PrefixUnaryExpressionSyntax pre => formatter.FormatPrefixUnaryOperand(pre, LowerValueExpression(pre.Operand, plan, formatter, ref currentCase)),
+                CastExpressionSyntax cast => formatter.FormatCastOperand(cast, LowerValueExpression(cast.Expression, plan, formatter, ref currentCase)),
                 _ => formatter.Format(expression)
             };
+        }
+
+        private string LowerConditionalValue(
+            ConditionalExpressionSyntax cond,
+            MarkedMethodPlan plan,
+            ExprFormatter formatter,
+            ref CaseArm currentCase)
+        {
+            var condExpr = LowerValueExpression(cond.Condition, plan, formatter, ref currentCase);
+            var resType = plan.Model.GetTypeInfo(cond).Type is { } ct ? formatType(ct) : "int";
+            var resField = AllocateTempField(resType);
+            var truePlace = AllocatePlace();
+            var falsePlace = AllocatePlace();
+            var joinPlace = AllocatePlace();
+
+            currentCase.Lines.Add($"if ({condExpr}) {{ call->place = {truePlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
+            currentCase.Lines.Add($"else {{ call->place = {falsePlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
+
+            var trueCase = AddCase(truePlace);
+            var trueVal = LowerValueExpression(cond.WhenTrue, plan, formatter, ref trueCase);
+            trueCase.Lines.Add($"call->{resField} = {trueVal};");
+            trueCase.Lines.Add($"call->place = {joinPlace.ToString(CultureInfo.InvariantCulture)}; break;");
+
+            var falseCase = AddCase(falsePlace);
+            var falseVal = LowerValueExpression(cond.WhenFalse, plan, formatter, ref falseCase);
+            falseCase.Lines.Add($"call->{resField} = {falseVal};");
+            falseCase.Lines.Add($"call->place = {joinPlace.ToString(CultureInfo.InvariantCulture)}; break;");
+
+            currentCase = AddCase(joinPlace);
+            return $"call->{resField}";
         }
 
         private string LowerInvocationValue(
@@ -1469,7 +2064,7 @@ internal static class MarkedRecursionLowerer
             if (TryGetComponentCallee(inv, plan.Model, out var callee))
             {
                 EmitPushAndResume(inv, callee, plan, formatter, ref currentCase);
-                return "value";
+                return GetReturnValueExpr(callee);
             }
 
             var loweredArgs = LowerArgumentList(inv.ArgumentList.Arguments, plan, formatter, ref currentCase);
@@ -1486,6 +2081,9 @@ internal static class MarkedRecursionLowerer
             ref CaseArm currentCase)
         {
             var rightHasRec = ContainsComponentCall(bin.Right, plan.Model);
+            if (rightHasRec && (bin.IsKind(SyntaxKind.LogicalAndExpression) || bin.IsKind(SyntaxKind.LogicalOrExpression)))
+                return LowerShortCircuitBinary(bin, plan, formatter, ref currentCase);
+
             var leftText = LowerValueExpression(bin.Left, plan, formatter, ref currentCase);
             if (rightHasRec && NeedsPreservationAcrossCall(bin.Left, leftText))
             {
@@ -1499,31 +2097,30 @@ internal static class MarkedRecursionLowerer
             return formatter.FormatBinaryOperands(bin, leftText, rightText);
         }
 
-        private string LowerPrefixUnaryValue(
-            PrefixUnaryExpressionSyntax pre,
+        private string LowerShortCircuitBinary(
+            BinaryExpressionSyntax bin,
             MarkedMethodPlan plan,
             ExprFormatter formatter,
             ref CaseArm currentCase)
         {
-            var inner = LowerValueExpression(pre.Operand, plan, formatter, ref currentCase);
-            var type = plan.Model.GetTypeInfo(pre).Type?.SpecialType ?? SpecialType.None;
-            if (pre.IsKind(SyntaxKind.UnaryMinusExpression) && type == SpecialType.System_Int32)
-            {
-                usesIntHelpers = true;
-                return $"csharp2cuda_i32_neg({inner})";
-            }
-            return $"({pre.OperatorToken.ValueText}{inner})";
-        }
+            var isAnd = bin.IsKind(SyntaxKind.LogicalAndExpression);
+            var leftText = LowerValueExpression(bin.Left, plan, formatter, ref currentCase);
+            var resField = AllocateTempField("bool");
+            var rhsPlace = AllocatePlace();
+            var joinPlace = AllocatePlace();
 
-        private string LowerCastValue(
-            CastExpressionSyntax cast,
-            MarkedMethodPlan plan,
-            ExprFormatter formatter,
-            ref CaseArm currentCase)
-        {
-            var inner = LowerValueExpression(cast.Expression, plan, formatter, ref currentCase);
-            var targetType = plan.Model.GetTypeInfo(cast).Type is { } t ? formatType(t) : cast.Type.ToString();
-            return $"({targetType})({inner})";
+            var shortCond = isAnd ? $"!({leftText})" : leftText;
+            var shortVal = isAnd ? "false" : "true";
+            currentCase.Lines.Add($"if ({shortCond}) {{ call->{resField} = {shortVal}; call->place = {joinPlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
+            currentCase.Lines.Add($"else {{ call->place = {rhsPlace.ToString(CultureInfo.InvariantCulture)}; break; }}");
+
+            var rhsCase = AddCase(rhsPlace);
+            var rightText = LowerValueExpression(bin.Right, plan, formatter, ref rhsCase);
+            rhsCase.Lines.Add($"call->{resField} = ({rightText});");
+            rhsCase.Lines.Add($"call->place = {joinPlace.ToString(CultureInfo.InvariantCulture)}; break;");
+
+            currentCase = AddCase(joinPlace);
+            return $"call->{resField}";
         }
 
         private List<string> LowerArgumentList(
@@ -1575,7 +2172,7 @@ internal static class MarkedRecursionLowerer
 
         private void EmitPushGuard(List<string> lines, string frameVar)
         {
-            var retText = isVoidReturn ? "return;" : "return value;";
+            var retText = returnStorageKind == ReturnStorageKind.Void ? "return;" : "return value;";
             var oomText = oomErrorCode.ToString(CultureInfo.InvariantCulture);
             lines.Add($"if (!csharp2cuda_push(calls, {frameVar}, memory, memory_length, memory_used, error, {oomText})) {retText}");
         }
@@ -1607,10 +2204,12 @@ internal static class MarkedRecursionLowerer
         }
 
         private static bool EndsWithControlTransfer(List<string> lines) =>
-            lines.Count > 0 && lines[^1].EndsWith("break;", StringComparison.Ordinal);
+            lines.Count > 0 &&
+            (lines[^1].EndsWith("break;", StringComparison.Ordinal) ||
+             lines[^1].EndsWith("goto c2c_next_step;", StringComparison.Ordinal));
 
         private static bool NeedsPreservationAcrossCall(ExpressionSyntax syntax, string loweredText) =>
-            string.Equals(loweredText, "value", StringComparison.Ordinal) ||
+            loweredText.StartsWith("value", StringComparison.Ordinal) ||
             syntax is not (LiteralExpressionSyntax or IdentifierNameSyntax);
 
         private bool HasLaterComponentCall(SeparatedSyntaxList<ArgumentSyntax> args, int fromIndex, SemanticModel model)
@@ -1647,7 +2246,7 @@ internal static class MarkedRecursionLowerer
             return false;
         }
 
-        private string EmitFrameStruct()
+        private string EmitFrameAndReturnStructs()
         {
             var sb = new StringBuilder();
             sb.Append("struct ").Append(frameStructName).Append(newLine);
@@ -1656,6 +2255,15 @@ internal static class MarkedRecursionLowerer
             for (var i = 0; i < frameFields.Count; i++)
                 sb.Append("    ").Append(frameFields[i].CType).Append(' ').Append(frameFields[i].Name).Append(';').Append(newLine);
             sb.Append("};").Append(newLine);
+
+            if (returnStorageKind == ReturnStorageKind.Heterogeneous)
+            {
+                sb.Append("struct ").Append(returnStructName).Append(newLine);
+                sb.Append('{').Append(newLine);
+                for (var i = 0; i < returnFields.Count; i++)
+                    sb.Append("    ").Append(returnFields[i].CType).Append(' ').Append(returnFields[i].Name).Append(';').Append(newLine);
+                sb.Append("};").Append(newLine);
+            }
             return sb.ToString();
         }
 
@@ -1675,7 +2283,7 @@ internal static class MarkedRecursionLowerer
         {
             var sb = new StringBuilder();
             sb.Append("__device__ ")
-                .Append(returnValueType)
+                .Append(dispatcherReturnType)
                 .Append(' ')
                 .Append(dispatcherName)
                 .Append('(')
@@ -1690,14 +2298,14 @@ internal static class MarkedRecursionLowerer
 
         private void EmitStateMachineLoop(StringBuilder sb)
         {
+            var isVoid = returnStorageKind == ReturnStorageKind.Void;
+            var retText = isVoid ? "return;" : "return value;";
             sb.Append("    csharp2cuda_stack<").Append(frameStructName).Append("> calls_storage = {};").Append(newLine);
             sb.Append("    csharp2cuda_stack<").Append(frameStructName).Append(">* calls = &calls_storage;").Append(newLine);
-            if (!isVoidReturn)
-                sb.Append("    ").Append(returnValueType).Append(" value = {};").Append(newLine);
-            var retText = isVoidReturn ? "return;" : "return value;";
-            var oomText = oomErrorCode.ToString(CultureInfo.InvariantCulture);
+            if (!isVoid)
+                sb.Append("    ").Append(dispatcherReturnType).Append(" value = {};").Append(newLine);
             sb.Append("    if (!csharp2cuda_push(calls, init_call, memory, memory_length, memory_used, error, ")
-                .Append(oomText)
+                .Append(oomErrorCode.ToString(CultureInfo.InvariantCulture))
                 .Append(")) ")
                 .Append(retText)
                 .Append(newLine);
@@ -1709,8 +2317,10 @@ internal static class MarkedRecursionLowerer
             sb.Append("        {").Append(newLine);
             EmitCaseArms(sb);
             sb.Append("        }").Append(newLine);
+            if (usesNextStepLabel)
+                sb.Append("    c2c_next_step:;").Append(newLine);
             sb.Append("    }").Append(newLine);
-            if (!isVoidReturn)
+            if (!isVoid)
                 sb.Append("    return value;").Append(newLine);
         }
 
