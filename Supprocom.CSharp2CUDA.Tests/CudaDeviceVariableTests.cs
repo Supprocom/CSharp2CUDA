@@ -132,7 +132,7 @@ public sealed class CudaDeviceVariableTests
     public void Row6ConstantMemoryScalarEmitsConstantWithInitializer()
     {
         var result = TranspileModule("""
-            [CudaConstantMemory]
+            [CudaConstant]
             private static float C = 1.5f;
 
             [CudaGlobal(Name = "k")]
@@ -149,7 +149,7 @@ public sealed class CudaDeviceVariableTests
     public void Row7WritingConstantMemoryReportsCS2CUDA031()
     {
         var result = TranspileModule("""
-            [CudaConstantMemory]
+            [CudaConstant]
             private static float C = 1.5f;
 
             [CudaGlobal(Name = "k")]
@@ -249,7 +249,7 @@ public sealed class CudaDeviceVariableTests
     public void Row12ConstantMemoryReadOnlyScalarEmitsConstantDeclaration()
     {
         var result = TranspileModule("""
-            [CudaConstantMemory]
+            [CudaConstant]
             private static readonly int G = 10;
 
             [CudaGlobal(Name = "k")]
@@ -319,7 +319,7 @@ public sealed class CudaDeviceVariableTests
             public struct Outer { public int x; public Inner inner; }
             public struct Inner { public int y; }
 
-            [CudaConstantMemory]
+            [CudaConstant]
             private static Outer C;
 
             [CudaGlobal(Name = "k")]
@@ -339,7 +339,7 @@ public sealed class CudaDeviceVariableTests
             public struct Outer { public int x; public Inner inner; }
             public struct Inner { public int y; }
 
-            [CudaConstantMemory]
+            [CudaConstant]
             private static Outer C;
 
             [CudaGlobal(Name = "k")]
@@ -358,7 +358,7 @@ public sealed class CudaDeviceVariableTests
         var result = TranspileModule("""
             public struct Item { public int x; }
 
-            [CudaConstantMemory(Length = 4)]
+            [CudaConstant(Length = 4)]
             private static readonly Item[] Arr = new Item[4];
 
             [CudaGlobal(Name = "k")]
@@ -377,7 +377,7 @@ public sealed class CudaDeviceVariableTests
         var byRefResult = TranspileModule("""
             public struct Item { public int x; }
 
-            [CudaConstantMemory]
+            [CudaConstant]
             private static Item C;
 
             [CudaDevice]
@@ -395,7 +395,7 @@ public sealed class CudaDeviceVariableTests
         var atomicScalarResult = TranspileModule("""
             public struct Item { public int x; }
 
-            [CudaConstantMemory]
+            [CudaConstant]
             private static Item C;
 
             [CudaGlobal(Name = "k")]
@@ -409,7 +409,7 @@ public sealed class CudaDeviceVariableTests
         var atomicArrayResult = TranspileModule("""
             public struct Item { public int x; }
 
-            [CudaConstantMemory(Length = 4)]
+            [CudaConstant(Length = 4)]
             private static readonly Item[] Arr = new Item[4];
 
             [CudaGlobal(Name = "k")]
@@ -465,7 +465,7 @@ public sealed class CudaDeviceVariableTests
                 public int* Ptr;
             }
 
-            [CudaConstantMemory]
+            [CudaConstant]
             private static readonly Params C;
 
             [CudaGlobal(Name = "k")]

@@ -215,7 +215,7 @@ public sealed class CudaFunctionsLowererPerfRegressionTests
     public void ClusterTileCutileHintsAndDeviceVariablesAreDeterministic()
     {
         var (first, second) = TranspileTwice("""
-            [CudaConstantMemory]
+            [CudaConstant]
             private static readonly int[] Table = [1, 2, 3, 4];
 
             [CudaDeviceMemory]
