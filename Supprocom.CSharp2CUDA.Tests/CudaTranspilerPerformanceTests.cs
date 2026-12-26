@@ -81,8 +81,8 @@ public sealed class CudaTranspilerPerformanceTests
             };
 
             var tasks = new Task<CudaTranspilationResult>[6];
-            for (var index = 0; index < tasks.Length; index++)
-                tasks[index] = Task.Run(() => CudaTranspiler.Transpile(compilation, options));
+            foreach (ref var slot in tasks.AsSpan())
+                slot = Task.Run(() => CudaTranspiler.Transpile(compilation, options));
             var results = await Task.WhenAll(tasks).ConfigureAwait(true);
 
             var baseline = results[0];
@@ -155,7 +155,7 @@ public sealed class CudaTranspilerPerformanceTests
             var suffix = index.ToString("D2", CultureInfo.InvariantCulture);
             var addend = (index + 1).ToString(CultureInfo.InvariantCulture);
             helpers.AppendLine("    [CudaDevice]");
-            helpers.AppendLine($"    private static int Helper{suffix}(int value) => value + {addend};");
+            helpers.AppendLine(CultureInfo.InvariantCulture, $"    private static int Helper{suffix}(int value) => value + {addend};");
             helpers.AppendLine();
         }
         return $$"""

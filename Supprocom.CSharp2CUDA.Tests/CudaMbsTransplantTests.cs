@@ -199,9 +199,9 @@ public sealed class CudaMbsTransplantTests : IDisposable
         using var startGate = new ManualResetEventSlim(false);
 
         var tasks = new Task<CudaTranspilationResult>[workerCount];
-        for (var index = 0; index < workerCount; index++)
+        foreach (ref var slot in tasks.AsSpan())
         {
-            tasks[index] = Task.Run(() =>
+            slot = Task.Run(() =>
             {
                 ready.Signal();
                 startGate.Wait();
@@ -216,11 +216,11 @@ public sealed class CudaMbsTransplantTests : IDisposable
         var baseline = results[0];
         Assert.True(baseline.Succeeded, FormatDiagnostics(baseline.Diagnostics));
         var baselineHash = Sha256Hex(baseline.Source);
-        for (var index = 0; index < results.Length; index++)
+        foreach (var result in results)
         {
-            Assert.True(results[index].Succeeded, FormatDiagnostics(results[index].Diagnostics));
-            Assert.Equal(baseline.Source, results[index].Source, StringComparer.Ordinal);
-            Assert.Equal(baselineHash, Sha256Hex(results[index].Source), StringComparer.Ordinal);
+            Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+            Assert.Equal(baseline.Source, result.Source, StringComparer.Ordinal);
+            Assert.Equal(baselineHash, Sha256Hex(result.Source), StringComparer.Ordinal);
         }
 
         var stats = cache.GetStatistics();
@@ -240,9 +240,9 @@ public sealed class CudaMbsTransplantTests : IDisposable
         using var startGate = new ManualResetEventSlim(false);
 
         var tasks = new Task<(CSharpCompilation Compilation, CudaTranspilationResult Result)>[workerCount];
-        for (var index = 0; index < workerCount; index++)
+        foreach (ref var slot in tasks.AsSpan())
         {
-            tasks[index] = Task.Run(() =>
+            slot = Task.Run(() =>
             {
                 var compilation = CreateMatchingCompilation(WarningKernelSource, "ConcurrentWarn.cs", compOpts);
                 ready.Signal();
@@ -260,9 +260,8 @@ public sealed class CudaMbsTransplantTests : IDisposable
         Assert.True(baseline.Succeeded, FormatDiagnostics(baseline.Diagnostics));
         var baselineWarn = FindDiagnosticById(baseline.Diagnostics, "CS2CUDA058");
 
-        for (var index = 0; index < outcomes.Length; index++)
+        foreach (var (callerComp, result) in outcomes)
         {
-            var (callerComp, result) = outcomes[index];
             Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
             Assert.Equal(baseline.Source, result.Source, StringComparer.Ordinal);
             var warn = FindDiagnosticById(result.Diagnostics, "CS2CUDA058");

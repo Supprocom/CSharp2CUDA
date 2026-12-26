@@ -446,13 +446,14 @@ public sealed class CudaCacheStressAndDeterminismTests
 
             var outputs = RunEightConcurrentWorkers(kernelPaths, sharedCache);
 
-            for (var worker = 0; worker < outputs.Length; worker++)
+            foreach (var workerOutputs in outputs)
             {
-                for (var kernelIndex = 0; kernelIndex < kernelPaths.Length; kernelIndex++)
+                var kernelIndex = 0;
+                foreach (var actual in workerOutputs)
                 {
-                    var actual = outputs[worker][kernelIndex];
                     Assert.NotNull(actual);
                     AssertIdenticalResult(golden[kernelIndex], actual);
+                    kernelIndex++;
                 }
             }
 
@@ -664,10 +665,12 @@ public sealed class CudaCacheStressAndDeterminismTests
         var uncached = new CudaTranspilationCache(maxMemoryEntries: 0);
         var options = new CudaTranspilationOptions { Cache = uncached };
         var golden = new CudaTranspilationResult[kernelPaths.Length];
-        for (var index = 0; index < kernelPaths.Length; index++)
+        var index = 0;
+        foreach (var kernelPath in kernelPaths)
         {
-            golden[index] = CudaTranspiler.TranspileFile(kernelPaths[index], options: options);
-            Assert.True(golden[index].Succeeded, FormatDiagnostics(golden[index].Diagnostics));
+            var result = CudaTranspiler.TranspileFile(kernelPath, options: options);
+            Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+            golden[index++] = result;
         }
         return golden;
     }
@@ -678,8 +681,8 @@ public sealed class CudaCacheStressAndDeterminismTests
     {
         const int workerCount = 8;
         var outputs = new CudaTranspilationResult?[workerCount][];
-        for (var worker = 0; worker < workerCount; worker++)
-            outputs[worker] = new CudaTranspilationResult?[kernelPaths.Length];
+        foreach (ref var workerOutputs in outputs.AsSpan())
+            workerOutputs = new CudaTranspilationResult?[kernelPaths.Length];
 
         var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = workerCount };
         var loopResult = Parallel.For(0, workerCount, parallelOptions, workerIndex =>
