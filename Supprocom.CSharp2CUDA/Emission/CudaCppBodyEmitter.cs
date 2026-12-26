@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Semantics;
@@ -11,7 +12,10 @@ internal sealed class CudaCppBodyEmitter(
     CudaSourcePathMapper sourceMapper,
     bool emitLineDirectives)
 {
+    private const int CachedIndentLevels = 32;
+    private static readonly string IndentSpaces = new(' ', CachedIndentLevels * 4);
     private readonly StringBuilder output = new();
+    private StringBuilder? directiveBuffer;
     private readonly List<CudaSourceMapEntry> sourceMap = [];
     private readonly Stack<LoopEmissionContext> loops = [];
     private int indentation;
@@ -25,8 +29,11 @@ internal sealed class CudaCppBodyEmitter(
     public CudaBodyEmission Emit(CudaFunctionBodyIr body)
     {
         EmitStatement(body.Body);
+        var length = output.Length;
+        while (length > 0 && output[length - 1] is '\r' or '\n')
+            length--;
         return new CudaBodyEmission(
-            output.ToString().TrimEnd('\r', '\n'),
+            output.ToString(0, length),
             sourceMap.ToImmutableArray());
     }
 
@@ -99,10 +106,14 @@ internal sealed class CudaCppBodyEmitter(
                 WriteIndentedLine("break;");
                 break;
             case CudaGotoStatementIr branch:
-                WriteIndentedLine($"goto {branch.Label};");
+                WriteIndent();
+                output.Append("goto ").Append(branch.Label);
+                WriteLine(";");
                 break;
             case CudaLabelStatementIr label:
-                WriteIndentedLine($"{label.Label}:;");
+                WriteIndent();
+                output.Append(label.Label);
+                WriteLine(":;");
                 break;
             case CudaContinueStatementIr:
                 EmitContinue();
@@ -154,9 +165,9 @@ internal sealed class CudaCppBodyEmitter(
                     .Append(array.BindingName)
                     .Append('(')
                     .Append(array.Name)
-                    .Append(", ")
-                    .Append(array.Length.ToString(CultureInfo.InvariantCulture))
-                    .Append(", false)");
+                    .Append(", ");
+                AppendInt(output, array.Length);
+                output.Append(", false)");
                 break;
             case CudaFixedArrayBindingKind.ReadOnlyView:
                 output.Append("csharp2cuda_readonly_array_view<")
@@ -165,9 +176,9 @@ internal sealed class CudaCppBodyEmitter(
                     .Append(array.BindingName)
                     .Append('(')
                     .Append(array.Name)
-                    .Append(", ")
-                    .Append(array.Length.ToString(CultureInfo.InvariantCulture))
-                    .Append(", false)");
+                    .Append(", ");
+                AppendInt(output, array.Length);
+                output.Append(", false)");
                 break;
             default:
                 throw new InvalidOperationException(
@@ -186,9 +197,9 @@ internal sealed class CudaCppBodyEmitter(
         output.Append(array.ElementTypeName)
             .Append(' ')
             .Append(array.Name)
-            .Append('[')
-            .Append(array.Length.ToString(CultureInfo.InvariantCulture))
-            .Append(']');
+            .Append('[');
+        AppendInt(output, array.Length);
+        output.Append(']');
 
         if (!array.Initializers.IsEmpty)
         {
@@ -240,14 +251,14 @@ internal sealed class CudaCppBodyEmitter(
                     .Append(storage.ElementTypeName)
                     .Append(' ')
                     .Append(storage.Name)
-                    .Append('[')
-                    .Append(storage.Length.ToString(CultureInfo.InvariantCulture))
-                    .Append(']');
+                    .Append('[');
+                AppendInt(output, storage.Length);
+                output.Append(']');
                 break;
             case CudaStorageKind.DynamicSharedBytes:
-                output.Append("extern __shared__ __align__(")
-                    .Append(storage.Alignment.ToString(CultureInfo.InvariantCulture))
-                    .Append(") unsigned char ")
+                output.Append("extern __shared__ __align__(");
+                AppendInt(output, storage.Alignment);
+                output.Append(") unsigned char ")
                     .Append(storage.Name)
                     .Append("[]");
                 break;
@@ -384,7 +395,16 @@ internal sealed class CudaCppBodyEmitter(
         {
             EmitLocation(section.Location);
             foreach (var label in section.Labels)
-                WriteIndentedLine(label is null ? "default:" : $"case {label}:");
+            {
+                if (label is null)
+                {
+                    WriteIndentedLine("default:");
+                    continue;
+                }
+                WriteIndent();
+                output.Append("case ").Append(label);
+                WriteLine(":");
+            }
             indentation++;
             foreach (var statement in section.Statements)
                 EmitStatement(statement);
@@ -447,20 +467,18 @@ internal sealed class CudaCppBodyEmitter(
     {
         if (unroll is not { } pragma)
             return;
-        var text = pragma.Count is { } count
-            ? $"#pragma unroll {count.ToString(CultureInfo.InvariantCulture)}"
-            : "#pragma unroll";
         WriteIndent();
-        output.Append(text).Append(newLine);
+        output.Append("#pragma unroll");
+        if (pragma.Count is { } count)
+        {
+            output.Append(' ');
+            AppendInt(output, count);
+        }
+        output.Append(newLine);
         if (emitLineDirectives && current is { } wanted)
         {
             if (assumed != wanted)
-            {
-                var directive = "#line " + wanted.Line.ToString(CultureInfo.InvariantCulture) +
-                    " \"" + CudaSourcePathMapper.EscapeDirectivePath(wanted.Path) + "\"" + newLine;
-                output.Insert(lineStart, directive);
-                generatedLine++;
-            }
+                InsertLineDirective(wanted);
             // Keep assumed == wanted so no #line directive separates the pragma from the loop header.
             assumed = wanted;
         }
@@ -478,7 +496,16 @@ internal sealed class CudaCppBodyEmitter(
         WriteLine(text);
     }
 
-    private void WriteIndent() => output.Append(' ', indentation * 4);
+    private void WriteIndent()
+    {
+        var count = indentation * 4;
+        if (count == 0)
+            return;
+        if (count <= IndentSpaces.Length)
+            output.Append(IndentSpaces.AsSpan(0, count));
+        else
+            output.Append(' ', count);
+    }
 
     private void EmitLocation(Location location)
     {
@@ -496,12 +523,7 @@ internal sealed class CudaCppBodyEmitter(
         if (emitLineDirectives && current is { } wanted)
         {
             if (assumed != wanted)
-            {
-                var directive = "#line " + wanted.Line.ToString(CultureInfo.InvariantCulture) +
-                    " \"" + CudaSourcePathMapper.EscapeDirectivePath(wanted.Path) + "\"" + newLine;
-                output.Insert(lineStart, directive);
-                generatedLine++;
-            }
+                InsertLineDirective(wanted);
             assumed = (wanted.Path, wanted.Line + 1);
         }
         else if (assumed is { } counted)
@@ -509,11 +531,32 @@ internal sealed class CudaCppBodyEmitter(
             assumed = (counted.Path, counted.Line + 1);
         }
 
-        foreach (var (path, line) in unmapped)
-            sourceMap.Add(new CudaSourceMapEntry(path, line, generatedLine));
+        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(unmapped))
+            sourceMap.Add(new CudaSourceMapEntry(entry.Path, entry.Line, generatedLine));
         unmapped.Clear();
         generatedLine++;
         lineStart = output.Length;
+    }
+
+    private void InsertLineDirective((string Path, int Line) wanted)
+    {
+        var buffer = directiveBuffer ??= new StringBuilder();
+        buffer.Clear();
+        buffer.Append("#line ");
+        AppendInt(buffer, wanted.Line);
+        buffer.Append(" \"")
+            .Append(CudaSourcePathMapper.EscapeDirectivePath(wanted.Path))
+            .Append('"')
+            .Append(newLine);
+        output.Insert(lineStart, buffer.ToString());
+        generatedLine++;
+    }
+
+    private static void AppendInt(StringBuilder target, int value)
+    {
+        Span<char> buffer = stackalloc char[11];
+        if (value.TryFormat(buffer, out var written, default, CultureInfo.InvariantCulture))
+            target.Append(buffer[..written]);
     }
 
     private sealed class LoopEmissionContext(string? label)
