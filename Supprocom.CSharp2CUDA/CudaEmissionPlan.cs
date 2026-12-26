@@ -12,7 +12,7 @@ using Supprocom.CSharp2CUDA.Semantics;
 
 namespace Supprocom.CSharp2CUDA;
 
-internal sealed class CudaEmissionPlan
+internal sealed partial class CudaEmissionPlan
 {
     public const int MaximumFixedLocalElementCount = 1024;
 
@@ -591,6 +591,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             nameof(Cuda.Exp) => new(CudaCallKind.Direct, "exp"),
             nameof(Cuda.Pow) => new(CudaCallKind.Direct, "pow"),
             nameof(Cuda.NaN) => new(CudaCallKind.NaN, "nan"),
+            nameof(Cuda.Unroll) => new(CudaCallKind.Unroll, string.Empty),
             _ => null
         };
 
@@ -839,6 +840,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             readOnly = !IsViewParameterWritable(parameter);
         var prefix = parameter.RefKind == RefKind.In ? "const " : string.Empty;
         var suffix = parameter.RefKind == RefKind.None ? string.Empty : "*";
+        if (IsGridConstantParameter(function, parameter))
+        {
+            prefix = string.Empty;
+            suffix = string.Empty;
+        }
         return prefix + FormatType(
             parameter.Type,
             readOnly,
@@ -937,6 +943,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
+        ValidateManagedVariableAddresses();
+        FinalizeDeviceVariables();
         AnalyzeCaptures(functions);
         ValidateTableUnchanged();
         AnalyzeViewParameters(functions);
@@ -1038,7 +1046,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                             isInferred: false);
                     break;
                 case FieldDeclarationSyntax field:
-                    if (HasCudaConstantContract(unit.Model, field))
+                    if (HasDeviceVariableAttribute(unit.Model, field))
+                        RegisterDeviceVariable(unit.Model, field);
+                    else if (HasCudaConstantContract(unit.Model, field))
                         RegisterConstantArray(unit, field, constants);
                     break;
             }
@@ -1779,6 +1789,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         ICollection<CudaStructPlan> structures)
     {
         var queue = new Queue<ITypeSymbol>();
+        foreach (ref readonly var variable in CollectionsMarshal.AsSpan(pendingDeviceVariables))
+            queue.Enqueue(variable.ElementType ?? variable.Symbol.Type);
         foreach (var function in functions)
         {
             queue.Enqueue(function.Symbol.ReturnType);
@@ -1911,7 +1923,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             externalDevice is not null,
             isInferred)
         {
-            Inlining = GetInlining(symbol)
+            Inlining = GetInlining(symbol),
+            HasAsmAttribute = GetAttribute(symbol, AsmAttributeName) is not null
         };
         functions.Add(function);
         functionPlans[symbol] = function;
@@ -1926,7 +1939,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             identifierNames[definitionSymbol.Parameters[parameter.Ordinal]] = parameterName;
         }
 
-        if (!external && syntax.Body is not null)
+        if (!external && !function.HasAsmAttribute && syntax.Body is not null)
         {
             foreach (var variable in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<VariableDeclaratorSyntax>())
             {
@@ -2287,6 +2300,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     private void RegisterStructField(CudaStructPlan structure, FieldDeclarationSyntax field)
     {
+        if (HasDeviceVariableAttribute(structure.Model, field))
+        {
+            RegisterDeviceVariable(structure.Model, field);
+            return;
+        }
         if (field.Modifiers.Any(modifier => !FieldModifiers.Contains(modifier.Kind())) ||
             !HasOnlyAttributes(
                 field.AttributeLists,
@@ -2686,7 +2704,14 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 ExternalDeviceAttributeName,
                 DeviceAttributeName,
                 GlobalAttributeName,
-                InlineAttributeName)))
+                InlineAttributeName,
+                LaunchBoundsAttributeName,
+                MaxRegistersAttributeName,
+                CudaFunctionQualifiers.ClusterDimsAttributeName,
+                NvPureAttributeName,
+                NvAbiAttributeName,
+                MmaThroughputAttributeName,
+                AsmAttributeName)))
         {
             ReportUnsupportedSyntax(syntax.Node);
         }
@@ -2715,6 +2740,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
         }
 
+        ValidateFunctionQualifiersAndAsm(function);
+
         if (function.HasDeviceAttribute && function.HasGlobalAttribute)
         {
             diagnostics.Add(Diagnostic.Create(
@@ -2732,6 +2759,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         else if (!function.IsExternal &&
             !function.HasDeviceAttribute &&
             !function.HasGlobalAttribute &&
+            !function.HasAsmAttribute &&
             !function.IsInferred)
         {
             diagnostics.Add(Diagnostic.Create(
@@ -2749,7 +2777,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     private void ValidateFunctionSignatureAndBody(CudaFunctionPlan function)
     {
         var syntax = function.Syntax;
-        if (!function.IsExternal && syntax.OperationRoots.Count == 0)
+        if (!function.IsExternal && !function.HasAsmAttribute && syntax.OperationRoots.Count == 0)
         {
             ReportUnsupportedSyntax(syntax.Node);
         }
@@ -2783,7 +2811,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
 
-        if (!function.IsExternal && syntax.Body is not null)
+        if (!function.IsExternal && !function.HasAsmAttribute && syntax.Body is not null)
         {
             foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                          .OfType<LocalDeclarationStatementSyntax>())
@@ -2793,7 +2821,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                     ValidateFixedLocalArrayEscape(function, fixedArray);
             }
         }
-        if (!function.IsExternal)
+        if (!function.IsExternal && !function.HasAsmAttribute)
         {
             ValidateArrayRangeEscapes(function);
             ValidateExpandedParamsEscapes(function);
@@ -3832,8 +3860,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     {
         var syntax = function.Syntax.ParameterList.Parameters[parameter.Ordinal];
         var readOnly = HasAttribute(parameter, ReadOnlyAttributeName);
+        var restrict = HasAttribute(parameter, RestrictAttributeName);
+        var gridConstant = HasAttribute(parameter, GridConstantAttributeName);
+        var asmOperand = HasAttribute(parameter, AsmOperandAttributeName);
         usesReadOnly |= readOnly;
-        if (!HasOnlyAttributes(syntax.AttributeLists, ReadOnlyAttributeName) ||
+        if (!HasOnlyAttributes(
+                syntax.AttributeLists,
+                ReadOnlyAttributeName,
+                RestrictAttributeName,
+                GridConstantAttributeName,
+                AsmOperandAttributeName) ||
             syntax.Type is null && !function.IsAnonymousFunction ||
             parameter.IsThis && !function.IsInferred ||
             syntax.Modifiers.Any(modifier =>
@@ -3847,6 +3883,13 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             ReportUnsupportedSyntax(syntax);
         }
 
+        if (gridConstant && (function.Kind != CudaFunctionKind.Global || parameter.RefKind != RefKind.In))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidGridConstant,
+                syntax.GetLocation()));
+        }
+
         var isAbiBoundary = function.Kind == CudaFunctionKind.Global || function.IsExternal;
         if (isAbiBoundary && ContainsDeviceInternalAbiType(
                 parameter.Type,
@@ -3858,7 +3901,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 parameter.Type.ToDisplayString()));
         }
         else if (function.Kind == CudaFunctionKind.Global &&
-            (parameter.RefKind != RefKind.None || IsArrayViewType(parameter.Type)))
+            ((parameter.RefKind != RefKind.None && !gridConstant) || IsArrayViewType(parameter.Type)))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidKernelParameter,
@@ -3881,6 +3924,19 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 CudaDiagnostics.InvalidReadOnlyParameter,
                 syntax.GetLocation(),
                 syntax.Identifier.ValueText));
+        }
+        if (restrict && parameter.Type is not IPointerTypeSymbol)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidRestrictParameter,
+                syntax.GetLocation(),
+                syntax.Identifier.ValueText));
+        }
+        if (asmOperand && !function.HasAsmAttribute)
+        {
+            ReportInvalidAsm(
+                function,
+                $"parameter '{parameter.Name}' cannot use CudaAsmOperand without CudaAsm");
         }
 
         if (parameter.RefKind != RefKind.None &&
@@ -4357,7 +4413,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         do
         {
             changed = false;
-            foreach (var function in Functions.Where(static function => !function.IsExternal))
+            foreach (var function in Functions.Where(static function => !function.IsExternal && !function.HasAsmAttribute))
             {
                 if (!pureFunctions.Contains(function.Symbol) && IsFunctionPure(function))
                     changed |= pureFunctions.Add(function.Symbol);
@@ -5002,7 +5058,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     {
         if (!functionPlans.TryGetValue(method, out var function))
             return IsPureCall(method);
-        if (function.IsExternal)
+        if (function.IsExternal || function.HasAsmAttribute)
             return function.IsPureExternal;
         if (!seen.Add(method))
             return true;
@@ -5711,7 +5767,14 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         (GetAttribute(symbol, ExternalAttributeName) is not null ||
          GetAttribute(symbol, ExternalDeviceAttributeName) is not null ||
          GetAttribute(symbol, DeviceAttributeName) is not null ||
-         GetAttribute(symbol, GlobalAttributeName) is not null);
+         GetAttribute(symbol, GlobalAttributeName) is not null ||
+         GetAttribute(symbol, LaunchBoundsAttributeName) is not null ||
+         GetAttribute(symbol, MaxRegistersAttributeName) is not null ||
+         GetAttribute(symbol, NvPureAttributeName) is not null ||
+         GetAttribute(symbol, NvAbiAttributeName) is not null ||
+         GetAttribute(symbol, MmaThroughputAttributeName) is not null ||
+         GetAttribute(symbol, AsmAttributeName) is not null ||
+         CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, CudaFunctionQualifiers.ClusterDimsAttributeName) is not null);
 
     private bool HasCudaConstantContract(
         SemanticModel model,
@@ -5739,7 +5802,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         while (queue.Count > 0)
         {
             var function = queue.Dequeue();
-            if (!visited.Add(function.Symbol) || function.IsExternal)
+            if (!visited.Add(function.Symbol) || function.IsExternal || function.HasAsmAttribute)
                 continue;
 
             foreach (var invocation in EnumerateCallSites(function))
@@ -6187,8 +6250,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         });
 
     private static IEnumerable<IOperation> EnumerateFunctionOperations(CudaFunctionPlan function) =>
-        function.Syntax.OperationRoots.SelectMany(root =>
-            function.Model.GetOperation(root) is { } operation ? EnumerateOperations(operation) : []);
+        function.HasAsmAttribute
+            ? []
+            : function.Syntax.OperationRoots.SelectMany(root =>
+                function.Model.GetOperation(root) is { } operation ? EnumerateOperations(operation) : []);
 
     private static IEnumerable<IOperation> EnumerateOperations(IOperation operation)
     {

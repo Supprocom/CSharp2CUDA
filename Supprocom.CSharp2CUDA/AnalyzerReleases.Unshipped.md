@@ -32,3 +32,9 @@ CS2CUDA060 | Supprocom.CSharp2CUDA | Warning | Reports per-thread local or stack
 CS2CUDA061 | Supprocom.CSharp2CUDA | Error | Reports a method that has no CUDA translation.
 CS2CUDA063 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDAOutputPath that is not used.
 CS2CUDA064 | Supprocom.CSharp2CUDA | Error | Reports an address of a member that is not aligned for CUDA.
+CS2CUDA065 | Supprocom.CSharp2CUDA | Error | Reports CudaRestrict used on a parameter that is not a pointer.
+CS2CUDA066 | Supprocom.CSharp2CUDA | Error | Reports Cuda.Unroll that does not stand directly before a loop, is duplicated, or does not take a non-negative constant.
+CS2CUDA067 | Supprocom.CSharp2CUDA | Error | Reports an invalid kernel or device function qualifier or launch attribute.
+CS2CUDA068 | Supprocom.CSharp2CUDA | Error | Reports CudaGridConstant used on anything other than an 'in' parameter of a kernel.
+CS2CUDA069 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaDeviceMemory, CudaManaged, or CudaConstantMemory field.
+CS2CUDA070 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaAsm method or CudaAsmOperand parameter.

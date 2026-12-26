@@ -280,6 +280,7 @@ internal sealed class CudaCppBodyEmitter(
 
     private void EmitWhile(CudaWhileStatementIr loop)
     {
+        EmitUnroll(loop.Unroll);
         WriteIndentedLine("while (true)");
         WriteIndentedLine("{");
         indentation++;
@@ -299,6 +300,7 @@ internal sealed class CudaCppBodyEmitter(
 
     private void EmitDoWhile(CudaDoWhileStatementIr loop)
     {
+        EmitUnroll(loop.Unroll);
         WriteIndentedLine("while (true)");
         WriteIndentedLine("{");
         indentation++;
@@ -329,6 +331,7 @@ internal sealed class CudaCppBodyEmitter(
         indentation++;
         foreach (var initializer in loop.Initializers)
             EmitStatement(initializer);
+        EmitUnroll(loop.Unroll);
         WriteIndentedLine("while (true)");
         WriteIndentedLine("{");
         indentation++;
@@ -438,6 +441,35 @@ internal sealed class CudaCppBodyEmitter(
         EmitStatement(statement);
         indentation--;
         WriteIndentedLine("}");
+    }
+
+    private void EmitUnroll(CudaUnrollPragma? unroll)
+    {
+        if (unroll is not { } pragma)
+            return;
+        var text = pragma.Count is { } count
+            ? $"#pragma unroll {count.ToString(CultureInfo.InvariantCulture)}"
+            : "#pragma unroll";
+        WriteIndent();
+        output.Append(text).Append(newLine);
+        if (emitLineDirectives && current is { } wanted)
+        {
+            if (assumed != wanted)
+            {
+                var directive = "#line " + wanted.Line.ToString(CultureInfo.InvariantCulture) +
+                    " \"" + CudaSourcePathMapper.EscapeDirectivePath(wanted.Path) + "\"" + newLine;
+                output.Insert(lineStart, directive);
+                generatedLine++;
+            }
+            // Keep assumed == wanted so no #line directive separates the pragma from the loop header.
+            assumed = wanted;
+        }
+        else if (assumed is { } counted)
+        {
+            assumed = (counted.Path, counted.Line + 1);
+        }
+        generatedLine++;
+        lineStart = output.Length;
     }
 
     private void WriteIndentedLine(string text)

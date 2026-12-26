@@ -28,6 +28,14 @@ internal sealed record CudaFunctionPlan(
     bool IsInferred)
 {
     public CudaInlining? Inlining { get; init; }
+    public ImmutableArray<int> LaunchBounds { get; set; } = [];
+    public int? MaxRegisters { get; set; }
+    public CudaClusterDims? ClusterDims { get; set; }
+    public bool IsNvPure { get; set; }
+    public CudaNvAbiPragma? NvAbi { get; set; }
+    public bool IsMmaThroughput { get; set; }
+    public bool HasAsmAttribute { get; set; }
+    public CudaAsmPlan? Asm { get; set; }
     public CudaFunctionBodyIr? Body { get; set; }
     public ImmutableArray<CudaCapturePlan> Captures { get; set; } = [];
     public bool HasInstance => !Syntax.IsConstructor &&

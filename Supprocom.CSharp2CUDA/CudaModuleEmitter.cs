@@ -40,6 +40,12 @@ internal sealed class CudaModuleEmitter(
                 EmitStruct(structure),
                 structure.Syntax.GetLocation()));
         }
+        foreach (var variable in plan.DeviceVariables)
+        {
+            sections.Add(CreateMappedSection(
+                EmitDeviceVariable(variable),
+                variable.Declaration.GetLocation()));
+        }
         foreach (var function in prototypes)
             sections.Add(EmitFunctionPrototype(function));
         foreach (var function in functions)
@@ -468,13 +474,40 @@ internal sealed class CudaModuleEmitter(
             sourceMap.ToImmutable());
     }
 
+    private static string EmitDeviceVariable(CudaDeviceVariablePlan variable)
+    {
+        var qualifier = variable.Kind switch
+        {
+            CudaDeviceVariableKind.Device => "__device__",
+            CudaDeviceVariableKind.Managed => "__device__ __managed__",
+            _ => "__constant__"
+        };
+        var suffix = variable.IsArray
+            ? $"[{variable.ArrayLength.ToString(CultureInfo.InvariantCulture)}]"
+            : string.Empty;
+        var initializer = variable.InitializerLiteral is { } literal
+            ? $" = {literal}"
+            : string.Empty;
+        return $"{qualifier} {variable.CudaType} {variable.EmittedName}{suffix}{initializer};";
+    }
+
     private void EmitFunctionHeader(TextWriter output, CudaFunctionPlan function)
     {
+        EmitFunctionPragmas(output, function);
         if (function.Kind == CudaFunctionKind.Device)
         {
             output.Write("__device__ ");
             if (function.Inlining is { } inlining)
-                output.Write(inlining == CudaInlining.Always ? "__forceinline__ " : "__noinline__ ");
+            {
+                output.Write(inlining switch
+                {
+                    CudaInlining.Always => "__forceinline__ ",
+                    CudaInlining.Hint => "__inline_hint__ ",
+                    _ => "__noinline__ "
+                });
+            }
+            if (function.IsNvPure)
+                output.Write("__nv_pure__ ");
         }
         else
         {
@@ -486,16 +519,65 @@ internal sealed class CudaModuleEmitter(
         var signature = GetSignature(function);
         output.Write(signature.ReturnType);
         output.Write(' ');
+        EmitKernelLaunchQualifiers(output, function);
         output.Write(function.EmittedName);
         output.Write('(');
+        var parameterOffset = function.HasInstance ? 1 : 0;
         for (var index = 0; index < signature.Parameters.Length; index++)
         {
             WriteParameterStart(output, signature.Multiline, index > 0);
+            var parameterIndex = index - parameterOffset;
+            var parameter = parameterIndex >= 0 && parameterIndex < function.Symbol.Parameters.Length
+                ? function.Symbol.Parameters[parameterIndex]
+                : null;
+            if (parameter is not null && plan.IsGridConstantParameter(function, parameter))
+                output.Write("const __grid_constant__ ");
             output.Write(signature.Parameters[index].CudaType);
+            if (parameter is not null &&
+                parameter.Type is IPointerTypeSymbol &&
+                plan.HasAttribute(parameter, CudaEmissionPlan.RestrictAttributeName))
+            {
+                output.Write(" __restrict__");
+            }
             output.Write(' ');
             output.Write(signature.Parameters[index].Name);
         }
         output.Write(')');
+    }
+
+    private static void EmitFunctionPragmas(TextWriter output, CudaFunctionPlan function)
+    {
+        if (function.NvAbi is { } nvAbi)
+        {
+            output.Write("#pragma nv_abi");
+            if (nvAbi.PreserveData is { } preserveData)
+                output.Write($" preserve_n_data({preserveData.ToString(CultureInfo.InvariantCulture)})");
+            if (nvAbi.PreserveControl is { } preserveControl)
+                output.Write($" preserve_n_control({preserveControl.ToString(CultureInfo.InvariantCulture)})");
+            output.WriteLine();
+        }
+        if (function.IsMmaThroughput)
+            output.WriteLine("#pragma nv_mma_throughput");
+    }
+
+    private static void EmitKernelLaunchQualifiers(TextWriter output, CudaFunctionPlan function)
+    {
+        if (!function.LaunchBounds.IsEmpty)
+        {
+            output.Write("__launch_bounds__(");
+            output.Write(string.Join(", ", function.LaunchBounds.Select(static value => value.ToString(CultureInfo.InvariantCulture))));
+            output.Write(") ");
+        }
+        else if (function.MaxRegisters is { } registers)
+        {
+            output.Write($"__maxnreg__({registers.ToString(CultureInfo.InvariantCulture)}) ");
+        }
+        if (function.ClusterDims is { } dims)
+        {
+            output.Write(dims.IsEmpty
+                ? "__cluster_dims__() "
+                : $"__cluster_dims__({dims.X.ToString(CultureInfo.InvariantCulture)}, {dims.Y.ToString(CultureInfo.InvariantCulture)}, {dims.Z.ToString(CultureInfo.InvariantCulture)}) ");
+        }
     }
 
     // The single place that formats a function's return type and parameters. The prototype, the

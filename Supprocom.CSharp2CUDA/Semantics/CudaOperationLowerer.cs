@@ -33,6 +33,10 @@ internal sealed partial class CudaOperationLowerer(
 
     public CudaFunctionBodyIr? Lower()
     {
+        if (function.Asm is { } asm)
+            return LowerAsmBody(asm);
+        if (function.HasAsmAttribute)
+            return null;
         var body = LowerFunctionBody();
         return body is null || (rows.Count == 0 && emulationSharedDeclarations.Count == 0)
             ? body
@@ -225,13 +229,8 @@ internal sealed partial class CudaOperationLowerer(
             property.Declaration is ParameterSyntax &&
             string.Equals(property.Symbol.Name, component.Name, StringComparison.Ordinal));
 
-    private CudaBlockStatementIr LowerBlock(BlockSyntax syntax)
-    {
-        var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        foreach (var statement in syntax.Statements)
-            statements.Add(LowerStatement(statement));
-        return new CudaBlockStatementIr(statements.ToImmutable(), syntax.GetLocation());
-    }
+    private CudaBlockStatementIr LowerBlock(BlockSyntax syntax) =>
+        new(LowerStatements(syntax.Statements), syntax.GetLocation());
 
     private CudaStatementIr LowerStatement(StatementSyntax syntax) => syntax switch
     {
@@ -661,7 +660,7 @@ internal sealed partial class CudaOperationLowerer(
     // C# gives all sections of a switch one scope, C++ does not allow a case label after a declaration in it.
     private ImmutableArray<CudaStatementIr> LowerSwitchSection(SwitchStatementSyntax selection, SwitchSectionSyntax section)
     {
-        var statements = section.Statements.Select(LowerStatement).ToImmutableArray();
+        var statements = LowerStatements(section.Statements);
         if (section == selection.Sections[^1] || !statements.Any(DeclaresInItsScope))
             return statements;
         var locals = section.DescendantNodes()
@@ -1107,6 +1106,8 @@ internal sealed partial class CudaOperationLowerer(
     {
         if (plan.TryGetParameter(field.Field, out var parameter))
             return LowerParameterField(field, parameter);
+        if (field.Field.IsStatic && plan.TryGetDeviceVariable(field.Field, out var deviceVariable))
+            return ReferenceExpression(deviceVariable.EmittedName, field.Type, field.Syntax.GetLocation());
         if (field.Field.HasConstantValue)
         {
             if (CudaEmulationMetadata.TryGetConstFieldCudaName(field.Field, out var constFieldName))
@@ -1269,7 +1270,9 @@ internal sealed partial class CudaOperationLowerer(
         var name = captured ? capture.EmittedName : plan.GetIdentifier(parameter.Parameter);
         var code = captured
             ? capture.ByReference ? $"*({name})" : name
-            : parameter.Parameter.RefKind == RefKind.None ? name : $"*({name})";
+            : parameter.Parameter.RefKind == RefKind.None || plan.IsGridConstantParameter(function, parameter.Parameter)
+                ? name
+                : $"*({name})";
         return ReferenceExpression(
             code,
             parameter.Type,
@@ -1887,11 +1890,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 targetMethod.Name));
             return InvalidExpression(invocation.Syntax.GetLocation());
         }
-        if (call.Kind == CudaCallKind.Storage)
-        {
-            ReportUnsupported(invocation.Syntax);
-            return InvalidExpression(invocation.Syntax.GetLocation());
-        }
+        if (call.Kind is CudaCallKind.Unroll or CudaCallKind.Storage)
+            return LowerUnrollOrStorage(invocation, call.Kind);
 
         return LowerPlannedInvocation(
             invocation,
@@ -2110,7 +2110,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var name = plan.GetIdentifier(capture.Symbol);
         var sourceIsReference = capture.Symbol switch
         {
-            IParameterSymbol parameter => parameter.RefKind != RefKind.None,
+            IParameterSymbol parameter => parameter.RefKind != RefKind.None && !plan.IsGridConstantParameter(function, parameter),
             ILocalSymbol local => local.RefKind != RefKind.None,
             _ => false
         };
@@ -4332,6 +4332,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         CudaStorageAnalysis.Classify(instance, function) == CudaStorage.ReadOnlyVariable;
 
     private bool IsVariable(IOperation operation) =>
+        (operation is IFieldReferenceOperation { Field.IsStatic: true } field &&
+         plan.TryGetDeviceVariable(field.Field, out _)) ||
         CudaStorageAnalysis.Classify(operation, function) != CudaStorage.Value;
 
     private CudaExpressionIr LowerCompoundAssignment(ICompoundAssignmentOperation assignment)
@@ -5618,14 +5620,21 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         var captured = function.TryGetCapture(symbol, out var capture);
         var name = captured ? capture.EmittedName : plan.GetIdentifier(symbol);
-        var indirect = captured ? capture.ByReference : refKind != RefKind.None;
+        var isGridConstant = symbol is IParameterSymbol parameter &&
+            plan.IsGridConstantParameter(function, parameter);
+        var indirect = captured
+            ? capture.ByReference
+            : refKind != RefKind.None && !isGridConstant;
         return new CudaPlaceIr(
             [],
             indirect ? $"*({name})" : name,
             indirect ? name : $"&({name})",
             reference.Type!,
             CudaEffectIr.Read,
-            reference.Syntax.GetLocation());
+            reference.Syntax.GetLocation())
+        {
+            IsAddressPinned = isGridConstant
+        };
     }
 
     private CudaPlaceIr LowerFieldPlace(IFieldReferenceOperation field)
@@ -5682,7 +5691,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 $"&({name})",
                 field.Type!,
                 CudaEffectIr.Read,
-                field.Syntax.GetLocation());
+                field.Syntax.GetLocation())
+            {
+                IsAddressPinned = field.Field.IsStatic && plan.TryGetDeviceVariable(field.Field, out _)
+            };
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         string access;
@@ -6469,6 +6481,25 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
+        if (target is IFieldReferenceOperation deviceTarget &&
+            deviceTarget.Field.IsStatic &&
+            plan.TryGetDeviceVariable(deviceTarget.Field, out var deviceVariable) &&
+            deviceVariable.Kind == CudaDeviceVariableKind.ConstantMemory)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                target.Syntax.GetLocation(),
+                deviceTarget.Field.Name));
+            return;
+        }
+        if (FindConstantMemoryArrayField(target) is { } constantMemoryArray)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                target.Syntax.GetLocation(),
+                constantMemoryArray.Name));
+            return;
+        }
         if (FindParameterArrayField(target) is { } arrayParameter)
         {
             diagnostics.Add(Diagnostic.Create(

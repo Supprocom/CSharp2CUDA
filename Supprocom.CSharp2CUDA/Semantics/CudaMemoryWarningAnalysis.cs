@@ -23,7 +23,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     {
         foreach (var function in plan.Functions)
         {
-            if (function.IsExternal)
+            if (function.IsExternal || function.HasAsmAttribute)
                 continue;
             AnalyzeFunction(function);
         }

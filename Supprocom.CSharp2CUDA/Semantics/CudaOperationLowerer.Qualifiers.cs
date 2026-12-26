@@ -1,0 +1,209 @@
+using System.Collections.Immutable;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Supprocom.CSharp2CUDA.Semantics;
+
+internal sealed partial class CudaOperationLowerer
+{
+    private readonly record struct PendingUnroll(CudaUnrollPragma? Pragma, Location Location);
+
+    private CudaFunctionBodyIr LowerAsmBody(CudaAsmPlan asm)
+    {
+        var location = function.Syntax.Identifier.GetLocation();
+        var outputs = asm.Operands
+            .Where(static operand => operand.IsOutput)
+            .Select(static operand => $"{QuoteCppString(operand.Constraint)}(*{operand.ParameterName})")
+            .ToArray();
+        var inputs = asm.Operands
+            .Where(static operand => !operand.IsOutput)
+            .Select(static operand => $"{QuoteCppString(operand.Constraint)}({operand.ParameterName})")
+            .ToArray();
+        var clobbers = asm.Clobbers
+            .Select(QuoteCppString)
+            .ToArray();
+
+        var builder = new StringBuilder();
+        builder.Append(asm.Volatile ? "asm volatile(" : "asm(")
+            .Append(QuoteCppString(asm.Template));
+        if (clobbers.Length > 0)
+        {
+            AppendAsmSection(builder, string.Join(", ", outputs));
+            AppendAsmSection(builder, string.Join(", ", inputs));
+            AppendAsmSection(builder, string.Join(", ", clobbers));
+        }
+        else if (inputs.Length > 0)
+        {
+            AppendAsmSection(builder, string.Join(", ", outputs));
+            AppendAsmSection(builder, string.Join(", ", inputs));
+        }
+        else if (outputs.Length > 0)
+        {
+            AppendAsmSection(builder, string.Join(", ", outputs));
+        }
+        builder.Append(')');
+
+        var statement = new CudaExpressionStatementIr(
+            ValueExpression(new CudaValueIr(builder.ToString(), null, CudaEffectIr.Call, false, location)),
+            location);
+        return new CudaFunctionBodyIr(new CudaBlockStatementIr([statement], location));
+    }
+
+    private static void AppendAsmSection(StringBuilder builder, string section)
+    {
+        if (section.Length == 0)
+            builder.Append(" :");
+        else
+            builder.Append(" : ").Append(section);
+    }
+
+    private static string QuoteCppString(string value)
+    {
+        var builder = new StringBuilder(value.Length + 2);
+        builder.Append('"');
+        foreach (var character in value)
+        {
+            switch (character)
+            {
+                case '\\':
+                    builder.Append("\\\\");
+                    break;
+                case '"':
+                    builder.Append("\\\"");
+                    break;
+                case '\n':
+                    builder.Append("\\n");
+                    break;
+                case '\t':
+                    builder.Append("\\t");
+                    break;
+                case '\r':
+                    builder.Append("\\r");
+                    break;
+                default:
+                    builder.Append(character);
+                    break;
+            }
+        }
+        builder.Append('"');
+        return builder.ToString();
+    }
+
+    private ImmutableArray<CudaStatementIr> LowerStatements(SyntaxList<StatementSyntax> statements)
+    {
+        var result = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        PendingUnroll? pending = null;
+        foreach (var statement in statements)
+        {
+            if (TryParseUnroll(statement, out var parsed))
+            {
+                if (pending is not null)
+                {
+                    ReportInvalidUnroll(statement.GetLocation());
+                    pending = new PendingUnroll(null, statement.GetLocation());
+                }
+                else
+                {
+                    pending = parsed;
+                }
+                continue;
+            }
+
+            if (pending is { } directive)
+            {
+                pending = null;
+                if (statement is ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax)
+                    result.Add(LowerStatementWithUnroll(statement, directive.Pragma));
+                else
+                {
+                    ReportInvalidUnroll(directive.Location);
+                    result.Add(LowerStatement(statement));
+                }
+                continue;
+            }
+
+            result.Add(LowerStatement(statement));
+        }
+        if (pending is { } dangling)
+            ReportInvalidUnroll(dangling.Location);
+        return result.ToImmutable();
+    }
+
+    private CudaStatementIr LowerStatementWithUnroll(StatementSyntax statement, CudaUnrollPragma? unroll) =>
+        statement switch
+        {
+            ForStatementSyntax loop => LowerFor(loop) with { Unroll = unroll },
+            ForEachStatementSyntax loop => LowerForEach(loop) with { Unroll = unroll },
+            WhileStatementSyntax loop => new CudaWhileStatementIr(
+                LowerCondition(loop, loop.Condition),
+                LowerStatement(loop.Statement),
+                loop.GetLocation(),
+                unroll),
+            DoStatementSyntax loop => new CudaDoWhileStatementIr(
+                ScopeForContinue(LowerStatement(loop.Statement), loop, loop.Statement),
+                LowerCondition(loop, loop.Condition),
+                $"csharp2cuda_do_continue_{labelIndex++}",
+                loop.GetLocation(),
+                unroll),
+            _ => LowerStatement(statement)
+        };
+
+    private bool TryParseUnroll(StatementSyntax statement, out PendingUnroll parsed)
+    {
+        parsed = default;
+        if (statement is not ExpressionStatementSyntax { Expression: InvocationExpressionSyntax syntax } ||
+            semanticModel.GetOperation(syntax) is not IInvocationOperation invocation ||
+            !plan.IsCudaType(invocation.TargetMethod.ContainingType) ||
+            !string.Equals(invocation.TargetMethod.Name, nameof(Cuda.Unroll), StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (invocation.Arguments.IsEmpty)
+        {
+            parsed = new PendingUnroll(new CudaUnrollPragma(null), statement.GetLocation());
+            return true;
+        }
+        if (invocation.Arguments.Length == 1 &&
+            syntax.ArgumentList.Arguments.Count == 1 &&
+            plan.TryGetCompileTimeInt(syntax.ArgumentList.Arguments[0].Expression, semanticModel, out var count) &&
+            count >= 0)
+        {
+            parsed = new PendingUnroll(new CudaUnrollPragma(count), statement.GetLocation());
+            return true;
+        }
+
+        ReportInvalidUnroll(statement.GetLocation());
+        parsed = new PendingUnroll(null, statement.GetLocation());
+        return true;
+    }
+
+    private CudaExpressionIr LowerUnrollOrStorage(IInvocationOperation invocation, CudaCallKind kind)
+    {
+        if (kind == CudaCallKind.Unroll)
+            ReportInvalidUnroll(invocation.Syntax.GetLocation());
+        else
+            ReportUnsupported(invocation.Syntax);
+        return InvalidExpression(invocation.Syntax.GetLocation());
+    }
+
+    private void ReportInvalidUnroll(Location location) =>
+        diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidUnroll, location));
+
+    private IFieldSymbol? FindConstantMemoryArrayField(IOperation target) => target switch
+    {
+        IParenthesizedOperation parenthesized => FindConstantMemoryArrayField(parenthesized.Operand),
+        IConversionOperation { Conversion.IsIdentity: true } conversion =>
+            FindConstantMemoryArrayField(conversion.Operand),
+        IFieldReferenceOperation field when field.Field.IsStatic &&
+            plan.TryGetDeviceVariable(field.Field, out var variable) &&
+            variable.Kind == CudaDeviceVariableKind.ConstantMemory &&
+            variable.IsArray => field.Field,
+        IArrayElementReferenceOperation element => FindConstantMemoryArrayField(element.ArrayReference),
+        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
+            FindConstantMemoryArrayField(conditional.WhenTrue) ?? FindConstantMemoryArrayField(whenFalse),
+        _ => null
+    };
+}
