@@ -165,7 +165,9 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             new(1e200, -1e200),
             new(1e308, 1e308),
             new(1e-308, 1e-308),
-            new(0.0, -5.0)
+            new(0.0, -5.0),
+            new(double.PositiveInfinity, double.NaN),
+            new(double.NaN, double.NegativeInfinity)
         ];
 
         for (var i = 0; i < values.Length; i++)
@@ -320,10 +322,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         Assert.True(MarkedRandomHelper.IsSeededRandomConstructor(goodCtor));
 
         Assert.True(MarkedRandomHelper.TryValidateRandomConstructor(goodCtor, caller, creations[1].GetLocation(), context));
-        Assert.Empty(diagnostics);
+        Assert.True(diagnostics.Count == 0);
 
         Assert.False(MarkedRandomHelper.TryValidateRandomConstructor(badCtor, caller, creations[0].GetLocation(), context));
-        Assert.Single(diagnostics);
+        Assert.True(diagnostics.Count == 1);
         Assert.Equal("CS2CUDA061", diagnostics[0].Id);
         Assert.Equal(DiagnosticSeverity.Error, diagnostics[0].Severity);
         Assert.Contains("Pass a seed", diagnostics[0].GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
@@ -357,16 +359,17 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             "csharp2cuda_vec64<float>", "csharp2cuda_vec128<int>", "csharp2cuda_vec256<double>", "csharp2cuda_vec<double>"
         ];
 
-        for (var i = 0; i < expectedTypes.Length; i++)
+        var index = 0;
+        foreach (var param in method.Parameters)
         {
-            var paramType = method.Parameters[i].Type;
-            Assert.True(MarkedNumericTypes.IsSupportedNumericType(paramType));
-            Assert.True(MarkedNumericTypes.TryFormatCudaType(paramType, FormatSimpleElementType, out var cudaType));
-            Assert.Equal(expectedTypes[i], cudaType);
+            Assert.True(MarkedNumericTypes.IsSupportedNumericType(param.Type));
+            Assert.True(MarkedNumericTypes.TryFormatCudaType(param.Type, FormatSimpleElementType, out var cudaType));
+            Assert.Equal(expectedTypes[index], cudaType);
+            Assert.Equal(index == 5, MarkedNumericTypes.RequiresMemoryArena(param.Type));
+            index++;
         }
 
-        Assert.True(MarkedNumericTypes.RequiresMemoryArena(method.Parameters[5].Type));
-        Assert.False(MarkedNumericTypes.RequiresMemoryArena(method.Parameters[0].Type));
+        Assert.Equal(expectedTypes.Length, index);
     }
 
     private static void VerifyVectorStaticProperties(SyntaxNode root, SemanticModel model)
@@ -415,6 +418,11 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             Assert.Equal(
                 BitConverter.SingleToInt32Bits(net2.NextSingle()),
                 BitConverter.SingleToInt32Bits(c2c2.NextSingle()));
+            Assert.Equal(net2.NextInt64(), c2c2.NextInt64());
+            Assert.Equal(net2.NextInt64(1_000_000_000_000L), c2c2.NextInt64Max(1_000_000_000_000L, ref err, 1));
+            Assert.Equal(net2.NextInt64(-5_000_000_000L, 5_000_000_000L), c2c2.NextInt64Range(-5_000_000_000L, 5_000_000_000L, ref err, 1));
+            Assert.Equal(net2.NextInt64(long.MinValue, long.MaxValue), c2c2.NextInt64Range(long.MinValue, long.MaxValue, ref err, 1));
+            Assert.Equal(0, err);
         }
 
         var netBytes = new byte[64];
@@ -458,6 +466,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         AssertDecimalBitsEqual(tiny + tiny, ParityDecimal.Add(ParityDecimal.FromDecimal(tiny), ParityDecimal.FromDecimal(tiny), ref err, 1));
         Assert.Equal(0, err);
         AssertDecimalBitsEqual(1.0m + tiny, ParityDecimal.Add(ParityDecimal.FromDecimal(1.0m), ParityDecimal.FromDecimal(tiny), ref err, 1));
+        AssertDecimalBitsEqual(1.0m + 0.00m, ParityDecimal.Add(ParityDecimal.FromDecimal(1.0m), ParityDecimal.FromDecimal(0.00m), ref err, 1));
+        AssertDecimalBitsEqual(0.00m + 1.0m, ParityDecimal.Add(ParityDecimal.FromDecimal(0.00m), ParityDecimal.FromDecimal(1.0m), ref err, 1));
+        AssertDecimalBitsEqual(0.00m - 1.0m, ParityDecimal.Sub(ParityDecimal.FromDecimal(0.00m), ParityDecimal.FromDecimal(1.0m), ref err, 1));
+        AssertDecimalBitsEqual(decimal.MaxValue + 0.00m, ParityDecimal.Add(ParityDecimal.FromDecimal(decimal.MaxValue), ParityDecimal.FromDecimal(0.00m), ref err, 1));
         Assert.Equal(0, err);
 
         var max = ParityDecimal.FromDecimal(decimal.MaxValue);
@@ -526,19 +538,57 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         Assert.Equal(long.MinValue, ParityDecimal.ToInt64(ParityDecimal.FromInt64(long.MinValue), ref convErr, 1));
         Assert.Equal(0, convErr);
 
-        double[] doubles = [0.0, -0.0, 0.1, -0.1, 0.3, 1.5, 123456.789, -42.25, 1e-28, 1e28];
+        VerifyDecimalFromFloatEdgeCases();
+        VerifyDecimalToFloatEdgeCases();
+    }
+
+    private static void VerifyDecimalFromFloatEdgeCases()
+    {
+        var convErr = 0;
+        double[] doubles =
+        [
+            0.0, -0.0, 0.1, -0.1, 0.3, 1.5, 123456.789, -42.25, 1e-28, 1e28,
+            123456789012344.5, 123456789012345.5, -123456789012344.5, -123456789012345.5,
+            1.000000000000005, 1.0000000000000049, 5.000000000000001e-29
+        ];
         for (var i = 0; i < doubles.Length; i++)
         {
             var d = doubles[i];
-            var expected = (decimal)d;
             var actual = ParityDecimal.FromDouble(d, ref convErr, 2);
             Assert.Equal(0, convErr);
-            AssertDecimalBitsEqual(expected, actual);
-            Assert.Equal(BitConverter.DoubleToInt64Bits((double)expected), BitConverter.DoubleToInt64Bits(ParityDecimal.ToDouble(actual)));
+            AssertDecimalBitsEqual((decimal)d, actual);
         }
 
         _ = ParityDecimal.FromDouble(double.NaN, ref convErr, 3);
         Assert.Equal(3, convErr);
+        convErr = 0;
+        AssertDecimalBitsEqual((decimal)0.1f, ParityDecimal.FromSingle(0.1f, ref convErr, 4));
+        AssertDecimalBitsEqual((decimal)123456.7f, ParityDecimal.FromSingle(123456.7f, ref convErr, 4));
+        Assert.Equal(0, convErr);
+    }
+
+    private static void VerifyDecimalToFloatEdgeCases()
+    {
+        decimal[] exactDoubleCases =
+        [
+            0.1000000000000000000000000000m,
+            0.0000000000000000000000000001m,
+            1.2345678901234567890123456789m,
+            7.9228162514264337593543950335m,
+            decimal.MaxValue,
+            -9.8765432109876543210987654321m
+        ];
+        for (var i = 0; i < exactDoubleCases.Length; i++)
+        {
+            var dec = exactDoubleCases[i];
+            var expected = double.Parse(dec.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+            var actual = ParityDecimal.ToDouble(ParityDecimal.FromDecimal(dec));
+            Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(actual));
+        }
+
+        Assert.Equal(BitConverter.SingleToInt32Bits(16777216.0f), BitConverter.SingleToInt32Bits(ParityDecimal.ToSingle(ParityDecimal.FromDecimal(16777217.0m))));
+        Assert.Equal(BitConverter.SingleToInt32Bits(16777218.0f), BitConverter.SingleToInt32Bits(ParityDecimal.ToSingle(ParityDecimal.FromDecimal(16777217.00000000000000000001m))));
+        Assert.Equal(BitConverter.SingleToInt32Bits(16777220.0f), BitConverter.SingleToInt32Bits(ParityDecimal.ToSingle(ParityDecimal.FromDecimal(16777219.0m))));
     }
 
     private static void AssertDecimalRoundingCase(decimal x)
@@ -550,9 +600,20 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         AssertDecimalBitsEqual(decimal.Ceiling(x), ParityDecimal.Ceiling(px));
         AssertDecimalBitsEqual(decimal.Round(x, 0, MidpointRounding.ToEven), ParityDecimal.Round(px, 0, 0, ref err, 9));
         AssertDecimalBitsEqual(decimal.Round(x, 0, MidpointRounding.AwayFromZero), ParityDecimal.Round(px, 0, 1, ref err, 9));
+        AssertDecimalBitsEqual(decimal.Round(x, 0, MidpointRounding.ToZero), ParityDecimal.Round(px, 0, 2, ref err, 9));
+        AssertDecimalBitsEqual(decimal.Round(x, 0, MidpointRounding.ToNegativeInfinity), ParityDecimal.Round(px, 0, 3, ref err, 9));
+        AssertDecimalBitsEqual(decimal.Round(x, 0, MidpointRounding.ToPositiveInfinity), ParityDecimal.Round(px, 0, 4, ref err, 9));
         AssertDecimalBitsEqual(decimal.Round(x, 2, MidpointRounding.ToEven), ParityDecimal.Round(px, 2, 0, ref err, 9));
         AssertDecimalBitsEqual(decimal.Round(x, 2, MidpointRounding.AwayFromZero), ParityDecimal.Round(px, 2, 1, ref err, 9));
+        AssertDecimalBitsEqual(decimal.Round(x, 2, MidpointRounding.ToZero), ParityDecimal.Round(px, 2, 2, ref err, 9));
+        AssertDecimalBitsEqual(decimal.Round(x, 2, MidpointRounding.ToNegativeInfinity), ParityDecimal.Round(px, 2, 3, ref err, 9));
+        AssertDecimalBitsEqual(decimal.Round(x, 2, MidpointRounding.ToPositiveInfinity), ParityDecimal.Round(px, 2, 4, ref err, 9));
         Assert.Equal(0, err);
+        _ = ParityDecimal.Round(px, 0, -1, ref err, 10);
+        Assert.Equal(10, err);
+        err = 0;
+        _ = ParityDecimal.Round(px, 0, 5, ref err, 11);
+        Assert.Equal(11, err);
     }
 
     private static void VerifyHalfConversionParity()
@@ -689,8 +750,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         Assert.Equal(BitConverter.DoubleToInt64Bits(a.Magnitude), BitConverter.DoubleToInt64Bits(pa.Magnitude()));
         var conj = Complex.Conjugate(a);
         var pConj = pa.Conjugate();
-        Assert.Equal(BitConverter.DoubleToInt64Bits(conj.Real), BitConverter.DoubleToInt64Bits(pConj.Real));
-        Assert.Equal(BitConverter.DoubleToInt64Bits(conj.Imaginary), BitConverter.DoubleToInt64Bits(pConj.Imag));
+        if (double.IsNaN(conj.Real)) Assert.True(double.IsNaN(pConj.Real));
+        else Assert.Equal(BitConverter.DoubleToInt64Bits(conj.Real), BitConverter.DoubleToInt64Bits(pConj.Real));
+        if (double.IsNaN(conj.Imaginary)) Assert.True(double.IsNaN(pConj.Imag));
+        else Assert.Equal(BitConverter.DoubleToInt64Bits(conj.Imaginary), BitConverter.DoubleToInt64Bits(pConj.Imag));
     }
 
     private static void AssertComplexPairParity(Complex a, Complex b)
@@ -722,6 +785,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         Assert.Equal(a << 37, pa.ShiftLeft(37).ToBigInteger());
         Assert.Equal(a >> 1, pa.ShiftRight(1).ToBigInteger());
         Assert.Equal(a >> 37, pa.ShiftRight(37).ToBigInteger());
+        Assert.Equal(a << int.MinValue, pa.ShiftLeft(int.MinValue).ToBigInteger());
     }
 
     private static void VerifyBigIntPair(BigInteger a, BigInteger b)
@@ -854,6 +918,16 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             }
         }
 
+        public long NextInt64Max(long maxValue, ref int error, int errCode)
+        {
+            if (maxValue < 0L)
+            {
+                if (error == 0) error = errCode;
+                return 0L;
+            }
+            return NextInt64Range(0L, maxValue, ref error, errCode);
+        }
+
         public long NextInt64Range(long minValue, long maxValue, ref int error, int errCode)
         {
             if (minValue > maxValue)
@@ -929,13 +1003,6 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
 
     private readonly struct ParityDecimal(uint lo, uint mid, uint hi, uint flags)
     {
-        private static readonly double[] Pow10Table =
-        [
-            1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
-            1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
-            1e20, 1e21, 1e22, 1e23, 1e24, 1e25, 1e26, 1e27, 1e28
-        ];
-
         public uint Lo { get; } = lo;
         public uint Mid { get; } = mid;
         public uint Hi { get; } = hi;
@@ -1055,7 +1122,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
 
         public static ParityDecimal Round(ParityDecimal a, int decimals, int mode, ref int err, int argErr)
         {
-            if (decimals < 0 || decimals > 28)
+            if (decimals < 0 || decimals > 28 || mode < 0 || mode > 4)
                 return Fail(ref err, argErr);
             if (decimals >= a.Scale)
                 return a;
@@ -1070,9 +1137,22 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             var lo = mag[0];
             var mid = mag[1];
             var hi = mag[2];
-            var up = mode == 1 ? digit >= 5u : (digit > 5u || (digit == 5u && (sticky || (lo & 1u) != 0u)));
-            if (up) _ = Inc96(ref lo, ref mid, ref hi);
+            if (ShouldRoundUp(mode, a.IsNegative, digit, sticky, lo))
+                _ = Inc96(ref lo, ref mid, ref hi);
             return Pack(lo, mid, hi, decimals, a.IsNegative);
+        }
+
+        private static bool ShouldRoundUp(int mode, bool neg, uint digit, bool sticky, uint lo)
+        {
+            var hasFraction = digit != 0u || sticky;
+            return mode switch
+            {
+                0 => digit > 5u || (digit == 5u && (sticky || (lo & 1u) != 0u)),
+                1 => digit >= 5u,
+                2 => false,
+                3 => neg && hasFraction,
+                _ => !neg && hasFraction
+            };
         }
 
         public static int ToInt32(ParityDecimal a, ref int err, int ovfCode)
@@ -1100,50 +1180,94 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
 
         public static double ToDouble(ParityDecimal a)
         {
-            var lo64 = ((ulong)a.Mid << 32) | a.Lo;
-            var v = (lo64 + (a.Hi * 18446744073709551616.0)) / Pow10Table[a.Scale];
-            return a.IsNegative ? -v : v;
+            if (a.IsZero) return a.IsNegative ? -0.0 : 0.0;
+            ToBinaryFp(a, 53, out var q, out var e);
+            var bits = (a.IsNegative ? 0x8000000000000000UL : 0UL) | ((ulong)(e + 1023) << 52) | (q & 0x000fffffffffffffUL);
+            return BitConverter.UInt64BitsToDouble(bits);
         }
 
-        public static ParityDecimal FromDouble(double value, ref int err, int ovfCode)
+        public static float ToSingle(ParityDecimal a)
         {
-            if (!double.IsFinite(value))
-                return Fail(ref err, ovfCode);
-            var absV = Math.Abs(value);
-            if (absV == 0.0 || absV < 5e-29)
-                return default;
-            if (absV >= 79228162514264337593543950336.0)
-                return Fail(ref err, ovfCode);
-            var neg = value < 0.0;
-            var mant = Extract15Digits(absV, out var scale);
-            uint[] m = [(uint)mant, (uint)(mant >> 32), 0u, 0u, 0u, 0u];
+            if (a.IsZero) return a.IsNegative ? -0.0f : 0.0f;
+            ToBinaryFp(a, 24, out var q, out var e);
+            var bits = (a.IsNegative ? 0x80000000u : 0u) | ((uint)(e + 127) << 23) | ((uint)q & 0x007fffffu);
+            return BitConverter.UInt32BitsToSingle(bits);
+        }
+
+        public static ParityDecimal FromDouble(double value, ref int err, int ovfCode) =>
+            FromFloatDigits(value, 15, ref err, ovfCode);
+
+        public static ParityDecimal FromSingle(float value, ref int err, int ovfCode) =>
+            FromFloatDigits(value, 7, ref err, ovfCode);
+
+        private static void ToBinaryFp(ParityDecimal a, int prec, out ulong sigOut, out int expOut)
+        {
+            var m = From96(a);
+            uint[] d = [1u, 0u, 0u, 0u, 0u, 0u];
+            Scale10(d, a.Scale);
+            var e = BitLen192(m) - BitLen192(d);
+            if ((e >= 0 && Cmp192(m, Shl192(d, e)) < 0) || (e < 0 && Cmp192(Shl192(m, -e), d) < 0))
+                e--;
+            var shift = (prec - 1) - e;
+            var num = shift >= 0 ? Shl192(m, shift) : m;
+            var den = shift >= 0 ? d : Shl192(d, -shift);
+            var curDen = Shl192(den, prec - 1);
+            var q = 0UL;
+            for (var bit = prec - 1; bit >= 0; bit--)
+            {
+                if (Cmp192(num, curDen) >= 0)
+                {
+                    num = Sub192(num, curDen);
+                    q |= 1UL << bit;
+                }
+                Shr1U192(curDen);
+            }
+            var cmp = Cmp192(Shl192(num, 1), den);
+            if (cmp > 0 || (cmp == 0 && (q & 1UL) != 0UL))
+            {
+                q++;
+                if (q == (1UL << prec))
+                {
+                    q >>= 1;
+                    e++;
+                }
+            }
+            sigOut = q;
+            expOut = e;
+        }
+
+        private static ParityDecimal FromFloatDigits(double value, int sigDigits, ref int err, int ovfCode)
+        {
+            var bits = BitConverter.DoubleToUInt64Bits(value);
+            var neg = (bits & 0x8000000000000000UL) != 0UL;
+            var rawExp = (int)((bits >> 52) & 0x7ffUL);
+            if (rawExp == 2047) return Fail(ref err, ovfCode);
+            if (rawExp == 0) return default;
+            var unbiased = rawExp - 1023;
+            if (unbiased >= 96) return Fail(ref err, ovfCode);
+            if (unbiased < -95) return default;
+            var mant = ExtractExactDigits(0x0010000000000000UL | (bits & 0x000fffffffffffffUL), unbiased, sigDigits, out var scale);
+            if (mant == 0UL) return default;
             if (scale < 0)
             {
+                uint[] m = [(uint)mant, (uint)(mant >> 32), 0u, 0u, 0u, 0u];
                 Scale10(m, -scale);
                 return (m[3] | m[4] | m[5]) != 0u ? Fail(ref err, ovfCode) : Pack(m[0], m[1], m[2], 0, neg);
             }
-            var res = Normalize192(m, scale, neg, ref err, ovfCode);
-            return res.IsZero ? default : res;
+            return Pack((uint)mant, (uint)(mant >> 32), 0u, scale, neg);
         }
 
-        private static ulong Extract15Digits(double absV, out int scale)
+        private static ulong ExtractExactDigits(ulong sig, int unbiased, int sigDigits, out int scale)
         {
-            scale = 0;
-            var scaled = absV;
-            while (scaled < 1e14 && scale < 43)
+            var loU = sigDigits == 7 ? 1000000UL : 100000000000000UL;
+            var hiU = sigDigits == 7 ? 10000000UL : 1000000000000000UL;
+            var decExp = unbiased >= 0 ? (unbiased * 30103) / 100000 : -((((-unbiased) * 30103) + 99999) / 100000);
+            scale = (sigDigits - 1) - decExp;
+            BuildScaledU256(sig, unbiased - 52, loU, hiU, ref scale, out var num, out var den);
+            var mant = DivRoundU256(num, den, sigDigits == 7 ? 24 : 50);
+            if (mant == hiU)
             {
-                scaled *= 10.0;
-                scale++;
-            }
-            while (scaled >= 1e15 && scale > -28)
-            {
-                scaled /= 10.0;
-                scale--;
-            }
-            var mant = (ulong)Math.Round(scaled, MidpointRounding.ToEven);
-            if (mant >= 1000000000000000UL)
-            {
-                mant = 100000000000000UL;
+                mant = loU;
                 scale--;
             }
             while (scale > 0 && (mant % 10UL) == 0UL)
@@ -1154,15 +1278,60 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             return mant;
         }
 
+        private static void BuildScaledU256(ulong sig, int e2, ulong loU, ulong hiU, ref int scale, out uint[] num, out uint[] den)
+        {
+            num = FromU64To256(sig);
+            den = FromU64To256(1UL);
+            if (e2 >= 0) num = Shl256(num, e2);
+            else den = Shl256(den, -e2);
+            if (scale > 28)
+            {
+                scale = 28;
+                Scale10U256(num, 28);
+            }
+            else if (scale > 0)
+            {
+                Scale10U256(num, scale);
+            }
+            else if (scale < 0)
+            {
+                Scale10U256(den, -scale);
+            }
+            while (scale < 28 && Cmp256(num, MulU64To256(den, loU)) < 0)
+            {
+                Mul10U256(num);
+                scale++;
+            }
+            while (Cmp256(num, MulU64To256(den, hiU)) >= 0)
+            {
+                Mul10U256(den);
+                scale--;
+            }
+        }
+
+        private static ulong DivRoundU256(uint[] num, uint[] den, int maxBit)
+        {
+            var curDen = Shl256(den, maxBit - 1);
+            var q = 0UL;
+            for (var bit = maxBit - 1; bit >= 0; bit--)
+            {
+                if (Cmp256(num, curDen) >= 0)
+                {
+                    num = Sub256(num, curDen);
+                    q |= 1UL << bit;
+                }
+                Shr1U256(curDen);
+            }
+            var cmp = Cmp256(Shl256(num, 1), den);
+            if (cmp > 0 || (cmp == 0 && (q & 1UL) != 0UL))
+                q++;
+            return q;
+        }
+
         private static ParityDecimal AddCore(ParityDecimal a, ParityDecimal b, bool sub, ref int err, int ovfCode)
         {
             var na = a.IsNegative;
             var nb = b.IsNegative ^ sub;
-            if (a.Scale != b.Scale)
-            {
-                if (a.IsZero) return Pack(b.Lo, b.Mid, b.Hi, b.Scale, nb);
-                if (b.IsZero) return a;
-            }
             var s = Math.Max(a.Scale, b.Scale);
             var ma = From96(a);
             var mb = From96(b);
@@ -1170,7 +1339,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             if (b.Scale < s) Scale10(mb, s - b.Scale);
             if (na == nb) return Normalize192(Add192(ma, mb), s, na, ref err, ovfCode);
             var cmp = Cmp192(ma, mb);
-            if (cmp == 0) return Pack(0u, 0u, 0u, s, na);
+            if (cmp == 0) return Pack(0u, 0u, 0u, s, (a.Scale < b.Scale && a.IsZero) ? nb : na);
             return cmp > 0
                 ? Normalize192(Sub192(ma, mb), s, na, ref err, ovfCode)
                 : Normalize192(Sub192(mb, ma), s, nb, ref err, ovfCode);
@@ -1421,6 +1590,139 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
                     borrow = 1;
                 }
             }
+        }
+
+        private static int BitLen192(uint[] a)
+        {
+            for (var i = 5; i >= 0; i--)
+            {
+                if (a[i] != 0u)
+                {
+                    var v = a[i];
+                    var b = 0;
+                    while (v != 0u)
+                    {
+                        v >>= 1;
+                        b++;
+                    }
+                    return (i * 32) + b;
+                }
+            }
+            return 0;
+        }
+
+        private static uint[] Shl192(uint[] a, int shift)
+        {
+            if (shift <= 0) return (uint[])a.Clone();
+            var r = new uint[6];
+            var ws = shift >> 5;
+            var bs = shift & 31;
+            for (var i = 0; i < 6 && i + ws < 6; i++)
+            {
+                r[i + ws] |= a[i] << bs;
+                if (bs != 0 && i + ws + 1 < 6) r[i + ws + 1] |= a[i] >> (32 - bs);
+            }
+            return r;
+        }
+
+        private static void Shr1U192(uint[] a)
+        {
+            for (var i = 0; i < 5; i++) a[i] = (a[i] >> 1) | (a[i + 1] << 31);
+            a[5] >>= 1;
+        }
+
+        private static uint[] FromU64To256(ulong v) => [(uint)v, (uint)(v >> 32), 0u, 0u, 0u, 0u, 0u, 0u];
+
+        private static uint[] Shl256(uint[] a, int shift)
+        {
+            if (shift <= 0) return (uint[])a.Clone();
+            var r = new uint[8];
+            var ws = shift >> 5;
+            var bs = shift & 31;
+            for (var i = 0; i < 8 && i + ws < 8; i++)
+            {
+                r[i + ws] |= a[i] << bs;
+                if (bs != 0 && i + ws + 1 < 8) r[i + ws + 1] |= a[i] >> (32 - bs);
+            }
+            return r;
+        }
+
+        private static void Shr1U256(uint[] a)
+        {
+            for (var i = 0; i < 7; i++) a[i] = (a[i] >> 1) | (a[i + 1] << 31);
+            a[7] >>= 1;
+        }
+
+        private static void Mul10U256(uint[] a)
+        {
+            ulong carry = 0;
+            for (var i = 0; i < 8; i++)
+            {
+                var cur = (a[i] * 10UL) + carry;
+                a[i] = (uint)cur;
+                carry = cur >> 32;
+            }
+        }
+
+        private static void Scale10U256(uint[] a, int count)
+        {
+            for (var i = 0; i < count; i++) Mul10U256(a);
+        }
+
+        private static uint[] MulU64To256(uint[] a, ulong factor)
+        {
+            var r = new uint[8];
+            var f0 = factor & 0xffffffffUL;
+            var f1 = factor >> 32;
+            ulong carry = 0;
+            for (var i = 0; i < 8; i++)
+            {
+                var cur = (a[i] * f0) + carry;
+                r[i] = (uint)cur;
+                carry = cur >> 32;
+            }
+            if (f1 != 0UL)
+            {
+                carry = 0;
+                for (var i = 0; i < 7; i++)
+                {
+                    var cur = r[i + 1] + (a[i] * f1) + carry;
+                    r[i + 1] = (uint)cur;
+                    carry = cur >> 32;
+                }
+            }
+            return r;
+        }
+
+        private static int Cmp256(uint[] a, uint[] b)
+        {
+            for (var i = 7; i >= 0; i--)
+            {
+                if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+            }
+            return 0;
+        }
+
+        private static uint[] Sub256(uint[] a, uint[] b)
+        {
+            var r = new uint[8];
+            ulong borrow = 0;
+            for (var i = 0; i < 8; i++)
+            {
+                ulong ai = a[i];
+                var bi = b[i] + borrow;
+                if (ai >= bi)
+                {
+                    r[i] = (uint)(ai - bi);
+                    borrow = 0;
+                }
+                else
+                {
+                    r[i] = (uint)((1UL << 32) + ai - bi);
+                    borrow = 1;
+                }
+            }
+            return r;
         }
 
         private static void DivRem96(uint[] a, uint[] b, out uint[] q, out uint[] r)
@@ -1792,10 +2094,11 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         {
             var a = Math.Abs(Real);
             var b = Math.Abs(Imag);
+            if (double.IsInfinity(a) || double.IsInfinity(b)) return double.PositiveInfinity;
+            if (double.IsNaN(a) || double.IsNaN(b)) return a + b;
             var smallV = a < b ? a : b;
             var largeV = a < b ? b : a;
             if (smallV == 0.0) return largeV;
-            if (double.IsPositiveInfinity(largeV) && !double.IsNaN(smallV)) return double.PositiveInfinity;
             var ratio = smallV / largeV;
             return largeV * Math.Sqrt(1.0 + (ratio * ratio));
         }
@@ -1905,8 +2208,21 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         public ParityBigInt ShiftLeft(int shift)
         {
             if (Sign == 0 || shift == 0) return this;
-            var wordShift = shift >> 5;
-            var bitShift = shift & 31;
+            if (shift < 0) return ShiftRightUnsigned(unchecked(0u - (uint)shift));
+            return ShiftLeftUnsigned((uint)shift);
+        }
+
+        public ParityBigInt ShiftRight(int shift)
+        {
+            if (Sign == 0 || shift == 0) return this;
+            if (shift < 0) return ShiftLeftUnsigned(unchecked(0u - (uint)shift));
+            return ShiftRightUnsigned((uint)shift);
+        }
+
+        private ParityBigInt ShiftLeftUnsigned(uint shift)
+        {
+            var wordShift = (int)(shift >> 5);
+            var bitShift = (int)(shift & 31u);
             var outLen = Length + wordShift + (bitShift != 0 ? 1 : 0);
             var outArr = new uint[outLen];
             if (bitShift == 0)
@@ -1926,16 +2242,16 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             return Normalize(outArr, outLen, Sign);
         }
 
-        public ParityBigInt ShiftRight(int shift)
+        private ParityBigInt ShiftRightUnsigned(uint shift)
         {
-            if (Sign == 0 || shift == 0) return this;
             var wordShift = shift >> 5;
-            var bitShift = shift & 31;
-            var nonzero = HasShiftedOutBits(wordShift, bitShift);
-            if (wordShift >= Length) return Sign < 0 ? new ParityBigInt(OneLimb, 1, -1) : new ParityBigInt([], 0, 0);
-            var mainLen = Length - wordShift;
+            var bitShift = (int)(shift & 31u);
+            if (wordShift >= (uint)Length) return Sign < 0 ? new ParityBigInt(OneLimb, 1, -1) : new ParityBigInt([], 0, 0);
+            var ws = (int)wordShift;
+            var nonzero = HasShiftedOutBits(ws, bitShift);
+            var mainLen = Length - ws;
             var outArr = new uint[mainLen + 1];
-            CopyShiftedRight(outArr, mainLen, wordShift, bitShift);
+            CopyShiftedRight(outArr, mainLen, ws, bitShift);
             if (Sign < 0 && nonzero) IncrementLimbs(outArr);
             return Normalize(outArr, outArr.Length, Sign);
         }

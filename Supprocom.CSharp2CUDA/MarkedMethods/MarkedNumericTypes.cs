@@ -201,11 +201,6 @@ internal static class MarkedNumericTypes
             int sb = csharp2cuda_dec_scale(b);
             bool na = csharp2cuda_dec_neg(a);
             bool nb = csharp2cuda_dec_neg(b) ^ subtract;
-            if (sa != sb)
-            {
-                if (csharp2cuda_dec_is_zero(a)) return csharp2cuda_dec_pack(b.lo, b.mid, b.hi, sb, nb);
-                if (csharp2cuda_dec_is_zero(b)) return a;
-            }
             int s = sa > sb ? sa : sb;
             csharp2cuda_dec_u192 ma = csharp2cuda_dec_u192_from96(a.lo, a.mid, a.hi);
             csharp2cuda_dec_u192 mb = csharp2cuda_dec_u192_from96(b.lo, b.mid, b.hi);
@@ -218,7 +213,7 @@ internal static class MarkedNumericTypes
             }
             int cmp = csharp2cuda_dec_u192_cmp(ma, mb);
             if (cmp == 0)
-                return csharp2cuda_dec_pack(0u, 0u, 0u, s, na);
+                return csharp2cuda_dec_pack(0u, 0u, 0u, s, (sa < sb && csharp2cuda_dec_is_zero(a)) ? nb : na);
             if (cmp > 0)
                 return csharp2cuda_dec_normalize_192(csharp2cuda_dec_u192_sub(ma, mb), s, na, error, ovf_code);
             return csharp2cuda_dec_normalize_192(csharp2cuda_dec_u192_sub(mb, ma), s, nb, error, ovf_code);
@@ -451,7 +446,7 @@ internal static class MarkedNumericTypes
         }
         static __device__ __forceinline__ csharp2cuda_decimal csharp2cuda_decimal_round(csharp2cuda_decimal a, int decimals, int mode, csharp2cuda_error* error, int arg_err_code)
         {
-            if (decimals < 0 || decimals > 28)
+            if (decimals < 0 || decimals > 28 || mode < 0 || mode > 4)
             {
                 csharp2cuda_throw(error, arg_err_code);
                 return {};
@@ -469,11 +464,16 @@ internal static class MarkedNumericTypes
             unsigned int lo = mag.w[0];
             unsigned int mid = mag.w[1];
             unsigned int hi = mag.w[2];
-            bool round_up = mode == 1
-                ? (digit >= 5u)
-                : (digit > 5u || (digit == 5u && (sticky || (lo & 1u) != 0u)));
+            bool neg = csharp2cuda_dec_neg(a);
+            bool has_fraction = digit != 0u || sticky;
+            bool round_up = false;
+            if (mode == 0) round_up = digit > 5u || (digit == 5u && (sticky || (lo & 1u) != 0u));
+            else if (mode == 1) round_up = digit >= 5u;
+            else if (mode == 2) round_up = false;
+            else if (mode == 3) round_up = neg && has_fraction;
+            else round_up = !neg && has_fraction;
             if (round_up) csharp2cuda_dec_u96_inc(&lo, &mid, &hi);
-            return csharp2cuda_dec_pack(lo, mid, hi, decimals, csharp2cuda_dec_neg(a));
+            return csharp2cuda_dec_pack(lo, mid, hi, decimals, neg);
         }
         static __device__ __forceinline__ csharp2cuda_decimal csharp2cuda_decimal_from_i32(int v)
         {
@@ -513,48 +513,258 @@ internal static class MarkedNumericTypes
             if (neg && mag > 0x8000000000000000ull) { csharp2cuda_throw(error, ovf_code); return 0LL; }
             return neg ? csharp2cuda_i64_from_bits(0ull - mag) : (long long)mag;
         }
+        struct csharp2cuda_dec_u256
+        {
+            unsigned int w[8];
+        };
+        static __device__ __forceinline__ int csharp2cuda_dec_u192_bitlen(csharp2cuda_dec_u192 a)
+        {
+            for (int i = 5; i >= 0; i--)
+            {
+                if (a.w[i] != 0u)
+                {
+                    unsigned int v = a.w[i];
+                    int b = 0;
+                    while (v != 0u) { v >>= 1; b++; }
+                    return i * 32 + b;
+                }
+            }
+            return 0;
+        }
+        static __device__ __forceinline__ csharp2cuda_dec_u192 csharp2cuda_dec_u192_shl(csharp2cuda_dec_u192 a, int shift)
+        {
+            if (shift <= 0) return a;
+            csharp2cuda_dec_u192 r = {};
+            int ws = shift >> 5;
+            int bs = shift & 31;
+            for (int i = 0; i < 6; i++)
+            {
+                if (i + ws >= 6) break;
+                r.w[i + ws] |= a.w[i] << bs;
+                if (bs != 0 && i + ws + 1 < 6) r.w[i + ws + 1] |= a.w[i] >> (32 - bs);
+            }
+            return r;
+        }
+        static __device__ __forceinline__ void csharp2cuda_dec_u192_shr1(csharp2cuda_dec_u192* a)
+        {
+            for (int i = 0; i < 5; i++) a->w[i] = (a->w[i] >> 1) | (a->w[i + 1] << 31);
+            a->w[5] >>= 1;
+        }
+        static __device__ __forceinline__ void csharp2cuda_dec_to_binary_fp(csharp2cuda_decimal a, int prec, unsigned long long* sig_out, int* exp_out)
+        {
+            csharp2cuda_dec_u192 m = csharp2cuda_dec_u192_from96(a.lo, a.mid, a.hi);
+            csharp2cuda_dec_u192 d = csharp2cuda_dec_u192_from96(1u, 0u, 0u);
+            csharp2cuda_dec_u192_scale10(&d, csharp2cuda_dec_scale(a));
+            int e = csharp2cuda_dec_u192_bitlen(m) - csharp2cuda_dec_u192_bitlen(d);
+            if (e >= 0)
+            {
+                if (csharp2cuda_dec_u192_cmp(m, csharp2cuda_dec_u192_shl(d, e)) < 0) e--;
+            }
+            else
+            {
+                if (csharp2cuda_dec_u192_cmp(csharp2cuda_dec_u192_shl(m, -e), d) < 0) e--;
+            }
+            int shift = (prec - 1) - e;
+            csharp2cuda_dec_u192 num = shift >= 0 ? csharp2cuda_dec_u192_shl(m, shift) : m;
+            csharp2cuda_dec_u192 den = shift >= 0 ? d : csharp2cuda_dec_u192_shl(d, -shift);
+            csharp2cuda_dec_u192 cur_den = csharp2cuda_dec_u192_shl(den, prec - 1);
+            unsigned long long q = 0ull;
+            for (int bit = prec - 1; bit >= 0; bit--)
+            {
+                if (csharp2cuda_dec_u192_cmp(num, cur_den) >= 0)
+                {
+                    num = csharp2cuda_dec_u192_sub(num, cur_den);
+                    q |= 1ull << bit;
+                }
+                csharp2cuda_dec_u192_shr1(&cur_den);
+            }
+            csharp2cuda_dec_u192 rem2 = csharp2cuda_dec_u192_shl(num, 1);
+            int cmp = csharp2cuda_dec_u192_cmp(rem2, den);
+            if (cmp > 0 || (cmp == 0 && (q & 1ull) != 0ull))
+            {
+                q++;
+                if (q == (1ull << prec)) { q >>= 1; e++; }
+            }
+            *sig_out = q;
+            *exp_out = e;
+        }
         static __device__ __forceinline__ double csharp2cuda_decimal_to_f64(csharp2cuda_decimal a)
         {
-            const double pow10[29] = {
-                1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
-                1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
-                1e20, 1e21, 1e22, 1e23, 1e24, 1e25, 1e26, 1e27, 1e28
-            };
-            unsigned long long lo64 = ((unsigned long long)a.mid << 32) | (unsigned long long)a.lo;
-            double v = __dadd_rn((double)lo64, __dmul_rn((double)a.hi, 18446744073709551616.0));
-            v = __ddiv_rn(v, pow10[csharp2cuda_dec_scale(a)]);
-            return csharp2cuda_dec_neg(a) ? -v : v;
+            if (csharp2cuda_dec_is_zero(a)) return csharp2cuda_dec_neg(a) ? __longlong_as_double((long long)0x8000000000000000ull) : 0.0;
+            unsigned long long q = 0ull;
+            int e = 0;
+            csharp2cuda_dec_to_binary_fp(a, 53, &q, &e);
+            unsigned long long bits = (csharp2cuda_dec_neg(a) ? 0x8000000000000000ull : 0ull)
+                | ((unsigned long long)(e + 1023) << 52)
+                | (q & 0x000fffffffffffffull);
+            return __longlong_as_double((long long)bits);
         }
         static __device__ __forceinline__ float csharp2cuda_decimal_to_f32(csharp2cuda_decimal a)
         {
-            return __double2float_rn(csharp2cuda_decimal_to_f64(a));
+            if (csharp2cuda_dec_is_zero(a)) return csharp2cuda_dec_neg(a) ? __int_as_float((int)0x80000000u) : 0.0f;
+            unsigned long long q = 0ull;
+            int e = 0;
+            csharp2cuda_dec_to_binary_fp(a, 24, &q, &e);
+            unsigned int bits = (csharp2cuda_dec_neg(a) ? 0x80000000u : 0u)
+                | ((unsigned int)(e + 127) << 23)
+                | ((unsigned int)q & 0x007fffffu);
+            return __int_as_float((int)bits);
+        }
+        static __device__ __forceinline__ csharp2cuda_dec_u256 csharp2cuda_dec_u256_from_u64(unsigned long long v)
+        {
+            csharp2cuda_dec_u256 r = { { (unsigned int)v, (unsigned int)(v >> 32), 0u, 0u, 0u, 0u, 0u, 0u } };
+            return r;
+        }
+        static __device__ __forceinline__ csharp2cuda_dec_u256 csharp2cuda_dec_u256_shl(csharp2cuda_dec_u256 a, int shift)
+        {
+            if (shift <= 0) return a;
+            csharp2cuda_dec_u256 r = {};
+            int ws = shift >> 5;
+            int bs = shift & 31;
+            for (int i = 0; i < 8; i++)
+            {
+                if (i + ws >= 8) break;
+                r.w[i + ws] |= a.w[i] << bs;
+                if (bs != 0 && i + ws + 1 < 8) r.w[i + ws + 1] |= a.w[i] >> (32 - bs);
+            }
+            return r;
+        }
+        static __device__ __forceinline__ void csharp2cuda_dec_u256_shr1(csharp2cuda_dec_u256* a)
+        {
+            for (int i = 0; i < 7; i++) a->w[i] = (a->w[i] >> 1) | (a->w[i + 1] << 31);
+            a->w[7] >>= 1;
+        }
+        static __device__ __forceinline__ void csharp2cuda_dec_u256_mul10(csharp2cuda_dec_u256* a)
+        {
+            unsigned long long carry = 0ull;
+            for (int i = 0; i < 8; i++)
+            {
+                unsigned long long cur = (unsigned long long)a->w[i] * 10ull + carry;
+                a->w[i] = (unsigned int)cur;
+                carry = cur >> 32;
+            }
+        }
+        static __device__ __forceinline__ void csharp2cuda_dec_u256_scale10(csharp2cuda_dec_u256* a, int count)
+        {
+            for (int i = 0; i < count; i++) csharp2cuda_dec_u256_mul10(a);
+        }
+        static __device__ __forceinline__ csharp2cuda_dec_u256 csharp2cuda_dec_u256_mul_u64(csharp2cuda_dec_u256 a, unsigned long long factor)
+        {
+            csharp2cuda_dec_u256 r = {};
+            unsigned long long f0 = factor & 0xffffffffull;
+            unsigned long long f1 = factor >> 32;
+            unsigned long long carry = 0ull;
+            for (int i = 0; i < 8; i++)
+            {
+                unsigned long long cur = (unsigned long long)a.w[i] * f0 + carry;
+                r.w[i] = (unsigned int)cur;
+                carry = cur >> 32;
+            }
+            if (f1 != 0ull)
+            {
+                carry = 0ull;
+                for (int i = 0; i < 7; i++)
+                {
+                    unsigned long long cur = (unsigned long long)r.w[i + 1] + (unsigned long long)a.w[i] * f1 + carry;
+                    r.w[i + 1] = (unsigned int)cur;
+                    carry = cur >> 32;
+                }
+            }
+            return r;
+        }
+        static __device__ __forceinline__ int csharp2cuda_dec_u256_cmp(csharp2cuda_dec_u256 a, csharp2cuda_dec_u256 b)
+        {
+            for (int i = 7; i >= 0; i--)
+            {
+                if (a.w[i] != b.w[i]) return a.w[i] < b.w[i] ? -1 : 1;
+            }
+            return 0;
+        }
+        static __device__ __forceinline__ csharp2cuda_dec_u256 csharp2cuda_dec_u256_sub(csharp2cuda_dec_u256 a, csharp2cuda_dec_u256 b)
+        {
+            csharp2cuda_dec_u256 r = {};
+            unsigned long long borrow = 0ull;
+            for (int i = 0; i < 8; i++)
+            {
+                unsigned long long ai = (unsigned long long)a.w[i];
+                unsigned long long bi = (unsigned long long)b.w[i] + borrow;
+                if (ai >= bi) { r.w[i] = (unsigned int)(ai - bi); borrow = 0ull; }
+                else { r.w[i] = (unsigned int)((1ull << 32) + ai - bi); borrow = 1ull; }
+            }
+            return r;
         }
         static __device__ __forceinline__ csharp2cuda_decimal csharp2cuda_decimal_from_f64_digits(double value, int sig_digits, csharp2cuda_error* error, int ovf_code)
         {
-            if (!isfinite(value))
+            unsigned long long bits = (unsigned long long)__double_as_longlong(value);
+            bool neg = (bits & 0x8000000000000000ull) != 0ull;
+            int raw_exp = (int)((bits >> 52) & 0x7ffull);
+            unsigned long long frac = bits & 0x000fffffffffffffull;
+            if (raw_exp == 2047)
             {
                 csharp2cuda_throw(error, ovf_code);
                 return {};
             }
-            double abs_v = fabs(value);
-            if (abs_v == 0.0) return {};
-            if (abs_v >= 79228162514264337593543950336.0)
+            if (raw_exp == 0) return {};
+            int unbiased = raw_exp - 1023;
+            if (unbiased >= 96)
             {
                 csharp2cuda_throw(error, ovf_code);
                 return {};
             }
-            if (abs_v < 5e-29) return {};
-            bool neg = value < 0.0;
-            double lo_bound = sig_digits == 7 ? 1e6 : 1e14;
-            double hi_bound = sig_digits == 7 ? 1e7 : 1e15;
-            unsigned long long hi_u = sig_digits == 7 ? 10000000ull : 1000000000000000ull;
+            if (unbiased < -95) return {};
+            unsigned long long sig = 0x0010000000000000ull | frac;
+            int e2 = unbiased - 52;
             unsigned long long lo_u = sig_digits == 7 ? 1000000ull : 100000000000000ull;
-            int scale = 0;
-            double scaled = abs_v;
-            while (scaled < lo_bound && scale < 43) { scaled = __dmul_rn(scaled, 10.0); scale++; }
-            while (scaled >= hi_bound && scale > -28) { scaled = __ddiv_rn(scaled, 10.0); scale--; }
-            unsigned long long mant = (unsigned long long)rint(scaled);
-            if (mant >= hi_u) { mant = lo_u; scale--; }
+            unsigned long long hi_u = sig_digits == 7 ? 10000000ull : 1000000000000000ull;
+            int dec_exp = unbiased >= 0 ? (unbiased * 30103) / 100000 : -(((-unbiased) * 30103 + 99999) / 100000);
+            int scale = (sig_digits - 1) - dec_exp;
+            csharp2cuda_dec_u256 num = csharp2cuda_dec_u256_from_u64(sig);
+            csharp2cuda_dec_u256 den = csharp2cuda_dec_u256_from_u64(1ull);
+            if (e2 >= 0) num = csharp2cuda_dec_u256_shl(num, e2);
+            else den = csharp2cuda_dec_u256_shl(den, -e2);
+            if (scale > 28)
+            {
+                scale = 28;
+                csharp2cuda_dec_u256_scale10(&num, 28);
+            }
+            else if (scale > 0)
+            {
+                csharp2cuda_dec_u256_scale10(&num, scale);
+            }
+            else if (scale < 0)
+            {
+                csharp2cuda_dec_u256_scale10(&den, -scale);
+            }
+            while (scale < 28 && csharp2cuda_dec_u256_cmp(num, csharp2cuda_dec_u256_mul_u64(den, lo_u)) < 0)
+            {
+                csharp2cuda_dec_u256_mul10(&num);
+                scale++;
+            }
+            while (csharp2cuda_dec_u256_cmp(num, csharp2cuda_dec_u256_mul_u64(den, hi_u)) >= 0)
+            {
+                csharp2cuda_dec_u256_mul10(&den);
+                scale--;
+            }
+            int max_bit = sig_digits == 7 ? 24 : 50;
+            csharp2cuda_dec_u256 cur_den = csharp2cuda_dec_u256_shl(den, max_bit - 1);
+            unsigned long long mant = 0ull;
+            for (int bit = max_bit - 1; bit >= 0; bit--)
+            {
+                if (csharp2cuda_dec_u256_cmp(num, cur_den) >= 0)
+                {
+                    num = csharp2cuda_dec_u256_sub(num, cur_den);
+                    mant |= 1ull << bit;
+                }
+                csharp2cuda_dec_u256_shr1(&cur_den);
+            }
+            csharp2cuda_dec_u256 rem2 = csharp2cuda_dec_u256_shl(num, 1);
+            int cmp = csharp2cuda_dec_u256_cmp(rem2, den);
+            if (cmp > 0 || (cmp == 0 && (mant & 1ull) != 0ull))
+            {
+                mant++;
+                if (mant == hi_u) { mant = lo_u; scale--; }
+            }
+            if (mant == 0ull) return {};
             while (scale > 0 && (mant % 10ull) == 0ull) { mant /= 10ull; scale--; }
             if (scale < 0)
             {
@@ -567,10 +777,7 @@ internal static class MarkedNumericTypes
                 }
                 return csharp2cuda_dec_pack(m.w[0], m.w[1], m.w[2], 0, neg);
             }
-            csharp2cuda_dec_u192 m = csharp2cuda_dec_u192_from96((unsigned int)mant, (unsigned int)(mant >> 32), 0u);
-            csharp2cuda_decimal res = csharp2cuda_dec_normalize_192(m, scale, neg, error, ovf_code);
-            if (csharp2cuda_dec_is_zero(res)) return {};
-            return res;
+            return csharp2cuda_dec_pack((unsigned int)mant, (unsigned int)(mant >> 32), 0u, scale, neg);
         }
         static __device__ __forceinline__ csharp2cuda_decimal csharp2cuda_decimal_from_f64(double value, csharp2cuda_error* error, int ovf_code)
         {
@@ -983,10 +1190,11 @@ internal static class MarkedNumericTypes
         {
             double a = fabs(v.real);
             double b = fabs(v.imag);
+            if (isinf(a) || isinf(b)) return __longlong_as_double(0x7ff0000000000000ULL);
+            if (isnan(a) || isnan(b)) return __dadd_rn(a, b);
             double small_v = a < b ? a : b;
             double large_v = a < b ? b : a;
             if (small_v == 0.0) return large_v;
-            if (isinf(large_v) && large_v > 0.0 && !isnan(small_v)) return large_v;
             double ratio = __ddiv_rn(small_v, large_v);
             return __dmul_rn(large_v, __dsqrt_rn(__dadd_rn(1.0, __dmul_rn(ratio, ratio))));
         }
@@ -1171,59 +1379,67 @@ internal static class MarkedNumericTypes
             csharp2cuda_bigint_div_rem(a, b, &q, &r, memory, memory_length, memory_used, error, div0_code, oom_code);
             return r;
         }
-        static __device__ __forceinline__ csharp2cuda_bigint csharp2cuda_bigint_shl_pos(csharp2cuda_bigint a, int shift, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
+        static __device__ __forceinline__ csharp2cuda_bigint csharp2cuda_bigint_shl_pos(csharp2cuda_bigint a, unsigned int shift, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
         {
-            int word_shift = shift >> 5;
-            int bit_shift = shift & 31;
-            int out_len = a.length + word_shift + (bit_shift != 0 ? 1 : 0);
+            unsigned int word_shift = shift >> 5;
+            unsigned int bit_shift = shift & 31u;
+            unsigned long long out_len_u = (unsigned long long)a.length + (unsigned long long)word_shift + (bit_shift != 0u ? 1ull : 0ull);
+            if (out_len_u > 2147483647ull)
+            {
+                csharp2cuda_throw(error, oom_code);
+                return { nullptr, 0, 0 };
+            }
+            int out_len = (int)out_len_u;
+            int ws = (int)word_shift;
             unsigned int* out = csharp2cuda_new<unsigned int>(memory, memory_length, memory_used, out_len, error, oom_code);
             if (out == nullptr) return { nullptr, 0, 0 };
-            if (bit_shift == 0)
+            if (bit_shift == 0u)
             {
-                for (int i = 0; i < a.length; i++) out[i + word_shift] = a.limbs[i];
+                for (int i = 0; i < a.length; i++) out[i + ws] = a.limbs[i];
             }
             else
             {
                 unsigned int carry = 0u;
                 for (int i = 0; i < a.length; i++)
                 {
-                    out[i + word_shift] = (a.limbs[i] << bit_shift) | carry;
-                    carry = a.limbs[i] >> (32 - bit_shift);
+                    out[i + ws] = (a.limbs[i] << bit_shift) | carry;
+                    carry = a.limbs[i] >> (32u - bit_shift);
                 }
-                out[a.length + word_shift] = carry;
+                out[a.length + ws] = carry;
             }
             return csharp2cuda_bigint_normalize(out, out_len, a.sign);
         }
-        static __device__ __forceinline__ csharp2cuda_bigint csharp2cuda_bigint_shr_pos(csharp2cuda_bigint a, int shift, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
+        static __device__ __forceinline__ csharp2cuda_bigint csharp2cuda_bigint_shr_pos(csharp2cuda_bigint a, unsigned int shift, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
         {
-            int word_shift = shift >> 5;
-            int bit_shift = shift & 31;
-            bool shifted_out_nonzero = false;
-            for (int i = 0; i < word_shift && i < a.length; i++)
-            {
-                if (a.limbs[i] != 0u) shifted_out_nonzero = true;
-            }
-            if (bit_shift != 0 && word_shift < a.length && (a.limbs[word_shift] & ((1u << bit_shift) - 1u)) != 0u)
-                shifted_out_nonzero = true;
-            if (word_shift >= a.length)
+            unsigned int word_shift = shift >> 5;
+            unsigned int bit_shift = shift & 31u;
+            if (word_shift >= (unsigned int)a.length)
             {
                 if (a.sign < 0) return csharp2cuda_bigint_from_i64(-1LL, memory, memory_length, memory_used, error, oom_code);
                 return { nullptr, 0, 0 };
             }
-            int out_len = a.length - word_shift + 1;
+            int ws = (int)word_shift;
+            bool shifted_out_nonzero = false;
+            for (int i = 0; i < ws; i++)
+            {
+                if (a.limbs[i] != 0u) shifted_out_nonzero = true;
+            }
+            if (bit_shift != 0u && (a.limbs[ws] & ((1u << bit_shift) - 1u)) != 0u)
+                shifted_out_nonzero = true;
+            int out_len = a.length - ws + 1;
             unsigned int* out = csharp2cuda_new<unsigned int>(memory, memory_length, memory_used, out_len, error, oom_code);
             if (out == nullptr) return { nullptr, 0, 0 };
-            int main_len = a.length - word_shift;
-            if (bit_shift == 0)
+            int main_len = a.length - ws;
+            if (bit_shift == 0u)
             {
-                for (int i = 0; i < main_len; i++) out[i] = a.limbs[i + word_shift];
+                for (int i = 0; i < main_len; i++) out[i] = a.limbs[i + ws];
             }
             else
             {
                 for (int i = 0; i < main_len; i++)
                 {
-                    unsigned int lo_part = a.limbs[i + word_shift] >> bit_shift;
-                    unsigned int hi_part = (i + word_shift + 1 < a.length) ? (a.limbs[i + word_shift + 1] << (32 - bit_shift)) : 0u;
+                    unsigned int lo_part = a.limbs[i + ws] >> bit_shift;
+                    unsigned int hi_part = (i + ws + 1 < a.length) ? (a.limbs[i + ws + 1] << (32u - bit_shift)) : 0u;
                     out[i] = lo_part | hi_part;
                 }
             }
@@ -1242,14 +1458,22 @@ internal static class MarkedNumericTypes
         static __device__ __forceinline__ csharp2cuda_bigint csharp2cuda_bigint_shl(csharp2cuda_bigint a, int shift, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
         {
             if (a.sign == 0 || shift == 0) return a;
-            if (shift < 0) return csharp2cuda_bigint_shr_pos(a, -shift, memory, memory_length, memory_used, error, oom_code);
-            return csharp2cuda_bigint_shl_pos(a, shift, memory, memory_length, memory_used, error, oom_code);
+            if (shift < 0)
+            {
+                unsigned int mag = 0u - (unsigned int)shift;
+                return csharp2cuda_bigint_shr_pos(a, mag, memory, memory_length, memory_used, error, oom_code);
+            }
+            return csharp2cuda_bigint_shl_pos(a, (unsigned int)shift, memory, memory_length, memory_used, error, oom_code);
         }
         static __device__ __forceinline__ csharp2cuda_bigint csharp2cuda_bigint_shr(csharp2cuda_bigint a, int shift, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
         {
             if (a.sign == 0 || shift == 0) return a;
-            if (shift < 0) return csharp2cuda_bigint_shl_pos(a, -shift, memory, memory_length, memory_used, error, oom_code);
-            return csharp2cuda_bigint_shr_pos(a, shift, memory, memory_length, memory_used, error, oom_code);
+            if (shift < 0)
+            {
+                unsigned int mag = 0u - (unsigned int)shift;
+                return csharp2cuda_bigint_shl_pos(a, mag, memory, memory_length, memory_used, error, oom_code);
+            }
+            return csharp2cuda_bigint_shr_pos(a, (unsigned int)shift, memory, memory_length, memory_used, error, oom_code);
         }
         static __device__ __forceinline__ csharp2cuda_bigint csharp2cuda_bigint_bitwise(csharp2cuda_bigint a, csharp2cuda_bigint b, int op_kind, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int oom_code)
         {
