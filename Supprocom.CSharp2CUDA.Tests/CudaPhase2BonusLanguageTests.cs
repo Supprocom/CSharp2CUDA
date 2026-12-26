@@ -56,10 +56,10 @@ public sealed class CudaPhase2BonusLanguageTests
     }
 
     [Fact]
-    public void MethodImplAttributeIsStillRefusedOnDeviceMethods()
+    public void UnsupportedMethodImplOptionIsStillRefusedOnDeviceMethods()
     {
         var result = Transpile("""
-            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.Synchronized)]
             [CudaDevice]
             static int Helper(int x) => x + 1;
             """);
