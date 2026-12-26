@@ -282,8 +282,9 @@ internal sealed partial class CudaEmissionPlan
             {
                 var typeArguments = generic.TypeArguments;
                 var args = new string[typeArguments.Length];
-                for (var index = 0; index < typeArguments.Length; index++)
-                    args[index] = FormatType(typeArguments[index], false, location);
+                var index = 0;
+                foreach (var typeArgument in typeArguments)
+                    args[index++] = FormatType(typeArgument, false, location);
                 return $"{functionsTypeName}<{string.Join(", ", args)}>";
             }
             return functionsTypeName;
@@ -343,10 +344,11 @@ internal sealed partial class CudaEmissionPlan
         var typeArguments = method.TypeArguments;
         var arguments = new ITypeSymbol[typeArguments.Length];
         var hasTypeParameter = false;
-        for (var index = 0; index < typeArguments.Length; index++)
+        var index = 0;
+        foreach (var typeArgument in typeArguments)
         {
-            var substituted = SubstituteType(typeArguments[index], caller);
-            arguments[index] = substituted;
+            var substituted = SubstituteType(typeArgument, caller);
+            arguments[index++] = substituted;
             if (substituted.TypeKind == TypeKind.TypeParameter)
                 hasTypeParameter = true;
         }
@@ -515,11 +517,11 @@ internal sealed partial class CudaEmissionPlan
             var typeArguments = named.TypeArguments;
             var arguments = new ITypeSymbol[typeArguments.Length];
             var changed = false;
-            for (var index = 0; index < typeArguments.Length; index++)
+            var index = 0;
+            foreach (var original in typeArguments)
             {
-                var original = typeArguments[index];
                 var substituted = SubstituteType(original, function);
-                arguments[index] = substituted;
+                arguments[index++] = substituted;
                 if (!SymbolEqualityComparer.Default.Equals(substituted, original))
                     changed = true;
             }
@@ -570,10 +572,8 @@ internal sealed partial class CudaEmissionPlan
         {
             return false;
         }
-        var fields = structure.Fields;
-        for (var index = 0; index < fields.Length; index++)
+        foreach (ref readonly var candidate in CollectionsMarshal.AsSpan(structure.Fields))
         {
-            var candidate = fields[index];
             if (!candidate.Symbol.IsStatic &&
                 string.Equals(candidate.Symbol.Name, field.Name, StringComparison.Ordinal) &&
                 candidate.InlineArrayLength > 0 &&
@@ -1100,8 +1100,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             UsesTupleTypes = true;
             var tupleElements = tuple.TupleElements;
             var elements = new string[tupleElements.Length];
-            for (var index = 0; index < tupleElements.Length; index++)
-                elements[index] = FormatType(tupleElements[index].Type, false, location);
+            var index = 0;
+            foreach (var tupleElement in tupleElements)
+                elements[index++] = FormatType(tupleElement.Type, false, location);
             return $"csharp2cuda_tuple{tupleElements.Length}<" +
                 string.Join(", ", elements) + ">";
         }

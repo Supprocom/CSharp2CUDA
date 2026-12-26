@@ -143,8 +143,9 @@ internal sealed class CudaSymbolCatalog
     private static string DeclareExternal(string type, string function, string[] parameterNames)
     {
         var formatted = new string[parameterNames.Length];
-        for (var index = 0; index < parameterNames.Length; index++)
-            formatted[index] = $"{type} {parameterNames[index]}";
+        var index = 0;
+        foreach (var parameterName in parameterNames)
+            formatted[index++] = $"{type} {parameterName}";
         var parameters = string.Join(", ", formatted);
         return $"To use CUDA's function, declare '{function}' with [CudaExternal] and call that, as in " +
             $"'[CudaExternal] static {type} {function}({parameters}) => throw new System.NotSupportedException();'";
@@ -529,9 +530,9 @@ internal sealed class CudaSymbolCatalog
             return null;
         var members = type.GetMembers(name);
         IMethodSymbol? match = null;
-        for (var index = 0; index < members.Length; index++)
+        foreach (var member in members)
         {
-            if (members[index] is not IMethodSymbol { IsStatic: true, Arity: 0 } method ||
+            if (member is not IMethodSymbol { IsStatic: true, Arity: 0 } method ||
                 method.Parameters.Length != parameterTypes.Length)
             {
                 continue;
@@ -547,9 +548,10 @@ internal sealed class CudaSymbolCatalog
 
     private static bool MatchesParameterTypes(IMethodSymbol method, SpecialType[] parameterTypes)
     {
-        for (var index = 0; index < parameterTypes.Length; index++)
+        var index = 0;
+        foreach (var parameterType in parameterTypes)
         {
-            if (method.Parameters[index].Type.SpecialType != parameterTypes[index])
+            if (method.Parameters[index++].Type.SpecialType != parameterType)
                 return false;
         }
         return true;
@@ -560,9 +562,8 @@ internal sealed class CudaSymbolCatalog
         string metadataName)
     {
         var assemblies = compilation.SourceModule.ReferencedAssemblySymbols;
-        for (var index = 0; index < assemblies.Length; index++)
+        foreach (var assembly in assemblies)
         {
-            var assembly = assemblies[index];
             if (string.Equals(assembly.Identity.Name, PackageAssemblyName, StringComparison.Ordinal))
                 return assembly.GetTypeByMetadataName(metadataName);
         }
@@ -581,9 +582,8 @@ internal sealed class CudaSymbolCatalog
         if (expected is null)
             return null;
         var attributes = symbol.GetAttributes();
-        for (var index = 0; index < attributes.Length; index++)
+        foreach (var attribute in attributes)
         {
-            var attribute = attributes[index];
             if (IsType(attribute.AttributeClass, expected))
                 return attribute;
         }
