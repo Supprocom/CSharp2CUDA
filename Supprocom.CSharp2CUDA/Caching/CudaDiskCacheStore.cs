@@ -1,20 +1,20 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text.Json;
+using System.Text;
 using Microsoft.CodeAnalysis;
 
 namespace Supprocom.CSharp2CUDA;
 
 internal static class CudaDiskCacheStore
 {
-    private const int PayloadSchemaVersion = 1;
+    private const int PayloadSchemaVersion = 2;
 
     private static ReadOnlySpan<byte> Magic => "C2CCACHE\x01"u8;
 
     private static readonly int HeaderLength = Magic.Length + SHA256.HashSizeInBytes;
 
-    private static readonly JsonSerializerOptions JsonOptions = new();
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     public static ReadStatus TryRead(
         string directory,
@@ -49,13 +49,12 @@ internal static class CudaDiskCacheStore
             if (!actualHash.SequenceEqual(expectedHash))
                 return ReadStatus.Corrupt;
 
-            var dto = JsonSerializer.Deserialize<DiskPayload>(payloadBytes, JsonOptions);
-            if (dto is null || !TryToCachedEntry(dto, out entry))
+            if (!TryReadPayload(bytes, out entry))
                 return ReadStatus.Corrupt;
 
             return ReadStatus.Hit;
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or DecoderFallbackException)
         {
             return ReadStatus.Corrupt;
         }
@@ -83,20 +82,30 @@ internal static class CudaDiskCacheStore
                 Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture),
                 ".tmp");
             _ = Directory.CreateDirectory(directory);
-            var payloadBytes = JsonSerializer.SerializeToUtf8Bytes(ToDto(entry), JsonOptions);
-            var buffer = new byte[checked(HeaderLength + payloadBytes.Length)];
-            Magic.CopyTo(buffer);
-            _ = SHA256.HashData(payloadBytes, buffer.AsSpan(Magic.Length, SHA256.HashSizeInBytes));
-            payloadBytes.CopyTo(buffer.AsSpan(HeaderLength));
 
-            using (var stream = new FileStream(
+            using var memory = new MemoryStream();
+            memory.SetLength(HeaderLength);
+            memory.Position = HeaderLength;
+            using (var writer = new BinaryWriter(memory, StrictUtf8, leaveOpen: true))
+                WritePayload(writer, entry);
+
+            if (!memory.TryGetBuffer(out var buffer))
+            {
+                errorReason = "Failed to access cache buffer.";
+                return false;
+            }
+            var fullSpan = buffer.AsSpan();
+            Magic.CopyTo(fullSpan);
+            _ = SHA256.HashData(fullSpan[HeaderLength..], fullSpan.Slice(Magic.Length, SHA256.HashSizeInBytes));
+
+            using (var file = new FileStream(
                        tempPath,
                        FileMode.CreateNew,
                        FileAccess.Write,
                        FileShare.None))
             {
-                stream.Write(buffer);
-                stream.Flush(flushToDisk: true);
+                file.Write(fullSpan);
+                file.Flush(flushToDisk: true);
             }
 
             File.Move(tempPath, path, overwrite: true);
@@ -135,202 +144,208 @@ internal static class CudaDiskCacheStore
         }
     }
 
-    private static DiskPayload ToDto(CachedTranspilation entry)
+    private static void WritePayload(BinaryWriter writer, CachedTranspilation entry)
     {
-        var entryPoints = new DiskEntryPoint[entry.EntryPoints.Length];
-        var index = 0;
-        foreach (var item in entry.EntryPoints)
-            entryPoints[index++] = new DiskEntryPoint { ManagedName = item.ManagedName, CudaName = item.CudaName };
-
-        var sourceMap = new DiskSourceMapEntry[entry.SourceMap.Length];
-        index = 0;
-        foreach (var item in entry.SourceMap)
-        {
-            sourceMap[index++] = new DiskSourceMapEntry
-            {
-                SourcePath = item.SourcePath,
-                SourceLine = item.SourceLine,
-                GeneratedLine = item.GeneratedLine
-            };
-        }
-
-        var diagnostics = new DiskDiagnostic[entry.Diagnostics.Length];
-        index = 0;
-        foreach (var item in entry.Diagnostics)
-        {
-            diagnostics[index++] = new DiskDiagnostic
-            {
-                Id = item.Id,
-                Severity = (int)item.Severity,
-                Message = item.Message,
-                TreeIndex = item.TreeIndex,
-                SpanStart = item.SpanStart,
-                SpanLength = item.SpanLength
-            };
-        }
-
-        return new DiskPayload
-        {
-            SchemaVersion = PayloadSchemaVersion,
-            Source = entry.Source,
-            RequestedOutputPath = entry.RequestedOutputPath,
-            EntryPoints = entryPoints,
-            SourceMap = sourceMap,
-            Manifest = ToManifestDto(entry.Manifest),
-            Diagnostics = diagnostics
-        };
+        writer.Write(PayloadSchemaVersion);
+        WriteString(writer, entry.Source);
+        WriteNullableString(writer, entry.RequestedOutputPath);
+        WriteEntryPoints(writer, entry.EntryPoints);
+        WriteSourceMap(writer, entry.SourceMap);
+        WriteManifest(writer, entry.Manifest);
+        WriteDiagnostics(writer, entry.Diagnostics);
     }
 
-    private static DiskManifest ToManifestDto(CudaModuleManifest manifest) => new()
+    private static void WriteEntryPoints(BinaryWriter writer, ImmutableArray<CudaEntryPoint> items)
     {
-        Kernels = ToKernelsDto(manifest.Kernels),
-        DeviceFunctions = ToFunctionsDto(manifest.DeviceFunctions),
-        ConstantArrays = ToConstantArraysDto(manifest.ConstantArrays),
-        Structs = ToStructsDto(manifest.Structs),
-        Parameters = ToSpecializationsDto(manifest.Parameters)
-    };
+        writer.Write(items.Length);
+        foreach (var item in items)
+        {
+            WriteString(writer, item.ManagedName);
+            WriteString(writer, item.CudaName);
+        }
+    }
 
-    private static DiskManifestKernel[] ToKernelsDto(ImmutableArray<CudaManifestKernel> items)
+    private static void WriteSourceMap(BinaryWriter writer, ImmutableArray<CudaSourceMapEntry> items)
     {
-        var result = new DiskManifestKernel[items.Length];
-        var index = 0;
+        writer.Write(items.Length);
+        foreach (var item in items)
+        {
+            WriteString(writer, item.SourcePath);
+            writer.Write(item.SourceLine);
+            writer.Write(item.GeneratedLine);
+        }
+    }
+
+    private static void WriteManifest(BinaryWriter writer, CudaModuleManifest manifest)
+    {
+        WriteKernels(writer, manifest.Kernels);
+        WriteFunctions(writer, manifest.DeviceFunctions);
+        WriteConstantArrays(writer, manifest.ConstantArrays);
+        WriteStructs(writer, manifest.Structs);
+        WriteSpecializations(writer, manifest.Parameters);
+    }
+
+    private static void WriteKernels(BinaryWriter writer, ImmutableArray<CudaManifestKernel> items)
+    {
+        writer.Write(items.Length);
         foreach (var kernel in items)
         {
-            result[index++] = new DiskManifestKernel
-            {
-                CudaName = kernel.CudaName,
-                ManagedName = kernel.ManagedName,
-                Parameters = ToParametersDto(kernel.Parameters)
-            };
+            WriteString(writer, kernel.CudaName);
+            WriteString(writer, kernel.ManagedName);
+            WriteParameters(writer, kernel.Parameters);
         }
-        return result;
     }
 
-    private static DiskManifestFunction[] ToFunctionsDto(ImmutableArray<CudaManifestFunction> items)
+    private static void WriteFunctions(BinaryWriter writer, ImmutableArray<CudaManifestFunction> items)
     {
-        var result = new DiskManifestFunction[items.Length];
-        var index = 0;
+        writer.Write(items.Length);
         foreach (var function in items)
         {
-            result[index++] = new DiskManifestFunction
-            {
-                CudaName = function.CudaName,
-                ManagedName = function.ManagedName,
-                ReturnType = function.ReturnType,
-                Parameters = ToParametersDto(function.Parameters),
-                Kind = (int)function.Kind
-            };
+            WriteString(writer, function.CudaName);
+            WriteString(writer, function.ManagedName);
+            WriteNullableString(writer, function.ReturnType);
+            WriteParameters(writer, function.Parameters);
+            writer.Write((int)function.Kind);
         }
-        return result;
     }
 
-    private static DiskManifestConstantArray[] ToConstantArraysDto(
-        ImmutableArray<CudaManifestConstantArray> items)
+    private static void WriteConstantArrays(BinaryWriter writer, ImmutableArray<CudaManifestConstantArray> items)
     {
-        var result = new DiskManifestConstantArray[items.Length];
-        var index = 0;
+        writer.Write(items.Length);
         foreach (var array in items)
         {
-            result[index++] = new DiskManifestConstantArray
-            {
-                CudaName = array.CudaName,
-                ElementType = array.ElementType,
-                Length = array.Length,
-                Memory = (int)array.Memory
-            };
+            WriteString(writer, array.CudaName);
+            WriteString(writer, array.ElementType);
+            writer.Write(array.Length);
+            writer.Write((int)array.Memory);
         }
-        return result;
     }
 
-    private static DiskManifestStruct[] ToStructsDto(ImmutableArray<CudaManifestStruct> items)
+    private static void WriteStructs(BinaryWriter writer, ImmutableArray<CudaManifestStruct> items)
     {
-        var result = new DiskManifestStruct[items.Length];
-        var index = 0;
+        writer.Write(items.Length);
         foreach (var structure in items)
-            result[index++] = ToStructDto(structure);
-
-        return result;
+        {
+            WriteString(writer, structure.CudaName);
+            WriteString(writer, structure.ManagedName);
+            WriteNullableInt32(writer, structure.Size);
+            WriteNullableInt32(writer, structure.Alignment);
+            WriteFields(writer, structure.Fields);
+        }
     }
 
-    private static DiskManifestSpecialization[] ToSpecializationsDto(
-        ImmutableArray<CudaManifestSpecialization> items)
+    private static void WriteFields(BinaryWriter writer, ImmutableArray<CudaManifestField> items)
     {
-        var result = new DiskManifestSpecialization[items.Length];
-        var index = 0;
+        writer.Write(items.Length);
+        foreach (var field in items)
+        {
+            WriteString(writer, field.Name);
+            WriteString(writer, field.CudaType);
+            WriteNullableInt32(writer, field.Offset);
+            writer.Write(field.ArrayLength);
+        }
+    }
+
+    private static void WriteSpecializations(BinaryWriter writer, ImmutableArray<CudaManifestSpecialization> items)
+    {
+        writer.Write(items.Length);
         foreach (var parameter in items)
         {
-            result[index++] = new DiskManifestSpecialization
-            {
-                ManagedName = parameter.ManagedName,
-                CudaName = parameter.CudaName,
-                CudaType = parameter.CudaType,
-                Mode = (int)parameter.Mode,
-                BakedValue = parameter.BakedValue,
-                Length = parameter.Length,
-                Memory = (int)parameter.Memory
-            };
+            WriteString(writer, parameter.ManagedName);
+            WriteString(writer, parameter.CudaName);
+            WriteString(writer, parameter.CudaType);
+            writer.Write((int)parameter.Mode);
+            WriteNullableString(writer, parameter.BakedValue);
+            WriteNullableInt32(writer, parameter.Length);
+            writer.Write((int)parameter.Memory);
         }
-        return result;
     }
 
-    private static DiskManifestStruct ToStructDto(CudaManifestStruct structure)
+    private static void WriteParameters(BinaryWriter writer, ImmutableArray<CudaManifestParameter> parameters)
     {
-        var fields = new DiskManifestField[structure.Fields.Length];
-        var index = 0;
-        foreach (var field in structure.Fields)
-        {
-            fields[index++] = new DiskManifestField
-            {
-                Name = field.Name,
-                CudaType = field.CudaType,
-                Offset = field.Offset,
-                ArrayLength = field.ArrayLength
-            };
-        }
-        return new DiskManifestStruct
-        {
-            CudaName = structure.CudaName,
-            ManagedName = structure.ManagedName,
-            Size = structure.Size,
-            Alignment = structure.Alignment,
-            Fields = fields
-        };
-    }
-
-    private static DiskManifestParameter[] ToParametersDto(ImmutableArray<CudaManifestParameter> parameters)
-    {
-        var result = new DiskManifestParameter[parameters.Length];
-        var index = 0;
+        writer.Write(parameters.Length);
         foreach (var parameter in parameters)
-            result[index++] = new DiskManifestParameter { CudaType = parameter.CudaType, Name = parameter.Name };
-
-        return result;
+        {
+            WriteString(writer, parameter.CudaType);
+            WriteString(writer, parameter.Name);
+        }
     }
 
-    private static bool TryToCachedEntry(DiskPayload dto, out CachedTranspilation entry)
+    private static void WriteDiagnostics(BinaryWriter writer, ImmutableArray<CachedDiagnostic> items)
+    {
+        writer.Write(items.Length);
+        foreach (var item in items)
+        {
+            WriteString(writer, item.Id);
+            writer.Write((int)item.Severity);
+            WriteString(writer, item.Message);
+            writer.Write(item.TreeIndex);
+            writer.Write(item.SpanStart);
+            writer.Write(item.SpanLength);
+        }
+    }
+
+    private static void WriteString(BinaryWriter writer, string value)
+    {
+        if (value.Length == 0)
+        {
+            writer.Write(0);
+            return;
+        }
+        var maxBytes = StrictUtf8.GetMaxByteCount(value.Length);
+        if (maxBytes <= 256)
+        {
+            Span<byte> buffer = stackalloc byte[maxBytes];
+            var written = StrictUtf8.GetBytes(value, buffer);
+            writer.Write(written);
+            writer.Write(buffer[..written]);
+            return;
+        }
+        var bytes = StrictUtf8.GetBytes(value);
+        writer.Write(bytes.Length);
+        writer.Write(bytes);
+    }
+
+    private static void WriteNullableString(BinaryWriter writer, string? value)
+    {
+        writer.Write(value is not null);
+        if (value is not null)
+            WriteString(writer, value);
+    }
+
+    private static void WriteNullableInt32(BinaryWriter writer, int? value)
+    {
+        writer.Write(value.HasValue);
+        if (value.HasValue)
+            writer.Write(value.Value);
+    }
+
+    private static bool TryReadPayload(byte[] bytes, out CachedTranspilation entry)
     {
         entry = null!;
-        if (dto.SchemaVersion != PayloadSchemaVersion ||
-            dto.Source is null ||
-            dto.Manifest is null ||
-            dto.EntryPoints is null ||
-            dto.SourceMap is null ||
-            dto.Diagnostics is null)
-        {
-            return false;
-        }
+        using var memory = new MemoryStream(
+            bytes,
+            HeaderLength,
+            bytes.Length - HeaderLength,
+            writable: false,
+            publiclyVisible: true);
+        using var reader = new BinaryReader(memory, StrictUtf8, leaveOpen: true);
 
-        if (!TryFromManifestDto(dto.Manifest, out var manifest) ||
-            !TryFromEntryPoints(dto.EntryPoints, out var entryPoints) ||
-            !TryFromSourceMap(dto.SourceMap, out var sourceMap) ||
-            !TryFromDiagnostics(dto.Diagnostics, out var diagnostics))
-        {
+        if (reader.ReadInt32() != PayloadSchemaVersion)
             return false;
-        }
+
+        var source = ReadString(reader);
+        var requestedOutputPath = ReadNullableString(reader);
+        var entryPoints = ReadEntryPoints(reader);
+        var sourceMap = ReadSourceMap(reader);
+        var manifest = ReadManifest(reader);
+        var diagnostics = ReadDiagnostics(reader);
+        if (memory.Position != memory.Length)
+            return false;
 
         entry = new CachedTranspilation(
-            dto.Source,
-            dto.RequestedOutputPath,
+            source,
+            requestedOutputPath,
             entryPoints,
             sourceMap,
             manifest,
@@ -338,368 +353,236 @@ internal static class CudaDiskCacheStore
         return true;
     }
 
-    private static bool TryFromEntryPoints(
-        DiskEntryPoint[] items,
-        out ImmutableArray<CudaEntryPoint> result)
+    private static ImmutableArray<CudaEntryPoint> ReadEntryPoints(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaEntryPoint>(items.Length);
-        foreach (var item in items)
-        {
-            if (item is null || item.ManagedName is null || item.CudaName is null)
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaEntryPoint(item.ManagedName, item.CudaName));
-        }
-        result = builder.MoveToImmutable();
-        return true;
+        var count = ReadRemainingCount(reader, minBytesPerElement: 8);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaEntryPoint>(count);
+        for (var index = 0; index < count; index++)
+            builder.Add(new CudaEntryPoint(ReadString(reader), ReadString(reader)));
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromSourceMap(
-        DiskSourceMapEntry[] items,
-        out ImmutableArray<CudaSourceMapEntry> result)
+    private static ImmutableArray<CudaSourceMapEntry> ReadSourceMap(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaSourceMapEntry>(items.Length);
-        foreach (var item in items)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 12);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaSourceMapEntry>(count);
+        for (var index = 0; index < count; index++)
         {
-            if (item is null || item.SourcePath is null)
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaSourceMapEntry(item.SourcePath, item.SourceLine, item.GeneratedLine));
+            var sourcePath = ReadString(reader);
+            var sourceLine = reader.ReadInt32();
+            var generatedLine = reader.ReadInt32();
+            if (sourceLine < 0 || generatedLine < 0)
+                throw new InvalidDataException("Invalid source map line in binary cache entry.");
+            builder.Add(new CudaSourceMapEntry(sourcePath, sourceLine, generatedLine));
         }
-        result = builder.MoveToImmutable();
-        return true;
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromDiagnostics(
-        DiskDiagnostic[] items,
-        out ImmutableArray<CachedDiagnostic> result)
+    private static CudaModuleManifest ReadManifest(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CachedDiagnostic>(items.Length);
-        foreach (var item in items)
-        {
-            if (item is null ||
-                item.Id is null ||
-                item.Message is null ||
-                !Enum.IsDefined((DiagnosticSeverity)item.Severity) ||
-                item.TreeIndex < -1 ||
-                item.SpanStart < 0 ||
-                item.SpanLength < 0)
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CachedDiagnostic(
-                item.Id,
-                (DiagnosticSeverity)item.Severity,
-                item.Message,
-                item.TreeIndex,
-                item.SpanStart,
-                item.SpanLength));
-        }
-        result = builder.MoveToImmutable();
-        return true;
+        var kernels = ReadKernels(reader);
+        var functions = ReadFunctions(reader);
+        var constantArrays = ReadConstantArrays(reader);
+        var structs = ReadStructs(reader);
+        var parameters = ReadSpecializations(reader);
+        return new CudaModuleManifest(kernels, functions, constantArrays, structs, parameters);
     }
 
-    private static bool TryFromManifestDto(DiskManifest dto, out CudaModuleManifest manifest)
+    private static ImmutableArray<CudaManifestKernel> ReadKernels(BinaryReader reader)
     {
-        manifest = CudaModuleManifest.Empty;
-        if (dto.Kernels is null ||
-            dto.DeviceFunctions is null ||
-            dto.ConstantArrays is null ||
-            dto.Structs is null ||
-            dto.Parameters is null)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 12);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaManifestKernel>(count);
+        for (var index = 0; index < count; index++)
         {
-            return false;
+            var cudaName = ReadString(reader);
+            var managedName = ReadString(reader);
+            var parameters = ReadParameters(reader);
+            builder.Add(new CudaManifestKernel(cudaName, managedName, parameters));
         }
-
-        if (!TryFromKernels(dto.Kernels, out var kernels) ||
-            !TryFromFunctions(dto.DeviceFunctions, out var functions) ||
-            !TryFromConstantArrays(dto.ConstantArrays, out var constantArrays) ||
-            !TryFromStructs(dto.Structs, out var structs) ||
-            !TryFromSpecializations(dto.Parameters, out var parameters))
-        {
-            return false;
-        }
-
-        manifest = new CudaModuleManifest(kernels, functions, constantArrays, structs, parameters);
-        return true;
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromKernels(
-        DiskManifestKernel[] items,
-        out ImmutableArray<CudaManifestKernel> result)
+    private static ImmutableArray<CudaManifestFunction> ReadFunctions(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaManifestKernel>(items.Length);
-        foreach (var item in items)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 17);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaManifestFunction>(count);
+        for (var index = 0; index < count; index++)
         {
-            if (item is null ||
-                item.CudaName is null ||
-                item.ManagedName is null ||
-                !TryFromParameters(item.Parameters, out var parameters))
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaManifestKernel(item.CudaName, item.ManagedName, parameters));
+            var cudaName = ReadString(reader);
+            var managedName = ReadString(reader);
+            var returnType = ReadNullableString(reader);
+            var parameters = ReadParameters(reader);
+            var kind = (CudaManifestFunctionKind)reader.ReadInt32();
+            if (!Enum.IsDefined(kind))
+                throw new InvalidDataException("Invalid manifest function kind in binary cache entry.");
+            builder.Add(new CudaManifestFunction(cudaName, managedName, returnType, parameters, kind));
         }
-        result = builder.MoveToImmutable();
-        return true;
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromFunctions(
-        DiskManifestFunction[] items,
-        out ImmutableArray<CudaManifestFunction> result)
+    private static ImmutableArray<CudaManifestConstantArray> ReadConstantArrays(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaManifestFunction>(items.Length);
-        foreach (var item in items)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 16);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaManifestConstantArray>(count);
+        for (var index = 0; index < count; index++)
         {
-            if (item is null ||
-                item.CudaName is null ||
-                item.ManagedName is null ||
-                !Enum.IsDefined((CudaManifestFunctionKind)item.Kind) ||
-                !TryFromParameters(item.Parameters, out var parameters))
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaManifestFunction(
-                item.CudaName,
-                item.ManagedName,
-                item.ReturnType,
-                parameters,
-                (CudaManifestFunctionKind)item.Kind));
+            var cudaName = ReadString(reader);
+            var elementType = ReadString(reader);
+            var length = reader.ReadInt32();
+            var memory = (CudaMemory)reader.ReadInt32();
+            if (!Enum.IsDefined(memory))
+                throw new InvalidDataException("Invalid manifest memory kind in binary cache entry.");
+            builder.Add(new CudaManifestConstantArray(cudaName, elementType, length, memory));
         }
-        result = builder.MoveToImmutable();
-        return true;
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromConstantArrays(
-        DiskManifestConstantArray[] items,
-        out ImmutableArray<CudaManifestConstantArray> result)
+    private static ImmutableArray<CudaManifestStruct> ReadStructs(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaManifestConstantArray>(items.Length);
-        foreach (var item in items)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 14);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaManifestStruct>(count);
+        for (var index = 0; index < count; index++)
         {
-            if (item is null ||
-                item.CudaName is null ||
-                item.ElementType is null ||
-                !Enum.IsDefined((CudaMemory)item.Memory))
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaManifestConstantArray(
-                item.CudaName,
-                item.ElementType,
-                item.Length,
-                (CudaMemory)item.Memory));
+            var cudaName = ReadString(reader);
+            var managedName = ReadString(reader);
+            var size = ReadNullableInt32(reader);
+            var alignment = ReadNullableInt32(reader);
+            var fields = ReadFields(reader);
+            builder.Add(new CudaManifestStruct(cudaName, managedName, size, alignment, fields));
         }
-        result = builder.MoveToImmutable();
-        return true;
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromStructs(
-        DiskManifestStruct[] items,
-        out ImmutableArray<CudaManifestStruct> result)
+    private static ImmutableArray<CudaManifestField> ReadFields(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaManifestStruct>(items.Length);
-        foreach (var item in items)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 13);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaManifestField>(count);
+        for (var index = 0; index < count; index++)
         {
-            if (item is null ||
-                item.CudaName is null ||
-                item.ManagedName is null ||
-                item.Fields is null ||
-                !TryFromFields(item.Fields, out var fields))
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaManifestStruct(
-                item.CudaName,
-                item.ManagedName,
-                item.Size,
-                item.Alignment,
-                fields));
+            var name = ReadString(reader);
+            var cudaType = ReadString(reader);
+            var offset = ReadNullableInt32(reader);
+            var arrayLength = reader.ReadInt32();
+            builder.Add(new CudaManifestField(name, cudaType, offset, arrayLength));
         }
-        result = builder.MoveToImmutable();
-        return true;
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromFields(
-        DiskManifestField[] items,
-        out ImmutableArray<CudaManifestField> result)
+    private static ImmutableArray<CudaManifestSpecialization> ReadSpecializations(BinaryReader reader)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaManifestField>(items.Length);
-        foreach (var item in items)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 22);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaManifestSpecialization>(count);
+        for (var index = 0; index < count; index++)
         {
-            if (item is null || item.Name is null || item.CudaType is null)
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaManifestField(item.Name, item.CudaType, item.Offset, item.ArrayLength));
-        }
-        result = builder.MoveToImmutable();
-        return true;
-    }
-
-    private static bool TryFromSpecializations(
-        DiskManifestSpecialization[] items,
-        out ImmutableArray<CudaManifestSpecialization> result)
-    {
-        var builder = ImmutableArray.CreateBuilder<CudaManifestSpecialization>(items.Length);
-        foreach (var item in items)
-        {
-            if (item is null ||
-                item.ManagedName is null ||
-                item.CudaName is null ||
-                item.CudaType is null ||
-                !Enum.IsDefined((CudaParameterMode)item.Mode) ||
-                !Enum.IsDefined((CudaMemory)item.Memory))
-            {
-                result = [];
-                return false;
-            }
+            var managedName = ReadString(reader);
+            var cudaName = ReadString(reader);
+            var cudaType = ReadString(reader);
+            var mode = (CudaParameterMode)reader.ReadInt32();
+            var bakedValue = ReadNullableString(reader);
+            var length = ReadNullableInt32(reader);
+            var memory = (CudaMemory)reader.ReadInt32();
+            if (!Enum.IsDefined(mode) || !Enum.IsDefined(memory))
+                throw new InvalidDataException("Invalid manifest specialization enum in binary cache entry.");
             builder.Add(new CudaManifestSpecialization(
-                item.ManagedName,
-                item.CudaName,
-                item.CudaType,
-                (CudaParameterMode)item.Mode,
-                item.BakedValue,
-                item.Length,
-                (CudaMemory)item.Memory));
+                managedName,
+                cudaName,
+                cudaType,
+                mode,
+                bakedValue,
+                length,
+                memory));
         }
-        result = builder.MoveToImmutable();
-        return true;
+        return builder.MoveToImmutable();
     }
 
-    private static bool TryFromParameters(
-        DiskManifestParameter[]? items,
-        out ImmutableArray<CudaManifestParameter> result)
+    private static ImmutableArray<CudaManifestParameter> ReadParameters(BinaryReader reader)
     {
-        if (items is null)
+        var count = ReadRemainingCount(reader, minBytesPerElement: 8);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaManifestParameter>(count);
+        for (var index = 0; index < count; index++)
+            builder.Add(new CudaManifestParameter(ReadString(reader), ReadString(reader)));
+        return builder.MoveToImmutable();
+    }
+
+    private static ImmutableArray<CachedDiagnostic> ReadDiagnostics(BinaryReader reader)
+    {
+        var count = ReadRemainingCount(reader, minBytesPerElement: 24);
+        if (count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CachedDiagnostic>(count);
+        for (var index = 0; index < count; index++)
         {
-            result = [];
-            return false;
+            var id = ReadString(reader);
+            var severity = (DiagnosticSeverity)reader.ReadInt32();
+            var message = ReadString(reader);
+            var treeIndex = reader.ReadInt32();
+            var spanStart = reader.ReadInt32();
+            var spanLength = reader.ReadInt32();
+            if (!Enum.IsDefined(severity) || treeIndex < -1 || spanStart < 0 || spanLength < 0)
+                throw new InvalidDataException("Invalid diagnostic record in binary cache entry.");
+            builder.Add(new CachedDiagnostic(id, severity, message, treeIndex, spanStart, spanLength));
         }
-        var builder = ImmutableArray.CreateBuilder<CudaManifestParameter>(items.Length);
-        foreach (var item in items)
+        return builder.MoveToImmutable();
+    }
+
+    private static int ReadRemainingCount(BinaryReader reader, int minBytesPerElement)
+    {
+        var count = reader.ReadInt32();
+        var remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+        if (count < 0 || (minBytesPerElement > 0 && (long)count * minBytesPerElement > remaining))
+            throw new InvalidDataException("Invalid binary cache entry length.");
+        return count;
+    }
+
+    private static string ReadString(BinaryReader reader)
+    {
+        var byteLength = ReadRemainingCount(reader, minBytesPerElement: 1);
+        if (byteLength == 0)
+            return string.Empty;
+        if (reader.BaseStream is MemoryStream memory && memory.TryGetBuffer(out var segment))
         {
-            if (item is null || item.CudaType is null || item.Name is null)
-            {
-                result = [];
-                return false;
-            }
-            builder.Add(new CudaManifestParameter(item.CudaType, item.Name));
+            var offset = checked((int)memory.Position);
+            var text = StrictUtf8.GetString(segment.AsSpan(offset, byteLength));
+            memory.Position += byteLength;
+            return text;
         }
-        result = builder.MoveToImmutable();
-        return true;
+        var bytes = reader.ReadBytes(byteLength);
+        if (bytes.Length != byteLength)
+            throw new EndOfStreamException("Unexpected end of binary cache entry.");
+        return StrictUtf8.GetString(bytes);
     }
 
-    private sealed class DiskPayload
+    private static bool ReadStrictBool(BinaryReader reader) => reader.ReadByte() switch
     {
-        public int SchemaVersion { get; set; }
-        public string? Source { get; set; }
-        public string? RequestedOutputPath { get; set; }
-        public DiskEntryPoint[]? EntryPoints { get; set; }
-        public DiskSourceMapEntry[]? SourceMap { get; set; }
-        public DiskManifest? Manifest { get; set; }
-        public DiskDiagnostic[]? Diagnostics { get; set; }
-    }
+        0 => false,
+        1 => true,
+        _ => throw new InvalidDataException("Invalid boolean flag in binary cache entry.")
+    };
 
-    private sealed class DiskEntryPoint
-    {
-        public string? ManagedName { get; set; }
-        public string? CudaName { get; set; }
-    }
+    private static string? ReadNullableString(BinaryReader reader) =>
+        ReadStrictBool(reader) ? ReadString(reader) : null;
 
-    private sealed class DiskSourceMapEntry
-    {
-        public string? SourcePath { get; set; }
-        public int SourceLine { get; set; }
-        public int GeneratedLine { get; set; }
-    }
+    private static int? ReadNullableInt32(BinaryReader reader) =>
+        ReadStrictBool(reader) ? reader.ReadInt32() : null;
 
-    private sealed class DiskDiagnostic
-    {
-        public string? Id { get; set; }
-        public int Severity { get; set; }
-        public string? Message { get; set; }
-        public int TreeIndex { get; set; }
-        public int SpanStart { get; set; }
-        public int SpanLength { get; set; }
-    }
-
-    private sealed class DiskManifest
-    {
-        public DiskManifestKernel[]? Kernels { get; set; }
-        public DiskManifestFunction[]? DeviceFunctions { get; set; }
-        public DiskManifestConstantArray[]? ConstantArrays { get; set; }
-        public DiskManifestStruct[]? Structs { get; set; }
-        public DiskManifestSpecialization[]? Parameters { get; set; }
-    }
-
-    private sealed class DiskManifestParameter
-    {
-        public string? CudaType { get; set; }
-        public string? Name { get; set; }
-    }
-
-    private sealed class DiskManifestKernel
-    {
-        public string? CudaName { get; set; }
-        public string? ManagedName { get; set; }
-        public DiskManifestParameter[]? Parameters { get; set; }
-    }
-
-    private sealed class DiskManifestFunction
-    {
-        public string? CudaName { get; set; }
-        public string? ManagedName { get; set; }
-        public string? ReturnType { get; set; }
-        public DiskManifestParameter[]? Parameters { get; set; }
-        public int Kind { get; set; }
-    }
-
-    private sealed class DiskManifestConstantArray
-    {
-        public string? CudaName { get; set; }
-        public string? ElementType { get; set; }
-        public int Length { get; set; }
-        public int Memory { get; set; }
-    }
-
-    private sealed class DiskManifestField
-    {
-        public string? Name { get; set; }
-        public string? CudaType { get; set; }
-        public int? Offset { get; set; }
-        public int ArrayLength { get; set; }
-    }
-
-    private sealed class DiskManifestStruct
-    {
-        public string? CudaName { get; set; }
-        public string? ManagedName { get; set; }
-        public int? Size { get; set; }
-        public int? Alignment { get; set; }
-        public DiskManifestField[]? Fields { get; set; }
-    }
-
-    private sealed class DiskManifestSpecialization
-    {
-        public string? ManagedName { get; set; }
-        public string? CudaName { get; set; }
-        public string? CudaType { get; set; }
-        public int Mode { get; set; }
-        public string? BakedValue { get; set; }
-        public int? Length { get; set; }
-        public int Memory { get; set; }
-    }
     internal enum ReadStatus
     {
         Miss,
