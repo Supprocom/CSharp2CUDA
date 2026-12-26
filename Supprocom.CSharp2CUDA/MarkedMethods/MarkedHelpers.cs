@@ -2,6 +2,80 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 internal static class MarkedHelpers
 {
+    public const string WaitHelper = """
+        static __device__ __forceinline__ void csharp2cuda_wait() { cooperative_groups::this_grid().sync(); }
+        """;
+
+    public const string MinErrorHelper = """
+        static __device__ __forceinline__ void csharp2cuda_record_min_step(csharp2cuda_error* error, int code, long long step, long long value0 = 0, long long value1 = 0)
+        {
+            if (error == nullptr) return;
+            unsigned long long prev = atomicMin((unsigned long long*)&error->step, (unsigned long long)step);
+            if ((unsigned long long)step < prev || ((unsigned long long)step == prev && (error->code == 0 || code < error->code)))
+            {
+                error->code = code;
+                error->value0 = value0;
+                error->value1 = value1;
+            }
+        }
+        """;
+
+    public const string MemoryArenaHelpers = """
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_new(char* memory, long long memory_length, long long* memory_used, long long count, csharp2cuda_error* error, int oom_code)
+        {
+            if (count < 0 || memory == nullptr || memory_length < 0)
+            {
+                csharp2cuda_throw(error, oom_code);
+                return nullptr;
+            }
+            unsigned long long align = (unsigned long long)alignof(T);
+            unsigned long long used = (unsigned long long)(*memory_used);
+            unsigned long long aligned = (used + (align - 1ull)) & ~(align - 1ull);
+            unsigned long long ucount = (unsigned long long)count;
+            if (sizeof(T) > 0 && ucount > (unsigned long long)memory_length / (unsigned long long)sizeof(T))
+            {
+                csharp2cuda_throw(error, oom_code);
+                return nullptr;
+            }
+            unsigned long long bytes = ucount * (unsigned long long)sizeof(T);
+            if (aligned > (unsigned long long)memory_length || bytes > (unsigned long long)memory_length - aligned)
+            {
+                csharp2cuda_throw(error, oom_code);
+                return nullptr;
+            }
+            T* ptr = (T*)(memory + aligned);
+            for (long long c2c_z = 0; c2c_z < count; c2c_z++) ptr[c2c_z] = {};
+            *memory_used = (long long)(aligned + bytes);
+            return ptr;
+        }
+        """;
+
+    public const string ListHelpers = """
+        template <typename T> struct csharp2cuda_list { T* data; int count; int capacity; };
+        template <typename T>
+        static __device__ __forceinline__ void csharp2cuda_add(csharp2cuda_list<T>* list, T value, char* memory, long long memory_length, long long* memory_used, csharp2cuda_error* error, int oom_code)
+        {
+            if (list->count >= list->capacity)
+            {
+                long long next_cap = list->capacity == 0 ? 4 : (long long)list->capacity * 2;
+                if (next_cap > 2147483647LL) { csharp2cuda_throw(error, oom_code); return; }
+                T* next = csharp2cuda_new<T>(memory, memory_length, memory_used, next_cap, error, oom_code);
+                if (next == nullptr) return;
+                for (int c2c_k = 0; c2c_k < list->count; c2c_k++) next[c2c_k] = list->data[c2c_k];
+                list->data = next;
+                list->capacity = (int)next_cap;
+            }
+            list->data[list->count++] = value;
+        }
+        template <typename T>
+        static __device__ __forceinline__ void csharp2cuda_param_list_add(T* data, int capacity, int* count, T value, csharp2cuda_error* error, int oom_code)
+        {
+            if (data == nullptr || count == nullptr || *count < 0 || *count >= capacity) { csharp2cuda_throw(error, oom_code); return; }
+            data[(*count)++] = value;
+        }
+        """;
+
     public const string IntHelpers = """
         static __device__ __forceinline__ int csharp2cuda_i32_from_bits(unsigned int bits) { return bits <= 0x7fffffffu ? (int)bits : -1 - (int)(~bits); }
         static __device__ __forceinline__ signed char csharp2cuda_i8_from_bits(unsigned int bits) { unsigned int v = bits & 0xffu; return v <= 0x7fu ? (signed char)v : (signed char)(-1 - (int)((~v) & 0xffu)); }

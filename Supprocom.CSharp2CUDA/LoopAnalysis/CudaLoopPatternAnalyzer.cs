@@ -842,8 +842,13 @@ internal static class CudaLoopPatternAnalyzer
             return true;
         }
 
-        if (firstSummary.ExceptionSources.Count > 0 && secondSummary.ExceptionSources.Count > 0)
+        if (firstSummary.ExceptionSources.Count > 0 &&
+            (secondSummary.ExceptionSources.Count > 0 ||
+             secondSummary.MemoryAccesses.Any(static a => a.IsWrite) ||
+             secondSummary.Scalars.Values.Any(static s => s.HasWrite)))
+        {
             return true;
+        }
 
         foreach (var (sym, s1) in firstSummary.Scalars)
         {

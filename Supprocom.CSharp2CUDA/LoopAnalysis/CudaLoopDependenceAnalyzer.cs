@@ -471,7 +471,9 @@ internal static class CudaLoopDependenceAnalyzer
                 if (other.Origin.Kind == CudaStorageOriginKind.LocalAllocationInsideLoop)
                     continue;
 
-                if (SymbolEqualityComparer.Default.Equals(write.BaseSymbol, other.BaseSymbol))
+                if (SymbolEqualityComparer.Default.Equals(write.BaseSymbol, other.BaseSymbol) ||
+                    (write.Origin.RootSymbol is not null && !write.Origin.IsSpanView && !other.Origin.IsSpanView &&
+                     SymbolEqualityComparer.Default.Equals(write.Origin.RootSymbol, other.Origin.RootSymbol)))
                 {
                     CheckSameStoragePair(induction, loopVar, write, other, outerInductionVars, reasons);
                     continue;
@@ -516,14 +518,19 @@ internal static class CudaLoopDependenceAnalyzer
             names.Add(write.BaseSymbol.Name);
             names.AddRange(idxNames);
 
+            var isCompoundRmw = write.IsReadAndWrite && write.Operation.Parent is not Microsoft.CodeAnalysis.Operations.IIncrementOrDecrementOperation;
             reasons.Add(new CudaLoopDependencyReason(
-                CudaLoopReasonKind.IndirectWrite,
-                CudaLoopVerdict.PossibleNotProven,
+                isCompoundRmw ? CudaLoopReasonKind.SelfArrayDependence : CudaLoopReasonKind.IndirectWrite,
+                isCompoundRmw ? CudaLoopVerdict.LoopCarriedDependency : CudaLoopVerdict.PossibleNotProven,
                 symbols.ToImmutable(),
                 names.ToImmutable(),
                 write.SourceLine,
-                $"The loop over '{loopVar}' runs in order, because two steps may write the same place in '{write.BaseSymbol.Name}'. Give each step its own place, or, if '{idxLabel}' never holds a number twice, add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)]. To keep the order without this finding, use CudaLoopOrder.AsWritten.",
-                $"Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if '{idxLabel}' has unique indices."));
+                isCompoundRmw
+                    ? $"The loop over '{loopVar}' runs in order, because '{write.BaseSymbol.Name}' is read and written at indirect index '{idxLabel}' (line {write.SourceLine})."
+                    : $"The loop over '{loopVar}' runs in order, because two steps may write the same place in '{write.BaseSymbol.Name}'. Give each step its own place, or, if '{idxLabel}' never holds a number twice, add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)]. To keep the order without this finding, use CudaLoopOrder.AsWritten.",
+                isCompoundRmw
+                    ? $"Give each step its own slot in '{write.BaseSymbol.Name}' instead of updating '{idxLabel}'."
+                    : $"Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if '{idxLabel}' has unique indices."));
             return;
         }
 
@@ -546,7 +553,9 @@ internal static class CudaLoopDependenceAnalyzer
         IReadOnlyCollection<ISymbol> outerInductionVars,
         ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
     {
-        if (CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, other.Indices))
+        var hasIndirect = write.Indices.Any(static i => i.Kind == CudaLoopIndexKind.Indirect) ||
+            other.Indices.Any(static i => i.Kind == CudaLoopIndexKind.Indirect);
+        if (!hasIndirect && CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, other.Indices))
             return;
 
         if (!other.IsWrite &&
