@@ -28,6 +28,7 @@ public sealed class CudaTranspilationCache
     private readonly Lock gate = new();
     private readonly Dictionary<string, LinkedListNode<CacheSlot>> entries = new(StringComparer.Ordinal);
     private readonly LinkedList<CacheSlot> lruOrder = new();
+    private readonly ConcurrentDictionary<string, Lazy<InFlightOutcome>> inFlight = new(StringComparer.Ordinal);
 
     private long memoryHits;
     private long diskHits;
@@ -90,26 +91,58 @@ public sealed class CudaTranspilationCache
         string key,
         ImmutableArray<SyntaxTree> trees,
         out CudaTranspilationResult result,
+        out string? diskError) =>
+        TryGet(key, () => trees, out result, out diskError);
+
+    internal bool TryGet(
+        string key,
+        Func<ImmutableArray<SyntaxTree>> treesProvider,
+        out CudaTranspilationResult result,
         out string? diskError)
     {
-        diskError = null;
-        var enableMemory = Options.MaxMemoryEntries > 0;
-        if (enableMemory && TryReadMemory(key, trees, out result))
-        {
-            _ = Interlocked.Increment(ref memoryHits);
+        if (TryGetCached(key, treesProvider, out result, out diskError))
             return true;
-        }
-
-        if (Options.DiskCacheDirectory is { } diskDirectory &&
-            TryReadDisk(key, diskDirectory, trees, enableMemory, out result, out diskError))
-        {
-            _ = Interlocked.Increment(ref diskHits);
-            return true;
-        }
 
         _ = Interlocked.Increment(ref misses);
         result = null!;
         return false;
+    }
+
+    internal CudaTranspilationResult GetOrCompute(
+        string key,
+        Func<ImmutableArray<SyntaxTree>> treesProvider,
+        Func<(CudaTranspilationResult Result, ImmutableArray<SyntaxTree> Trees)> compute,
+        out string? diskError)
+    {
+        if (TryGetCached(key, treesProvider, out var cachedResult, out var diskReadError))
+        {
+            diskError = null;
+            return cachedResult;
+        }
+
+        var candidate = new Lazy<InFlightOutcome>(
+            () => RunLeader(key, compute),
+            LazyThreadSafetyMode.ExecutionAndPublication);
+        var active = inFlight.GetOrAdd(key, candidate);
+        var isOwner = ReferenceEquals(active, candidate);
+        InFlightOutcome outcome;
+        try
+        {
+            outcome = active.Value;
+        }
+        finally
+        {
+            if (isOwner)
+                _ = inFlight.TryRemove(new KeyValuePair<string, Lazy<InFlightOutcome>>(key, candidate));
+        }
+
+        if (isOwner)
+        {
+            diskError = outcome.DiskWriteError ?? diskReadError;
+            return outcome.LeaderResult;
+        }
+
+        return ResolveWaiter(outcome, treesProvider, compute, diskReadError, out diskError);
     }
 
     internal string? Store(
@@ -126,10 +159,75 @@ public sealed class CudaTranspilationCache
         if (!TryCaptureEntry(result, trees, out var entry))
             return null;
 
-        if (enableMemory)
+        return StoreEntry(key, entry);
+    }
+
+    private bool TryGetCached(
+        string key,
+        Func<ImmutableArray<SyntaxTree>> treesProvider,
+        out CudaTranspilationResult result,
+        out string? diskError)
+    {
+        diskError = null;
+        var enableMemory = Options.MaxMemoryEntries > 0;
+        if (enableMemory && TryReadMemory(key, treesProvider, out result))
+        {
+            _ = Interlocked.Increment(ref memoryHits);
+            return true;
+        }
+
+        if (Options.DiskCacheDirectory is { } diskDirectory &&
+            TryReadDisk(key, diskDirectory, treesProvider, enableMemory, out result, out diskError))
+        {
+            _ = Interlocked.Increment(ref diskHits);
+            return true;
+        }
+
+        result = null!;
+        return false;
+    }
+
+    private InFlightOutcome RunLeader(
+        string key,
+        Func<(CudaTranspilationResult Result, ImmutableArray<SyntaxTree> Trees)> compute)
+    {
+        _ = Interlocked.Increment(ref misses);
+        var (result, trees) = compute();
+        if (!result.Succeeded || !TryCaptureEntry(result, trees, out var entry))
+            return new InFlightOutcome(result, null, null);
+
+        var diskWriteError = StoreEntry(key, entry);
+        return new InFlightOutcome(result, entry, diskWriteError);
+    }
+
+    private CudaTranspilationResult ResolveWaiter(
+        InFlightOutcome outcome,
+        Func<ImmutableArray<SyntaxTree>> treesProvider,
+        Func<(CudaTranspilationResult Result, ImmutableArray<SyntaxTree> Trees)> compute,
+        string? diskReadError,
+        out string? diskError)
+    {
+        if (outcome.CapturedEntry is { } entry && TryMaterialize(entry, treesProvider, out var waiterResult))
+        {
+            if (Options.MaxMemoryEntries > 0)
+                _ = Interlocked.Increment(ref memoryHits);
+            diskError = outcome.DiskWriteError ?? diskReadError;
+            return waiterResult;
+        }
+
+        _ = Interlocked.Increment(ref misses);
+        var (fallbackResult, _) = compute();
+        diskError = diskReadError;
+        return fallbackResult;
+    }
+
+    private string? StoreEntry(string key, CudaDiskCacheStore.CachedTranspilation entry)
+    {
+        if (Options.MaxMemoryEntries > 0)
             StoreMemory(key, entry);
 
-        if (diskDirectory is not null && !readOnlyDisk &&
+        if (Options.DiskCacheDirectory is { } diskDirectory &&
+            !Options.ReadOnlyDiskCache &&
             !CudaDiskCacheStore.TryWrite(diskDirectory, key, entry, out var errorReason))
         {
             Volatile.Write(ref lastDiskError, errorReason);
@@ -141,7 +239,7 @@ public sealed class CudaTranspilationCache
 
     private bool TryReadMemory(
         string key,
-        ImmutableArray<SyntaxTree> trees,
+        Func<ImmutableArray<SyntaxTree>> treesProvider,
         out CudaTranspilationResult result)
     {
         CudaDiskCacheStore.CachedTranspilation? entry = null;
@@ -154,7 +252,7 @@ public sealed class CudaTranspilationCache
                 entry = node.Value.Entry;
             }
         }
-        if (entry is not null && TryMaterialize(entry, trees, out result))
+        if (entry is not null && TryMaterialize(entry, treesProvider, out result))
             return true;
 
         result = null!;
@@ -164,7 +262,7 @@ public sealed class CudaTranspilationCache
     private bool TryReadDisk(
         string key,
         string diskDirectory,
-        ImmutableArray<SyntaxTree> trees,
+        Func<ImmutableArray<SyntaxTree>> treesProvider,
         bool populateMemory,
         out CudaTranspilationResult result,
         out string? diskError)
@@ -174,7 +272,7 @@ public sealed class CudaTranspilationCache
         switch (status)
         {
             case CudaDiskCacheStore.ReadStatus.Hit:
-                if (TryMaterialize(entry, trees, out result))
+                if (TryMaterialize(entry, treesProvider, out result))
                 {
                     if (populateMemory)
                         StoreMemory(key, entry);
@@ -273,9 +371,10 @@ public sealed class CudaTranspilationCache
 
     private static bool TryMaterialize(
         CudaDiskCacheStore.CachedTranspilation entry,
-        ImmutableArray<SyntaxTree> trees,
+        Func<ImmutableArray<SyntaxTree>> treesProvider,
         out CudaTranspilationResult result)
     {
+        var trees = NeedsSyntaxTrees(entry) ? treesProvider() : ImmutableArray<SyntaxTree>.Empty;
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>(entry.Diagnostics.Length);
         foreach (var cached in entry.Diagnostics)
         {
@@ -295,6 +394,16 @@ public sealed class CudaTranspilationCache
             entry.SourceMap,
             entry.Manifest);
         return true;
+    }
+
+    private static bool NeedsSyntaxTrees(CudaDiskCacheStore.CachedTranspilation entry)
+    {
+        foreach (var cached in entry.Diagnostics)
+        {
+            if (cached.TreeIndex >= 0)
+                return true;
+        }
+        return false;
     }
 
     private static bool TryReconstructDiagnostic(
@@ -377,4 +486,9 @@ public sealed class CudaTranspilationCache
     }
 
     private readonly record struct CacheSlot(string Key, CudaDiskCacheStore.CachedTranspilation Entry);
+
+    private sealed record InFlightOutcome(
+        CudaTranspilationResult LeaderResult,
+        CudaDiskCacheStore.CachedTranspilation? CapturedEntry,
+        string? DiskWriteError);
 }
