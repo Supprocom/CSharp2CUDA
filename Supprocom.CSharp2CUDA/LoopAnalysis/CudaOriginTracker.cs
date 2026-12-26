@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace Supprocom.CSharp2CUDA.LoopAnalysis;
@@ -100,9 +101,6 @@ internal sealed class CudaOriginTracker
         {
             return true;
         }
-
-        if (a.Kind == CudaStorageOriginKind.Unknown || b.Kind == CudaStorageOriginKind.Unknown)
-            return true;
 
         if (a.Kind == CudaStorageOriginKind.Unknown || b.Kind == CudaStorageOriginKind.Unknown)
             return true;
@@ -343,6 +341,8 @@ internal sealed class CudaOriginTracker
         var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
         if (target is ITupleOperation targetTuple && value is ITupleOperation valueTuple)
         {
+            if (IsTupleSwapPair(targetTuple, valueTuple))
+                return;
             var count = Math.Min(targetTuple.Elements.Length, valueTuple.Elements.Length);
             for (var i = 0; i < count; i++)
                 CheckAssignmentEscape(targetTuple.Elements[i], valueTuple.Elements[i]);
@@ -358,10 +358,40 @@ internal sealed class CudaOriginTracker
         {
             MarkValueEscaped(value);
         }
+        else if (target is ILocalReferenceOperation or IParameterReferenceOperation &&
+                 !IsKnownPlainAlias(rawTarget, rawValue))
+        {
+            MarkValueEscaped(value);
+        }
         else
         {
             CheckValueEscapeIfNonPlainView(value);
         }
+    }
+
+    private static bool IsTupleSwapPair(ITupleOperation targetTuple, ITupleOperation valueTuple)
+    {
+        if (targetTuple.Elements is not [var t0Op, var t1Op] ||
+            valueTuple.Elements is not [var v0Op, var v1Op])
+        {
+            return false;
+        }
+        var t0 = CudaLoopIndexAnalysis.TryGetRootSymbol(t0Op);
+        var t1 = CudaLoopIndexAnalysis.TryGetRootSymbol(t1Op);
+        var v0 = CudaLoopIndexAnalysis.TryGetRootSymbol(v0Op);
+        var v1 = CudaLoopIndexAnalysis.TryGetRootSymbol(v1Op);
+        return t0 is not null && t1 is not null &&
+            !SymbolEqualityComparer.Default.Equals(t0, t1) &&
+            SymbolEqualityComparer.Default.Equals(t0, v1) &&
+            SymbolEqualityComparer.Default.Equals(t1, v0);
+    }
+
+    private bool IsKnownPlainAlias(IOperation rawTarget, IOperation rawValue)
+    {
+        var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
+        if (value is not ILocalReferenceOperation && value is not IParameterReferenceOperation)
+            return false;
+        return rawTarget.Parent is ISimpleAssignmentOperation assign && _swapAssignmentOps.Contains(assign);
     }
 
     private void CheckValueEscapeIfNonPlainView(IOperation rawValue)
@@ -401,6 +431,8 @@ internal sealed class CudaOriginTracker
     private void MarkValueEscaped(IOperation rawValue)
     {
         var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
+        if (value.Syntax is SpreadElementSyntax && value.ChildOperations.FirstOrDefault() is { } spreadOperand)
+            value = CudaLoopIndexAnalysis.UnwrapConversion(spreadOperand);
         var root = CudaLoopIndexAnalysis.TryGetRootSymbol(value);
         if (root is null && TryTraceViewSource(value, out _) is { } viewRoot)
             root = viewRoot;

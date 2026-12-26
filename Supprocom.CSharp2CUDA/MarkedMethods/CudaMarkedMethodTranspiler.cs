@@ -98,9 +98,9 @@ internal static class CudaMarkedMethodTranspiler
 
         RunCombinedMutabilityStaticAndErrorFixpoint(context);
         AssignParameterNames(context);
-        var loopAnalysis = new CudaLoopDependencyAnalysis(context);
         foreach (var method in context.Methods.Values)
-            loopAnalysis.Analyze(method);
+            CudaMarkedLoopAdapter.Analyze(method, context);
+        CudaMarkedLoopAdapter.PropagateLoopFlagsFixpoint(context);
         if (context.HasErrors())
             return Failed(diagnostics);
 
@@ -591,7 +591,30 @@ internal static class CudaMarkedMethodTranspiler
             case IObjectCreationOperation creation:
                 HandleObjectCreationDiscovery(creation, current, context);
                 break;
+            case IArrayCreationOperation arrayCreate when !IsEntryPointReturnArrayInitializer(arrayCreate, current):
+                current.UsesMemoryArena = true;
+                current.UsesError = true;
+                context.UsesMemoryArena = true;
+                break;
+            case IThrowOperation:
+            case ITryOperation:
+                current.UsesError = true;
+                break;
         }
+    }
+
+    private static bool IsEntryPointReturnArrayInitializer(IArrayCreationOperation arrayCreate, MarkedMethodPlan current)
+    {
+        if (!current.IsEntryPoint || current.ReturnKind != MarkedReturnKind.Sequence)
+            return false;
+        if (arrayCreate.Parent is not IVariableInitializerOperation { Parent: IVariableDeclaratorOperation decl })
+            return false;
+        var body = current.Syntax.Body;
+        if (body is null)
+            return false;
+        return body.DescendantNodes().OfType<ReturnStatementSyntax>().Any(ret =>
+            ret.Expression is IdentifierNameSyntax id &&
+            SymbolEqualityComparer.Default.Equals(current.Model.GetSymbolInfo(id).Symbol, decl.Symbol));
     }
 
     private static void HandleObjectCreationDiscovery(
@@ -602,6 +625,20 @@ internal static class CudaMarkedMethodTranspiler
         var type = creation.Type;
         if (type is null)
             return;
+        if (IsThrowOperand(creation))
+        {
+            current.UsesError = true;
+            return;
+        }
+        if (IsListType(type))
+        {
+            current.UsesListHelper = true;
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesListHelper = true;
+            context.UsesMemoryArena = true;
+            return;
+        }
         if (IsNullableType(type))
         {
             current.UsesNullable = true;
@@ -625,6 +662,18 @@ internal static class CudaMarkedMethodTranspiler
             $"new {type.ToDisplayString()}()"));
     }
 
+    private static bool IsThrowOperand(IOperation op)
+    {
+        var current = op;
+        while (current.Parent is IConversionOperation)
+            current = current.Parent;
+        return current.Parent is IThrowOperation;
+    }
+
+    internal static bool IsListType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Name: "List", TypeArguments.Length: 1 } list &&
+        string.Equals(list.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal);
+
     private static void HandleInvocationDiscovery(
         IInvocationOperation invocation,
         MarkedMethodPlan current,
@@ -646,6 +695,12 @@ internal static class CudaMarkedMethodTranspiler
         {
             if (IsErrorThrowingIntrinsic(method))
                 current.UsesError = true;
+            if (IsListType(method.ContainingType) && string.Equals(method.Name, "Add", StringComparison.Ordinal))
+            {
+                current.UsesListHelper = true;
+                current.UsesError = true;
+                context.UsesListHelper = true;
+            }
             return;
         }
         if (method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax syntax &&
@@ -904,6 +959,16 @@ internal static class CudaMarkedMethodTranspiler
                 method.UsesError = true;
                 changed = true;
             }
+            if (callee.UsesMemoryArena && !method.UsesMemoryArena)
+            {
+                method.UsesMemoryArena = true;
+                changed = true;
+            }
+            if (callee.UsesListHelper && !method.UsesListHelper)
+            {
+                method.UsesListHelper = true;
+                changed = true;
+            }
             if (callee.WritesAnyStatic && !method.WritesAnyStatic)
             {
                 method.WritesAnyStatic = true;
@@ -1002,6 +1067,12 @@ internal static class CudaMarkedMethodTranspiler
                          invocation.Arguments.Length >= 1:
                     MarkWrittenParam(invocation.Arguments[0].Value, written);
                     break;
+                case IInvocationOperation invocation
+                    when IsListType(invocation.TargetMethod.ContainingType) &&
+                         invocation.TargetMethod.Name is "Add" or "Clear" &&
+                         invocation.Instance is IParameterReferenceOperation listParam:
+                    written.Add(listParam.Parameter);
+                    break;
             }
         }
         return written;
@@ -1077,6 +1148,8 @@ internal static class CudaMarkedMethodTranspiler
                 method.Name is "Increment" or "Decrement" or "Add",
             _ when IsNullableType(method.ContainingType) &&
                    string.Equals(method.Name, "GetValueOrDefault", StringComparison.Ordinal) => true,
+            _ when IsListType(method.ContainingType) &&
+                   method.Name is "Add" or "Clear" => true,
             _ => false
         };
     }

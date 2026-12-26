@@ -258,7 +258,9 @@ public sealed class CudaMarkedMethodBlockerTests
                 public static void Push(List<int> items, int value) => items.Add(value);
             }
             """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(listAdd), "CS2CUDA061");
+        var pushed = CudaTestCompiler.Transpile(listAdd);
+        Assert.True(pushed.Succeeded, Format(pushed));
+        Assert.Contains("csharp2cuda_param_list_add(items, items_length, items_count, value,", pushed.Source, StringComparison.Ordinal);
 
         const string directRec = """
             using Supprocom.CSharp2CUDA;
@@ -282,15 +284,15 @@ public sealed class CudaMarkedMethodBlockerTests
         CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(mutualRec), "CS2CUDA027");
 
         const string newObj = """
-            using System.Collections.Generic;
+            using System;
             using Supprocom.CSharp2CUDA;
             public static class NewObjSample
             {
                 [TranspileToCUDA]
                 public static int Run()
                 {
-                    var list = new List<int>();
-                    return list.Count;
+                    var rng = new Random();
+                    return rng.Next();
                 }
             }
             """;

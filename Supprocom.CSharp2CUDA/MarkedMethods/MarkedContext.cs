@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.LoopAnalysis;
 
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
@@ -54,22 +55,17 @@ internal sealed class MarkedContext(
 
     internal sealed record MarkedTupleField(string Name, ITypeSymbol Type);
 
-    internal sealed record MarkedErrorEntry(int Code, string ExceptionName, int Line, string Message);
-
-    internal enum MarkedLoopVerdictKind
-    {
-        ProvenIndependent,
-        NotProvenIndependent,
-        LoopCarriedDependency
-    }
-
-    internal sealed record MarkedLoopVerdict(
-        SyntaxNode LoopSyntax,
-        string VariableName,
-        MarkedLoopVerdictKind Kind,
-        string Reason,
+    internal sealed record MarkedErrorEntry(
+        int Code,
+        string ExceptionName,
         int Line,
-        CudaLoopOrder? AttributeOrder);
+        string Message,
+        string? MessageTemplate = null);
+
+    internal sealed record PendingCatch(
+        string Placeholder,
+        string ErrorVar,
+        string CaughtFullName);
 
     internal sealed class MarkedMethodPlan(
         IMethodSymbol symbol,
@@ -96,7 +92,15 @@ internal sealed class MarkedContext(
         public HashSet<IMethodSymbol> Callees { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<ISymbol> UsedStaticSymbols { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<int> WrittenParamIndices { get; } = [];
-        public List<MarkedLoopVerdict> LoopVerdicts { get; } = [];
+        public CudaLoopAnalysisResult? LoopAnalysis { get; set; }
+        public Dictionary<SyntaxNode, CudaLoopInfo> LoopsBySyntax { get; } = [];
+        public bool HasParallelLoops { get; set; }
+        public bool ForceSingleThread { get; set; }
+        public bool NeedsCooperativeKernel { get; set; }
+        public bool UsesWait { get; set; }
+        public bool UsesMinError { get; set; }
+        public bool UsesMemoryArena { get; set; }
+        public bool UsesListHelper { get; set; }
         public bool UsesError { get; set; }
         public bool UsesNullable { get; set; }
         public bool WritesAnyStatic { get; set; }
@@ -122,11 +126,17 @@ internal sealed class MarkedContext(
     public HashSet<ISymbol> LockOnlyObjects { get; } = new(SymbolEqualityComparer.Default);
     public bool UsesError => errors.Count > 0 || Methods.Values.Any(static m => m.UsesError);
     public bool UsesNullable { get; set; }
+    public bool UsesMemoryArena { get; set; }
+    public bool UsesListHelper { get; set; }
+    public bool UsesWait { get; set; }
+    public bool UsesMinError { get; set; }
+    public bool NeedsCooperativeKernel { get; set; }
     public bool UsesIntHelpers { get; set; }
     public bool UsesFloatToIntHelpers { get; set; }
     public bool UsesFloatCompareHelpers { get; set; }
     public bool UsesNullableEqualsHelper { get; set; }
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
+    public List<PendingCatch> PendingCatches { get; } = [];
 
     public string GetStructName(INamedTypeSymbol symbol) =>
         StructNames.TryGetValue(symbol, out var name) ? name : symbol.Name;
@@ -137,14 +147,14 @@ internal sealed class MarkedContext(
             .ThenBy(static s => s.ContainingType?.ToDisplayString() ?? string.Empty, StringComparer.Ordinal)
             .Select(s => Statics[s]);
 
-    public int RegisterError(string exceptionName, int line, string message)
+    public int RegisterError(string exceptionName, int line, string message, string? messageTemplate = null)
     {
         var key = (exceptionName, line, message);
         if (errorMap.TryGetValue(key, out var existing))
             return existing;
         var code = errors.Count + 1;
         errorMap[key] = code;
-        errors.Add(new MarkedErrorEntry(code, exceptionName, line, message));
+        errors.Add(new MarkedErrorEntry(code, exceptionName, line, message, messageTemplate));
         return code;
     }
 
