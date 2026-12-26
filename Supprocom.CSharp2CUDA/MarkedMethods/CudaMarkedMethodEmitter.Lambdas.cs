@@ -983,8 +983,7 @@ internal sealed partial class CudaMarkedMethodEmitter
             [],
             returnKind,
             returnElem,
-            [],
-            ImmutableDictionary<string, CudaLoopOrder>.Empty)
+            [])
         {
             UsesError = lambda.UsesError,
             UsesMemoryArena = lambda.UsesMemoryArena

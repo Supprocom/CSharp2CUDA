@@ -49,11 +49,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         return (builder.ToString().TrimEnd('\r', '\n'), []);
     }
 
-    public ImmutableArray<CudaManifestParameter> BuildKernelManifestParameters(MarkedMethodPlan method) =>
-        BuildParameterList(method)
-            .Select(static p => new CudaManifestParameter(p.Type, p.Name))
-            .ToImmutableArray();
-
     private void EmitHelpers()
     {
         if (context.UsesWait)
@@ -429,6 +424,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void EmitStatement(StatementSyntax statement, EmitState state, string indent)
     {
+        if (state.Method.DirectiveStatements.Contains(statement))
+            return;
         var pre = new List<string>();
         switch (statement)
         {
@@ -462,6 +459,9 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 break;
             case WhileStatementSyntax whileStmt:
                 EmitWhileStatement(whileStmt, state, indent, pre);
+                break;
+            case DoStatementSyntax doStmt:
+                EmitDoStatement(doStmt, state, indent);
                 break;
             case ForEachStatementSyntax forEachStmt:
                 EmitForEachStatement(forEachStmt, state, indent);
@@ -557,10 +557,47 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void EmitForDispatch(ForStatementSyntax forStmt, EmitState state, string indent)
     {
-        if (state.Method.LoopsBySyntax.TryGetValue(forStmt, out var loopInfo))
-            EmitParallelOrStructuredFor(forStmt, loopInfo, state, indent);
+        var savedHas = state.HasPendingUnroll;
+        var savedCount = state.PendingUnrollCount;
+        if (state.Method.UnrollPragmas.TryGetValue(forStmt, out var count))
+        {
+            state.HasPendingUnroll = true;
+            state.PendingUnrollCount = count;
+        }
+        try
+        {
+            if (state.Method.LoopsBySyntax.TryGetValue(forStmt, out var loopInfo))
+                EmitParallelOrStructuredFor(forStmt, loopInfo, state, indent);
+            else
+                EmitPlainForStatement(forStmt, state, indent);
+        }
+        finally
+        {
+            state.HasPendingUnroll = savedHas;
+            state.PendingUnrollCount = savedCount;
+        }
+    }
+
+    private void EmitUnrollPragma(StatementSyntax loopStmt, EmitState state, string indent)
+    {
+        if (!state.Method.UnrollPragmas.TryGetValue(loopStmt, out var count))
+            return;
+        if (count is { } factor)
+            state.Body.Append(indent).Append("#pragma unroll ").Append(factor.ToString(CultureInfo.InvariantCulture)).Append(nl);
         else
-            EmitPlainForStatement(forStmt, state, indent);
+            state.Body.Append(indent).Append("#pragma unroll").Append(nl);
+    }
+
+    private void EmitPendingUnrollPragma(EmitState state, string indent)
+    {
+        if (!state.HasPendingUnroll)
+            return;
+        if (state.PendingUnrollCount is { } factor)
+            state.Body.Append(indent).Append("#pragma unroll ").Append(factor.ToString(CultureInfo.InvariantCulture)).Append(nl);
+        else
+            state.Body.Append(indent).Append("#pragma unroll").Append(nl);
+        state.HasPendingUnroll = false;
+        state.PendingUnrollCount = null;
     }
 
     private void EmitDynamicArrayLocal(
@@ -705,6 +742,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         EmitPre(initPre, state, indent);
         if (condPre.Count == 0 && incPre.Count == 0)
         {
+            EmitPendingUnrollPragma(state, indent);
             state.Body.Append(indent).Append("for (").Append(init).Append("; ").Append(cond).Append("; ").Append(inc).Append(')').Append(nl);
             state.ControlDepth++;
             EmitStatement(forStmt.Statement, state, forStmt.Statement is BlockSyntax ? indent : indent + "    ");
@@ -717,6 +755,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             state.Body.Append(innerIndent).Append(init).Append(';').Append(nl);
         if (incPre.Count == 0)
         {
+            EmitPendingUnrollPragma(state, innerIndent);
             state.Body.Append(innerIndent).Append("for (; ; ").Append(inc).Append(')').Append(nl);
             state.Body.Append(innerIndent).Append('{').Append(nl);
         }
@@ -724,6 +763,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         {
             var firstFlag = state.NextTemp("c2c_first");
             state.Body.Append(innerIndent).Append("bool ").Append(firstFlag).Append(" = true;").Append(nl);
+            EmitPendingUnrollPragma(state, innerIndent);
             state.Body.Append(innerIndent).Append("for (; ;)").Append(nl);
             state.Body.Append(innerIndent).Append('{').Append(nl);
             state.Body.Append(innerIndent).Append("    if (!").Append(firstFlag).Append(") { ");
@@ -771,6 +811,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         EmitPre(pre, state, indent);
         if (condPre.Count == 0)
         {
+            EmitUnrollPragma(whileStmt, state, indent);
             state.Body.Append(indent).Append("while (").Append(cond).Append(')').Append(nl);
             state.ControlDepth++;
             state.BranchDepth++;
@@ -779,6 +820,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             state.ControlDepth--;
             return;
         }
+        EmitUnrollPragma(whileStmt, state, indent);
         state.Body.Append(indent).Append("while (true)").Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
         EmitPre(condPre, state, indent + "    ");
@@ -788,6 +830,33 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         EmitStatement(whileStmt.Statement, state, indent + "    ");
         state.BranchDepth--;
         state.ControlDepth--;
+        state.Body.Append(indent).Append('}').Append(nl);
+    }
+
+    private void EmitDoStatement(DoStatementSyntax doStmt, EmitState state, string indent)
+    {
+        var condPre = new List<string>();
+        var cond = LowerExpression(doStmt.Condition, state, condPre);
+        EmitUnrollPragma(doStmt, state, indent);
+        if (condPre.Count == 0)
+        {
+            state.Body.Append(indent).Append("do").Append(nl);
+            state.ControlDepth++;
+            state.BranchDepth++;
+            EmitStatement(doStmt.Statement, state, doStmt.Statement is BlockSyntax ? indent : indent + "    ");
+            state.BranchDepth--;
+            state.ControlDepth--;
+            state.Body.Append(indent).Append("while (").Append(cond).Append(");").Append(nl);
+            return;
+        }
+        state.Body.Append(indent).Append("while (true)").Append(nl).Append(indent).Append('{').Append(nl);
+        state.ControlDepth++;
+        state.BranchDepth++;
+        EmitStatement(doStmt.Statement, state, indent + "    ");
+        state.BranchDepth--;
+        state.ControlDepth--;
+        EmitPre(condPre, state, indent + "    ");
+        state.Body.Append(indent).Append("    if (!(").Append(cond).Append(")) break;").Append(nl);
         state.Body.Append(indent).Append('}').Append(nl);
     }
 
@@ -808,6 +877,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var elemType = state.Method.Model.GetTypeInfo(forEachStmt.Type).Type!;
         var itemSym = state.Method.Model.GetDeclaredSymbol(forEachStmt);
         var itemName = itemSym is not null ? state.RegisterLocal(itemSym) : forEachStmt.Identifier.ValueText;
+        EmitUnrollPragma(forEachStmt, state, indent);
         state.Body.Append(indent).Append("for (int ").Append(indexName).Append(" = 0; ").Append(indexName).Append(" < ").Append(bound).Append("; ").Append(indexName).Append("++)").Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
         state.Body.Append(indent).Append("    ").Append(FormatType(elemType)).Append(' ').Append(itemName).Append(" = ").Append(elemAccess).Append('[').Append(indexName).Append("];").Append(nl);
@@ -2047,6 +2117,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         public bool SkipNonLocalWrites => InDryRun || InCaptureWinningError;
         public bool InOneRoundMinError { get; set; }
         public bool InPhaseTwoWrite { get; set; }
+        public bool HasPendingUnroll { get; set; }
+        public int? PendingUnrollCount { get; set; }
         public bool InParallelBody { get; set; }
         public bool InsideThreadZeroFallback { get; set; }
         public int ControlDepth { get; set; }

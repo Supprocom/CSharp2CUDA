@@ -411,7 +411,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var paramBuilder = ImmutableArray.CreateBuilder<MarkedParam>(sym.Parameters.Length);
         for (var i = 0; i < sym.Parameters.Length; i++)
             paramBuilder.Add(CudaMarkedMethodTranspiler.CreateParam(sym.Parameters[i]));
-        return new MarkedMethodPlan(sym, syntax, model, sym.Name, false, paramBuilder.MoveToImmutable(), retKind, retElem, tupleFields, ImmutableDictionary<string, CudaLoopOrder>.Empty)
+        return new MarkedMethodPlan(sym, syntax, model, sym.Name, false, paramBuilder.MoveToImmutable(), retKind, retElem, tupleFields)
         {
             IsInstanceMember = true,
             OwnerClass = owner,
