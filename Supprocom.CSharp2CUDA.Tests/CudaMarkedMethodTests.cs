@@ -283,7 +283,9 @@ public sealed class CudaMarkedMethodTests
 
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
-        var d52 = Assert.Single(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal));
+        var d52Matches = result.Diagnostics.Where(static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal)).ToArray();
+        Assert.True(d52Matches.Length == 1, $"Expected 1 CS2CUDA052 diagnostic, got {d52Matches.Length}: {Format(result)}");
+        var d52 = d52Matches[0];
         Assert.Equal(DiagnosticSeverity.Info, d52.Severity);
         Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_threads()", result.Source, StringComparison.Ordinal);
@@ -308,7 +310,9 @@ public sealed class CudaMarkedMethodTests
 
         var result = CudaTestCompiler.Transpile(source);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA054");
-        var diag = Assert.Single(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA054", StringComparison.Ordinal));
+        var d54Matches = result.Diagnostics.Where(static d => string.Equals(d.Id, "CS2CUDA054", StringComparison.Ordinal)).ToArray();
+        Assert.True(d54Matches.Length == 1, $"Expected 1 CS2CUDA054 diagnostic, got {d54Matches.Length}: {Format(result)}");
+        var diag = d54Matches[0];
         Assert.Equal(
             "'b' needs its value from the step before (line 9), so the loop over 'i' can't run in any order. Remove Cuda.AnyOrder().",
             diag.GetMessage(CultureInfo.InvariantCulture));

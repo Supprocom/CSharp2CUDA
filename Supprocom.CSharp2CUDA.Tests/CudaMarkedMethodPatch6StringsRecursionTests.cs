@@ -365,7 +365,8 @@ public sealed class CudaMarkedMethodPatch6StringsRecursionTests
 
         var context = BuildContextFromSource(source);
         var analysis = Analyze(context);
-        var mutualComponent = Assert.Single(analysis.RecursiveComponents);
+        Assert.True(analysis.RecursiveComponents.Length == 1);
+        var mutualComponent = analysis.RecursiveComponents[0];
         Assert.True(mutualComponent.IsMutual);
 
         var dispatched = LowerMutualComponent(mutualComponent, context);
@@ -569,7 +570,8 @@ public sealed class CudaMarkedMethodPatch6StringsRecursionTests
 
         var ctx1 = BuildContextFromSource(voidIntSource);
         var analysis1 = Analyze(ctx1);
-        var comp1 = Assert.Single(analysis1.RecursiveComponents);
+        Assert.True(analysis1.RecursiveComponents.Length == 1);
+        var comp1 = analysis1.RecursiveComponents[0];
         var disp1 = LowerMutualComponent(comp1, ctx1);
         var memberB = LowerMethod(FindMethod(ctx1, "StepB"), analysis1, ctx1);
 
@@ -591,7 +593,8 @@ public sealed class CudaMarkedMethodPatch6StringsRecursionTests
 
         var ctx = BuildContextFromSource(heteroSource);
         var analysis = Analyze(ctx);
-        var comp = Assert.Single(analysis.RecursiveComponents);
+        Assert.True(analysis.RecursiveComponents.Length == 1);
+        var comp = analysis.RecursiveComponents[0];
         var disp = LowerMutualComponent(comp, ctx);
         var intWrap = LowerMethod(FindMethod(ctx, "IntStep"), analysis, ctx);
         var dblWrap = LowerMethod(FindMethod(ctx, "DoubleStep"), analysis, ctx);

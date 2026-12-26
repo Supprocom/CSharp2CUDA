@@ -100,7 +100,8 @@ public sealed class CudaOutputIdentityTests
         var result = TranspileInMemory(SampleModuleSource, "/memory/Identity.cs");
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var entry = Assert.Single(result.EntryPoints);
+        Assert.True(result.EntryPoints.Length == 1, $"Expected 1 entry point, got {result.EntryPoints.Length}.");
+        var entry = result.EntryPoints[0];
         Assert.Equal("identity_kernel", entry.CudaName);
         Assert.Contains("Run", entry.ManagedName, StringComparison.Ordinal);
         Assert.Contains("identity_kernel(", result.Source, StringComparison.Ordinal);
