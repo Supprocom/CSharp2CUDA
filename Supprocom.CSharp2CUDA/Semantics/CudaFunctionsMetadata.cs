@@ -12,6 +12,7 @@ internal static partial class CudaFunctionsMetadata
     internal const string Namespace = "Supprocom.CSharp2CUDA.Functions";
     internal const string CudaNameAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaNameAttribute";
     internal const string CudaTemplateArgumentAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaTemplateArgumentAttribute";
+    internal const string CudaConstevalAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaConstevalAttribute";
     internal const string CLongTypeName = "System.Runtime.InteropServices.CLong";
     internal const string CULongTypeName = "System.Runtime.InteropServices.CULong";
     internal const string HalfTypeName = "System.Half";
@@ -106,10 +107,10 @@ internal static partial class CudaFunctionsMetadata
             cudaTypeName = "unsigned long";
             return true;
         }
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Enum } named &&
             IsInFunctionsNamespace(named) &&
             TryGetCudaName(named, out var name) &&
-            (IsValidCudaName(name) || IsNumericMarker(name) || name is "*"))
+            (IsValidCudaName(name) || (named.TypeKind == TypeKind.Struct && (IsNumericMarker(name) || name is "*"))))
         {
             cudaTypeName = name;
             return true;
@@ -148,10 +149,10 @@ internal static partial class CudaFunctionsMetadata
              SpecialType.System_Double);
 
     public static bool IsHalfHeaderTypeName(string cudaTypeName) =>
-        cudaTypeName is "__half" or "__half2";
+        cudaTypeName is "__half" or "__half2" or "__half_raw" or "__half2_raw";
 
     public static bool IsBFloat16HeaderTypeName(string cudaTypeName) =>
-        cudaTypeName is "__nv_bfloat16" or "__nv_bfloat162";
+        cudaTypeName is "__nv_bfloat16" or "__nv_bfloat162" or "__nv_bfloat16_raw" or "__nv_bfloat162_raw";
 
     public static bool TryGetConstFieldCudaName(IFieldSymbol field, out string name)
     {
@@ -207,9 +208,11 @@ internal static partial class CudaFunctionsMetadata
             return false;
         if (IsCLongOrCULong(method.ContainingType))
             return true;
+        if (IsFunctionsBuiltInOperatorType(method.ContainingType) || IsFunctionsRawHalfConversion(method))
+            return true;
         return IsInFunctionsNamespace(method.ContainingType) &&
             TryGetCudaName(method, out var name) &&
-            name is "dim3" or "operator uint3";
+            (string.Equals(name, "dim3", StringComparison.Ordinal) || TryParseOperatorConversionType(name, out _));
     }
 
     public static bool TryGetMethodCallPlan(IMethodSymbol method, out CudaCallPlan plan)
@@ -324,7 +327,9 @@ internal static partial class CudaFunctionsMetadata
         CudaCallKind.FunctionsSharedDynamic or
         CudaCallKind.FunctionsVolatileLoad or
         CudaCallKind.FunctionsVolatileStore or
-        CudaCallKind.FunctionsAtomicRefMethod;
+        CudaCallKind.FunctionsAtomicRefMethod or
+        CudaCallKind.FunctionsNewArray or
+        CudaCallKind.FunctionsDeleteArray;
 
     private static CudaCallKind? ClassifyCallKind(IMethodSymbol method, string cudaName) => cudaName switch
     {
@@ -341,6 +346,10 @@ internal static partial class CudaFunctionsMetadata
             CudaCallKind.FunctionsVolatileLoad,
         "volatile" when string.Equals(method.Name, "volatileStore", StringComparison.Ordinal) =>
             CudaCallKind.FunctionsVolatileStore,
+        "new" when string.Equals(method.Name, "new_array", StringComparison.Ordinal) =>
+            CudaCallKind.FunctionsNewArray,
+        "delete[]" when string.Equals(method.Name, "delete_array", StringComparison.Ordinal) =>
+            CudaCallKind.FunctionsDeleteArray,
         "&" when string.Equals(method.Name, "make_ptr", StringComparison.Ordinal) =>
             CudaCallKind.FunctionsCall,
         _ when IsValidCudaName(cudaName) => CudaCallKind.FunctionsCall,

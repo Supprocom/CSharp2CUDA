@@ -669,6 +669,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (TryGetBuiltInLanguageCallPlan(method, out var languageCall))
         {
+            if (languageCall.Kind is CudaCallKind.FunctionsVolatileLoad or CudaCallKind.FunctionsVolatileStore)
+                usesReadOnly = true;
             if (languageCall.Kind is CudaCallKind.UnsafeAdd or CudaCallKind.UnsafeAreSame or
                 CudaCallKind.UnsafeIsAddressLessThan or CudaCallKind.UnsafeByteOffset)
             {
@@ -727,6 +729,28 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             if (kind != CudaCallKind.PlannedFunction)
             {
                 call = new CudaCallPlan(kind, string.Empty);
+                return true;
+            }
+        }
+        if (method.IsStatic &&
+            string.Equals(method.ContainingType.Name, "Volatile", StringComparison.Ordinal) &&
+            string.Equals(method.ContainingNamespace?.ToDisplayString(), "System.Threading", StringComparison.Ordinal))
+        {
+            if (string.Equals(method.Name, "Read", StringComparison.Ordinal) &&
+                method.Parameters is [{ RefKind: RefKind.Ref or RefKind.RefReadOnly or RefKind.RefReadOnlyParameter or RefKind.In } readLocation] &&
+                !method.ReturnType.IsReferenceType &&
+                !readLocation.Type.IsReferenceType)
+            {
+                call = new CudaCallPlan(CudaCallKind.FunctionsVolatileLoad, "volatile");
+                return true;
+            }
+            if (string.Equals(method.Name, "Write", StringComparison.Ordinal) &&
+                method.ReturnsVoid &&
+                method.Parameters is [{ RefKind: RefKind.Ref } writeLocation, { RefKind: RefKind.None } writeValue] &&
+                !writeLocation.Type.IsReferenceType &&
+                !writeValue.Type.IsReferenceType)
+            {
+                call = new CudaCallPlan(CudaCallKind.FunctionsVolatileStore, "volatile");
                 return true;
             }
         }
@@ -1290,6 +1314,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                         RegisterDeviceVariable(unit.Model, field);
                     else if (HasCudaConstantContract(unit.Model, field))
                         RegisterConstantArray(unit, field, constants);
+                    else
+                        TryRegisterPlainStaticReadOnlyScalar(unit.Model, field);
                     break;
             }
         }
@@ -1780,7 +1806,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     // Folds an int expression built from constants, baked parameters, parentheses, unary + and -, int casts and
     // the binary operators + - * / % << >> & | ^. Arithmetic is checked: an overflow or a division by zero is not
     // a constant.
-    private bool TryEvaluateInt(ExpressionSyntax expression, SemanticModel model, out int value)
+    internal bool TryEvaluateInt(ExpressionSyntax expression, SemanticModel model, out int value)
     {
         value = 0;
         if (model.GetConstantValue(expression) is { HasValue: true, Value: int constant })
@@ -2600,6 +2626,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             RegisterDeviceVariable(structure.Model, field);
             return;
         }
+        if (TryRegisterPlainStaticReadOnlyScalar(structure.Model, field))
+            return;
         if (field.Modifiers.Any(modifier => !FieldModifiers.Contains(modifier.Kind())) ||
             !HasOnlyAttributes(
                 field.AttributeLists,
@@ -5809,7 +5837,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return true;
     }
 
-    private bool TryGetFixedArrayElementType(
+    internal bool TryGetFixedArrayElementType(
         ITypeSymbol localType,
         out ITypeSymbol elementType,
         out bool readOnly)
@@ -6139,8 +6167,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 {
                     continue;
                 }
-                if (GetCallPlan(target) is { Kind: not CudaCallKind.PlannedFunction })
+                if (CudaFunctionsMetadata.IsConstevalMethod(target) ||
+                    GetCallPlan(target) is { Kind: not CudaCallKind.PlannedFunction })
+                {
                     continue;
+                }
 
                 if (!TryGetOrRegisterReachableFunction(
                         target,
@@ -6374,7 +6405,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             // this(...) is an invocation of a constructor, and not every constructor has a function of its own.
             case IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor } chained } invocation:
-                if (HasConstructorFunction(chained))
+                if (HasConstructorFunction(chained) && !CudaFunctionsMetadata.IsConstevalMethod(chained))
                     yield return new CudaCallSite(chained, invocation.Syntax);
                 break;
             case IInvocationOperation invocation
@@ -6392,7 +6423,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
                 when !HasConstructorFunction(constructor) ||
-                    CudaFunctionsMetadata.IsFunctionsNamedType(constructor.ContainingType):
+                    CudaFunctionsMetadata.IsFunctionsNamedType(constructor.ContainingType) ||
+                    CudaFunctionsMetadata.IsConstevalMethod(constructor):
                 break;
             case IObjectCreationOperation { Constructor: { } constructor } creation:
                 yield return new CudaCallSite(constructor, creation.Syntax);
@@ -6418,7 +6450,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             case IBinaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType) ||
-                    IsBuiltInNumericInterfaceOperator(method, function):
+                    IsBuiltInNumericInterfaceOperator(method, function) ||
+                    CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method):
                 break;
             case IBinaryOperation { OperatorMethod: { } method } comparison
                 when IsGeneratedRecordMember(method):
@@ -6435,7 +6468,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IUnaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType) ||
-                    IsBuiltInNumericInterfaceOperator(method, function):
+                    IsBuiltInNumericInterfaceOperator(method, function) ||
+                    CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method):
                 break;
             case IUnaryOperation { OperatorMethod: { } method } unary:
                 yield return new CudaCallSite(method, unary.Syntax);
@@ -6449,24 +6483,28 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case ICompoundAssignmentOperation compound:
                 if (compound.OperatorMethod is { } compoundOperator &&
                     !symbols.IsCudaInt32Type(compoundOperator.ContainingType) &&
-                    !IsBuiltInNumericInterfaceOperator(compoundOperator, function))
+                    !IsBuiltInNumericInterfaceOperator(compoundOperator, function) &&
+                    !CudaFunctionsMetadata.IsFunctionsBuiltInOperator(compoundOperator))
                 {
                     yield return new CudaCallSite(compoundOperator, compound.Syntax);
                 }
                 if (compound.InConversion.MethodSymbol is { } inConversion &&
-                    !symbols.IsCudaInt32Type(inConversion.ContainingType))
+                    !symbols.IsCudaInt32Type(inConversion.ContainingType) &&
+                    !CudaFunctionsMetadata.IsBuiltInConversion(inConversion))
                 {
                     yield return new CudaCallSite(inConversion, compound.Syntax);
                 }
                 if (compound.OutConversion.MethodSymbol is { } outConversion &&
-                    !symbols.IsCudaInt32Type(outConversion.ContainingType))
+                    !symbols.IsCudaInt32Type(outConversion.ContainingType) &&
+                    !CudaFunctionsMetadata.IsBuiltInConversion(outConversion))
                 {
                     yield return new CudaCallSite(outConversion, compound.Syntax);
                 }
                 break;
             case IIncrementOrDecrementOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType) ||
-                    IsBuiltInNumericInterfaceOperator(method, function):
+                    IsBuiltInNumericInterfaceOperator(method, function) ||
+                    CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method):
                 break;
             case IIncrementOrDecrementOperation { OperatorMethod: { } method } increment:
                 yield return new CudaCallSite(method, increment.Syntax);

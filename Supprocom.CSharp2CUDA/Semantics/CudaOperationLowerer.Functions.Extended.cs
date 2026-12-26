@@ -209,7 +209,15 @@ internal sealed partial class CudaOperationLowerer
 
     private string ReadFunctionsTemplateConstant(IOperation? argument, string callName, Location location)
     {
-        if (argument?.ConstantValue is not { HasValue: true, Value: not null } constant)
+        object? value = null;
+        if (argument is not null)
+        {
+            if (argument.ConstantValue is { HasValue: true, Value: not null } constant)
+                value = constant.Value;
+            else
+                new CudaConstevalEvaluator(semanticModel.Compilation).TryEvaluateConstant(argument, out value);
+        }
+        if (argument?.Type is not { } argumentType || value is null || IsNonFiniteOrNegativeZero(value))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidTemplateArgument,
@@ -217,12 +225,18 @@ internal sealed partial class CudaOperationLowerer
                 callName));
             return "0";
         }
-        if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argument.Type, constant.Value, out var enumName))
+        plan.RecordFunctionsTypeHeaders(ResolveType(argumentType));
+        if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argumentType, value, out var enumName))
             return enumName;
-        if (constant.Value is bool boolean)
-            return boolean ? "true" : "false";
-        return Convert.ToString(constant.Value, CultureInfo.InvariantCulture) ?? "0";
+        return CudaOperationLowerer.FormatConstant(value, argumentType);
     }
+
+    private static bool IsNonFiniteOrNegativeZero(object value) => value switch
+    {
+        float f => !float.IsFinite(f) || BitConverter.SingleToUInt32Bits(f) == 0x80000000u,
+        double d => !double.IsFinite(d) || BitConverter.DoubleToUInt64Bits(d) == 0x8000000000000000ul,
+        _ => false
+    };
 
     private bool CheckBarrierInitCompletion(IInvocationOperation invocation, IMethodSymbol targetMethod, string cudaName)
     {

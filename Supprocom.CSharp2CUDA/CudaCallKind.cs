@@ -44,6 +44,8 @@ internal enum CudaCallKind
     FunctionsVolatileLoad,
     FunctionsVolatileStore,
     FunctionsAtomicRefMethod,
+    FunctionsNewArray,
+    FunctionsDeleteArray,
     CompareTo,
     SizeOf,
     UnsafeAdd,

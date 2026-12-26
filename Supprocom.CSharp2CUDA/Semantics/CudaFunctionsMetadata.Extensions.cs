@@ -183,13 +183,75 @@ internal static partial class CudaFunctionsMetadata
         _ => false
     };
 
+    public static bool TryParseOperatorConversionType(string cudaName, out string targetType)
+    {
+        const string prefix = "operator ";
+        targetType = string.Empty;
+        if (!cudaName.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+        var candidate = cudaName[prefix.Length..].Trim();
+        if (candidate.Length == 0)
+            return false;
+        foreach (var ch in candidate)
+        {
+            if (!IsIdentifierPart(ch) && ch is not (' ' or ':'))
+                return false;
+        }
+        targetType = candidate;
+        return true;
+    }
+
+    public static bool IsFunctionsBuiltInOperatorType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        name is "__nv_bfloat16" or "__half2" or "__nv_bfloat162";
+
+    public static bool IsFunctionsRawHalfConversion(IMethodSymbol? method) =>
+        method is { MethodKind: MethodKind.Conversion } &&
+        IsInFunctionsNamespace(method.ContainingType) &&
+        TryGetCudaName(method.ContainingType, out var name) &&
+        string.Equals(name, "__half_raw", StringComparison.Ordinal) &&
+        (IsHalf(method.ReturnType) ||
+         (method.Parameters.Length == 1 && IsHalf(method.Parameters[0].Type)));
+
+    public static bool IsFunctionsBuiltInOperator(IMethodSymbol? method) =>
+        method is { MethodKind: MethodKind.UserDefinedOperator } &&
+        IsFunctionsBuiltInOperatorType(method.ContainingType);
+
+    public static bool IsFunctionsBuiltInValueCtorType(ITypeSymbol? type, out string cudaTypeName)
+    {
+        cudaTypeName = string.Empty;
+        if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: false } named ||
+            !IsInFunctionsNamespace(named) ||
+            !TryGetCudaName(named, out var name))
+        {
+            return false;
+        }
+        if (name is "__nv_bfloat16" or "__half2" or "__nv_bfloat162" or "__nv_tf32" ||
+            name.StartsWith("__nv_fp8", StringComparison.Ordinal) ||
+            name.StartsWith("__nv_fp6", StringComparison.Ordinal) ||
+            name.StartsWith("__nv_fp4", StringComparison.Ordinal))
+        {
+            cudaTypeName = name;
+            return true;
+        }
+        return false;
+    }
+
+    public static bool IsConstevalMethod(IMethodSymbol? method) =>
+        method is not null &&
+        method.GetAttributes().Any(static attribute =>
+            string.Equals(attribute.AttributeClass?.ToDisplayString(), CudaConstevalAttributeName, StringComparison.Ordinal));
+
     public static void CollectHeadersForTypeName(string cudaName, CudaEmissionPlan plan)
     {
         if (IsHalfHeaderTypeName(cudaName))
             plan.RequireHalfHeader();
         else if (IsBFloat16HeaderTypeName(cudaName))
             plan.RequireBFloat16Header();
-        else if (cudaName.StartsWith("__nv_fp8", StringComparison.Ordinal))
+        else if (string.Equals(cudaName, "__nv_saturation_t", StringComparison.Ordinal) ||
+            cudaName.StartsWith("__nv_fp8", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_fp8.h>");
         else if (cudaName.StartsWith("__nv_fp6", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_fp6.h>");
@@ -229,12 +291,19 @@ internal static partial class CudaFunctionsMetadata
             plan.RequireSystemHeader("<stdio.h>");
         else if (string.Equals(cudaName, "assert", StringComparison.Ordinal))
             plan.RequireSystemHeader("<assert.h>");
-        if (cudaName.Contains("fp8", StringComparison.Ordinal))
+        if (cudaName.Contains("fp8", StringComparison.Ordinal) ||
+            cudaName.Contains("e8m0", StringComparison.Ordinal) ||
+            cudaName.Contains("ue5m3", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_fp8.h>");
         if (cudaName.Contains("fp6", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_fp6.h>");
         if (cudaName.Contains("fp4", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_fp4.h>");
+        if (cudaName.Contains("bf16", StringComparison.Ordinal) ||
+            cudaName.Contains("bfloat16", StringComparison.Ordinal))
+            plan.RequireBFloat16Header();
+        if (cudaName.Contains("half", StringComparison.Ordinal))
+            plan.RequireHalfHeader();
         if (cudaName.StartsWith("__pipeline_", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_pipeline.h>");
         if (cudaName.StartsWith("__mbarrier_", StringComparison.Ordinal))
@@ -243,6 +312,9 @@ internal static partial class CudaFunctionsMetadata
             plan.RequireSystemHeader("<cuComplex.h>");
         if (IsFloat128Type(method.ReturnType) || method.Parameters.Any(static p => IsFloat128Type(p.Type)))
             plan.RequireSystemHeader("<crt/device_fp128_functions.h>");
+        plan.RecordFunctionsTypeHeaders(method.ReturnType);
+        foreach (var parameter in method.Parameters)
+            plan.RecordFunctionsTypeHeaders(parameter.Type);
     }
 
     private static void CollectNamespaceHeaders(string cudaName, CudaEmissionPlan plan)
