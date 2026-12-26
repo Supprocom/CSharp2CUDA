@@ -194,10 +194,12 @@ public sealed class CudaMarkedMethodSlice2BTests
         Assert.Contains("cooperative kernel", result.Source, StringComparison.Ordinal);
         Assert.Contains("Phase 1: agree on earliest failing step", result.Source, StringComparison.Ordinal);
         Assert.Contains("Phase 2: execute writes strictly before earliest failing step", result.Source, StringComparison.Ordinal);
-        Assert.Contains("atomicCAS(&error->lock, 0, 1)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_record_min_step(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("error->code != 0 && c2c_step_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("error->code == 0) error->step = 0;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("atomicMin(&error->min_step_key,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_record_min_step(error,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_record_step_error(error,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("error->has_min_step != 0 && c2c_step_", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("error->lock", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("while (atomicCAS", result.Source, StringComparison.Ordinal);
         Assert.Contains("if (error != nullptr && error->code != 0) return;", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
     }
@@ -455,6 +457,196 @@ public sealed class CudaMarkedMethodSlice2BTests
             """;
 
         CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(source), "CS2CUDA061");
+    }
+
+    [Fact]
+    public void DryRunIncDecAndAssignmentValueEmitValidCpp()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class DryRunValueSample
+            {
+                [TranspileToCUDA]
+                public static void Run(byte[] bytes, int[] ints, int[] den, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        byte b = ++bytes[i];
+                        int y = (ints[i] = 10);
+                        ints[i] = (b + y) / den[i];
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("unsigned char c2c_old_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("unsigned char c2c_new_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("int c2c_val_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("int y = c2c_val_", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InterlockedInTwoRoundLoopFallsBackToThreadZero()
+    {
+        const string source = """
+            using System.Threading;
+            using Supprocom.CSharp2CUDA;
+            public static class InterlockedTwoRound
+            {
+                [TranspileToCUDA]
+                [CudaLoop("i", CudaLoopOrder.Any)]
+                public static void Run(int[] values, int[] counts, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (values[i] / counts[i] > 0)
+                            Interlocked.Increment(ref counts[i]);
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("if (csharp2cuda_thread() == 0)", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Phase 1: agree on earliest failing step", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LimitLoopGuardsZeroIterationsAndCatchesInTry()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class LimitTrySample
+            {
+                [TranspileToCUDA]
+                public static int Copy(int[] src, int[] dst, int n)
+                {
+                    try
+                    {
+                        for (int i = 0; i < n; i++)
+                            dst[i] = src[i];
+                        return 1;
+                    }
+                    catch (IndexOutOfRangeException)
+                    {
+                        return -1;
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("long long c2c_start_", result.Source, StringComparison.Ordinal);
+        Assert.Contains(" < c2c_exec_end_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("goto c2c_catch_", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("if (false)", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConditionalAccessInLimitLoopFallsBackToTwoRound()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class ConditionalLimitSample
+            {
+                [TranspileToCUDA]
+                [CudaLoop("i", CudaLoopOrder.Any)]
+                public static void CopyMasked(int[] mask, int[] src, int[] dst, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (mask[i] != 0)
+                            dst[i] = src[i];
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("Phase 1: agree on earliest failing step", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Phase 2: execute writes strictly before earliest failing step", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NestedThreadZeroFallbackEmitsSingleGuardAndJumpsToBarrier()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class NestedFallbackSample
+            {
+                [TranspileToCUDA]
+                public static int Find(int[] a, int[] b, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (a[j] == 0)
+                                return j;
+                        }
+                    }
+                    for (int i = 0; i < n; i++)
+                        b[i] = a[i];
+                    return -1;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("goto c2c_t0_end_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("c2c_t0_has_ret_", result.Source, StringComparison.Ordinal);
+        var guardCount = result.Source.Split("if (csharp2cuda_thread() == 0)", StringSplitOptions.None).Length - 1;
+        Assert.Equal(1, guardCount);
+    }
+
+    [Fact]
+    public void CatchMatchesDerivedExceptionThrownInLaterHelper()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            public static class CatchHierarchySample
+            {
+                [TranspileToCUDA]
+                public static int Run(int x)
+                {
+                    try
+                    {
+                        Helper(x);
+                        if (x == 99)
+                            throw new IndexOutOfRangeException("bad");
+                        return 1;
+                    }
+                    catch (ArgumentException)
+                    {
+                        return -1;
+                    }
+                    catch (SystemException)
+                    {
+                        return -2;
+                    }
+                }
+
+                private static void Helper(int x)
+                {
+                    ArgumentOutOfRangeException.ThrowIfNegative(x);
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.DoesNotContain("/*C2C_CATCH_", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("if (false)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("if (c2c_err_0 == 2)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("if (c2c_err_0 == 1 || c2c_err_0 == 2)", result.Source, StringComparison.Ordinal);
     }
 
     private static string Format(CudaTranspilationResult result) =>

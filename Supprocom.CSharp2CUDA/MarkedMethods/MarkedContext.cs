@@ -62,6 +62,12 @@ internal sealed class MarkedContext(
         string Message,
         string? MessageTemplate = null);
 
+    internal sealed record PendingCatch(
+        string Placeholder,
+        string ErrorVar,
+        string CaughtFullName,
+        string CaughtName);
+
     internal sealed class MarkedMethodPlan(
         IMethodSymbol symbol,
         MethodDeclarationSyntax syntax,
@@ -130,6 +136,7 @@ internal sealed class MarkedContext(
     public bool UsesFloatCompareHelpers { get; set; }
     public bool UsesNullableEqualsHelper { get; set; }
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
+    public List<PendingCatch> PendingCatches { get; } = [];
 
     public string GetStructName(INamedTypeSymbol symbol) =>
         StructNames.TryGetValue(symbol, out var name) ? name : symbol.Name;

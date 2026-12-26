@@ -7,20 +7,25 @@ internal static class MarkedHelpers
         """;
 
     public const string MinErrorHelper = """
-        static __device__ __forceinline__ void csharp2cuda_record_min_step(csharp2cuda_error* error, int code, long long step, long long value0 = 0, long long value1 = 0)
+        static __device__ __forceinline__ unsigned long long csharp2cuda_step_key(long long step)
+        {
+            return (unsigned long long)step ^ 0x8000000000000000ull;
+        }
+        static __device__ __forceinline__ void csharp2cuda_record_min_step(csharp2cuda_error* error, long long step)
         {
             if (error == nullptr) return;
-            while (atomicCAS(&error->lock, 0, 1) != 0) {}
-            __threadfence();
-            if (error->code == 0 || step < error->step || (step == error->step && code < error->code))
+            atomicMin(&error->min_step_key, csharp2cuda_step_key(step));
+            atomicExch(&error->has_min_step, 1);
+        }
+        static __device__ __forceinline__ void csharp2cuda_record_step_error(csharp2cuda_error* error, int code, long long step, long long value0 = 0, long long value1 = 0)
+        {
+            if (error == nullptr) return;
+            if (atomicCAS(&error->code, 0, code) == 0)
             {
-                error->code = code;
                 error->step = step;
                 error->value0 = value0;
                 error->value1 = value1;
             }
-            __threadfence();
-            atomicExch(&error->lock, 0);
         }
         """;
 
@@ -42,7 +47,7 @@ internal static class MarkedHelpers
                 return nullptr;
             }
             unsigned long long bytes = ucount * (unsigned long long)sizeof(T);
-            unsigned long long cur = *memory_used;
+            unsigned long long cur = atomicAdd(memory_used, 0ull);
             while (true)
             {
                 if (cur > limit)

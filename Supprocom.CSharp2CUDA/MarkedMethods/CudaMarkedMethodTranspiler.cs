@@ -100,6 +100,7 @@ internal static class CudaMarkedMethodTranspiler
         AssignParameterNames(context);
         foreach (var method in context.Methods.Values)
             CudaMarkedLoopAdapter.Analyze(method, context);
+        CudaMarkedLoopAdapter.PropagateLoopFlagsFixpoint(context);
         if (context.HasErrors())
             return Failed(diagnostics);
 
