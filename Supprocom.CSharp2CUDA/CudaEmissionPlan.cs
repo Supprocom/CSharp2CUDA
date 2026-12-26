@@ -100,6 +100,8 @@ internal sealed class CudaEmissionPlan
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IPropertySymbol, CudaPropertyPlan> propertyPlans =
         new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<SyntaxNode, ImmutableArray<CudaArrayHolder>> loopRows = [];
+    private readonly HashSet<ISymbol> arrayHolders = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<LocalDeclarationStatementSyntax, CudaFixedLocalArrayPlan>
         fixedLocalArrays = [];
     private readonly HashSet<LocalDeclarationStatementSyntax> recognizedStorageDeclarations = [];
@@ -769,6 +771,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     public bool UsesArrayViews { get; private set; }
 
     public void RequireArrayViews() => UsesArrayViews = true;
+    public bool UsesArrayRows { get; private set; }
+    public void RequireArrayRows() => UsesArrayRows = true;
 
     public bool UsesTupleTypes { get; private set; }
 
@@ -839,8 +843,23 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         ValidateGlobalCollisions();
         ComputePureFunctions();
 
-        if (diagnostics.All(static diagnostic =>
-                diagnostic.Severity != DiagnosticSeverity.Error))
+        LowerBodies();
+    }
+
+    private void LowerBodies()
+    {
+        if (HasErrors())
+            return;
+        // What reaches each array is found before the bodies are lowered, which gives some of them more than one row.
+        var addresses = ImmutableArray.CreateBuilder<Diagnostic>();
+        var analysis = new CudaAddressAnalysis(this, addresses);
+        // The analysis asks for plans of calls too; only what the module and its lowering ask for counts below.
+        var asked = (usesAtomics, usesReadOnly);
+        analysis.Analyze();
+        (usesAtomics, usesReadOnly) = asked;
+        PlanLoopArrays(analysis.LocalArrays);
+
+        if (!HasErrors())
         {
             foreach (var function in Functions.Where(static function => !function.IsExternal))
             {
@@ -848,10 +867,116 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
 
-        // Where an address comes from is followed only in a module that the lowering accepts and that asks for it.
-        if ((usesAtomics || usesReadOnly) && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
-            new CudaAddressAnalysis(this, diagnostics).Analyze();
+        // An atomic or a write is judged only in a module that the lowering accepts and that asks for it.
+        if ((usesAtomics || usesReadOnly) && !HasErrors())
+            diagnostics.AddRange(addresses);
     }
+
+    private bool HasErrors() =>
+        diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+    /// <summary>The length of the array that a variable is declared with and keeps.</summary>
+    public bool TryGetArrayLength(ILocalSymbol local, out int length)
+    {
+        var array = fixedLocalArrays.Values.FirstOrDefault(
+            item => SymbolEqualityComparer.Default.Equals(item.Symbol, local));
+        length = array?.Length ?? 0;
+        return array is not null && IsNeverRebound(local, GetSemanticModel(local.DeclaringSyntaxReferences[0].GetSyntax()));
+    }
+
+    /// <summary>What to compare with the rows of an array, for those that need more than one.</summary>
+    public bool TryGetLoopRows(SyntaxNode creation, out ImmutableArray<CudaArrayHolder> holders) =>
+        loopRows.TryGetValue(creation, out holders);
+
+    /// <summary>Whether a variable is compared with the rows of an array, so it has to hold an address or nothing.</summary>
+    public bool IsArrayHolder(ISymbol symbol) => arrayHolders.Contains(symbol);
+
+    private void PlanLoopArrays(IReadOnlyDictionary<SyntaxNode, CudaLocalArrayUse> arrays)
+    {
+        var declared = fixedLocalArrays.ToDictionary(
+            static SyntaxNode (item) => WithoutParentheses(item.Key.Declaration.Variables[0].Initializer!.Value),
+            static item => item.Value);
+        foreach (var (creation, use) in arrays.OrderBy(static item => item.Key.SpanStart))
+        {
+            declared.TryGetValue(creation, out var array);
+            if (array is not null)
+                PlanDeclaredArray(creation, use, array);
+            // Only an array of a declaration gets rows; a copy or an expanded argument is refused instead.
+            else if (!IsEmptyArray(GetSemanticModel(creation).GetOperation(creation)) &&
+                (IsLost(creation, use) ||
+                    !use.ReusesMemory && !CudaLoopArrays.Holders(creation, use, GetSemanticModel(creation)).IsEmpty))
+            {
+                ReportArrayEscape(creation, creation.ToString());
+            }
+        }
+    }
+
+    private void PlanDeclaredArray(SyntaxNode creation, CudaLocalArrayUse use, CudaFixedLocalArrayPlan array)
+    {
+        if (array.Length == 0)
+            return;
+        if (IsLost(creation, use))
+        {
+            ReportArrayEscape(creation, array.Symbol.Name);
+            return;
+        }
+
+        var model = GetSemanticModel(creation);
+        // Constants that nothing can write are the same every time, so one place for the whole call holds them. C#
+        // keeps such a ReadOnlySpan for as long as it is used.
+        var constant = array.IsReadOnly && !array.Initializers.IsEmpty &&
+            array.Initializers.All(item => model.GetConstantValue(item).HasValue);
+        if (use.ReusesMemory && !constant)
+            return;
+        var holders = CudaLoopArrays.Holders(creation, use, model);
+        if (holders.IsEmpty)
+            return;
+        if (!constant && holders.Any(item => item.Variable is { } variable && use.Moved.Contains(variable)))
+        {
+            ReportArrayEscape(creation, array.Symbol.Name);
+            return;
+        }
+
+        var rows = constant ? 1 : holders.Length + 1;
+        var elements = (long)rows * array.Length;
+        if (elements > MaximumFixedLocalElementCount && !array.IsPointer)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.FixedLocalStorageLimit,
+                creation.GetLocation(),
+                array.Symbol.Name,
+                elements,
+                MaximumFixedLocalElementCount));
+            return;
+        }
+
+        loopRows.Add(creation, constant ? [] : holders);
+        if (!constant)
+            arrayHolders.UnionWith(holders.Select(static item => item.Variable).OfType<ISymbol>());
+    }
+
+    // What cannot be counted matters where a later array can take the place of this one: in a loop, and in a local
+    // function, which can run again while the variables of the method around it keep what it made.
+    private static bool IsLost(SyntaxNode creation, CudaLocalArrayUse use) =>
+        CudaLoopArrays.Repeats(creation) && (use.Uncounted || use.PassedOut) ||
+        use.PassedOut && CudaLoopArrays.IsInLocalFunction(creation);
+
+    private void ReportArrayEscape(SyntaxNode creation, string name) =>
+        diagnostics.Add(Diagnostic.Create(CudaDiagnostics.LocalStorageEscape, creation.GetLocation(), name));
+
+    public static ExpressionSyntax WithoutParentheses(ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+        return expression;
+    }
+
+    private static bool IsEmptyArray(IOperation? operation) => operation switch
+    {
+        ICollectionExpressionOperation { Elements.IsEmpty: true } => true,
+        IArrayCreationOperation { DimensionSizes: [{ ConstantValue: { HasValue: true, Value: 0 } }] } => true,
+        _ => false
+    };
 
     private void RegisterConstantArray(
         CudaUnitPlan unit,
