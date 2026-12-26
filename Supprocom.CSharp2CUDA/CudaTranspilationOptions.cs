@@ -48,5 +48,11 @@ public sealed class CudaTranspilationOptions
     public IReadOnlyDictionary<string, string> EntryPointNames { get; init; } =
         new Dictionary<string, string>(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Gets the cache to use for successful transpilations. When <see langword="null"/>,
+    /// <see cref="CudaTranspilationCache.Default"/> is used (256 entries in memory, nothing on disk).
+    /// </summary>
+    public CudaTranspilationCache? Cache { get; init; }
+
     internal bool TranspileAttributedClassesOnly { get; init; }
 }
