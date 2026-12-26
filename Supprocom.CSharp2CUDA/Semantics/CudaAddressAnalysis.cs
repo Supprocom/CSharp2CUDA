@@ -84,8 +84,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             state = State.Empty;
             var parameterCount = function.Symbol.Parameters.Length;
             ImmutableHashSet<Entry>[] arguments = parameterCount == 0 ? [] : new ImmutableHashSet<Entry>[parameterCount];
-            for (var index = 0; index < arguments.Length; index++)
-                arguments[index] = Unknown;
+            Array.Fill(arguments, Unknown);
             Run(function, Unknown, arguments);
         }
     }
@@ -934,11 +933,10 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     {
         if (type is null)
             return true;
-        if (type is INamedTypeSymbol { EnumUnderlyingType: not null } ||
-            IsNonAddressHoldingSpecialType(type.SpecialType))
-        {
+        if (type is INamedTypeSymbol { EnumUnderlyingType: not null })
             return false;
-        }
+        if (IsNonAddressHoldingSpecialType(type.SpecialType))
+            return false;
         if (type is not INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure ||
             plan.IsSpanType(type, out _))
         {

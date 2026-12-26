@@ -31,9 +31,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
         do
         {
             changed = false;
-            for (var i = 0; i < span.Length; i++)
+            foreach (ref readonly var candidate in span)
             {
-                var candidate = span[i];
                 if (!state.ThreadVaryingLocals.Contains(candidate.Target) &&
                     IsThreadVarying(candidate.Value, state))
                 {

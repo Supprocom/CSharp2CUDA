@@ -122,7 +122,7 @@ internal static partial class CudaFunctionsMetadata
             var segment = (comma >= 0 ? span[..comma] : span).Trim();
             if (segment.IsEmpty)
                 return false;
-            foreach (var ch in segment)
+            foreach (ref readonly var ch in segment)
             {
                 if (ch is < '0' or > '9')
                     return false;

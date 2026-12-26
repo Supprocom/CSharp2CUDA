@@ -535,6 +535,7 @@ internal sealed class CudaSymbolCatalog
             return null;
         var members = type.GetMembers(name);
         IMethodSymbol? match = null;
+        var matchCount = 0;
         foreach (var member in members)
         {
             if (member is not IMethodSymbol { IsStatic: true, Arity: 0 } method ||
@@ -544,7 +545,8 @@ internal sealed class CudaSymbolCatalog
             }
             if (!MatchesParameterTypes(method, parameterTypes))
                 continue;
-            if (match is not null)
+            matchCount++;
+            if (matchCount > 1)
                 throw new InvalidOperationException($"More than one matching overload found for '{type.ToDisplayString()}.{name}'.");
             match = method;
         }

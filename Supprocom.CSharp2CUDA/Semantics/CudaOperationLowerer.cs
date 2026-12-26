@@ -1668,14 +1668,11 @@ internal sealed partial class CudaOperationLowerer(
             property.Property is { Name: "Length", ContainingType.SpecialType: SpecialType.System_Array } &&
             TryGetParameterField(property.Instance) is { IsArray: true } lengthParameter)
         {
-            var isBaked = lengthParameter.BakedLiteral is not null;
             return ValueExpression(new CudaValueIr(
-                isBaked
-                    ? lengthParameter.ArrayLength.ToString(CultureInfo.InvariantCulture)
-                    : lengthParameter.LengthName,
+                lengthParameter.ArrayLength.ToString(CultureInfo.InvariantCulture),
                 property.Type,
                 CudaEffectIr.None,
-                isBaked,
+                true,
                 property.Syntax.GetLocation()));
         }
         if (plan.TryGetProperty(property.Property, out var propertyPlan))
@@ -2752,9 +2749,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (call.Kind == CudaCallKind.SignedInt64Atomic)
             address = $"(unsigned long long*)({address})";
         var arguments = new List<string>(values.Length) { address };
-        for (var index = 1; index < values.Length; index++)
+        foreach (ref readonly var value in values.AsSpan(1))
         {
-            var value = values[index];
             arguments.Add(call.Kind == CudaCallKind.SignedInt64Atomic
                 ? $"(unsigned long long)({value!.Code})"
                 : value!.Code);
@@ -7235,9 +7231,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private bool HasLaterWrite(IArgumentOperation[] arguments, int startIndex)
     {
-        for (var index = startIndex; index < arguments.Length; index++)
+        foreach (ref readonly var argument in arguments.AsSpan(startIndex))
         {
-            if (OperandOrder.Analyze(arguments[index].Value).Writes)
+            if (OperandOrder.Analyze(argument.Value).Writes)
                 return true;
         }
         return false;

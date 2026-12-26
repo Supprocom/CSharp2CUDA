@@ -340,7 +340,7 @@ internal static class MarkedRecursionLowerer
 
     private static List<MarkedMethodPlan> ResolveComponentPlans(
         ImmutableArray<IMethodSymbol> members,
-        IReadOnlyDictionary<IMethodSymbol, MarkedMethodPlan> methods)
+        Dictionary<IMethodSymbol, MarkedMethodPlan> methods)
     {
         var list = new List<MarkedMethodPlan>(members.Length);
         foreach (var sym in members)
@@ -516,15 +516,15 @@ internal static class MarkedRecursionLowerer
 
         private void ProcessEdge(IMethodSymbol v, IMethodSymbol w)
         {
-            if (!indices.ContainsKey(w))
+            if (!indices.TryGetValue(w, out var wIndex))
             {
                 Visit(w);
                 if (lowlinks[w] < lowlinks[v])
                     lowlinks[v] = lowlinks[w];
             }
-            else if (onStack.Contains(w) && indices[w] < lowlinks[v])
+            else if (onStack.Contains(w) && wIndex < lowlinks[v])
             {
-                lowlinks[v] = indices[w];
+                lowlinks[v] = wIndex;
             }
         }
 
@@ -1182,7 +1182,7 @@ internal static class MarkedRecursionLowerer
 
         private sealed record FrameField(string CType, string Name);
         private sealed record CaseArm(int Place, List<string> Lines);
-        private readonly record struct LoopTargets(int BreakPlace, int ContinuePlace);
+        private sealed record LoopTargets(int BreakPlace, int ContinuePlace);
 
         private readonly List<MarkedMethodPlan> members;
         private readonly MarkedContext context;

@@ -460,9 +460,9 @@ internal static class MarkedStringHelpers
             return StringHelperKind.None;
 
         var expanded = requested | StringHelperKind.Core;
-        if ((expanded & StringHelperKind.Contains) != 0)
+        if ((expanded & StringHelperKind.Contains) != StringHelperKind.None)
             expanded |= StringHelperKind.IndexOfChar | StringHelperKind.IndexOfString;
-        if ((expanded & (StringHelperKind.Trim | StringHelperKind.IsNullOrWhiteSpace)) != 0)
+        if ((expanded & (StringHelperKind.Trim | StringHelperKind.IsNullOrWhiteSpace)) != StringHelperKind.None)
             expanded |= StringHelperKind.WhiteSpace;
         return expanded;
     }
@@ -737,7 +737,7 @@ internal static class MarkedStringHelpers
         string snippet,
         string newLine)
     {
-        if ((flags & flag) == 0)
+        if ((flags & flag) == StringHelperKind.None)
             return;
         if (sb.Length > 0)
             sb.Append(newLine);

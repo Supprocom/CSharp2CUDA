@@ -275,9 +275,6 @@ internal static class CudaTranspilationCacheKey
         AppendBoolean(hash, options.ReportSuppressedDiagnostics);
         AppendNullableString(hash, options.ModuleName);
         AppendSortedImmutableStrings(hash, options.Usings);
-#pragma warning disable CS0618 // CompilationOptions.Features still affects option equality if set by callers.
-        AppendSortedImmutableStrings(hash, options.Features);
-#pragma warning restore CS0618
         AppendSpecificDiagnosticOptions(hash, options.SpecificDiagnosticOptions);
         return true;
     }
@@ -321,9 +318,9 @@ internal static class CudaTranspilationCacheKey
 
     private static bool TryAppendReferences(
         IncrementalHash hash,
-        ImmutableArray<MetadataReference> references)
+        IEnumerable<MetadataReference> references)
     {
-        var entries = new List<ReferenceKeyEntry>(references.Length);
+        var entries = new List<ReferenceKeyEntry>();
         foreach (var reference in references)
         {
             if (reference is not PortableExecutableReference peReference ||

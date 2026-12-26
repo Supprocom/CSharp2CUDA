@@ -559,11 +559,12 @@ internal sealed partial class CudaEmissionPlan
     {
         invocation = null!;
         IInvocationOperation? found = null;
+        var foundCount = 0;
         foreach (var operation in anonymous.Body.Operations)
         {
             if (operation is IReturnOperation { ReturnedValue: null })
                 continue;
-            if (found is not null)
+            if (foundCount > 0)
                 return false;
             var candidate = operation switch
             {
@@ -576,10 +577,11 @@ internal sealed partial class CudaEmissionPlan
             if (candidate is not IInvocationOperation match)
                 return false;
             found = match;
+            foundCount++;
         }
-        if (found is null)
+        if (foundCount == 0)
             return false;
-        invocation = found;
+        invocation = found!;
         return true;
     }
 

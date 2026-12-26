@@ -469,11 +469,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case ReturnStatementSyntax returnStmt:
                 EmitReturnStatement(returnStmt, state, indent, pre);
                 break;
-            case BreakStatementSyntax:
-                state.Body.Append(indent).Append("break;").Append(nl);
-                break;
-            case ContinueStatementSyntax:
-                state.Body.Append(indent).Append("continue;").Append(nl);
+            case BreakStatementSyntax or ContinueStatementSyntax:
+                state.Body.Append(indent).Append(statement is BreakStatementSyntax ? "break;" : "continue;").Append(nl);
                 break;
             case EmptyStatementSyntax:
                 break;
@@ -761,18 +758,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         else
         {
-            var firstFlag = state.NextTemp("c2c_first");
-            state.Body.Append(innerIndent).Append("bool ").Append(firstFlag).Append(" = true;").Append(nl);
-            EmitPendingUnrollPragma(state, innerIndent);
-            state.Body.Append(innerIndent).Append("for (; ;)").Append(nl);
-            state.Body.Append(innerIndent).Append('{').Append(nl);
-            state.Body.Append(innerIndent).Append("    if (!").Append(firstFlag).Append(") { ");
-            foreach (ref readonly var p in CollectionsMarshal.AsSpan(incPre))
-                state.Body.Append(p).Append(' ');
-            if (!string.IsNullOrEmpty(inc))
-                state.Body.Append(inc).Append("; ");
-            state.Body.Append('}').Append(nl);
-            state.Body.Append(innerIndent).Append("    ").Append(firstFlag).Append(" = false;").Append(nl);
+            EmitDeferredIncrementForHeader(state, innerIndent, incPre, inc);
         }
         EmitPre(condPre, state, innerIndent + "    ");
         if (!string.IsNullOrEmpty(cond))
@@ -782,6 +768,22 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         state.ControlDepth--;
         state.Body.Append(innerIndent).Append('}').Append(nl);
         state.Body.Append(indent).Append('}').Append(nl);
+    }
+
+    private void EmitDeferredIncrementForHeader(EmitState state, string innerIndent, List<string> incPre, string inc)
+    {
+        var firstFlag = state.NextTemp("c2c_first");
+        state.Body.Append(innerIndent).Append("bool ").Append(firstFlag).Append(" = true;").Append(nl);
+        EmitPendingUnrollPragma(state, innerIndent);
+        state.Body.Append(innerIndent).Append("for (; ;)").Append(nl);
+        state.Body.Append(innerIndent).Append('{').Append(nl);
+        state.Body.Append(innerIndent).Append("    if (!").Append(firstFlag).Append(") { ");
+        foreach (ref readonly var p in CollectionsMarshal.AsSpan(incPre))
+            state.Body.Append(p).Append(' ');
+        if (!string.IsNullOrEmpty(inc))
+            state.Body.Append(inc).Append("; ");
+        state.Body.Append('}').Append(nl);
+        state.Body.Append(innerIndent).Append("    ").Append(firstFlag).Append(" = false;").Append(nl);
     }
 
     private string BuildForInitializer(ForStatementSyntax forStmt, EmitState state, List<string> pre)
