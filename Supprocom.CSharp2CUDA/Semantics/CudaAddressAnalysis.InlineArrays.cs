@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -15,6 +16,8 @@ internal sealed partial class CudaAddressAnalysis
 
     // The variables, and the members in them, that the expression behind a mark is made of.
     private readonly Dictionary<int, HashSet<(int Variable, string Path)>> readBy = [];
+    private readonly Dictionary<int, List<int>> marksByVariable = [];
+    private readonly Dictionary<ITypeSymbol, bool> holdsInlineArrayCache = new(SymbolEqualityComparer.Default);
 
     // The marks of expressions that find their struct in memory, not only in a variable.
     private readonly HashSet<int> inMemory = [];
@@ -37,11 +40,43 @@ internal sealed partial class CudaAddressAnalysis
     private bool IsInlineArray(IFieldSymbol field) =>
         !field.IsFixedSizeBuffer && plan.TryGetField(field, out var member) && member.InlineArrayLength > 0;
 
-    private ImmutableHashSet<Entry> ArrayMarks(ImmutableHashSet<Entry> value) =>
-        value.Where(item => IsArrayMark(item.To.Object)).ToImmutableHashSet();
+    private bool HasArrayMark(ImmutableHashSet<Entry> value)
+    {
+        foreach (var item in value)
+        {
+            if (IsArrayMark(item.To.Object))
+                return true;
+        }
+        return false;
+    }
 
-    private ImmutableHashSet<Entry> WithoutArrayMarks(ImmutableHashSet<Entry> value) =>
-        value.Where(item => !IsArrayMark(item.To.Object)).ToImmutableHashSet();
+    private ImmutableHashSet<Entry> ArrayMarks(ImmutableHashSet<Entry> value)
+    {
+        if (value.IsEmpty)
+            return Nothing;
+        ImmutableHashSet<Entry>.Builder? builder = null;
+        foreach (var item in value)
+        {
+            if (!IsArrayMark(item.To.Object))
+                continue;
+            builder ??= Nothing.ToBuilder();
+            builder.Add(item);
+        }
+        return builder is null ? Nothing : builder.ToImmutable();
+    }
+
+    private ImmutableHashSet<Entry> WithoutArrayMarks(ImmutableHashSet<Entry> value)
+    {
+        ImmutableHashSet<Entry>.Builder? builder = null;
+        foreach (var item in value)
+        {
+            if (!IsArrayMark(item.To.Object))
+                continue;
+            builder ??= value.ToBuilder();
+            builder.Remove(item);
+        }
+        return builder is null ? value : builder.ToImmutable();
+    }
 
     private ImmutableHashSet<Entry> Elements(IOperation operation, IFieldSymbol field)
     {
@@ -70,9 +105,19 @@ internal sealed partial class CudaAddressAnalysis
             }
 
             if (!readBy.TryGetValue(index, out var known))
+            {
                 readBy.Add(index, read);
+                foreach (var entry in read)
+                    IndexMarkVariable(entry.Variable, index);
+            }
             else
-                known.UnionWith(read);
+            {
+                foreach (var entry in read)
+                {
+                    if (known.Add(entry))
+                        IndexMarkVariable(entry.Variable, index);
+                }
+            }
             if (memory)
                 inMemory.Add(index);
         }
@@ -145,19 +190,42 @@ internal sealed partial class CudaAddressAnalysis
             parts.Add(part);
         }
 
-        var pointer = operation.ChildOperations.First();
+        var pointer = FirstChild(operation);
         if (throughPointer && !(pointer is IFieldReferenceOperation { Field: var array } && IsInlineArray(array)))
             return null;
         memory = true;
         return "*[" + string.Join(',', parts) + "]";
     }
 
+    private void IndexMarkVariable(int variable, int mark)
+    {
+        if (!marksByVariable.TryGetValue(variable, out var marks))
+        {
+            marks = [];
+            marksByVariable.Add(variable, marks);
+        }
+        if (!marks.Contains(mark))
+            marks.Add(mark);
+    }
+
+    private static bool ReadsOverlappingPath(HashSet<(int Variable, string Path)> read, int variable, string path)
+    {
+        foreach (var item in read)
+        {
+            if (item.Variable == variable && (Starts(item.Path, path) || Starts(path, item.Path)))
+                return true;
+        }
+        return false;
+    }
+
     private void Wrote(int variable, string path)
     {
         writtenPlaces.Add((variable, path));
-        foreach (var (mark, read) in readBy)
+        if (!marksByVariable.TryGetValue(variable, out var marks))
+            return;
+        foreach (var mark in CollectionsMarshal.AsSpan(marks))
         {
-            if (read.Any(item => item.Variable == variable && (Starts(item.Path, path) || Starts(path, item.Path))))
+            if (readBy.TryGetValue(mark, out var read) && ReadsOverlappingPath(read, variable, path))
                 Replace(mark);
         }
     }
@@ -171,9 +239,18 @@ internal sealed partial class CudaAddressAnalysis
 
     private bool ShouldInvalidateMarks(ImmutableHashSet<Entry> address, ITypeSymbol? type)
     {
-        var marks = ArrayMarks(address);
-        return marks.IsEmpty || HoldsInlineArray(type) || type is IPointerTypeSymbol ||
-            marks.Any(item => structArrayMarks.Contains(item.To.Object));
+        if (HoldsInlineArray(type) || type is IPointerTypeSymbol)
+            return true;
+        var hasMark = false;
+        foreach (var item in address)
+        {
+            if (!IsArrayMark(item.To.Object))
+                continue;
+            if (structArrayMarks.Contains(item.To.Object))
+                return true;
+            hasMark = true;
+        }
+        return !hasMark;
     }
 
     private void WroteTargets(ImmutableHashSet<Entry> address, ITypeSymbol? type)
@@ -190,12 +267,20 @@ internal sealed partial class CudaAddressAnalysis
     // A write of a whole struct through a pointer or inline array can put other pointers into any struct in memory.
     private void WroteStruct(ImmutableHashSet<Entry> address, ITypeSymbol? type)
     {
-        if ((!HoldsInlineArray(type) && type is not IPointerTypeSymbol) ||
-            (ArrayMarks(address).IsEmpty &&
-                address.All(item => item.To.Object == ReadOnlyMemory || keys[item.To.Object].Kind is ObjectKind.Variable)))
-        {
+        if (!HoldsInlineArray(type) && type is not IPointerTypeSymbol)
             return;
+        var allLocalOrReadOnly = true;
+        foreach (var item in address)
+        {
+            var obj = item.To.Object;
+            if (IsArrayMark(obj) || obj != ReadOnlyMemory && keys[obj].Kind is not ObjectKind.Variable)
+            {
+                allLocalOrReadOnly = false;
+                break;
+            }
         }
+        if (allLocalOrReadOnly)
+            return;
 
         WroteAllInMemory();
     }
@@ -208,16 +293,30 @@ internal sealed partial class CudaAddressAnalysis
 
     private ImmutableHashSet<Entry> Current(ImmutableHashSet<Entry> value, int since)
     {
-        for (var index = since; index < replaced.Count; index++)
+        if (since >= replaced.Count || value.IsEmpty)
+            return value;
+        ImmutableHashSet<Entry>.Builder? builder = null;
+        foreach (var item in value)
         {
-            foreach (var item in value)
-            {
-                if (item.To.Object == replaced[index])
-                    value = value.Remove(item).Add(item with { To = item.To with { Object = UnknownArray } });
-            }
+            var obj = item.To.Object;
+            if (!ContainsReplaced(obj, since))
+                continue;
+            builder ??= value.ToBuilder();
+            builder.Remove(item);
+            builder.Add(item with { To = item.To with { Object = UnknownArray } });
         }
 
-        return value;
+        return builder is null ? value : builder.ToImmutable();
+    }
+
+    private bool ContainsReplaced(int mark, int since)
+    {
+        for (var index = since; index < replaced.Count; index++)
+        {
+            if (replaced[index] == mark)
+                return true;
+        }
+        return false;
     }
 
     // Values that are evaluated one after another: a later one can replace a mark that an earlier one holds.
@@ -231,10 +330,16 @@ internal sealed partial class CudaAddressAnalysis
 
     private void CheckSameArray(ImmutableHashSet<Entry> left, ImmutableHashSet<Entry> right, SyntaxNode syntax)
     {
-        foreach (var one in ArrayMarks(left))
+        if (!HasArrayMark(left) || !HasArrayMark(right))
+            return;
+        foreach (var one in left)
         {
-            foreach (var other in ArrayMarks(right))
+            if (!IsArrayMark(one.To.Object))
+                continue;
+            foreach (var other in right)
             {
+                if (!IsArrayMark(other.To.Object))
+                    continue;
                 if ((Starts(one.At, other.At) || Starts(other.At, one.At)) &&
                     (one.To.Object != other.To.Object || one.To.Object == UnknownArray))
                 {
@@ -249,19 +354,75 @@ internal sealed partial class CudaAddressAnalysis
         BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
         BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual;
 
+    private void SummarizeOrdering(
+        ImmutableHashSet<Entry> value,
+        out bool hasNull,
+        out int nonMarkCount,
+        out int singleNonMark)
+    {
+        hasNull = false;
+        nonMarkCount = 0;
+        singleNonMark = 0;
+        foreach (var item in value)
+        {
+            var obj = item.To.Object;
+            if (item == NullMark)
+                hasNull = true;
+            else if (!IsMark(obj) && (nonMarkCount == 0 || obj != singleNonMark))
+            {
+                if (nonMarkCount == 0)
+                    singleNonMark = obj;
+                nonMarkCount++;
+            }
+        }
+    }
+
+    private bool HasCommonNonMarkObject(
+        ImmutableHashSet<Entry> left,
+        int leftCount,
+        int leftSingle,
+        ImmutableHashSet<Entry> right,
+        int rightCount,
+        int rightSingle)
+    {
+        if (leftCount == 1 && rightCount == 1)
+            return leftSingle == rightSingle;
+        if (leftCount == 1)
+            return ContainsObject(right, leftSingle);
+        if (rightCount == 1)
+            return ContainsObject(left, rightSingle);
+        var leftObjects = new HashSet<int>();
+        foreach (var item in left)
+        {
+            if (!IsMark(item.To.Object))
+                leftObjects.Add(item.To.Object);
+        }
+        foreach (var item in right)
+        {
+            if (!IsMark(item.To.Object) && leftObjects.Contains(item.To.Object))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool ContainsObject(ImmutableHashSet<Entry> value, int target)
+    {
+        foreach (var item in value)
+        {
+            if (item.To.Object == target)
+                return true;
+        }
+        return false;
+    }
+
     private void CheckPointerOrdering(ImmutableHashSet<Entry> left, ImmutableHashSet<Entry> right, SyntaxNode syntax)
     {
-        var leftNonMarks = left
-            .Where(item => !IsMark(item.To.Object))
-            .Select(static item => item.To.Object)
-            .ToHashSet();
-        var rightNonMarks = right
-            .Where(item => !IsMark(item.To.Object))
-            .Select(static item => item.To.Object)
-            .ToHashSet();
-        if (left.Contains(NullMark) && leftNonMarks.Count == 0 ||
-            right.Contains(NullMark) && rightNonMarks.Count == 0 ||
-            leftNonMarks.Count > 0 && rightNonMarks.Count > 0 && !leftNonMarks.Overlaps(rightNonMarks))
+        SummarizeOrdering(left, out var leftHasNull, out var leftCount, out var leftSingle);
+        SummarizeOrdering(right, out var rightHasNull, out var rightCount, out var rightSingle);
+        if (leftHasNull && leftCount == 0 ||
+            rightHasNull && rightCount == 0 ||
+            leftCount > 0 && rightCount > 0 &&
+            !HasCommonNonMarkObject(left, leftCount, leftSingle, right, rightCount, rightSingle))
         {
             Report(syntax);
         }
@@ -298,10 +459,41 @@ internal sealed partial class CudaAddressAnalysis
     }
 
     // The fields of a struct that is held by value; a pointer field other than an inline array holds no array.
-    private bool HoldsInlineArray(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure &&
-        structure.GetMembers().OfType<IFieldSymbol>().Any(field =>
-            !field.IsStatic && (IsInlineArray(field) || HoldsInlineArray(field.Type)));
+    private bool HoldsInlineArray(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None })
+            return false;
+        if (holdsInlineArrayCache.TryGetValue(type, out var cached))
+            return cached;
+        var seen = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        var hitCycle = false;
+        var result = HoldsInlineArrayUncached(type, seen, ref hitCycle);
+        if (!hitCycle)
+            holdsInlineArrayCache[type] = result;
+        return result;
+    }
+
+    private bool HoldsInlineArrayUncached(ITypeSymbol? type, HashSet<ITypeSymbol> seen, ref bool hitCycle)
+    {
+        if (type is not INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure)
+            return false;
+        if (holdsInlineArrayCache.TryGetValue(structure, out var cached))
+            return cached;
+        if (!seen.Add(structure))
+        {
+            hitCycle = true;
+            return false;
+        }
+        foreach (var member in structure.GetMembers())
+        {
+            if (member is IFieldSymbol { IsStatic: false } field &&
+                (IsInlineArray(field) || HoldsInlineArrayUncached(field.Type, seen, ref hitCycle)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static bool SameVariable(IOperation left, IOperation right) => (left, right) switch
     {
@@ -317,10 +509,13 @@ internal sealed partial class CudaAddressAnalysis
     {
         if (operands.Count < 2 || method.Name is not (nameof(Equals) or nameof(IComparable.CompareTo)))
             return;
-        if (operands.Exists(operand => HoldsInlineArray(operand.Type)))
+        foreach (var operand in CollectionsMarshal.AsSpan(operands))
         {
-            Report(syntax);
-            return;
+            if (HoldsInlineArray(operand.Type))
+            {
+                Report(syntax);
+                return;
+            }
         }
 
         for (var first = 0; first < operands.Count; first++)
