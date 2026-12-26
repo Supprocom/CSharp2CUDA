@@ -3777,6 +3777,13 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 binary.Type,
                 binary.Syntax.GetLocation());
         }
+        if (TryLowerFunctionsBuiltInBinary(binary, out var functionsBinary))
+            return functionsBinary;
+        if (binary.OperatorMethod is { } functionsOperator &&
+            CudaFunctionsMetadata.IsFunctionsNamedType(functionsOperator.ContainingType))
+        {
+            return UnsupportedExpression(binary);
+        }
         if (TryGetUserDefinedCall(binary.OperatorMethod, out var binaryTarget, out var binaryCall))
         {
             return LowerUserDefinedCall(
@@ -3786,8 +3793,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 binary.Type,
                 binary.Syntax.GetLocation());
         }
-        if (TryLowerFunctionsBuiltInBinary(binary, out var functionsBinary))
-            return functionsBinary;
         if (binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or
             BinaryOperatorKind.ConditionalOr)
         {

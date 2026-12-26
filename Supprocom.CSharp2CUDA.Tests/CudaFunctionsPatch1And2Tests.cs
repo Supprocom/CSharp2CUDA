@@ -232,6 +232,7 @@ public sealed class CudaFunctionsPatch1And2Tests
                 [CudaName("CUDART_INF_BF16")] public static BFloat16 CUDART_INF_BF16 { get; }
                 [CudaName("cuCadd")] public static double2 cuCadd(double2 a, double2 b) => default;
                 [CudaName("__hadd")] public static Half __hadd(Half a, Half b) => default;
+                [CudaName("__hgt")] public static bool __hgt(Half a, Half b) => false;
                 [CudaName("h2exp")] public static Half2 h2exp(Half2 a) => default;
                 [CudaName("__nv_cvt_float_to_e8m0")]
                 public static byte __nv_cvt_float_to_e8m0(float x, __nv_saturation_t sat, cudaRoundMode mode) => 0;
@@ -419,7 +420,7 @@ public sealed class CudaFunctionsPatch1And2Tests
                     var bf2 = CudaCalls.make_bfloat162(bf, CudaCalls.CUDART_INF_BF16);
                     bool same = a.x == b.x;
                     v.x = new System.Runtime.InteropServices.CLong(5);
-                    if (same && sum.x > 0 && h2.x > (Half)0 && bf2.x == bf && v.x.Value == 5)
+                    if (same && sum.x > 0 && CudaCalls.__hgt(h2.x, CudaCalls.CUDART_INF_FP16) && bf2.x == bf && (long)v.x.Value == 5L)
                         output[4] = 1;
                 }
             }

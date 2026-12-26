@@ -189,7 +189,7 @@ internal sealed partial class CudaOperationLowerer
             return true;
         }
 
-        if (operation is IDefaultValueOperation)
+        if (operation is IDefaultValueOperation or IConversionOperation { IsImplicit: true, Operand: IDefaultValueOperation })
         {
             formatted = FormatDefaultTemplateValue(expectedType, location);
             return true;
@@ -244,8 +244,13 @@ internal sealed partial class CudaOperationLowerer
             return false;
         }
 
-        var isDefaultCtor = constructor.IsImplicitlyDeclared && creation.Arguments.IsEmpty;
-        var isRecordCtor = !constructor.IsImplicitlyDeclared &&
+        var isDefaultCtor = (constructor.IsImplicitlyDeclared ||
+            (CudaEmissionPlan.IsGeneratedRecordMember(constructor) &&
+             constructor.Parameters.IsEmpty &&
+             !CudaEmissionPlan.HasRecordInitializers(constructor))) &&
+            creation.Arguments.IsEmpty;
+        var isRecordCtor = !isDefaultCtor &&
+            !constructor.IsImplicitlyDeclared &&
             CudaEmissionPlan.IsGeneratedRecordMember(constructor) &&
             !CudaEmissionPlan.HasRecordInitializers(constructor);
         if (!isDefaultCtor && !isRecordCtor)
@@ -341,8 +346,12 @@ internal sealed partial class CudaOperationLowerer
     {
         for (var index = 0; index < members.Length; index++)
         {
-            if (SymbolEqualityComparer.Default.Equals(members[index].Symbol, targetSymbol))
+            if (SymbolEqualityComparer.Default.Equals(members[index].Symbol, targetSymbol) ||
+                (members[index].Symbol is IFieldSymbol field &&
+                 SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, targetSymbol)))
+            {
                 return index;
+            }
         }
         return -1;
     }
