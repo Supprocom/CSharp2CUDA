@@ -97,7 +97,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
                 ? IsGlobalPointerSource(instance, state) || IsSharedSource(instance, state)
                 : IsGlobalOrSharedWriteTarget(instance, state);
         }
-        return TryGetEmulationSharedInfo(unwrapped, out _, out _);
+        return TryGetFunctionsSharedInfo(unwrapped, out _, out _);
     }
 
     private static bool IsGlobalPointerSource(IOperation operation, FunctionState state)
@@ -126,7 +126,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
         {
             ILocalReferenceOperation localRef =>
                 state.SharedLocals.Contains(localRef.Local) || state.SharedViewLocals.Contains(localRef.Local),
-            IInvocationOperation invocation => TryGetEmulationSharedInfo(invocation, out _, out _),
+            IInvocationOperation invocation => TryGetFunctionsSharedInfo(invocation, out _, out _),
             IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary =>
                 IsSharedSource(binary.LeftOperand, state) || IsSharedSource(binary.RightOperand, state),
             _ => false
@@ -184,8 +184,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
                     when state.ThreadVaryingLocals.Contains(localRef.Local):
                     return true;
                 case IInvocationOperation invocation
-                    when CudaEmulationMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var emulation) &&
-                         emulation.Name is "__lane_id" or "__warp_id":
+                    when CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
+                         functionCall.Name is "__lane_id" or "__warp_id":
                     return true;
             }
         }
@@ -209,8 +209,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
                     when IsLocalIntraBlockVarying(localRef.Local, state):
                     return true;
                 case IInvocationOperation invocation
-                    when CudaEmulationMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var emulation) &&
-                         string.Equals(emulation.Name, "__lane_id", StringComparison.Ordinal):
+                    when CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
+                         string.Equals(functionCall.Name, "__lane_id", StringComparison.Ordinal):
                     return true;
             }
         }
@@ -275,7 +275,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
         var unwrapped = UnwrapExpression(target);
         if (unwrapped is ILocalReferenceOperation localRef && state.SharedScalarLocals.Contains(localRef.Local))
             return "Let one thread write, or use a function such as Cuda.AtomicAdd";
-        var indexExpression = UsesEmulationSyntax(state.Function.Syntax.Node)
+        var indexExpression = UsesFunctionsSyntax(state.Function.Syntax.Node)
             ? "CudaCalls.threadIdx.x"
             : "Cuda.ThreadIdx.X";
         if (target.Syntax is ElementAccessExpressionSyntax element)
@@ -285,7 +285,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
         return $"Write to a per-thread element using {indexExpression}, let one thread write, or use a function such as Cuda.AtomicAdd";
     }
 
-    private static bool UsesEmulationSyntax(SyntaxNode node) =>
+    private static bool UsesFunctionsSyntax(SyntaxNode node) =>
         node.DescendantTokens().Any(static token =>
             string.Equals(token.ValueText, "CudaCalls", StringComparison.Ordinal));
 

@@ -15,8 +15,8 @@ public sealed class CudaMemoryWarningTests
         "CS2CUDA060"
     ];
 
-    private const string EmulationStubs = """
-        namespace Supprocom.CSharp2CUDA.Emulation
+    private const string FunctionsStubs = """
+        namespace Supprocom.CSharp2CUDA.Functions
         {
             [AttributeUsage(AttributeTargets.All)]
             public sealed class CudaNameAttribute(string name) : Attribute
@@ -39,13 +39,13 @@ public sealed class CudaMemoryWarningTests
         }
         """;
 
-    private static string EmulationSource(string body) =>
+    private static string FunctionsSource(string body) =>
         """
         using System;
         using Supprocom.CSharp2CUDA;
-        using Supprocom.CSharp2CUDA.Emulation;
+        using Supprocom.CSharp2CUDA.Functions;
 
-        """ + EmulationStubs + "\n\n" + body;
+        """ + FunctionsStubs + "\n\n" + body;
 
     [Fact]
     public void AllSixWarningsAreEnabledByDefaultWarningsInCatalog()
@@ -95,9 +95,9 @@ public sealed class CudaMemoryWarningTests
     }
 
     [Fact]
-    public void CS2CUDA055WarnsOnEmulationSharedArraySpanOob()
+    public void CS2CUDA055WarnsOnFunctionsSharedArraySpanOob()
     {
-        var source = EmulationSource("""
+        var source = FunctionsSource("""
             [TranspileToCUDA]
             public static unsafe class M
             {
@@ -192,9 +192,9 @@ public sealed class CudaMemoryWarningTests
     }
 
     [Fact]
-    public void CS2CUDA056WarnsOnEmulationSharedBeforeWrite()
+    public void CS2CUDA056WarnsOnFunctionsSharedBeforeWrite()
     {
-        var source = EmulationSource("""
+        var source = FunctionsSource("""
             [TranspileToCUDA]
             public static unsafe class M
             {
@@ -211,9 +211,9 @@ public sealed class CudaMemoryWarningTests
     }
 
     [Fact]
-    public void CS2CUDA056WarnsOnEmulationSharedScalarAndDynamicBeforeWrite()
+    public void CS2CUDA056WarnsOnFunctionsSharedScalarAndDynamicBeforeWrite()
     {
-        var source = EmulationSource("""
+        var source = FunctionsSource("""
             [TranspileToCUDA]
             public static unsafe class M
             {
@@ -352,9 +352,9 @@ public sealed class CudaMemoryWarningTests
     }
 
     [Fact]
-    public void CS2CUDA058WarnsOnMemberWritesAndEmulationVolatileStore()
+    public void CS2CUDA058WarnsOnMemberWritesAndFunctionsVolatileStore()
     {
-        var source = EmulationSource("""
+        var source = FunctionsSource("""
             [TranspileToCUDA]
             public static unsafe class M
             {
@@ -376,9 +376,9 @@ public sealed class CudaMemoryWarningTests
     }
 
     [Fact]
-    public void CS2CUDA058SuggestsEmulationThreadIdxWhenUsingCudaCalls()
+    public void CS2CUDA058SuggestsFunctionsThreadIdxWhenUsingCudaCalls()
     {
-        var source = EmulationSource("""
+        var source = FunctionsSource("""
             [TranspileToCUDA]
             public static unsafe class M
             {

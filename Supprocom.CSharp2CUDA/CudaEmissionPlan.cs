@@ -177,44 +177,44 @@ internal sealed class CudaEmissionPlan
 
     public void RequireCudaAtomicHeader() => UsesCudaAtomicHeader = true;
 
-    public void RecordEmulationTypeHeaders(ITypeSymbol? type)
+    public void RecordFunctionsTypeHeaders(ITypeSymbol? type)
     {
         if (type is null)
             return;
         while (type is IPointerTypeSymbol pointer)
             type = pointer.PointedAtType;
-        if (CudaEmulationMetadata.IsAtomicRefType(type))
+        if (CudaFunctionsMetadata.IsAtomicRefType(type))
         {
             UsesCudaAtomicHeader = true;
             if (type is INamedTypeSymbol { TypeArguments: [var element] })
-                RecordEmulationTypeHeaders(element);
+                RecordFunctionsTypeHeaders(element);
             return;
         }
-        if (CudaEmulationMetadata.TryGetBuiltInTypeName(type, out var name))
-            RecordEmulationTypeNameHeaders(name);
+        if (CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var name))
+            RecordFunctionsTypeNameHeaders(name);
     }
 
-    private string? TryFormatEmulationType(ITypeSymbol type, Location location)
+    private string? TryFormatFunctionsType(ITypeSymbol type, Location location)
     {
-        if (CudaEmulationMetadata.IsAtomicRefType(type))
+        if (CudaFunctionsMetadata.IsAtomicRefType(type))
         {
             UsesCudaAtomicHeader = true;
             var element = FormatType(((INamedTypeSymbol)type).TypeArguments[0], false, location);
             return $"cuda::atomic_ref<{element}>";
         }
-        if (CudaEmulationMetadata.TryGetBuiltInTypeName(type, out var emulationTypeName))
+        if (CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var functionsTypeName))
         {
-            RecordEmulationTypeNameHeaders(emulationTypeName);
-            return emulationTypeName;
+            RecordFunctionsTypeNameHeaders(functionsTypeName);
+            return functionsTypeName;
         }
         return null;
     }
 
-    private void RecordEmulationTypeNameHeaders(string cudaTypeName)
+    private void RecordFunctionsTypeNameHeaders(string cudaTypeName)
     {
-        if (CudaEmulationMetadata.IsHalfHeaderTypeName(cudaTypeName))
+        if (CudaFunctionsMetadata.IsHalfHeaderTypeName(cudaTypeName))
             UsesHalfHeader = true;
-        else if (CudaEmulationMetadata.IsBFloat16HeaderTypeName(cudaTypeName))
+        else if (CudaFunctionsMetadata.IsBFloat16HeaderTypeName(cudaTypeName))
             UsesBFloat16Header = true;
     }
 
@@ -504,21 +504,21 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return new CudaCallPlan(CudaCallKind.AsSpanView, "as_span");
         }
 
-        if (CudaEmulationMetadata.TryGetMethodCallPlan(method, out var emulationCall))
+        if (CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionsCall))
         {
-            if (emulationCall.Kind == CudaCallKind.EmulationAtomicRefMethod ||
-                CudaEmulationMetadata.IsAtomicTargetCall(emulationCall.Name))
+            if (functionsCall.Kind == CudaCallKind.FunctionsAtomicRefMethod ||
+                CudaFunctionsMetadata.IsAtomicTargetCall(functionsCall.Name))
             {
                 usesAtomics = true;
             }
-            if (emulationCall.Kind is CudaCallKind.EmulationVolatileLoad or CudaCallKind.EmulationVolatileStore ||
-                (emulationCall.Kind == CudaCallKind.EmulationCall &&
-                 (CudaEmulationMetadata.IsReadOnlyLoad(emulationCall.Name) ||
-                  method.Parameters.Any(parameter => CudaEmulationMetadata.IsWrittenRefParameter(emulationCall.Name, parameter)))))
+            if (functionsCall.Kind is CudaCallKind.FunctionsVolatileLoad or CudaCallKind.FunctionsVolatileStore ||
+                (functionsCall.Kind == CudaCallKind.FunctionsCall &&
+                 (CudaFunctionsMetadata.IsReadOnlyLoad(functionsCall.Name) ||
+                  method.Parameters.Any(parameter => CudaFunctionsMetadata.IsWrittenRefParameter(functionsCall.Name, parameter)))))
             {
                 usesReadOnly = true;
             }
-            return emulationCall;
+            return functionsCall;
         }
 
         return symbols.TryGetRuntimeMethod(method, out var mappedName)
@@ -744,8 +744,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         if (symbols.IsCudaInt32Type(type))
             return "int";
 
-        if (TryFormatEmulationType(type, location) is { } emulationType)
-            return emulationType;
+        if (TryFormatFunctionsType(type, location) is { } functionsType)
+            return functionsType;
 
         if (type is IPointerTypeSymbol pointer)
         {
@@ -1816,7 +1816,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 structure.SpecialType != SpecialType.None ||
                 symbols.IsCudaInt32Type(structure) ||
                 symbols.IsCudaDimensionType(structure) ||
-                CudaEmulationMetadata.IsEmulationNamedType(structure) ||
+                CudaFunctionsMetadata.IsFunctionsNamedType(structure) ||
                 structPlans.ContainsKey(structure))
             {
                 continue;
@@ -3904,9 +3904,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return true;
         if (type is not INamedTypeSymbol named || !visited.Add(named))
             return false;
-        if (CudaEmulationMetadata.IsAtomicRefType(named))
+        if (CudaFunctionsMetadata.IsAtomicRefType(named))
             return true;
-        if (CudaEmulationMetadata.IsEmulationNamedType(named))
+        if (CudaFunctionsMetadata.IsFunctionsNamedType(named))
             return false;
         if (TryGetStruct(named, out var structure) && structure.IsRecord)
             return true;
@@ -5272,11 +5272,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             return true;
         }
-        if (CudaEmulationMetadata.IsAtomicRefType(method.ContainingType))
+        if (CudaFunctionsMetadata.IsAtomicRefType(method.ContainingType))
             return true;
-        return CudaEmulationMetadata.TryGetMethodCallPlan(method, out var emulation) &&
-            (emulation.Kind == CudaCallKind.EmulationAtomicRefMethod ||
-             CudaEmulationMetadata.IsAtomicTargetCall(emulation.Name));
+        return CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionCall) &&
+            (functionCall.Kind == CudaCallKind.FunctionsAtomicRefMethod ||
+             CudaFunctionsMetadata.IsAtomicTargetCall(functionCall.Name));
     }
 
     internal bool IsSyncThreadsMethod(IMethodSymbol method)
@@ -5286,8 +5286,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             return true;
         }
-        return CudaEmulationMetadata.TryGetMethodCallPlan(method, out var emulation) &&
-            string.Equals(emulation.Name, "__syncthreads", StringComparison.Ordinal);
+        return CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionCall) &&
+            string.Equals(functionCall.Name, "__syncthreads", StringComparison.Ordinal);
     }
 
     internal bool IsThreadCoordinateProperty(IPropertySymbol property)
@@ -5297,7 +5297,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             return true;
         }
-        if (CudaEmulationMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
+        if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
             cudaName is "threadIdx" or "blockIdx" or "laneid")
         {
             return true;
@@ -5312,7 +5312,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             return true;
         }
-        if (CudaEmulationMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
+        if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
             cudaName is "threadIdx" or "laneid")
         {
             return true;
@@ -5327,7 +5327,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         if (instance is IPropertyReferenceOperation parent && IsIntraBlockThreadProperty(parent.Property))
             return true;
         if (instance is IFieldReferenceOperation field &&
-            CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out _) &&
+            CudaFunctionsMetadata.TryGetVectorFieldName(field.Field, out _) &&
             field.Instance is IPropertyReferenceOperation vecParent &&
             IsIntraBlockThreadProperty(vecParent.Property))
         {
@@ -5343,7 +5343,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         if (instance is IPropertyReferenceOperation parent && IsThreadCoordinateProperty(parent.Property))
             return true;
         if (instance is IFieldReferenceOperation field &&
-            CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out _) &&
+            CudaFunctionsMetadata.TryGetVectorFieldName(field.Field, out _) &&
             field.Instance is IPropertyReferenceOperation vecParent &&
             IsThreadCoordinateProperty(vecParent.Property))
         {
@@ -5930,7 +5930,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IDelegateCreationOperation creation
                 when !IsDirectlyInvokedDelegate(creation) &&
-                    !CudaEmulationMetadata.IsLaunchKernelArgument(creation) &&
+                    !CudaFunctionsMetadata.IsLaunchKernelArgument(creation) &&
                     !(creation.Target is IMethodReferenceOperation target && IsRefusedReference(target, function)):
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.ClosureEscape,
@@ -5951,7 +5951,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IInvocationOperation invocation
                 when IsGeneratedRecordMember(invocation.TargetMethod) &&
-                    !CudaEmulationMetadata.IsEmulationNamedType(invocation.TargetMethod.ContainingType):
+                    !CudaFunctionsMetadata.IsFunctionsNamedType(invocation.TargetMethod.ContainingType):
                 if (invocation.Instance is { Type: INamedTypeSymbol record })
                 {
                     var called = invocation.TargetMethod.Name switch
@@ -5973,14 +5973,14 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
                 when !HasConstructorFunction(constructor) ||
-                    CudaEmulationMetadata.IsEmulationNamedType(constructor.ContainingType):
+                    CudaFunctionsMetadata.IsFunctionsNamedType(constructor.ContainingType):
                 break;
             case IObjectCreationOperation { Constructor: { } constructor } creation:
                 yield return new CudaCallSite(constructor, creation.Syntax);
                 break;
             case IPropertyReferenceOperation property
-                when CudaEmulationMetadata.TryGetBuiltInPropertyName(property.Property, out _) ||
-                    CudaEmulationMetadata.IsCLongValueProperty(property.Property):
+                when CudaFunctionsMetadata.TryGetBuiltInPropertyName(property.Property, out _) ||
+                    CudaFunctionsMetadata.IsCLongValueProperty(property.Property):
                 break;
             case IPropertyReferenceOperation property:
                 if (property.Property.GetMethod is { } getter && HasSourceBody(getter))
@@ -6024,7 +6024,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case IConversionOperation { OperatorMethod: { } method } conversion
                 when !symbols.IsIndexType(method.ContainingType) &&
                     !symbols.IsCudaInt32Type(method.ContainingType) &&
-                    !CudaEmulationMetadata.IsBuiltInConversion(method):
+                    !CudaFunctionsMetadata.IsBuiltInConversion(method):
                 yield return new CudaCallSite(method, conversion.Syntax);
                 break;
             case ICompoundAssignmentOperation compound:

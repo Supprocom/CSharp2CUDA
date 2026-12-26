@@ -1,4 +1,4 @@
-The C# of each case is a standalone module appended to the minimal Supprocom.CSharp2CUDA.Emulation stubs in CudaEmulationTests.cs.
+The C# of each case is a standalone module appended to the minimal Supprocom.CSharp2CUDA.Functions stubs in CudaFunctionsTests.cs.
 
 === case properties_and_vectors
 --- C#

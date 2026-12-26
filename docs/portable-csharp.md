@@ -13,7 +13,7 @@ a diagnostic and emits no partial CUDA source.
 
 | Area | Portable forms | Boundary |
 | --- | --- | --- |
-| Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, and supported unmanaged structs | No `decimal`, native-sized integers (except `nint`/`nuint` for `Supprocom.CSharp2CUDA.Emulation` interop; see [cuda-interop.md](cuda-interop.md)), nullable values, strings, `object`, boxing, or ordinary managed classes |
+| Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, and supported unmanaged structs | No `decimal`, native-sized integers (except `nint`/`nuint` for `Supprocom.CSharp2CUDA.Functions` interop; see [cuda-interop.md](cuda-interop.md)), nullable values, strings, `object`, boxing, or ordinary managed classes |
 | Methods | Statically reachable static and struct instance methods, closed generic methods, calls through a generic interface constraint on a struct (`where T : unmanaged, IBump`), optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | No virtual dispatch, runtime interface dispatch, arbitrary recursion, exceptions, async methods, iterators, or reflection |
 | Arrays and views | One-dimensional array views, `Span<T>`, `ReadOnlySpan<T>`, indexing, slicing, ranges, fixed local collections, and bounded span operations | No multidimensional or jagged arrays, `Memory<T>`, runtime-sized local allocation, or observable managed array identity |
 | Value types | Ordinary portable structs with field and property initializers and `this(...)`, structs that implement interfaces, closed portable generic structs, device-internal tuples of arity 2–7, and record structs | Tuples and record structs cannot cross a global or external CUDA ABI |

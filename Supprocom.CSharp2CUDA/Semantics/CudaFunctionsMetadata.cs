@@ -4,13 +4,13 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Supprocom.CSharp2CUDA.Semantics;
 
 /// <summary>
-/// Recognizes Supprocom.CSharp2CUDA.Emulation types, fields, properties, and methods purely from Roslyn metadata
+/// Recognizes Supprocom.CSharp2CUDA.Functions types, fields, properties, and methods purely from Roslyn metadata
 /// (<c>[CudaName]</c> attributes and namespace), with no assembly dependency and no compiler-flag emission.
 /// </summary>
-internal static class CudaEmulationMetadata
+internal static class CudaFunctionsMetadata
 {
-    internal const string Namespace = "Supprocom.CSharp2CUDA.Emulation";
-    internal const string CudaNameAttributeName = "Supprocom.CSharp2CUDA.Emulation.CudaNameAttribute";
+    internal const string Namespace = "Supprocom.CSharp2CUDA.Functions";
+    internal const string CudaNameAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaNameAttribute";
     internal const string CLongTypeName = "System.Runtime.InteropServices.CLong";
     internal const string CULongTypeName = "System.Runtime.InteropServices.CULong";
     internal const string HalfTypeName = "System.Half";
@@ -44,7 +44,7 @@ internal static class CudaEmulationMetadata
         return true;
     }
 
-    public static bool IsInEmulationNamespace(ISymbol? symbol) =>
+    public static bool IsInFunctionsNamespace(ISymbol? symbol) =>
         symbol is not null &&
         string.Equals(symbol.ContainingNamespace?.ToDisplayString(), Namespace, StringComparison.Ordinal);
 
@@ -70,7 +70,7 @@ internal static class CudaEmulationMetadata
 
     public static bool IsAtomicRefType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } named &&
-        IsInEmulationNamespace(named) &&
+        IsInFunctionsNamespace(named) &&
         TryGetCudaName(named, out var name) &&
         string.Equals(name, "cuda::atomic_ref", StringComparison.Ordinal);
 
@@ -106,7 +106,7 @@ internal static class CudaEmulationMetadata
             return true;
         }
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
-            IsInEmulationNamespace(named) &&
+            IsInFunctionsNamespace(named) &&
             TryGetCudaName(named, out var name) &&
             IsPlainIdentifier(name))
         {
@@ -117,12 +117,12 @@ internal static class CudaEmulationMetadata
         return false;
     }
 
-    public static bool IsEmulationNamedType(ITypeSymbol? type) =>
+    public static bool IsFunctionsNamedType(ITypeSymbol? type) =>
         TryGetBuiltInTypeName(type, out _) || IsAtomicRefType(type);
 
-    public static bool IsEmulationVectorOrDimType(ITypeSymbol? type) =>
+    public static bool IsFunctionsVectorOrDimType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
-        IsInEmulationNamespace(named) &&
+        IsInFunctionsNamespace(named) &&
         TryGetCudaName(named, out var name) &&
         IsPlainIdentifier(name);
 
@@ -155,7 +155,7 @@ internal static class CudaEmulationMetadata
     {
         if (field.IsConst &&
             field.HasConstantValue &&
-            IsInEmulationNamespace(field.ContainingType) &&
+            IsInFunctionsNamespace(field.ContainingType) &&
             TryGetCudaName(field, out var cudaName) &&
             IsPlainIdentifier(cudaName))
         {
@@ -168,7 +168,7 @@ internal static class CudaEmulationMetadata
 
     public static bool TryGetBuiltInPropertyName(IPropertySymbol property, out string name)
     {
-        if (IsInEmulationNamespace(property.ContainingType) &&
+        if (IsInFunctionsNamespace(property.ContainingType) &&
             TryGetCudaName(property, out var cudaName) &&
             IsPlainIdentifier(cudaName))
         {
@@ -185,7 +185,7 @@ internal static class CudaEmulationMetadata
 
     public static bool TryGetVectorFieldName(IFieldSymbol field, out string name)
     {
-        if (!field.IsStatic && IsEmulationVectorOrDimType(field.ContainingType))
+        if (!field.IsStatic && IsFunctionsVectorOrDimType(field.ContainingType))
         {
             if (TryGetCudaName(field, out var cudaName) && IsPlainIdentifier(cudaName))
             {
@@ -205,7 +205,7 @@ internal static class CudaEmulationMetadata
             return false;
         if (IsCLongOrCULong(method.ContainingType))
             return true;
-        return IsInEmulationNamespace(method.ContainingType) &&
+        return IsInFunctionsNamespace(method.ContainingType) &&
             TryGetCudaName(method, out var name) &&
             name is "dim3" or "operator uint3";
     }
@@ -214,7 +214,7 @@ internal static class CudaEmulationMetadata
     {
         plan = null!;
         if (method.MethodKind is MethodKind.Constructor or MethodKind.UserDefinedOperator or MethodKind.Conversion ||
-            !IsInEmulationNamespace(method.ContainingType) ||
+            !IsInFunctionsNamespace(method.ContainingType) ||
             !TryGetCudaName(method, out var name))
         {
             return false;
@@ -223,7 +223,7 @@ internal static class CudaEmulationMetadata
         {
             if (!IsPlainIdentifier(name))
                 return false;
-            plan = new CudaCallPlan(CudaCallKind.EmulationAtomicRefMethod, name);
+            plan = new CudaCallPlan(CudaCallKind.FunctionsAtomicRefMethod, name);
             return true;
         }
         var kind = ClassifyCallKind(method, name);
@@ -237,7 +237,7 @@ internal static class CudaEmulationMetadata
         creation.Parent is IArgumentOperation argument &&
         argument.Parent is IInvocationOperation invocation &&
         TryGetMethodCallPlan(invocation.TargetMethod, out var plan) &&
-        plan.Kind == CudaCallKind.EmulationLaunch &&
+        plan.Kind == CudaCallKind.FunctionsLaunch &&
         argument.Parameter?.Ordinal == invocation.TargetMethod.Parameters.Length - 1;
 
     public static bool IsReadOnlyLoad(string cudaName) =>
@@ -312,30 +312,30 @@ internal static class CudaEmulationMetadata
         parameter.Type.SpecialType == SpecialType.System_Int32 &&
         parameter.Name is "order" or "success" or "failure";
 
-    public static bool IsEmulationCallKind(CudaCallKind kind) => kind is
-        CudaCallKind.EmulationCall or
-        CudaCallKind.EmulationLaunch or
-        CudaCallKind.EmulationShared or
-        CudaCallKind.EmulationSharedArray or
-        CudaCallKind.EmulationSharedDynamic or
-        CudaCallKind.EmulationVolatileLoad or
-        CudaCallKind.EmulationVolatileStore or
-        CudaCallKind.EmulationAtomicRefMethod;
+    public static bool IsFunctionsCallKind(CudaCallKind kind) => kind is
+        CudaCallKind.FunctionsCall or
+        CudaCallKind.FunctionsLaunch or
+        CudaCallKind.FunctionsShared or
+        CudaCallKind.FunctionsSharedArray or
+        CudaCallKind.FunctionsSharedDynamic or
+        CudaCallKind.FunctionsVolatileLoad or
+        CudaCallKind.FunctionsVolatileStore or
+        CudaCallKind.FunctionsAtomicRefMethod;
 
     private static CudaCallKind? ClassifyCallKind(IMethodSymbol method, string cudaName) => cudaName switch
     {
-        "<<<grid, block, sharedBytes>>>" => CudaCallKind.EmulationLaunch,
+        "<<<grid, block, sharedBytes>>>" => CudaCallKind.FunctionsLaunch,
         "__shared__" when string.Equals(method.Name, "shared", StringComparison.Ordinal) =>
-            CudaCallKind.EmulationShared,
+            CudaCallKind.FunctionsShared,
         "__shared__" when string.Equals(method.Name, "sharedArray", StringComparison.Ordinal) =>
-            CudaCallKind.EmulationSharedArray,
+            CudaCallKind.FunctionsSharedArray,
         "extern __shared__" when string.Equals(method.Name, "sharedDynamic", StringComparison.Ordinal) =>
-            CudaCallKind.EmulationSharedDynamic,
+            CudaCallKind.FunctionsSharedDynamic,
         "volatile" when string.Equals(method.Name, "volatileLoad", StringComparison.Ordinal) =>
-            CudaCallKind.EmulationVolatileLoad,
+            CudaCallKind.FunctionsVolatileLoad,
         "volatile" when string.Equals(method.Name, "volatileStore", StringComparison.Ordinal) =>
-            CudaCallKind.EmulationVolatileStore,
-        _ when IsPlainIdentifier(cudaName) => CudaCallKind.EmulationCall,
+            CudaCallKind.FunctionsVolatileStore,
+        _ when IsPlainIdentifier(cudaName) => CudaCallKind.FunctionsCall,
         _ => null
     };
 

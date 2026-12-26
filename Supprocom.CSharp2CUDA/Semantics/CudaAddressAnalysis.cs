@@ -1161,8 +1161,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             return Atomic(invocation, operands);
         if (kind == CudaCallKind.Storage)
             return Unknown;
-        if (call is not null && CudaEmulationMetadata.IsEmulationCallKind(call.Kind))
-            return AnalyzeEmulationCall(invocation, resolved, call, operands);
+        if (call is not null && CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
+            return AnalyzeFunctionsCall(invocation, resolved, call, operands);
         CheckIntrinsicWrite(invocation, kind, operands);
         if (TryGetBody(method, out var target))
         {
@@ -1237,7 +1237,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
         for (var index = 0; index < operands.Count; index++)
             operands[index] = operands[index] with { Value = Current(operands[index].Value, after[index]) };
-        if (creation.Constructor is { } atomicRefCtor && CudaEmulationMetadata.IsAtomicRefCtor(atomicRefCtor))
+        if (creation.Constructor is { } atomicRefCtor && CudaFunctionsMetadata.IsAtomicRefCtor(atomicRefCtor))
             return AnalyzeAtomicRefCreation(creation, operands);
         if (creation.Constructor is { } constructor && TryGetBody(constructor, out var target))
         {
@@ -1277,19 +1277,19 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return Nothing;
     }
 
-    private ImmutableHashSet<Entry> AnalyzeEmulationCall(
+    private ImmutableHashSet<Entry> AnalyzeFunctionsCall(
         IInvocationOperation invocation,
         IMethodSymbol method,
         CudaCallPlan call,
         List<Operand> operands) => call.Kind switch
         {
-            CudaCallKind.EmulationLaunch => Nothing,
-            CudaCallKind.EmulationShared or CudaCallKind.EmulationSharedArray or CudaCallKind.EmulationSharedDynamic =>
+            CudaCallKind.FunctionsLaunch => Nothing,
+            CudaCallKind.FunctionsShared or CudaCallKind.FunctionsSharedArray or CudaCallKind.FunctionsSharedDynamic =>
                 Unknown,
-            CudaCallKind.EmulationVolatileLoad => operands.Count > 0 ? Load(operands[0].Value) : Nothing,
-            CudaCallKind.EmulationVolatileStore => AnalyzeVolatileStore(invocation, operands),
-            CudaCallKind.EmulationAtomicRefMethod => AnalyzeAtomicRefMethod(invocation, call.Name, operands),
-            _ => AnalyzeEmulationPlainCall(invocation, method, call.Name, operands)
+            CudaCallKind.FunctionsVolatileLoad => operands.Count > 0 ? Load(operands[0].Value) : Nothing,
+            CudaCallKind.FunctionsVolatileStore => AnalyzeVolatileStore(invocation, operands),
+            CudaCallKind.FunctionsAtomicRefMethod => AnalyzeAtomicRefMethod(invocation, call.Name, operands),
+            _ => AnalyzeFunctionsPlainCall(invocation, method, call.Name, operands)
         };
 
     private ImmutableHashSet<Entry> AnalyzeVolatileStore(IInvocationOperation invocation, List<Operand> operands)
@@ -1312,7 +1312,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         if (operands.Count == 0)
             return Nothing;
         var target = operands[0].Value;
-        if (CudaEmulationMetadata.IsAtomicRefReadOnlyMethod(methodName))
+        if (CudaFunctionsMetadata.IsAtomicRefReadOnlyMethod(methodName))
             return Load(target);
         if (target.Any(item => IsOwn(item.To.Object)))
             Report(invocation.Syntax);
@@ -1341,7 +1341,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return CanHold(invocation.Type) ? Load(target) : Nothing;
     }
 
-    private ImmutableHashSet<Entry> AnalyzeEmulationPlainCall(
+    private ImmutableHashSet<Entry> AnalyzeFunctionsPlainCall(
         IInvocationOperation invocation,
         IMethodSymbol method,
         string callName,
@@ -1349,14 +1349,14 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     {
         if (string.Equals(callName, "__builtin_assume_aligned", StringComparison.Ordinal) && method.ReturnsByRef)
             return operands.Count > 0 ? operands[0].Value : Nothing;
-        if (CudaEmulationMetadata.IsReadOnlyLoad(callName))
+        if (CudaFunctionsMetadata.IsReadOnlyLoad(callName))
             return operands.Count > 0 ? Load(operands[0].Value) : Nothing;
-        if (CudaEmulationMetadata.IsAddressSpacePredicate(callName))
+        if (CudaFunctionsMetadata.IsAddressSpacePredicate(callName))
             return Nothing;
-        if (CudaEmulationMetadata.IsAtomicLoad(callName))
-            return AnalyzeEmulationAtomicLoad(invocation, callName, operands);
+        if (CudaFunctionsMetadata.IsAtomicLoad(callName))
+            return AnalyzeFunctionsAtomicLoad(invocation, callName, operands);
 
-        var isMutatingAtomic = CudaEmulationMetadata.IsMutatingAtomicTargetCall(callName);
+        var isMutatingAtomic = CudaFunctionsMetadata.IsMutatingAtomicTargetCall(callName);
         var first = invocation.Instance is null ? 0 : 1;
         for (var index = 0; index < invocation.Arguments.Length; index++)
         {
@@ -1366,7 +1366,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 continue;
             if (isMutatingAtomic && parameter.Ordinal == 0 && operand.Value.Any(item => IsOwn(item.To.Object)))
                 Report(argument.Value.Syntax);
-            if (CudaEmulationMetadata.IsWrittenRefParameter(callName, parameter))
+            if (CudaFunctionsMetadata.IsWrittenRefParameter(callName, parameter))
             {
                 CheckWrite(operand.Value, argument.Value.Syntax);
                 var contentType = Content(operand);
@@ -1379,7 +1379,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return External(operands, invocation.Type, method.ReturnsByRef || method.ReturnsByRefReadonly);
     }
 
-    private ImmutableHashSet<Entry> AnalyzeEmulationAtomicLoad(
+    private ImmutableHashSet<Entry> AnalyzeFunctionsAtomicLoad(
         IInvocationOperation invocation,
         string callName,
         List<Operand> operands)

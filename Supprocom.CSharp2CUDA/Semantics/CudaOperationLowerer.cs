@@ -34,11 +34,11 @@ internal sealed partial class CudaOperationLowerer(
     public CudaFunctionBodyIr? Lower()
     {
         var body = LowerFunctionBody();
-        return body is null || (rows.Count == 0 && emulationSharedDeclarations.Count == 0)
+        return body is null || (rows.Count == 0 && functionsSharedDeclarations.Count == 0)
             ? body
             : new CudaFunctionBodyIr(body.Body with
             {
-                Statements = [.. rows, .. emulationSharedDeclarations, .. body.Body.Statements]
+                Statements = [.. rows, .. functionsSharedDeclarations, .. body.Body.Statements]
             });
     }
 
@@ -415,7 +415,7 @@ internal sealed partial class CudaOperationLowerer(
                  IsReadOnlyPointerExpression(initializerOperation));
             if (readOnlyPointer)
                 readOnlyPointerLocals.Add(local);
-            var localTypeName = TryGetEmulationLocalTypeName(
+            var localTypeName = TryGetFunctionsLocalTypeName(
                 local,
                 variable.Initializer?.Value,
                 declaration.Type.GetLocation()) ??
@@ -1109,7 +1109,7 @@ internal sealed partial class CudaOperationLowerer(
             return LowerParameterField(field, parameter);
         if (field.Field.HasConstantValue)
         {
-            if (CudaEmulationMetadata.TryGetConstFieldCudaName(field.Field, out var constFieldName))
+            if (CudaFunctionsMetadata.TryGetConstFieldCudaName(field.Field, out var constFieldName))
             {
                 return ReferenceExpression(
                     constFieldName,
@@ -1177,7 +1177,7 @@ internal sealed partial class CudaOperationLowerer(
                     field.Syntax.GetLocation()));
         }
         if ((!plan.TryGetIdentifier(field.Field, out var name) &&
-                !CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out name)) ||
+                !CudaFunctionsMetadata.TryGetVectorFieldName(field.Field, out name)) ||
             IsInlineArrayElementField(field.Field))
         {
             ReportUnsupported(field.Syntax);
@@ -1295,9 +1295,9 @@ internal sealed partial class CudaOperationLowerer(
 
     private CudaExpressionIr LowerProperty(IPropertyReferenceOperation property)
     {
-        if (CudaEmulationMetadata.TryGetBuiltInPropertyName(property.Property, out var builtInProperty))
+        if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(property.Property, out var builtInProperty))
             return ReferenceExpression(builtInProperty, property.Type, property.Syntax.GetLocation());
-        if (property.Instance is not null && CudaEmulationMetadata.IsCLongValueProperty(property.Property))
+        if (property.Instance is not null && CudaFunctionsMetadata.IsCLongValueProperty(property.Property))
         {
             var valuePrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
             var instance = Materialize(LowerOperation(property.Instance), valuePrefix).Code;
@@ -1812,7 +1812,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             : plan.InvokedMethod(invocation, function);
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
         if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod) &&
-            !CudaEmulationMetadata.IsEmulationNamedType(targetMethod.ContainingType))
+            !CudaFunctionsMetadata.IsFunctionsNamedType(targetMethod.ContainingType))
         {
             if (string.Equals(targetMethod.Name, nameof(object.Equals), StringComparison.Ordinal) &&
                 invocation.Instance is not null &&
@@ -1845,8 +1845,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         if (call.Kind is CudaCallKind.Atomic or CudaCallKind.SignedInt64Atomic)
             return LowerAtomic(invocation, call);
-        if (CudaEmulationMetadata.IsEmulationCallKind(call.Kind))
-            return LowerEmulationInvocation(invocation, targetMethod, call, preserveReference);
+        if (CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
+            return LowerFunctionsInvocation(invocation, targetMethod, call, preserveReference);
         if (call.Kind == CudaCallKind.DynamicSharedView)
             return LowerDynamicSharedView(invocation);
         if (call.Kind is CudaCallKind.ArrayView or CudaCallKind.ReadOnlyArrayView)
@@ -2392,8 +2392,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (creation.Type is INamedTypeSymbol structure &&
                 creation.Constructor is { } constructor)
             {
-                if (TryLowerEmulationObjectCreation(creation, structure, out var emulationCreation))
-                    return emulationCreation;
+                if (TryLowerFunctionsObjectCreation(creation, structure, out var functionsCreation))
+                    return functionsCreation;
                 var isRecordConstructor = !constructor.IsImplicitlyDeclared &&
                     CudaEmissionPlan.IsGeneratedRecordMember(constructor);
                 if (isRecordConstructor &&
@@ -2821,8 +2821,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ReportUnsupported(conversion.Syntax);
             return InvalidExpression(conversion.Syntax.GetLocation());
         }
-        if (TryLowerEmulationConversion(conversion, out var emulationConversion))
-            return emulationConversion;
+        if (TryLowerFunctionsConversion(conversion, out var functionsConversion))
+            return functionsConversion;
         if (TryGetUserDefinedCall(conversion.OperatorMethod, out var conversionTarget, out var conversionCall))
         {
             return LowerUserDefinedCall(
@@ -5665,7 +5665,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 field.Syntax.GetLocation());
         }
         if ((!plan.TryGetIdentifier(field.Field, out var name) &&
-                !CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out name)) ||
+                !CudaFunctionsMetadata.TryGetVectorFieldName(field.Field, out name)) ||
             IsInlineArrayElementField(field.Field))
         {
             ReportUnsupported(field.Syntax);

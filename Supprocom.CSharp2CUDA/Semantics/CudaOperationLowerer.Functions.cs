@@ -8,32 +8,32 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed partial class CudaOperationLowerer
 {
-    private readonly List<CudaStatementIr> emulationSharedDeclarations = [];
-    private readonly Dictionary<string, (string TypeName, int Length)> emulationSharedNames =
+    private readonly List<CudaStatementIr> functionsSharedDeclarations = [];
+    private readonly Dictionary<string, (string TypeName, int Length)> functionsSharedNames =
         new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> emulationDynamicSharedNames =
+    private readonly Dictionary<string, string> functionsDynamicSharedNames =
         new(StringComparer.Ordinal);
 
-    private CudaExpressionIr LowerEmulationInvocation(
+    private CudaExpressionIr LowerFunctionsInvocation(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         CudaCallPlan call,
         bool preserveReference) => call.Kind switch
         {
-            CudaCallKind.EmulationLaunch => LowerEmulationLaunch(invocation),
-            CudaCallKind.EmulationShared => LowerEmulationShared(invocation, targetMethod, preserveReference),
-            CudaCallKind.EmulationSharedArray => LowerEmulationSharedArray(invocation, targetMethod),
-            CudaCallKind.EmulationSharedDynamic => LowerEmulationSharedDynamic(invocation, targetMethod),
-            CudaCallKind.EmulationVolatileLoad => LowerEmulationVolatileLoad(invocation),
-            CudaCallKind.EmulationVolatileStore => LowerEmulationVolatileStore(invocation),
-            CudaCallKind.EmulationAtomicRefMethod => LowerEmulationAtomicRefMethod(invocation, targetMethod, call),
-            CudaCallKind.EmulationCall
+            CudaCallKind.FunctionsLaunch => LowerFunctionsLaunch(invocation),
+            CudaCallKind.FunctionsShared => LowerFunctionsShared(invocation, targetMethod, preserveReference),
+            CudaCallKind.FunctionsSharedArray => LowerFunctionsSharedArray(invocation, targetMethod),
+            CudaCallKind.FunctionsSharedDynamic => LowerFunctionsSharedDynamic(invocation, targetMethod),
+            CudaCallKind.FunctionsVolatileLoad => LowerFunctionsVolatileLoad(invocation),
+            CudaCallKind.FunctionsVolatileStore => LowerFunctionsVolatileStore(invocation),
+            CudaCallKind.FunctionsAtomicRefMethod => LowerFunctionsAtomicRefMethod(invocation, targetMethod, call),
+            CudaCallKind.FunctionsCall
                 when string.Equals(call.Name, "__builtin_assume_aligned", StringComparison.Ordinal) &&
-                     targetMethod.ReturnsByRef => LowerEmulationAssumeAligned(invocation, targetMethod, preserveReference),
-            _ => LowerEmulationCall(invocation, targetMethod, call, preserveReference)
+                     targetMethod.ReturnsByRef => LowerFunctionsAssumeAligned(invocation, targetMethod, preserveReference),
+            _ => LowerFunctionsCall(invocation, targetMethod, call, preserveReference)
         };
 
-    private CudaExpressionIr LowerEmulationCall(
+    private CudaExpressionIr LowerFunctionsCall(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         CudaCallPlan call,
@@ -54,7 +54,7 @@ internal sealed partial class CudaOperationLowerer
             }
             var parameter = targetMethod.Parameters[argument.Parameter.Ordinal];
             PinEarlierOperands(slotOperands, argument.Value, prefix);
-            var code = LowerEmulationArgument(argument.Value, parameter, call.Name, prefix);
+            var code = LowerFunctionsArgument(argument.Value, parameter, call.Name, prefix);
             var slot = new OperandSlot(argument.Value, code);
             slotOperands.Add(slot);
             slots.Add((slot, parameter.Ordinal));
@@ -66,7 +66,7 @@ internal sealed partial class CudaOperationLowerer
 
         var callCode = $"{call.Name}({string.Join(", ", arguments)})";
         var resultType = ResolveType(invocation.Type);
-        plan.RecordEmulationTypeHeaders(resultType);
+        plan.RecordFunctionsTypeHeaders(resultType);
         if (targetMethod.ReturnsByRef || targetMethod.ReturnsByRefReadonly)
         {
             if (preserveReference)
@@ -82,7 +82,7 @@ internal sealed partial class CudaOperationLowerer
             });
     }
 
-    private string LowerEmulationArgument(
+    private string LowerFunctionsArgument(
         IOperation operation,
         IParameterSymbol parameter,
         string callName,
@@ -108,7 +108,7 @@ internal sealed partial class CudaOperationLowerer
             {
                 return $"((size_t)({value}))";
             }
-            return CudaEmulationMetadata.IsScalarOrCLongCastType(parameterType)
+            return CudaFunctionsMetadata.IsScalarOrCLongCastType(parameterType)
                 ? $"(({cudaType})({value}))"
                 : value;
         }
@@ -123,7 +123,7 @@ internal sealed partial class CudaOperationLowerer
             return "nullptr";
         }
         var place = LowerPlace(operation);
-        var isReadOnlyRef = CudaEmulationMetadata.IsReadOnlyRefParameter(callName, parameter);
+        var isReadOnlyRef = CudaFunctionsMetadata.IsReadOnlyRefParameter(callName, parameter);
         if (!isReadOnlyRef)
             RejectWrite(place, operation);
         var address = PinAddress(isReadOnlyRef ? place with { IsConst = true } : place, prefix);
@@ -133,7 +133,7 @@ internal sealed partial class CudaOperationLowerer
         return isReadOnlyRef ? $"(({refCudaType} const*)({address}))" : $"(({cudaType}*)({address}))";
     }
 
-    private CudaExpressionIr LowerEmulationAssumeAligned(
+    private CudaExpressionIr LowerFunctionsAssumeAligned(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         bool preserveReference)
@@ -188,7 +188,7 @@ internal sealed partial class CudaOperationLowerer
             });
     }
 
-    private CudaExpressionIr LowerEmulationAtomicRefMethod(
+    private CudaExpressionIr LowerFunctionsAtomicRefMethod(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         CudaCallPlan call)
@@ -213,16 +213,16 @@ internal sealed partial class CudaOperationLowerer
         {
             wrappedReceiver = Materialize(LowerOperation(invocation.Instance), prefix).Code;
         }
-        var arguments = LowerEmulationAtomicRefArguments(invocation, targetMethod, prefix);
+        var arguments = LowerFunctionsAtomicRefArguments(invocation, targetMethod, prefix);
         var code = $"{wrappedReceiver}.{call.Name}({string.Join(", ", arguments)})";
         var resultType = ResolveType(invocation.Type);
-        plan.RecordEmulationTypeHeaders(resultType);
+        plan.RecordFunctionsTypeHeaders(resultType);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(code, resultType, CudaEffectIr.Call, false, location));
     }
 
-    private string[] LowerEmulationAtomicRefArguments(
+    private string[] LowerFunctionsAtomicRefArguments(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         ImmutableArray<CudaStatementIr>.Builder prefix)
@@ -237,7 +237,7 @@ internal sealed partial class CudaOperationLowerer
                 continue;
             var parameter = targetMethod.Parameters[argument.Parameter.Ordinal];
             PinEarlierOperands(slotOperands, argument.Value, prefix);
-            var code = LowerEmulationAtomicRefArgument(argument.Value, parameter, prefix);
+            var code = LowerFunctionsAtomicRefArgument(argument.Value, parameter, prefix);
             slotOperands.Add(new OperandSlot(argument.Value, code));
             arguments[parameter.Ordinal] = code;
         }
@@ -246,14 +246,14 @@ internal sealed partial class CudaOperationLowerer
         return arguments!;
     }
 
-    private string LowerEmulationAtomicRefArgument(
+    private string LowerFunctionsAtomicRefArgument(
         IOperation operation,
         IParameterSymbol parameter,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
-        if (CudaEmulationMetadata.IsAtomicRefOrderParameter(parameter))
+        if (CudaFunctionsMetadata.IsAtomicRefOrderParameter(parameter))
         {
-            if (CudaEmulationMetadata.TryGetCudaMemoryOrder(operation, out var order))
+            if (CudaFunctionsMetadata.TryGetCudaMemoryOrder(operation, out var order))
                 return order;
             ReportUnsupported(operation.Syntax);
             return "cuda::memory_order_seq_cst";
@@ -273,7 +273,7 @@ internal sealed partial class CudaOperationLowerer
         var parameterType = ResolveType(parameter.Type) ?? parameter.Type;
         var cudaType = FormatType(parameterType, false, location);
         var value = Materialize(LowerOperation(operation), prefix).Code;
-        return CudaEmulationMetadata.IsScalarOrCLongCastType(parameterType)
+        return CudaFunctionsMetadata.IsScalarOrCLongCastType(parameterType)
             ? $"(({cudaType})({value}))"
             : value;
     }
@@ -293,18 +293,18 @@ internal sealed partial class CudaOperationLowerer
         return MaterializeTarget(place, prefix);
     }
 
-    private string? TryGetEmulationLocalTypeName(
+    private string? TryGetFunctionsLocalTypeName(
         ILocalSymbol local,
         ExpressionSyntax? initializerSyntax,
         Location location)
     {
-        if (!CudaEmulationMetadata.IsAtomicRefType(local.Type))
+        if (!CudaFunctionsMetadata.IsAtomicRefType(local.Type))
             return null;
         while (initializerSyntax is ParenthesizedExpressionSyntax parenthesized)
             initializerSyntax = parenthesized.Expression;
         if (initializerSyntax is not null &&
             semanticModel.GetOperation(initializerSyntax) is IObjectCreationOperation creation &&
-            CudaEmulationMetadata.IsAtomicRefCtor(creation.Constructor))
+            CudaFunctionsMetadata.IsAtomicRefCtor(creation.Constructor))
         {
             return FormatAtomicRefTypeName(creation, (INamedTypeSymbol)local.Type, location, out _);
         }
@@ -324,13 +324,13 @@ internal sealed partial class CudaOperationLowerer
         var scopeArg = creation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 1)?.Value;
         if (scopeArg is null)
             return $"cuda::atomic_ref<{cudaElement}>";
-        if (CudaEmulationMetadata.TryGetCudaScope(scopeArg, out var scope))
+        if (CudaFunctionsMetadata.TryGetCudaScope(scopeArg, out var scope))
             return $"cuda::atomic_ref<{cudaElement}, {scope}>";
         valid = false;
         return $"cuda::atomic_ref<{cudaElement}>";
     }
 
-    private CudaExpressionIr LowerEmulationLaunch(IInvocationOperation invocation)
+    private CudaExpressionIr LowerFunctionsLaunch(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
         var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
@@ -375,7 +375,7 @@ internal sealed partial class CudaOperationLowerer
         return target.EmittedName;
     }
 
-    private CudaExpressionIr LowerEmulationShared(
+    private CudaExpressionIr LowerFunctionsShared(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         bool preserveReference)
@@ -386,7 +386,7 @@ internal sealed partial class CudaOperationLowerer
             return InvalidExpression(location);
         var elementType = ResolveType(targetMethod.TypeArguments[0]) ?? targetMethod.TypeArguments[0];
         var typeName = FormatType(elementType, false, location);
-        if (!RegisterEmulationShared(name, typeName, 0, location))
+        if (!RegisterFunctionsShared(name, typeName, 0, location))
             return InvalidExpression(location);
         var code = preserveReference ? $"&({name})" : name;
         var resultType = preserveReference
@@ -395,7 +395,7 @@ internal sealed partial class CudaOperationLowerer
         return ValueExpression(new CudaValueIr(code, resultType, CudaEffectIr.None, false, location));
     }
 
-    private CudaExpressionIr LowerEmulationSharedArray(
+    private CudaExpressionIr LowerFunctionsSharedArray(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod)
     {
@@ -411,7 +411,7 @@ internal sealed partial class CudaOperationLowerer
         }
         var elementType = ResolveType(targetMethod.TypeArguments[0]) ?? targetMethod.TypeArguments[0];
         var typeName = FormatType(elementType, false, location);
-        if (!RegisterEmulationShared(name, typeName, length, location))
+        if (!RegisterFunctionsShared(name, typeName, length, location))
             return InvalidExpression(location);
         plan.RequireArrayViews();
         return ValueExpression(new CudaValueIr(
@@ -425,18 +425,18 @@ internal sealed partial class CudaOperationLowerer
         });
     }
 
-    private CudaExpressionIr LowerEmulationSharedDynamic(
+    private CudaExpressionIr LowerFunctionsSharedDynamic(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod)
     {
         var location = invocation.Syntax.GetLocation();
         var elementType = ResolveType(targetMethod.TypeArguments[0]) ?? targetMethod.TypeArguments[0];
         var typeName = FormatType(elementType, false, location);
-        if (!emulationDynamicSharedNames.TryGetValue(typeName, out var name))
+        if (!functionsDynamicSharedNames.TryGetValue(typeName, out var name))
         {
             name = NewTemporaryName() + "_dynamic_shared";
-            emulationDynamicSharedNames.Add(typeName, name);
-            emulationSharedDeclarations.Add(new CudaStorageDeclarationStatementIr(
+            functionsDynamicSharedNames.Add(typeName, name);
+            functionsSharedDeclarations.Add(new CudaStorageDeclarationStatementIr(
                 typeName,
                 name,
                 CudaStorageKind.DynamicSharedArray,
@@ -458,7 +458,7 @@ internal sealed partial class CudaOperationLowerer
         });
     }
 
-    private CudaExpressionIr LowerEmulationVolatileLoad(IInvocationOperation invocation)
+    private CudaExpressionIr LowerFunctionsVolatileLoad(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
         var target = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
@@ -484,7 +484,7 @@ internal sealed partial class CudaOperationLowerer
             });
     }
 
-    private CudaExpressionIr LowerEmulationVolatileStore(IInvocationOperation invocation)
+    private CudaExpressionIr LowerFunctionsVolatileStore(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
         var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
@@ -546,9 +546,9 @@ internal sealed partial class CudaOperationLowerer
         return true;
     }
 
-    private bool RegisterEmulationShared(string name, string typeName, int length, Location location)
+    private bool RegisterFunctionsShared(string name, string typeName, int length, Location location)
     {
-        if (emulationSharedNames.TryGetValue(name, out var existing))
+        if (functionsSharedNames.TryGetValue(name, out var existing))
         {
             if (string.Equals(existing.TypeName, typeName, StringComparison.Ordinal) && existing.Length == length)
                 return true;
@@ -558,8 +558,8 @@ internal sealed partial class CudaOperationLowerer
                 $"shared '{name}'"));
             return false;
         }
-        emulationSharedNames.Add(name, (typeName, length));
-        emulationSharedDeclarations.Add(new CudaStorageDeclarationStatementIr(
+        functionsSharedNames.Add(name, (typeName, length));
+        functionsSharedDeclarations.Add(new CudaStorageDeclarationStatementIr(
             typeName,
             name,
             length == 0 ? CudaStorageKind.SharedScalar : CudaStorageKind.SharedArray,
@@ -569,23 +569,23 @@ internal sealed partial class CudaOperationLowerer
         return true;
     }
 
-    private bool TryLowerEmulationObjectCreation(
+    private bool TryLowerFunctionsObjectCreation(
         IObjectCreationOperation creation,
         INamedTypeSymbol structure,
         out CudaExpressionIr result)
     {
         var location = creation.Syntax.GetLocation();
-        if (CudaEmulationMetadata.IsCLongOrCULong(structure))
+        if (CudaFunctionsMetadata.IsCLongOrCULong(structure))
         {
             result = LowerCLongCreation(creation, structure, location);
             return true;
         }
-        if (CudaEmulationMetadata.IsAtomicRefType(structure))
+        if (CudaFunctionsMetadata.IsAtomicRefType(structure))
         {
-            result = LowerEmulationAtomicRefCreation(creation, structure, location);
+            result = LowerFunctionsAtomicRefCreation(creation, structure, location);
             return true;
         }
-        if (CudaEmulationMetadata.TryGetBuiltInTypeName(structure, out var cudaName) &&
+        if (CudaFunctionsMetadata.TryGetBuiltInTypeName(structure, out var cudaName) &&
             string.Equals(cudaName, "dim3", StringComparison.Ordinal))
         {
             result = LowerDim3Creation(creation, structure, location);
@@ -600,7 +600,7 @@ internal sealed partial class CudaOperationLowerer
         INamedTypeSymbol structure,
         Location location)
     {
-        var cudaType = CudaEmulationMetadata.IsCLong(structure) ? "long" : "unsigned long";
+        var cudaType = CudaFunctionsMetadata.IsCLong(structure) ? "long" : "unsigned long";
         if (creation.Arguments.IsEmpty)
             return ValueExpression(new CudaValueIr($"(({cudaType})0)", structure, CudaEffectIr.None, false, location));
         var operand = creation.Arguments[0].Value;
@@ -616,7 +616,7 @@ internal sealed partial class CudaOperationLowerer
             new CudaValueIr($"(({cudaType})({value}))", structure, CudaEffectIr.None, false, location));
     }
 
-    private CudaExpressionIr LowerEmulationAtomicRefCreation(
+    private CudaExpressionIr LowerFunctionsAtomicRefCreation(
         IObjectCreationOperation creation,
         INamedTypeSymbol structure,
         Location location)
@@ -675,11 +675,11 @@ internal sealed partial class CudaOperationLowerer
         return LowerInitializedCreation(creation, structure, constructed);
     }
 
-    private bool TryLowerEmulationConversion(IConversionOperation conversion, out CudaExpressionIr result)
+    private bool TryLowerFunctionsConversion(IConversionOperation conversion, out CudaExpressionIr result)
     {
         var location = conversion.Syntax.GetLocation();
         if (conversion.Operand is IPropertyReferenceOperation { Instance: { } instance } prop &&
-            CudaEmulationMetadata.IsCLongValueProperty(prop.Property))
+            CudaFunctionsMetadata.IsCLongValueProperty(prop.Property))
         {
             var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
             var value = Materialize(LowerOperation(instance), prefix).Code;
@@ -689,7 +689,7 @@ internal sealed partial class CudaOperationLowerer
                 new CudaValueIr($"(({targetType})({value}))", conversion.Type, CudaEffectIr.None, false, location));
             return true;
         }
-        if (conversion.OperatorMethod is { } method && CudaEmulationMetadata.IsCLongOrCULong(method.ContainingType))
+        if (conversion.OperatorMethod is { } method && CudaFunctionsMetadata.IsCLongOrCULong(method.ContainingType))
         {
             var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
             var value = Materialize(LowerOperation(conversion.Operand), prefix).Code;
@@ -700,8 +700,8 @@ internal sealed partial class CudaOperationLowerer
             return true;
         }
         if (conversion.OperatorMethod is { } dimMethod &&
-            CudaEmulationMetadata.IsInEmulationNamespace(dimMethod.ContainingType) &&
-            CudaEmulationMetadata.TryGetCudaName(dimMethod, out var cudaName) &&
+            CudaFunctionsMetadata.IsInFunctionsNamespace(dimMethod.ContainingType) &&
+            CudaFunctionsMetadata.TryGetCudaName(dimMethod, out var cudaName) &&
             cudaName is "dim3" or "operator uint3")
         {
             var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();

@@ -270,7 +270,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             RegisterCudaStorage(local, storage, state);
             return;
         }
-        if (TryGetEmulationSharedInfo(unwrapped, out var sharedName, out var sharedLength))
+        if (TryGetFunctionsSharedInfo(unwrapped, out var sharedName, out var sharedLength))
         {
             var key = SharedKey(sharedName);
             state.BindAlias(local, key);
@@ -478,7 +478,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             state.PromotePendingBarrierInits();
             return;
         }
-        if (TryGetEmulationSharedInfo(invocation, out var sharedName, out var sharedLength))
+        if (TryGetFunctionsSharedInfo(invocation, out var sharedName, out var sharedLength))
         {
             var key = SharedKey(sharedName);
             if (sharedLength == 0 && !state.InitializedKeys.Contains(key))
@@ -514,8 +514,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         var isAtomic = plan.IsAtomicMethod(method);
         var isDynamicSharedView = plan.IsCudaDynamicSharedViewMethod(method);
         var isVolatileStore = plan.IsCudaVolatileStoreMethod(method) ||
-            (CudaEmulationMetadata.TryGetMethodCallPlan(method, out var emu) &&
-             emu.Kind == CudaCallKind.EmulationVolatileStore);
+            (CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionCall) &&
+             functionCall.Kind == CudaCallKind.FunctionsVolatileStore);
 
         if (isVolatileStore && invocation.Arguments.Length >= 1)
         {
@@ -717,7 +717,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             }
             return;
         }
-        if (TryGetEmulationSharedInfo(unwrapped, out var sharedName, out _))
+        if (TryGetFunctionsSharedInfo(unwrapped, out var sharedName, out _))
         {
             var key = SharedKey(sharedName);
             if (state.UninitializedKeys.TryGetValue(key, out var info) &&
@@ -915,24 +915,24 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         }
     }
 
-    private static bool TryGetEmulationSharedInfo(IOperation operation, out string name, out int length)
+    private static bool TryGetFunctionsSharedInfo(IOperation operation, out string name, out int length)
     {
         var unwrapped = UnwrapExpression(operation);
         if (unwrapped is IInvocationOperation invocation &&
-            CudaEmulationMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var emulation))
+            CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall))
         {
-            if (emulation.Kind == CudaCallKind.EmulationSharedDynamic)
+            if (functionCall.Kind == CudaCallKind.FunctionsSharedDynamic)
             {
                 name = $"__dynamic_shared_{invocation.TargetMethod.TypeArguments.FirstOrDefault()?.Name ?? "bytes"}";
                 length = 0;
                 return true;
             }
-            if (emulation.Kind is CudaCallKind.EmulationShared or CudaCallKind.EmulationSharedArray &&
+            if (functionCall.Kind is CudaCallKind.FunctionsShared or CudaCallKind.FunctionsSharedArray &&
                 invocation.Arguments.FirstOrDefault(static a => a.Parameter?.Ordinal == 0)?.Value.ConstantValue is
                 { HasValue: true, Value: string sharedName })
             {
                 name = sharedName;
-                if (emulation.Kind == CudaCallKind.EmulationSharedArray &&
+                if (functionCall.Kind == CudaCallKind.FunctionsSharedArray &&
                     invocation.Arguments.FirstOrDefault(static a => a.Parameter?.Ordinal == 1)?.Value is { } lengthArg &&
                     TryGetConstantInt(lengthArg, out var len) &&
                     len is > 0 and <= int.MaxValue)
@@ -972,7 +972,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             case ILocalReferenceOperation localRef:
                 return state.KnownLengths.TryGetValue(localRef.Local, out var localBound) ? localBound : null;
             case IInvocationOperation invocation
-                when TryGetEmulationSharedInfo(invocation, out var name, out var length) && length > 0:
+                when TryGetFunctionsSharedInfo(invocation, out var name, out var length) && length > 0:
                 return new BoundedStorage(name, length, 0, GetPointeeOrElementSize(invocation.Type!));
             case IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary:
                 {
@@ -1020,7 +1020,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         {
             ILocalReferenceOperation localRef =>
                 state.Aliases.TryGetValue(localRef.Local, out var alias) ? alias : localRef.Local,
-            IInvocationOperation invocation when TryGetEmulationSharedInfo(invocation, out var name, out _) =>
+            IInvocationOperation invocation when TryGetFunctionsSharedInfo(invocation, out var name, out _) =>
                 SharedKey(name),
             IAddressOfOperation address => ResolveAliasKey(address.Reference, state),
             IFieldReferenceOperation { Instance: { } instance } => ResolveAliasKey(instance, state),
