@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
 
-internal sealed class CudaConstevalEvaluator(Compilation compilation)
+internal sealed class CudaConstevalEvaluator(Microsoft.CodeAnalysis.Compilation compilation)
 {
     private const int MaxSteps = 10_000;
     private const int MaxDepth = 32;
@@ -747,7 +747,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         {
             return false;
         }
-        var calcType = compound.InConversion.TypeSymbol ?? compound.Target.Type;
+        var calcType = compound.Target.Type;
         if (!TryApplyBinary(compound.OperatorKind, current, rhs, calcType, compound.IsChecked, out var computed) || computed is null)
             return false;
         return TryAssignTarget(compound.Target, computed, env, thisValue, out value, compound.IsChecked);

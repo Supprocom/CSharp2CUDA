@@ -39,7 +39,7 @@ public sealed class CudaMarkedMethodPatch3Tests
 
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
-        var info = Assert.Single(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal));
+        var info = AssertSingleDiagnostic(result, "CS2CUDA062");
         Assert.Equal(DiagnosticSeverity.Info, info.Severity);
         Assert.Contains("The loop over 'i' adds 'sum' in C#'s order", info.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         AssertCooperativeNoSpinLock(result.Source);
@@ -387,7 +387,7 @@ public sealed class CudaMarkedMethodPatch3Tests
         Assert.Contains("c2c_products_", result.Source, StringComparison.Ordinal);
         Assert.Contains("__dmul_rn(a[i], b[i])", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_f64_rule_apply(", result.Source, StringComparison.Ordinal);
-        Assert.Single(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal));
+        AssertSingleDiagnostic(result, "CS2CUDA062");
     }
 
     [Fact]
@@ -745,6 +745,13 @@ public sealed class CudaMarkedMethodPatch3Tests
         Assert.Contains("csharp2cuda_wait();", source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_scratch_ptr(", source, StringComparison.Ordinal);
         Assert.DoesNotContain("while (atomicCAS", source, StringComparison.Ordinal);
+    }
+
+    private static Diagnostic AssertSingleDiagnostic(CudaTranspilationResult result, string id)
+    {
+        var matches = result.Diagnostics.Where(d => string.Equals(d.Id, id, StringComparison.Ordinal)).ToArray();
+        Assert.True(matches.Length == 1, $"Expected exactly one {id}, got {matches.Length}: {Format(result)}");
+        return matches[0];
     }
 
     private static string Format(CudaTranspilationResult result) =>

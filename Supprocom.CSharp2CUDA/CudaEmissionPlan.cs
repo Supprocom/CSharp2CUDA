@@ -2619,6 +2619,58 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             .OfType<IFieldSymbol>()
             .Any(field => SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property));
 
+    private int ResolveStructFieldInlineArray(CudaStructPlan structure, FieldDeclarationSyntax field, IFieldSymbol symbol)
+    {
+        var inlineArray = GetAttribute(symbol, InlineArrayAttributeName);
+        if (symbol.IsFixedSizeBuffer)
+        {
+            if (inlineArray is null &&
+                !structure.IsExternal &&
+                symbol.Type is IPointerTypeSymbol fixedPointer &&
+                IsSupportedInlineArrayElement(fixedPointer.PointedAtType))
+            {
+                if (ValidateInlineArrayLength(symbol.Name, symbol.FixedSize, field.GetLocation()))
+                {
+                    FormatType(fixedPointer.PointedAtType, false, field.Declaration.Type.GetLocation());
+                    return symbol.FixedSize;
+                }
+                return 0;
+            }
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidInlineArray,
+                field.GetLocation(),
+                symbol.Name));
+            return 0;
+        }
+        if (structure.IsInlineArray && !symbol.IsStatic && inlineArray is null)
+        {
+            if (structure.InlineArrayLength > 0)
+                FormatType(symbol.Type, false, field.Declaration.Type.GetLocation());
+            return structure.InlineArrayLength;
+        }
+        if (inlineArray is not null &&
+            !structure.IsExternal &&
+            symbol.Type is IPointerTypeSymbol pointer &&
+            IsSupportedInlineArrayElement(pointer.PointedAtType) &&
+            inlineArray.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int length }] &&
+            length > 0)
+        {
+            usesInlineArrays = true;
+            FormatType(pointer.PointedAtType, false, field.Declaration.Type.GetLocation());
+            return length;
+        }
+        if (inlineArray is null)
+        {
+            FormatType(symbol.Type, false, field.Declaration.Type.GetLocation());
+            return 0;
+        }
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.InvalidInlineArray,
+            field.GetLocation(),
+            symbol.Name));
+        return 0;
+    }
+
     private void RegisterStructField(CudaStructPlan structure, FieldDeclarationSyntax field)
     {
         if (HasDeviceVariableAttribute(structure.Model, field))
@@ -2658,57 +2710,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             RegisterIdentifier(symbol, variable.Identifier.ValueText, variable.Identifier.GetLocation());
         }
         identifierNames[definitionField] = GetIdentifier(symbol);
-        var inlineArray = GetAttribute(symbol, InlineArrayAttributeName);
-        var inlineArrayLength = 0;
-        if (symbol.IsFixedSizeBuffer)
-        {
-            if (inlineArray is null &&
-                !structure.IsExternal &&
-                symbol.Type is IPointerTypeSymbol fixedPointer &&
-                IsSupportedInlineArrayElement(fixedPointer.PointedAtType))
-            {
-                if (ValidateInlineArrayLength(symbol.Name, symbol.FixedSize, field.GetLocation()))
-                {
-                    inlineArrayLength = symbol.FixedSize;
-                    FormatType(fixedPointer.PointedAtType, false, field.Declaration.Type.GetLocation());
-                }
-            }
-            else
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.InvalidInlineArray,
-                    field.GetLocation(),
-                    symbol.Name));
-            }
-        }
-        else if (structure.IsInlineArray && !symbol.IsStatic && inlineArray is null)
-        {
-            inlineArrayLength = structure.InlineArrayLength;
-            if (inlineArrayLength > 0)
-                FormatType(symbol.Type, false, field.Declaration.Type.GetLocation());
-        }
-        else if (inlineArray is not null &&
-            !structure.IsExternal &&
-            symbol.Type is IPointerTypeSymbol pointer &&
-            IsSupportedInlineArrayElement(pointer.PointedAtType) &&
-            inlineArray.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int length }] &&
-            length > 0)
-        {
-            inlineArrayLength = length;
-            usesInlineArrays = true;
-            FormatType(pointer.PointedAtType, false, field.Declaration.Type.GetLocation());
-        }
-        else if (inlineArray is null)
-        {
-            FormatType(symbol.Type, false, field.Declaration.Type.GetLocation());
-        }
-        else
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidInlineArray,
-                field.GetLocation(),
-                symbol.Name));
-        }
+        var inlineArrayLength = ResolveStructFieldInlineArray(structure, field, symbol);
 
         var fieldPlan = new CudaFieldPlan(
             field,

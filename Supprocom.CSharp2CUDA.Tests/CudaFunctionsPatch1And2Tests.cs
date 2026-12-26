@@ -332,27 +332,23 @@ public sealed class CudaFunctionsPatch1And2Tests
             """;
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_fp8.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp6.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp4.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_bf16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_tf32(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_fp8_e4m3(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_fp8x2_e4m3(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_fp8x4_e4m3(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_fp6_e2m3(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_fp4_e2m1(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<long long>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<unsigned long long>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<long>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<unsigned long>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<__half>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<__nv_bfloat16>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<float2>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<__half2>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<__nv_bfloat162>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<float4>(", result.Source, StringComparison.Ordinal);
+        AssertContainsAll(
+            result.Source,
+            "#include <cuda_fp8.h>", "#include <cuda_fp6.h>", "#include <cuda_fp4.h>",
+            "#include <cuda_fp16.h>", "#include <cuda_bf16.h>",
+            "__nv_tf32(", "__nv_fp8_e4m3(", "__nv_fp8x2_e4m3(", "__nv_fp8x4_e4m3(",
+            "__nv_fp6_e2m3(", "__nv_fp4_e2m1(",
+            "static_cast<long long>(", "static_cast<unsigned long long>(",
+            "static_cast<long>(", "static_cast<unsigned long>(",
+            "static_cast<__half>(", "static_cast<__nv_bfloat16>(",
+            "static_cast<float2>(", "static_cast<__half2>(",
+            "static_cast<__nv_bfloat162>(", "static_cast<float4>(");
+    }
+
+    private static void AssertContainsAll(string source, params ReadOnlySpan<string> expected)
+    {
+        foreach (ref readonly var item in expected)
+            Assert.Contains(item, source, StringComparison.Ordinal);
     }
 
     [Fact]

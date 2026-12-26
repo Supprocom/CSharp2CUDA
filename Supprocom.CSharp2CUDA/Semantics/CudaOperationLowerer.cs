@@ -2139,6 +2139,38 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             });
     }
 
+    private bool TryLowerRecordMemberInvocation(
+        IInvocationOperation invocation,
+        IMethodSymbol targetMethod,
+        out CudaExpressionIr result)
+    {
+        if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod) &&
+            !CudaFunctionsMetadata.IsFunctionsNamedType(targetMethod.ContainingType))
+        {
+            if (string.Equals(targetMethod.Name, nameof(object.Equals), StringComparison.Ordinal) &&
+                invocation.Instance is not null &&
+                targetMethod.Parameters is [{ Type: var compared }] &&
+                SymbolEqualityComparer.Default.Equals(compared, targetMethod.ContainingType))
+            {
+                result = LowerRecordEquality(
+                    invocation.Instance,
+                    invocation.Arguments[0].Value,
+                    negate: false,
+                    invocation.Type,
+                    invocation.Syntax.GetLocation(),
+                    receiverByReference: true);
+                return true;
+            }
+            if (string.Equals(targetMethod.Name, "Deconstruct", StringComparison.Ordinal) && invocation.Instance is not null)
+            {
+                result = LowerRecordDeconstruct(invocation, targetMethod);
+                return true;
+            }
+        }
+        result = null!;
+        return false;
+    }
+
     private CudaExpressionIr LowerInvocation(
         IInvocationOperation invocation,
         bool preserveReference = false)
@@ -2150,25 +2182,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
         if (TryLowerConstevalInvocation(invocation, targetMethod, out var constevalInvocation))
             return constevalInvocation;
-        if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod) &&
-            !CudaFunctionsMetadata.IsFunctionsNamedType(targetMethod.ContainingType))
-        {
-            if (string.Equals(targetMethod.Name, nameof(object.Equals), StringComparison.Ordinal) &&
-                invocation.Instance is not null &&
-                targetMethod.Parameters is [{ Type: var compared }] &&
-                SymbolEqualityComparer.Default.Equals(compared, targetMethod.ContainingType))
-            {
-                return LowerRecordEquality(
-                    invocation.Instance,
-                    invocation.Arguments[0].Value,
-                    negate: false,
-                    invocation.Type,
-                    invocation.Syntax.GetLocation(),
-                    receiverByReference: true);
-            }
-            if (string.Equals(targetMethod.Name, "Deconstruct", StringComparison.Ordinal) && invocation.Instance is not null)
-                return LowerRecordDeconstruct(invocation, targetMethod);
-        }
+        if (TryLowerRecordMemberInvocation(invocation, targetMethod, out var recordInvocation))
+            return recordInvocation;
         var call = plan.GetCallPlan(targetMethod);
         if (call is null)
         {
@@ -2198,26 +2213,47 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return LowerSliceView(invocation);
         if (call.Kind == CudaCallKind.AsSpanView)
             return LowerAsSpanView(invocation);
+        if (TryLowerIntrinsicCall(invocation, targetMethod, call, preserveReference, out var intrinsic))
+            return intrinsic;
+
+        return LowerPlannedInvocation(
+            invocation,
+            targetMethod,
+            call,
+            reducedFrom is not null,
+            preserveReference);
+    }
+
+    private bool TryLowerIntrinsicCall(
+        IInvocationOperation invocation,
+        IMethodSymbol targetMethod,
+        CudaCallPlan call,
+        bool preserveReference,
+        out CudaExpressionIr result)
+    {
         if (call.Kind is CudaCallKind.ClearView or CudaCallKind.FillView or
             CudaCallKind.CopyView or CudaCallKind.TryCopyView)
         {
-            return LowerViewOperation(invocation, call);
+            result = LowerViewOperation(invocation, call);
+            return true;
         }
         if (call.Kind == CudaCallKind.NaN)
         {
-            return ValueExpression(new CudaValueIr(
+            result = ValueExpression(new CudaValueIr(
                 "nan(\"\")",
                 invocation.Type,
                 CudaEffectIr.None,
                 false,
                 invocation.Syntax.GetLocation()));
+            return true;
         }
         if (call.Kind is CudaCallKind.BooleanToInteger or
             CudaCallKind.IntegerToBoolean or
             CudaCallKind.SignedToUnsigned or
             CudaCallKind.Unwrap)
         {
-            return LowerConversionIntrinsic(invocation, call.Kind);
+            result = LowerConversionIntrinsic(invocation, call.Kind);
+            return true;
         }
         if (call.Kind == CudaCallKind.InvalidAtomic)
         {
@@ -2228,19 +2264,21 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 invocation.Syntax.GetLocation(),
                 type,
                 targetMethod.Name));
-            return InvalidExpression(invocation.Syntax.GetLocation());
+            result = InvalidExpression(invocation.Syntax.GetLocation());
+            return true;
         }
         if (call.Kind is CudaCallKind.Unroll or CudaCallKind.Storage)
-            return LowerUnrollOrStorage(invocation, call.Kind);
+        {
+            result = LowerUnrollOrStorage(invocation, call.Kind);
+            return true;
+        }
         if (TryLowerBuiltInCall(invocation, targetMethod, call.Kind, preserveReference, out var builtIn))
-            return builtIn;
-
-        return LowerPlannedInvocation(
-            invocation,
-            targetMethod,
-            call,
-            reducedFrom is not null,
-            preserveReference);
+        {
+            result = builtIn;
+            return true;
+        }
+        result = null!;
+        return false;
     }
 
     private CudaExpressionIr LowerPlannedInvocation(
@@ -2346,6 +2384,29 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             }
         };
 
+    private OperandSlot LowerValueInvocationArgument(
+        IArgumentOperation argument,
+        IParameterSymbol targetParameter,
+        List<OperandSlot> slotOperands,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        PinEarlierOperands(slotOperands, argument.Value, prefix);
+        RejectReadOnlyArgument(argument.Value, targetParameter);
+        RejectScopedAtomicRefArgument(argument.Value, targetParameter);
+        var lowered = LowerOperation(argument.Value);
+        if (plan.IsViewParameterWritable(targetParameter) &&
+            lowered.Value.ViewMutability == CudaViewMutability.ReadOnly)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                argument.Syntax.GetLocation(),
+                targetParameter.Name));
+        }
+        var valueSlot = new OperandSlot(argument.Value, Materialize(lowered, prefix));
+        slotOperands.Add(valueSlot);
+        return valueSlot;
+    }
+
     private void PopulateInvocationArguments(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
@@ -2391,21 +2452,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                         argument.Syntax.GetLocation());
                     continue;
                 }
-                PinEarlierOperands(slotOperands, argument.Value, prefix);
-                RejectReadOnlyArgument(argument.Value, targetParameter);
-                RejectScopedAtomicRefArgument(argument.Value, targetParameter);
-                var lowered = LowerOperation(argument.Value);
-                if (plan.IsViewParameterWritable(targetParameter) &&
-                    lowered.Value.ViewMutability == CudaViewMutability.ReadOnly)
-                {
-                    diagnostics.Add(Diagnostic.Create(
-                        CudaDiagnostics.ViewEscape,
-                        argument.Syntax.GetLocation(),
-                        targetParameter.Name));
-                }
-                var valueSlot = new OperandSlot(argument.Value, Materialize(lowered, prefix));
-                slotOperands.Add(valueSlot);
-                slots.Add((valueSlot, argumentOffset + ordinal));
+                slots.Add((
+                    LowerValueInvocationArgument(argument, targetParameter, slotOperands, prefix),
+                    argumentOffset + ordinal));
             }
             else
             {

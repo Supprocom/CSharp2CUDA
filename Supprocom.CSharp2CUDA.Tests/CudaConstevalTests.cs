@@ -493,78 +493,50 @@ public sealed class CudaConstevalTests
         Assert.Contains("Outer{ Inner{ 0 }, 9 }", result.Source, StringComparison.Ordinal);
     }
 
+    private static string BuildFloatTemplateSource(string className, string callArgument) => $$"""
+        using System;
+        using Supprocom.CSharp2CUDA;
+        using Supprocom.CSharp2CUDA.Functions;
+
+        {{AttributeStub}}
+
+        namespace Supprocom.CSharp2CUDA.Functions
+        {
+            public static class CudaCalls
+            {
+                [CudaName("my_float_op")]
+                public static float Op([CudaTemplateArgument] float scale, float x) => x;
+            }
+        }
+
+        internal static class ConstFloat
+        {
+            [CudaConsteval]
+            public static float NegZero() => -0.0f;
+        }
+
+        [TranspileToCUDA]
+        public static unsafe class {{className}}
+        {
+            [CudaGlobal(Name = "k")]
+            public static void K(float* output, float x)
+            {
+                output[0] = CudaCalls.Op({{callArgument}}, x);
+            }
+        }
+        """;
+
     [Fact]
     public void ConstevalTemplateArgumentFormatsFloatSuffixAndRejectsNegativeZero()
     {
-        var okSource = $$"""
-            using System;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{AttributeStub}}
-
-            namespace Supprocom.CSharp2CUDA.Functions
-            {
-                public static class CudaCalls
-                {
-                    [CudaName("my_float_op")]
-                    public static float Op([CudaTemplateArgument] float scale, float x) => x;
-                }
-            }
-
-            internal static class ConstFloat
-            {
-                [CudaConsteval]
-                public static float NegZero() => -0.0f;
-            }
-
-            [TranspileToCUDA]
-            public static unsafe class FloatTemplateOkModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(float* output, float x)
-                {
-                    output[0] = CudaCalls.Op(1.5f, x);
-                }
-            }
-            """;
-        var ok = CudaTestCompiler.Transpile(okSource, new CudaTranspilationOptions { EmitLineDirectives = false });
+        var ok = CudaTestCompiler.Transpile(
+            BuildFloatTemplateSource("FloatTemplateOkModule", "1.5f"),
+            new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.True(ok.Succeeded, string.Join(Environment.NewLine, ok.Diagnostics));
         Assert.Contains("my_float_op<1.5f>(", ok.Source, StringComparison.Ordinal);
 
-        var badSource = $$"""
-            using System;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{AttributeStub}}
-
-            namespace Supprocom.CSharp2CUDA.Functions
-            {
-                public static class CudaCalls
-                {
-                    [CudaName("my_float_op")]
-                    public static float Op([CudaTemplateArgument] float scale, float x) => x;
-                }
-            }
-
-            internal static class ConstFloat
-            {
-                [CudaConsteval]
-                public static float NegZero() => -0.0f;
-            }
-
-            [TranspileToCUDA]
-            public static unsafe class FloatTemplateBadModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(float* output, float x)
-                {
-                    output[0] = CudaCalls.Op(ConstFloat.NegZero(), x);
-                }
-            }
-            """;
-        var bad = CudaTestCompiler.Transpile(badSource);
+        var bad = CudaTestCompiler.Transpile(
+            BuildFloatTemplateSource("FloatTemplateBadModule", "ConstFloat.NegZero()"));
         CudaTestCompiler.AssertRefused(bad, "CS2CUDA072");
     }
 }

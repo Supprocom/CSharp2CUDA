@@ -308,7 +308,7 @@ internal sealed partial class CudaOperationLowerer
         prefix.AddRange(loweredCount.Prefix);
         var countCode = countArg.ConstantValue.HasValue || loweredCount.Value.IsSimple
             ? MaterializeValue(loweredCount.Value, prefix).Code
-            : DeclareTemporary(FormatType(ResolveType(countArg.Type) ?? countArg.Type!, false, location), loweredCount.Value, prefix);
+            : DeclareTemporary(FormatType(ResolveType(countArg.Type) ?? countArg.Type!, false, location), loweredCount.Value, prefix).Code;
         if (countArg.ConstantValue is { HasValue: true, Value: int constCount })
         {
             if (constCount < 0)
@@ -479,7 +479,7 @@ internal sealed partial class CudaOperationLowerer
         var loweredSize = LowerExpression(stackSize);
         statements.AddRange(loweredSize.Prefix);
         var boolType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean);
-        var countName = DeclareTemporary("int", loweredSize.Value, statements);
+        var countName = DeclareTemporary("int", loweredSize.Value, statements).Code;
         statements.Add(new CudaIfStatementIr(
             ValueExpression(new CudaValueIr($"({countName} < 0)", boolType, CudaEffectIr.None, false, location)),
             new CudaTrapStatementIr(location),
