@@ -5932,7 +5932,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         if (functionPlans.TryGetValue(target, out targetFunction!))
             return true;
 
-        if (target.MethodKind == MethodKind.Ordinary &&
+        if (target.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet &&
             CudaFunctionsMetadata.IsInFunctionsNamespace(target.ContainingType))
         {
             var callPath = BuildCallPath(caller.Symbol, target, parents);

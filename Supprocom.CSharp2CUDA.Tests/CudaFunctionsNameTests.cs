@@ -41,6 +41,11 @@ public sealed class CudaFunctionsNameTests
             }
             [CudaName("cuda::pipeline")]
             public struct CudaPipeline { }
+            [CudaName("cuda::pipeline_shared_state")]
+            public struct CudaPipelineSharedState
+            {
+                public CudaPipelineSharedState(int stages) { }
+            }
 
             public static unsafe class CudaCalls
             {
@@ -55,6 +60,7 @@ public sealed class CudaFunctionsNameTests
                 [CudaName("__hadd")] public static HalfStub __hadd(HalfStub a, HalfStub b) => a;
                 [CudaName("__new_function")] public static int newer(int x) => x;
                 public static int unnamed(int x) => x;
+                public static int unnamedProp => 0;
                 [CudaName("#pragma x")] public static void pragmaX() { }
                 [CudaName("f")] public static int f(int x, int comp = 0) => x;
                 [CudaName("assert")] public static void assert(bool e, [CallerLineNumber] int line = 0) { }
@@ -335,5 +341,23 @@ public sealed class CudaFunctionsNameTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("cuCmulf(", result.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuComplex.h>", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PipelineSharedStateParenthesizedAcceptedAndNonPositiveRefused()
+    {
+        var accepted = Transpile("var st = (new CudaPipelineSharedState(2)); _ = st;");
+        Assert.True(accepted.Succeeded, string.Join(Environment.NewLine, accepted.Diagnostics));
+        Assert.Contains("cuda::pipeline_shared_state<cuda::thread_scope_block, 2>", accepted.Source, StringComparison.Ordinal);
+
+        var refused = Transpile("var st = new CudaPipelineSharedState(0); _ = st;");
+        CudaTestCompiler.AssertRefused(refused, "CS2CUDA072");
+    }
+
+    [Fact]
+    public void UnnamedFunctionsPropertyGetterRefused()
+    {
+        var result = Transpile("a[0] = CudaCalls.unnamedProp;");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA026");
     }
 }

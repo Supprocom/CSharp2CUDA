@@ -59,7 +59,7 @@ internal sealed partial class CudaOperationLowerer
         var receiver = LowerFunctionsInstanceReceiver(invocation, targetMethod, prefix);
         var templateParamOrdinals = new HashSet<int>();
         var templateSuffix = BuildFunctionsTemplateSuffix(invocation, targetMethod, call.Name, location, templateParamOrdinals);
-        var (argList, spanViewCode) = LowerFunctionsCallArguments(invocation, targetMethod, call.Name, templateParamOrdinals, prefix, location);
+        var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(invocation, targetMethod, call.Name, templateParamOrdinals, prefix, location);
         var callee = receiver is null ? call.Name : $"{receiver}.{call.Name}";
         var callCode = call.Name is "cuda::tiles::extents" or "cuda::tiles::tensor_span" or "cuda::tiles::partition_view"
             ? $"{callee}{{{string.Join(", ", argList)}}}"
@@ -68,16 +68,21 @@ internal sealed partial class CudaOperationLowerer
         plan.RecordFunctionsTypeHeaders(resultType);
         if (resultType is not null && plan.IsArrayViewType(resultType) && spanViewCode is not null)
         {
-            var elemType = FormatType(
-                ((INamedTypeSymbol)resultType).TypeArguments[0],
-                false,
-                location);
+            var isReadOnlyView = (plan.IsSpanType(resultType, out var readOnlySpan) && readOnlySpan) ||
+                spanViewMutability == CudaViewMutability.ReadOnly;
+            var elementSymbol = resultType is IArrayTypeSymbol arrayResult
+                ? arrayResult.ElementType
+                : ((INamedTypeSymbol)resultType).TypeArguments[0];
+            var elemType = FormatType(elementSymbol, false, location);
             plan.RequireArrayViews();
+            var viewTypeName = isReadOnlyView
+                ? "csharp2cuda_readonly_array_view"
+                : "csharp2cuda_array_view";
             return new CudaExpressionIr(
                 prefix.ToImmutable(),
-                new CudaValueIr($"csharp2cuda_array_view<{elemType}>({callCode}, {spanViewCode}.length)", resultType, CudaEffectIr.Call, false, location)
+                new CudaValueIr($"{viewTypeName}<{elemType}>({callCode}, {spanViewCode}.length)", resultType, CudaEffectIr.Call, false, location)
                 {
-                    ViewMutability = CudaViewMutability.Writable
+                    ViewMutability = isReadOnlyView ? CudaViewMutability.ReadOnly : CudaViewMutability.Writable
                 });
         }
         if (targetMethod.ReturnsByRef || targetMethod.ReturnsByRefReadonly)
@@ -107,7 +112,7 @@ internal sealed partial class CudaOperationLowerer
         return Materialize(LowerOperation(invocation.Instance), prefix).Code;
     }
 
-    private (List<string> Args, string? SpanViewCode) LowerFunctionsCallArguments(
+    private (List<string> Args, string? SpanViewCode, CudaViewMutability SpanViewMutability) LowerFunctionsCallArguments(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         string callName,
@@ -120,6 +125,7 @@ internal sealed partial class CudaOperationLowerer
         var slotOperands = new List<OperandSlot>();
         List<string>? paramsExpanded = null;
         string? spanViewCode = null;
+        var spanViewMutability = CudaViewMutability.None;
         foreach (var argument in invocation.Arguments
                      .Where(static item => item.ArgumentKind != ArgumentKind.DefaultValue)
                      .OrderBy(static item => item.Syntax.SpanStart))
@@ -132,16 +138,19 @@ internal sealed partial class CudaOperationLowerer
             var parameter = targetMethod.Parameters[argument.Parameter.Ordinal];
             if (templateParamOrdinals.Contains(parameter.Ordinal) || CudaFunctionsMetadata.IsCallerInfoParameter(parameter))
                 continue;
-            if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
+            if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || parameter.IsParams)
             {
                 paramsExpanded = [];
                 ExpandFunctionsParamsArgument(argument, callName, paramsExpanded, prefix);
                 continue;
             }
             PinEarlierOperands(slotOperands, argument.Value, prefix);
-            var code = LowerFunctionsArgument(argument.Value, parameter, callName, prefix, out var usedSpanView);
-            if (usedSpanView is not null)
-                spanViewCode ??= usedSpanView;
+            var code = LowerFunctionsArgument(argument.Value, parameter, callName, prefix, out var usedSpanView, out var usedSpanMutability);
+            if (usedSpanView is not null && spanViewCode is null)
+            {
+                spanViewCode = usedSpanView;
+                spanViewMutability = usedSpanMutability;
+            }
             var slot = new OperandSlot(argument.Value, code);
             slotOperands.Add(slot);
             slots.Add((slot, parameter.Ordinal));
@@ -149,7 +158,7 @@ internal sealed partial class CudaOperationLowerer
         foreach (var (slot, index) in slots)
             arguments[index] = slot.Code;
         var result = AssembleFunctionsCallArguments(targetMethod, arguments, paramsExpanded, templateParamOrdinals, location);
-        return (result, spanViewCode);
+        return (result, spanViewCode, spanViewMutability);
     }
 
     private List<string> AssembleFunctionsCallArguments(
@@ -190,9 +199,11 @@ internal sealed partial class CudaOperationLowerer
         IParameterSymbol parameter,
         string callName,
         ImmutableArray<CudaStatementIr>.Builder prefix,
-        out string? usedSpanView)
+        out string? usedSpanView,
+        out CudaViewMutability usedSpanMutability)
     {
         usedSpanView = null;
+        usedSpanMutability = CudaViewMutability.None;
         var location = operation.Syntax.GetLocation();
         var parameterType = ResolveType(parameter.Type) ?? parameter.Type;
         if (parameterType.SpecialType == SpecialType.System_String)
@@ -208,7 +219,7 @@ internal sealed partial class CudaOperationLowerer
         }
         var cudaType = FormatType(parameterType, false, location);
         if (parameter.RefKind == RefKind.None)
-            return LowerFunctionsValueArgument(operation, parameter, parameterType, cudaType, callName, prefix, out usedSpanView);
+            return LowerFunctionsValueArgument(operation, parameter, parameterType, cudaType, callName, prefix, out usedSpanView, out usedSpanMutability);
         return LowerFunctionsRefArgument(operation, parameter, parameterType, cudaType, callName, location, prefix);
     }
 
@@ -219,13 +230,17 @@ internal sealed partial class CudaOperationLowerer
         string cudaType,
         string callName,
         ImmutableArray<CudaStatementIr>.Builder prefix,
-        out string? usedSpanView)
+        out string? usedSpanView,
+        out CudaViewMutability usedSpanMutability)
     {
         usedSpanView = null;
+        usedSpanMutability = CudaViewMutability.None;
         RejectReadOnlyArgument(operation, parameter);
         if (plan.IsArrayViewType(parameterType))
         {
-            var view = Materialize(LowerOperation(operation), prefix).Code;
+            var loweredView = LowerOperation(operation);
+            usedSpanMutability = loweredView.Value.ViewMutability;
+            var view = Materialize(loweredView, prefix).Code;
             usedSpanView = view;
             return $"({view}.data)";
         }
@@ -487,28 +502,32 @@ internal sealed partial class CudaOperationLowerer
     {
         if (CudaFunctionsMetadata.IsTileBraceType(local.Type))
             return "auto";
+        while (initializerSyntax is ParenthesizedExpressionSyntax parenthesized)
+            initializerSyntax = parenthesized.Expression;
         if (CudaFunctionsMetadata.IsPipelineSharedStateType(local.Type))
         {
-            if (initializerSyntax is not null &&
-                semanticModel.GetOperation(initializerSyntax) is IObjectCreationOperation stateCreation)
+            if (initializerSyntax is not null)
             {
-                var stateType = FormatPipelineSharedStateTypeName(stateCreation, location, out _);
-                functionsPipelineStateTypes[local] = stateType;
-                return stateType;
-            }
-            if (initializerSyntax is not null &&
-                semanticModel.GetOperation(initializerSyntax) is ILocalReferenceOperation { Local: var prev } &&
-                functionsPipelineStateTypes.TryGetValue(prev, out var prevType))
-            {
-                functionsPipelineStateTypes[local] = prevType;
-                return prevType;
+                var stateOperation = semanticModel.GetOperation(initializerSyntax);
+                while (stateOperation is IParenthesizedOperation parenthesizedStateOp)
+                    stateOperation = parenthesizedStateOp.Operand;
+                if (stateOperation is IObjectCreationOperation stateCreation)
+                {
+                    var stateType = FormatPipelineSharedStateTypeName(stateCreation, location, out _);
+                    functionsPipelineStateTypes[local] = stateType;
+                    return stateType;
+                }
+                if (stateOperation is ILocalReferenceOperation { Local: var prev } &&
+                    functionsPipelineStateTypes.TryGetValue(prev, out var prevType))
+                {
+                    functionsPipelineStateTypes[local] = prevType;
+                    return prevType;
+                }
             }
             return FormatType(local.Type, false, location);
         }
         if (!CudaFunctionsMetadata.IsAtomicRefType(local.Type))
             return null;
-        while (initializerSyntax is ParenthesizedExpressionSyntax parenthesized)
-            initializerSyntax = parenthesized.Expression;
         if (initializerSyntax is not null)
         {
             var operation = semanticModel.GetOperation(initializerSyntax);
@@ -850,7 +869,7 @@ internal sealed partial class CudaOperationLowerer
             var braceArgs = new List<string>();
             foreach (var argument in creation.Arguments.OrderBy(static a => a.Syntax.SpanStart))
             {
-                if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
+                if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || argument.Parameter?.IsParams == true)
                     ExpandFunctionsParamsArgument(argument, braceName, braceArgs, bracePrefix);
                 else
                     braceArgs.Add(Materialize(LowerOperation(argument.Value), bracePrefix).Code);

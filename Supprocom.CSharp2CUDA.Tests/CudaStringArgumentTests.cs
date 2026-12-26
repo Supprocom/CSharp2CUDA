@@ -134,4 +134,19 @@ public sealed class CudaStringArgumentTests
         Assert.DoesNotContain("#include <assert.h>", result.Source, StringComparison.Ordinal);
         Assert.Contains("free(", result.Source, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void NonLiteralParamsArrayRefused()
+    {
+        var result = Transpile("object[] extra = [a[0], a[1]]; CudaCalls.printf(\"%d %d\", extra);");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Fact]
+    public void DelControlCharEscapedAsOctal177()
+    {
+        var result = Transpile("CudaCalls.printf(\"\\u007f\");");
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("\"\\177\"", result.Source, StringComparison.Ordinal);
+    }
 }

@@ -50,6 +50,8 @@ public sealed class CudaClusterTileTextureTests
                 [CudaName("sync")] public void sync() { }
                 [CudaName("map_shared_rank")] public ref T map_shared_rank<T>(ref T addr, int rank) => ref addr;
                 [CudaName("map_shared_rank")] public Span<T> map_shared_rank<T>(Span<T> addr, int rank) => addr;
+                [CudaName("map_shared_rank")] public ReadOnlySpan<T> map_shared_rank<T>(ReadOnlySpan<T> addr, int rank) => addr;
+                [CudaName("map_shared_rank")] public T[] map_shared_rank<T>(T[] addr, int rank) => addr;
             }
 
             [CudaName("nvcuda::wmma::matrix_a")] public struct matrix_a;
@@ -329,6 +331,29 @@ public sealed class CudaClusterTileTextureTests
         Assert.Contains(".map_shared_rank((", result.Source, StringComparison.Ordinal);
         Assert.Contains(".data)", result.Source, StringComparison.Ordinal);
         Assert.Contains(".length)", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Row22bMapSharedRankReadOnlySpanEmitsReadOnlyView()
+    {
+        var result = TranspileModule("[CudaGlobal(Name = \"k\")] public static void K(int* o) { var g = CudaCalls.this_cluster(); ReadOnlySpan<int> ro = new ReadOnlySpan<int>(o, 4); ReadOnlySpan<int> r = g.map_shared_rank(ro, 1); o[0] = r[0] + r.Length; }");
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("csharp2cuda_readonly_array_view<int>(", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_array_view<int>(", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Row22cMapSharedRankReadOnlyArrayRefusesWrite()
+    {
+        var result = TranspileModule("[CudaGlobal(Name = \"k\")] public static void K(int* o) { var g = CudaCalls.this_cluster(); int[] ro = Cuda.ReadOnlyArray(o, 4); var r = g.map_shared_rank(ro, 1); r[0] = 2; }");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+    }
+
+    [Fact]
+    public void NonLiteralExtentsParamsRefused()
+    {
+        var result = TranspileModule("[CudaGlobal(Name = \"k\", Tile = true)] public static void K(uint n) { uint[] sizes = [n]; _ = ct.extents(sizes); }");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     [Fact]

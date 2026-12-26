@@ -49,6 +49,7 @@ internal sealed partial class CudaOperationLowerer
                     builder.Append("\\t");
                     break;
                 case < 0x20:
+                case 0x7f:
                 case >= 0x80:
                     builder.Append('\\');
                     builder.Append(Convert.ToString(value, 8).PadLeft(3, '0'));
@@ -68,12 +69,19 @@ internal sealed partial class CudaOperationLowerer
         List<string> expanded,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
-        var elements = argument.Value switch
+        ImmutableArray<IOperation> elements;
+        switch (argument.Value)
         {
-            IArrayCreationOperation { Initializer: { } initializer } => initializer.ElementValues,
-            ICollectionExpressionOperation collection => collection.Elements,
-            _ => ImmutableArray<IOperation>.Empty
-        };
+            case IArrayCreationOperation { Initializer: { } initializer }:
+                elements = initializer.ElementValues;
+                break;
+            case ICollectionExpressionOperation collection:
+                elements = collection.Elements;
+                break;
+            default:
+                ReportUnsupported(argument.Syntax);
+                return;
+        }
         var isPrintf = string.Equals(callName, "printf", StringComparison.Ordinal);
         foreach (var rawElement in elements)
         {
@@ -240,10 +248,10 @@ internal sealed partial class CudaOperationLowerer
     {
         plan.RequireSystemHeader("<cuda/pipeline>");
         var stageArg = creation.Arguments.FirstOrDefault(static a => a.Parameter?.Ordinal == 0)?.Value;
-        if (stageArg?.ConstantValue is { HasValue: true, Value: not null } constant)
+        if (stageArg?.ConstantValue is { HasValue: true, Value: not null } constant &&
+            TryGetPositiveStageCount(constant.Value, out var stages))
         {
             valid = true;
-            var stages = Convert.ToString(constant.Value, CultureInfo.InvariantCulture) ?? "1";
             return $"cuda::pipeline_shared_state<cuda::thread_scope_block, {stages}>";
         }
         valid = false;
@@ -252,6 +260,24 @@ internal sealed partial class CudaOperationLowerer
             stageArg?.Syntax.GetLocation() ?? location,
             "cuda::pipeline_shared_state"));
         return "cuda::pipeline_shared_state<cuda::thread_scope_block, 1>";
+    }
+
+    private static bool TryGetPositiveStageCount(object value, out string stages)
+    {
+        var positive = value switch
+        {
+            sbyte v => v > 0,
+            byte v => v > 0,
+            short v => v > 0,
+            ushort v => v > 0,
+            int v => v > 0,
+            uint v => v > 0,
+            long v => v > 0,
+            ulong v => v > 0,
+            _ => false
+        };
+        stages = positive ? Convert.ToString(value, CultureInfo.InvariantCulture) ?? "1" : "1";
+        return positive;
     }
 
     private CudaExpressionIr LowerFunctionsLaunchCore(
