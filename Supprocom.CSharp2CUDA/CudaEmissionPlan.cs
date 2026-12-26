@@ -3166,6 +3166,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return true;
         if (type is not INamedTypeSymbol named || !visited.Add(named))
             return false;
+        if (CudaEmulationMetadata.IsAtomicRefType(named))
+            return true;
         if (CudaEmulationMetadata.IsEmulationNamedType(named))
             return false;
         if (TryGetStruct(named, out var structure) && structure.IsRecord)

@@ -6143,9 +6143,18 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             place.Location);
         // A variable declared as a pointer to const keeps that type behind its address: const T**, not T**.
         if (place.HoldsReadOnlyPointer)
-            return DeclareTemporary($"{FormatType(place.Type, true, place.Location)}*", value, prefix);
+        {
+            var pointee = FormatType(place.Type, true, place.Location);
+            return DeclareTemporary(place.IsConst ? $"{pointee} const*" : $"{pointee}*", value, prefix);
+        }
         if (place.IsConst)
-            return DeclareTemporary($"const {FormatType(place.Type, false, place.Location)}*", value, prefix);
+        {
+            var elementType = FormatType(place.Type, false, place.Location);
+            var constPointerType = place.Type is IPointerTypeSymbol
+                ? $"{elementType} const*"
+                : $"const {elementType}*";
+            return DeclareTemporary(constPointerType, value, prefix);
+        }
         return MaterializeValue(value, prefix);
     }
 

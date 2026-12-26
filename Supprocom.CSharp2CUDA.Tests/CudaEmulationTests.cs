@@ -187,6 +187,7 @@ public sealed class CudaEmulationTests
                 [CudaName("__bfloat162float")] public static float __bfloat162float(BFloat16 a) => 0f;
 
                 [CudaName("__nv_atomic_load")] public static void __nv_atomic_load<T>(ref T address, out T ret, int order, int scope) where T : unmanaged { ret = default; }
+                [CudaName("__nv_atomic_load")] public static void __nv_atomic_load(ref int* address, out int* ret, int order, int scope) { ret = null; }
                 [CudaName("__nv_atomic_load_n")] public static T __nv_atomic_load_n<T>(ref T address, int order, int scope) where T : unmanaged => default;
                 [CudaName("__nv_atomic_store")] public static void __nv_atomic_store<T>(ref T address, ref T val, int order, int scope) where T : unmanaged { }
                 [CudaName("__nv_atomic_store_n")] public static void __nv_atomic_store_n<T>(ref T address, T val, int order, int scope) where T : unmanaged { }
@@ -223,6 +224,8 @@ public sealed class CudaEmulationTests
                 [CudaName("extern __shared__")] public static Span<T> sharedDynamic<T>() => default;
                 [CudaName("volatile")] public static int volatileLoad(ref int x) => x;
                 [CudaName("volatile")] public static void volatileStore(ref int x, int v) { x = v; }
+                [CudaName("volatile")] public static int* volatileLoad(ref int* x) => x;
+                [CudaName("volatile")] public static void volatileStore(ref int* x, int* v) { x = v; }
 
                 [CudaName("__future_call")] public static int futureCall(int a, float b) => a;
             }
@@ -242,7 +245,9 @@ public sealed class CudaEmulationTests
         "address_space_and_hints",
         "launch_three_and_four_arg",
         "shared_and_volatile",
-        "future_generic_call"
+        "future_generic_call",
+        "dim3_initializers",
+        "pointer_const_suffix"
     ];
 
     [Theory]
@@ -285,6 +290,55 @@ public sealed class CudaEmulationTests
     [Fact]
     public void EveryPairIsUsed() =>
         CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, [.. PlainCases(), "half_types_and_atomics", "bfloat16_types_and_atomics", "cuda_atomic_ref"]);
+
+    [Fact]
+    public void SharedDynamicDoesNotUseZeroLengthView()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(CaseBodies["shared_and_volatile"]));
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain("_dynamic_shared, 0)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("_dynamic_shared, 2147483647)", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Dim3InitializersArePreserved()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(CaseBodies["dim3_initializers"]));
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains(").x);", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(*(csharp2cuda_temp_1) = 4u);", result.Source, StringComparison.Ordinal);
+        Assert.Contains(").y);", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(*(csharp2cuda_temp_2) = 2u);", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(*(csharp2cuda_temp_4) = 2u);", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PointerRefUsesSuffixConst()
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(CaseBodies["pointer_const_suffix"]));
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain("const int**", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("const volatile int**", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("volatile int**", result.Source, StringComparison.Ordinal);
+        Assert.Contains("int* const*", result.Source, StringComparison.Ordinal);
+        Assert.Contains("const int* const volatile*", result.Source, StringComparison.Ordinal);
+        Assert.Contains("int* volatile*", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RefusesAtomicRefAsGlobalParameter()
+    {
+        var source = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class RefusalModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(CudaAtomicRef<int> a) { _ = a.load(); }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.False(result.Succeeded, "Expected CudaAtomicRef<int> global parameter to be refused");
+    }
 
     [Theory]
     [InlineData("launch_lambda", "CudaCalls.launch(new dim3(1), new dim3(1), () => { });", "CS2CUDA005")]
@@ -479,7 +533,7 @@ public sealed class CudaEmulationTests
                     Span<int> dyn = CudaCalls.sharedDynamic<int>();
                     CudaCalls.atomicAdd(ref s, 1);
                     int r = CudaCalls.volatileLoad(ref ro[0]);
-                    CudaCalls.volatileStore(ref data[0], s + r + buf[0] + dyn.Length);
+                    CudaCalls.volatileStore(ref data[0], s + r + buf[0] + dyn[0] + dyn.Length);
                 }
             }
             """,
@@ -491,6 +545,36 @@ public sealed class CudaEmulationTests
                 public static void K(int* outp)
                 {
                     outp[0] = CudaCalls.futureCall(outp[0], 1.5f);
+                }
+            }
+            """,
+        ["dim3_initializers"] = """
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(uint* outp)
+                {
+                    dim3 a = new dim3 { x = 4u, y = 2u };
+                    dim3 b = new dim3(3u) { y = 2u };
+                    outp[0] = a.x + a.y + b.x + b.y;
+                }
+            }
+            """,
+        ["pointer_const_suffix"] = """
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int** data, [CudaReadOnly] int** ro, int* outp)
+                {
+                    int* loaded;
+                    CudaCalls.__nv_atomic_load(ref data[0], out loaded, CudaCalls.__NV_ATOMIC_ACQUIRE, CudaCalls.__NV_THREAD_SCOPE_DEVICE);
+                    int* r = CudaCalls.volatileLoad(ref ro[0]);
+                    int* v = CudaCalls.volatileLoad(ref data[0]);
+                    CudaCalls.volatileStore(ref data[1], v);
+                    data[2] = loaded;
+                    outp[0] = *r;
                 }
             }
             """,

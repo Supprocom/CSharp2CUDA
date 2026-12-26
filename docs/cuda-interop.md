@@ -139,9 +139,12 @@ overloads, packed SIMD `__v*`, 128-bit generic `atomicExch<T>`/`atomicCAS<T>`,
 `Half`/`BFloat16` conversions and atomics, `__nv_atomic_*` built-ins,
 address-space predicates/conversions, and compiler hints), plus the special
 forms `launch`, `shared<T>`, `sharedArray<T>`, `sharedDynamic<T>` (emitted with
-view length `0` because the launch byte count is unknown at compile time),
-`volatileLoad`/`volatileStore`, and `CudaAtomicRef<T>` with compile-time scope
-and memory-order constants. Local-memory atomics (`CS2CUDA005`) and writes
+view length `2147483647` / `INT_MAX` because CUDA does not expose the
+launch-time byte count to device code; non-negative indexing and slicing work
+without trapping on length `0`, `Length` reports `2147483647` rather than the
+runtime element count, and `CopyTo` requires slicing to the runtime count
+first), `volatileLoad`/`volatileStore`, and `CudaAtomicRef<T>` with
+compile-time scope and memory-order constants. Local-memory atomics (`CS2CUDA005`) and writes
 through read-only memory (`CS2CUDA031`) are enforced on these calls just as on
 `Cuda.*`.
 

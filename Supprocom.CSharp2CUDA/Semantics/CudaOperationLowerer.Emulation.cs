@@ -76,7 +76,10 @@ internal sealed partial class CudaOperationLowerer
         }
         return new CudaExpressionIr(
             prefix.ToImmutable(),
-            new CudaValueIr(callCode, resultType, CudaEffectIr.Call, false, invocation.Syntax.GetLocation()));
+            new CudaValueIr(callCode, resultType, CudaEffectIr.Call, false, invocation.Syntax.GetLocation())
+            {
+                PointsToReadOnly = preserveReference && targetMethod.ReturnsByRefReadonly
+            });
     }
 
     private string LowerEmulationArgument(
@@ -91,6 +94,14 @@ internal sealed partial class CudaOperationLowerer
         if (parameter.RefKind == RefKind.None)
         {
             RejectReadOnlyArgument(operation, parameter);
+            if (parameterType is IPointerTypeSymbol { PointedAtType.SpecialType: SpecialType.System_Void } &&
+                operation is IConversionOperation { Conversion.IsImplicit: true } conversion &&
+                (IsReadOnlyPointerExpression(conversion.Operand) ||
+                 CudaStorageAnalysis.IsConstInCuda(conversion.Operand, function)))
+            {
+                var readOnlyPointer = Materialize(LowerOperation(conversion.Operand), prefix).Code;
+                return $"((const void*)({readOnlyPointer}))";
+            }
             var value = Materialize(LowerOperation(operation), prefix).Code;
             if (string.Equals(callName, "__builtin_assume_aligned", StringComparison.Ordinal) &&
                 parameter.Ordinal == 2)
@@ -106,7 +117,7 @@ internal sealed partial class CudaOperationLowerer
             if (parameter.RefKind == RefKind.In)
             {
                 var value = Materialize(LowerOperation(operation), prefix);
-                return $"((const {cudaType}*)({AddressOfCopy(value, parameterType, prefix, location)}))";
+                return $"(({cudaType} const*)({AddressOfCopy(value, parameterType, prefix, location)}))";
             }
             ReportUnsupported(operation.Syntax);
             return "nullptr";
@@ -116,7 +127,10 @@ internal sealed partial class CudaOperationLowerer
         if (!isReadOnlyRef)
             RejectWrite(place, operation);
         var address = PinAddress(isReadOnlyRef ? place with { IsConst = true } : place, prefix);
-        return isReadOnlyRef ? $"((const {cudaType}*)({address}))" : $"(({cudaType}*)({address}))";
+        var refCudaType = isReadOnlyRef && place.HoldsReadOnlyPointer
+            ? FormatType(parameterType, true, location)
+            : cudaType;
+        return isReadOnlyRef ? $"(({refCudaType} const*)({address}))" : $"(({cudaType}*)({address}))";
     }
 
     private CudaExpressionIr LowerEmulationAssumeAligned(
@@ -160,7 +174,7 @@ internal sealed partial class CudaOperationLowerer
             argument ??= "0";
         var elementType = ResolveType(targetMethod.ReturnType) ?? targetMethod.ReturnType;
         var cudaType = FormatType(elementType, false, location);
-        var pointerType = readOnly ? $"const {cudaType}*" : $"{cudaType}*";
+        var pointerType = readOnly ? $"{cudaType} const*" : $"{cudaType}*";
         var castCall = $"static_cast<{pointerType}>(__builtin_assume_aligned({string.Join(", ", arguments)}))";
         var resultCode = preserveReference ? castCall : $"(*{castCall})";
         var resultType = preserveReference
@@ -431,9 +445,10 @@ internal sealed partial class CudaOperationLowerer
                 location));
         }
         plan.RequireArrayViews();
-        // Dynamic shared byte count is only supplied at launch time, so the view length is 0.
+        // Dynamic shared byte count is only supplied at launch time and CUDA does not expose it to device code,
+        // so use INT_MAX as the view length to avoid trapping on indexing/slicing (Length reports INT_MAX).
         return ValueExpression(new CudaValueIr(
-            $"csharp2cuda_array_view<{typeName}>({name}, 0)",
+            $"csharp2cuda_array_view<{typeName}>({name}, 2147483647)",
             invocation.Type,
             CudaEffectIr.None,
             false,
@@ -459,11 +474,14 @@ internal sealed partial class CudaOperationLowerer
             CudaStorageAnalysis.IsConstInCuda(target, function);
         var address = PinAddress(readOnly ? place with { IsConst = true } : place, prefix);
         var elementType = ResolveType(invocation.Type) ?? invocation.Type!;
-        var cudaType = FormatType(elementType, false, location);
-        var pointerCast = readOnly ? $"const volatile {cudaType}*" : $"volatile {cudaType}*";
+        var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, location);
+        var pointerCast = readOnly ? $"{cudaType} const volatile*" : $"{cudaType} volatile*";
         return new CudaExpressionIr(
             prefix.ToImmutable(),
-            new CudaValueIr($"(*(({pointerCast})({address})))", elementType, CudaEffectIr.Call, false, location));
+            new CudaValueIr($"(*(({pointerCast})({address})))", elementType, CudaEffectIr.Call, false, location)
+            {
+                PointsToReadOnly = place.HoldsReadOnlyPointer
+            });
     }
 
     private CudaExpressionIr LowerEmulationVolatileStore(IInvocationOperation invocation)
@@ -500,7 +518,7 @@ internal sealed partial class CudaOperationLowerer
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
-                $"(*((volatile {cudaType}*)({address})) = ({cudaType})({value}))",
+                $"(*(({cudaType} volatile*)({address})) = ({cudaType})({value}))",
                 invocation.Type,
                 CudaEffectIr.Call,
                 false,
@@ -646,7 +664,7 @@ internal sealed partial class CudaOperationLowerer
                 ? $"((unsigned int)({value}))"
                 : value;
         }
-        return new CudaExpressionIr(
+        var constructed = new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
                 $"dim3({string.Join(", ", args)})",
@@ -654,6 +672,7 @@ internal sealed partial class CudaOperationLowerer
                 CudaEffectIr.None,
                 false,
                 location));
+        return LowerInitializedCreation(creation, structure, constructed);
     }
 
     private bool TryLowerEmulationConversion(IConversionOperation conversion, out CudaExpressionIr result)
