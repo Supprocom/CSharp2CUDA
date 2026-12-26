@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Supprocom.CSharp2CUDA.LoopAnalysis;
+using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
@@ -35,7 +36,10 @@ internal sealed class MarkedContext(
         WritableSequence,
         WritableList,
         Array2D,
-        RefOrOutScalar
+        RefOrOutScalar,
+        LocalListRef,
+        HeapObject,
+        ValueObjectRef
     }
 
     internal sealed record MarkedParam(
@@ -43,7 +47,8 @@ internal sealed class MarkedContext(
         string Name,
         MarkedParamKind Kind,
         ITypeSymbol ElementType,
-        bool IsReadOnly);
+        bool IsReadOnly,
+        bool IsInterfaceSequence = false);
 
     internal enum MarkedReturnKind
     {
@@ -104,6 +109,10 @@ internal sealed class MarkedContext(
         public bool UsesError { get; set; }
         public bool UsesNullable { get; set; }
         public bool WritesAnyStatic { get; set; }
+        public bool IsInstanceMember { get; set; }
+        public MarkedClassPlan? OwnerClass { get; set; }
+        public bool IsUnspecializedTemplate { get; set; }
+        public string? SpecializationKey { get; set; }
         public ILocalSymbol? ReturnedArrayLocal { get; set; }
         public ExpressionSyntax? ReturnedArrayLengthExpr { get; set; }
         public string RenderedHeader { get; set; } = string.Empty;
@@ -142,6 +151,15 @@ internal sealed class MarkedContext(
     public bool UsesCheckedInt64Sum { get; set; }
     public bool UsesInt128Helper { get; set; }
     public bool UsesFloatMinMaxHelpers { get; set; }
+    public bool UsesListSearchHelpers { get; set; }
+    public Dictionary<INamedTypeSymbol, MarkedClassPlan> ClassPlans { get; } = new(SymbolEqualityComparer.Default);
+    public List<MarkedClassPlan> ClassList { get; } = [];
+    public Dictionary<IMethodSymbol, MarkedConstructorPlan> ConstructorPlans { get; } = new(SymbolEqualityComparer.Default);
+    public Dictionary<IPropertySymbol, MarkedPropertyPlan> PropertyPlans { get; } = new(SymbolEqualityComparer.Default);
+    public Dictionary<(IMethodSymbol Method, string Key), MarkedMethodPlan> SpecializedMethods { get; } = [];
+    public List<MarkedMethodPlan> EmittedSpecializations { get; } = [];
+    public Dictionary<(IMethodSymbol Caller, string? SpecKey, InvocationExpressionSyntax Invocation), MarkedMethodPlan> CallTargets { get; } = [];
+    public HashSet<INamedTypeSymbol> RecordEqualityTypes { get; } = new(SymbolEqualityComparer.Default);
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
     public List<PendingCatch> PendingCatches { get; } = [];
 

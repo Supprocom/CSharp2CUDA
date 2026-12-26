@@ -99,6 +99,50 @@ internal static class MarkedHelpers
             if (data == nullptr || count == nullptr || *count < 0 || *count >= capacity) { csharp2cuda_throw(error, oom_code); return; }
             data[(*count)++] = value;
         }
+        template <typename T>
+        static __device__ __forceinline__ csharp2cuda_list<T> csharp2cuda_list_with_capacity(int capacity, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int neg_code, int oom_code)
+        {
+            csharp2cuda_list<T> list = {};
+            if (capacity < 0) { csharp2cuda_throw(error, neg_code); return list; }
+            if (capacity == 0) return list;
+            T* data = csharp2cuda_new<T>(memory, memory_length, memory_used, capacity, error, oom_code);
+            if (data == nullptr) return list;
+            list.data = data;
+            list.capacity = capacity;
+            return list;
+        }
+        """;
+
+    public const string ListSearchHelpers = """
+        template <typename T>
+        static __device__ __forceinline__ int csharp2cuda_ro_index_of(const T* data, int count, T value)
+        {
+            for (int c2c_k = 0; c2c_k < count; c2c_k++) if (data[c2c_k] == value) return c2c_k;
+            return -1;
+        }
+        template <typename T>
+        static __device__ __forceinline__ bool csharp2cuda_ro_contains(const T* data, int count, T value)
+        {
+            return csharp2cuda_ro_index_of(data, count, value) >= 0;
+        }
+        static __device__ __forceinline__ int csharp2cuda_f64_index_of(const double* data, int count, double value)
+        {
+            for (int c2c_k = 0; c2c_k < count; c2c_k++) if (isnan(data[c2c_k]) ? isnan(value) : data[c2c_k] == value) return c2c_k;
+            return -1;
+        }
+        static __device__ __forceinline__ bool csharp2cuda_f64_contains(const double* data, int count, double value)
+        {
+            return csharp2cuda_f64_index_of(data, count, value) >= 0;
+        }
+        static __device__ __forceinline__ int csharp2cuda_f32_index_of(const float* data, int count, float value)
+        {
+            for (int c2c_k = 0; c2c_k < count; c2c_k++) if (isnan(data[c2c_k]) ? isnan(value) : data[c2c_k] == value) return c2c_k;
+            return -1;
+        }
+        static __device__ __forceinline__ bool csharp2cuda_f32_contains(const float* data, int count, float value)
+        {
+            return csharp2cuda_f32_index_of(data, count, value) >= 0;
+        }
         """;
 
     public const string IntHelpers = """

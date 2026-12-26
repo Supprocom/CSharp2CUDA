@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
+using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
@@ -85,11 +86,15 @@ internal static class CudaMarkedMethodTranspiler
             queue.Enqueue(plan);
         }
 
-        DiscoverReachableMembers(context, queue);
+        DiscoverAllReachable(context, queue);
         if (context.HasErrors())
             return Failed(diagnostics);
 
         AssignDisambiguatedNames(context);
+        PropagateHeapAllocationFlags(context);
+        RunCombinedMutabilityStaticAndErrorFixpoint(context);
+        SpecializeCollectionHelpers(context);
+        PropagateHeapAllocationFlags(context);
         DetectRecursion(context);
         ValidateObjectTypes(context);
         ValidateNonEntrySequenceHelpers(context);
@@ -98,9 +103,7 @@ internal static class CudaMarkedMethodTranspiler
 
         RunCombinedMutabilityStaticAndErrorFixpoint(context);
         AssignParameterNames(context);
-        foreach (var method in context.Methods.Values)
-            CudaMarkedLoopAdapter.Analyze(method, context);
-        CudaMarkedLoopAdapter.PropagateLoopFlagsFixpoint(context);
+        AnalyzeAllLoops(context);
         if (context.HasErrors())
             return Failed(diagnostics);
 
@@ -184,12 +187,147 @@ internal static class CudaMarkedMethodTranspiler
         return plan;
     }
 
+    internal static MarkedMethodPlan CreateInstanceMethodPlan(
+        IMethodSymbol symbol,
+        MethodDeclarationSyntax syntax,
+        SemanticModel model,
+        MarkedClassPlan owner,
+        MarkedContext context)
+    {
+        var plan = CreateMethodPlan(symbol, syntax, model, isEntryPoint: false, context);
+        plan.IsInstanceMember = true;
+        plan.OwnerClass = owner;
+        if (symbol.IsAbstract || (syntax.Body is null && syntax.ExpressionBody is null))
+            plan.IsUnspecializedTemplate = true;
+        return plan;
+    }
+
+    private static void DiscoverAllReachable(MarkedContext context, Queue<MarkedMethodPlan> queue)
+    {
+        var scannedCtors = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var scannedProps = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
+        var progress = true;
+        while (progress)
+        {
+            var beforeClasses = context.ClassList.Count;
+            var beforeMethods = context.Methods.Count;
+            var beforeCtors = context.ConstructorPlans.Count;
+            var beforeProps = context.PropertyPlans.Count;
+            DiscoverReachableMembers(context, queue);
+            ScanPendingConstructors(scannedCtors, context, queue);
+            ScanPendingProperties(scannedProps, context, queue);
+            AnalyzeClasses(context, queue);
+            progress = queue.Count > 0 ||
+                       context.ClassList.Count != beforeClasses ||
+                       context.Methods.Count != beforeMethods ||
+                       context.ConstructorPlans.Count != beforeCtors ||
+                       context.PropertyPlans.Count != beforeProps;
+        }
+    }
+
+    private static void ScanPendingConstructors(HashSet<IMethodSymbol> scanned, MarkedContext context, Queue<MarkedMethodPlan> queue)
+    {
+        foreach (var ctor in context.ConstructorPlans.Values.ToList())
+        {
+            if (!scanned.Add(ctor.Symbol))
+                continue;
+            var temp = CreateTempPlanForScan(ctor.Symbol, ctor.Model, ctor.Owner, ctor.UsesMemoryArena, ctor.UsesError);
+            var body = (SyntaxNode?)ctor.Syntax.Body ?? ctor.Syntax.ExpressionBody?.Expression;
+            if (ctor.Syntax.Initializer is { } init)
+                InspectSyntaxRoot(init, temp, context, queue);
+            if (body is not null)
+                InspectSyntaxRoot(body, temp, context, queue);
+            ctor.UsesMemoryArena |= temp.UsesMemoryArena;
+            ctor.UsesError |= temp.UsesError;
+        }
+    }
+
+    private static void ScanPendingProperties(HashSet<IPropertySymbol> scanned, MarkedContext context, Queue<MarkedMethodPlan> queue)
+    {
+        foreach (var prop in context.PropertyPlans.Values.ToList())
+        {
+            if (!scanned.Add(prop.Symbol))
+                continue;
+            var sym = prop.Symbol.GetMethod ?? prop.Symbol.SetMethod;
+            if (sym is null)
+                continue;
+            var temp = CreateTempPlanForScan(sym, prop.Model, prop.Owner, prop.UsesMemoryArena, prop.UsesError);
+            InspectSyntaxRoot(prop.Syntax, temp, context, queue);
+            prop.UsesMemoryArena |= temp.UsesMemoryArena;
+            prop.UsesError |= temp.UsesError;
+        }
+    }
+
+    private static MarkedMethodPlan CreateTempPlanForScan(IMethodSymbol sym, SemanticModel model, MarkedClassPlan owner, bool usesArena, bool usesError)
+    {
+        var syntax = SyntaxFactory.MethodDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)), sym.Name);
+        return new MarkedMethodPlan(sym, syntax, model, sym.Name, false, [], MarkedReturnKind.Void, null, [], ImmutableDictionary<string, CudaLoopOrder>.Empty)
+        {
+            IsInstanceMember = true,
+            OwnerClass = owner,
+            UsesMemoryArena = usesArena,
+            UsesError = usesError
+        };
+    }
+
+    private static void InspectSyntaxRoot(SyntaxNode body, MarkedMethodPlan temp, MarkedContext context, Queue<MarkedMethodPlan> queue)
+    {
+        CheckUnsupportedCheckedSyntax(body, temp.Model, context);
+        if (temp.Model.GetOperation(body) is not { } root)
+            return;
+        foreach (var node in root.DescendantsAndSelf())
+            InspectNode(node, temp, context, queue);
+    }
+
+    private static void AnalyzeAllLoops(MarkedContext context)
+    {
+        foreach (var method in context.Methods.Values)
+        {
+            if (!method.IsUnspecializedTemplate)
+                CudaMarkedLoopAdapter.Analyze(method, context);
+        }
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+        {
+            var spec = context.EmittedSpecializations[i];
+            CudaMarkedLoopAdapter.Analyze(spec, context);
+            if (spec.Parameters.Any(static p => p.Kind == MarkedParamKind.LocalListRef))
+                spec.ForceSingleThread = true;
+        }
+        CudaMarkedLoopAdapter.PropagateLoopFlagsFixpoint(context);
+    }
+
     private static void AssignDisambiguatedNames(MarkedContext context)
     {
         AssignEntryNames(context);
         AssignDeviceMethodNames(context);
         AssignStructNames(context);
+        AssignObjectMemberNames(context);
         AssignStaticNames(context);
+    }
+
+    private static void AssignObjectMemberNames(MarkedContext context)
+    {
+        var usedTypes = new HashSet<string>(context.StructNames.Values, StringComparer.Ordinal);
+        foreach (var plan in context.ClassList)
+        {
+            if (!context.StructNames.TryGetValue(plan.Symbol, out var name))
+            {
+                name = MakeUnique(SanitizeIdentifier(plan.Symbol.Name), usedTypes);
+                context.StructNames[plan.Symbol] = name;
+            }
+            plan.CudaName = name;
+        }
+        var usedCtors = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ctor in context.ConstructorPlans.Values)
+            ctor.CudaName = MakeUnique($"{ctor.Owner.CudaName}_ctor", usedCtors);
+        var usedProps = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in context.PropertyPlans.Values)
+        {
+            if (prop.Symbol.GetMethod is not null)
+                prop.GetterName = MakeUnique($"{prop.Owner.CudaName}_get_{prop.Symbol.Name}", usedProps);
+            if (prop.Symbol.SetMethod is not null)
+                prop.SetterName = MakeUnique($"{prop.Owner.CudaName}_set_{prop.Symbol.Name}", usedProps);
+        }
     }
 
     private static void AssignStaticNames(MarkedContext context)
@@ -212,7 +350,13 @@ internal static class CudaMarkedMethodTranspiler
     private static void AssignParameterNames(MarkedContext context)
     {
         foreach (var method in context.Methods.Values)
-        {
+            AssignSingleMethodParameterNames(method, context);
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            AssignSingleMethodParameterNames(context.EmittedSpecializations[i], context);
+    }
+
+    private static void AssignSingleMethodParameterNames(MarkedMethodPlan method, MarkedContext context)
+    {
             var reserved = new HashSet<string>(StringComparer.Ordinal)
             {
                 "result", "result_length", "result_count", "error"
@@ -241,7 +385,6 @@ internal static class CudaMarkedMethodTranspiler
                 updated.Add(p with { Name = name });
             }
             method.Parameters = updated.MoveToImmutable();
-        }
     }
 
     private static void AssignEntryNames(MarkedContext context)
@@ -318,7 +461,7 @@ internal static class CudaMarkedMethodTranspiler
         var path = new List<IMethodSymbol>();
         foreach (var method in context.Methods.Values)
         {
-            if (state.GetValueOrDefault(method.Symbol) == 0)
+            if (!method.IsUnspecializedTemplate && state.GetValueOrDefault(method.Symbol) == 0)
                 VisitForCycle(method, context, state, path);
         }
     }
@@ -445,18 +588,18 @@ internal static class CudaMarkedMethodTranspiler
         return builder.ToImmutable();
     }
 
-    private static MarkedParam CreateParam(IParameterSymbol param)
+    internal static MarkedParam CreateParam(IParameterSymbol param)
     {
         if (param.RefKind is RefKind.Ref or RefKind.Out && !IsSequenceType(param.Type, out _))
             return new MarkedParam(param, param.Name, MarkedParamKind.RefOrOutScalar, param.Type, false);
         if (param.Type is IArrayTypeSymbol { Rank: 2 } array2D)
             return new MarkedParam(param, param.Name, MarkedParamKind.Array2D, array2D.ElementType, true);
         if (IsSequenceType(param.Type, out var elemType))
-            return new MarkedParam(param, param.Name, MarkedParamKind.ReadOnlySequence, elemType, true);
+            return new MarkedParam(param, param.Name, MarkedParamKind.ReadOnlySequence, elemType, true, IsCollectionInterface(param.Type, out _));
         return new MarkedParam(param, param.Name, MarkedParamKind.Scalar, param.Type, true);
     }
 
-    private static (MarkedReturnKind Kind, ITypeSymbol? ElementType, ImmutableArray<MarkedTupleField> TupleFields)
+    internal static (MarkedReturnKind Kind, ITypeSymbol? ElementType, ImmutableArray<MarkedTupleField> TupleFields)
         ClassifyReturnType(ITypeSymbol returnType)
     {
         if (returnType.SpecialType == SpecialType.System_Void)
@@ -545,13 +688,14 @@ internal static class CudaMarkedMethodTranspiler
             return;
         }
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } named &&
-            !named.ContainingNamespace.ToDisplayString().StartsWith("System", StringComparison.Ordinal) &&
+            !IsSystemNamespace(named.ContainingNamespace) &&
             context.StructSet.Add(named))
         {
             foreach (var field in named.GetMembers().OfType<IFieldSymbol>().Where(static f => !f.IsStatic))
                 RegisterStructIfNeeded(field.Type, context);
             context.Structs.Add(named);
         }
+        RegisterUserType(type, context);
     }
 
     private static void InspectNode(
@@ -594,6 +738,20 @@ internal static class CudaMarkedMethodTranspiler
                 when IsIntegralType(comp.Type):
                 current.UsesError = true;
                 break;
+            case IThrowOperation:
+            case ITryOperation:
+                current.UsesError = true;
+                break;
+            default:
+                InspectPatch4Node(node, current, context);
+                break;
+        }
+    }
+
+    private static void InspectPatch4Node(IOperation node, MarkedMethodPlan current, MarkedContext context)
+    {
+        switch (node)
+        {
             case IObjectCreationOperation creation:
                 HandleObjectCreationDiscovery(creation, current, context);
                 break;
@@ -602,9 +760,20 @@ internal static class CudaMarkedMethodTranspiler
                 current.UsesError = true;
                 context.UsesMemoryArena = true;
                 break;
-            case IThrowOperation:
-            case ITryOperation:
-                current.UsesError = true;
+            case IPropertyReferenceOperation propRef
+                when !propRef.Property.IsStatic && IsUserObjectType(propRef.Property.ContainingType):
+                HandleInstancePropertyDiscovery(propRef, current, context);
+                break;
+            case IWithOperation withOp:
+                RegisterUserType(withOp.Type, context);
+                break;
+            case IIsTypeOperation isTypeOp:
+                RegisterUserType(isTypeOp.TypeOperand, context);
+                break;
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } eqBin
+                when eqBin.LeftOperand.Type is INamedTypeSymbol recType && recType.IsRecord && IsUserObjectType(recType):
+                RegisterUserType(recType, context);
+                context.RecordEqualityTypes.Add(recType);
                 break;
         }
     }
@@ -621,6 +790,35 @@ internal static class CudaMarkedMethodTranspiler
         return body.DescendantNodes().OfType<ReturnStatementSyntax>().Any(ret =>
             ret.Expression is IdentifierNameSyntax id &&
             SymbolEqualityComparer.Default.Equals(current.Model.GetSymbolInfo(id).Symbol, decl.Symbol));
+    }
+
+    private static void HandleInstancePropertyDiscovery(IPropertyReferenceOperation propRef, MarkedMethodPlan current, MarkedContext context)
+    {
+        var prop = propRef.Property;
+        var owner = RegisterUserType(prop.ContainingType, context);
+        if (owner is null || prop.IsIndexer || HasAutoBackingField(prop))
+            return;
+        if (prop.IsVirtual || prop.IsAbstract || prop.IsOverride)
+            current.UsesError = true;
+        if (!context.PropertyPlans.ContainsKey(prop) &&
+            prop.DeclaringSyntaxReferences.Length > 0 &&
+            prop.DeclaringSyntaxReferences[0].GetSyntax() is PropertyDeclarationSyntax syntax &&
+            context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
+        {
+            var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+            context.PropertyPlans[prop] = new MarkedPropertyPlan(prop, syntax, model, owner);
+        }
+    }
+
+    private static bool HasAutoBackingField(IPropertySymbol prop)
+    {
+        var members = prop.ContainingType.GetMembers();
+        for (var i = 0; i < members.Length; i++)
+        {
+            if (members[i] is IFieldSymbol f && SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, prop))
+                return true;
+        }
+        return false;
     }
 
     private static void HandleObjectCreationDiscovery(
@@ -651,10 +849,11 @@ internal static class CudaMarkedMethodTranspiler
             context.UsesNullable = true;
             return;
         }
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } named &&
-            !named.ContainingNamespace.ToDisplayString().StartsWith("System", StringComparison.Ordinal))
+        if (IsUserObjectType(type))
         {
-            RegisterStructIfNeeded(named, context);
+            var plan = RegisterUserType(type, context);
+            if (plan is not null)
+                HandleUserConstructorDiscovery(creation.Constructor, plan, current, context);
             return;
         }
         if (creation.Syntax.Ancestors().OfType<LockStatementSyntax>().Any() &&
@@ -666,6 +865,227 @@ internal static class CudaMarkedMethodTranspiler
             CudaDiagnostics.ManagedAllocation,
             creation.Syntax.GetLocation(),
             $"new {type.ToDisplayString()}()"));
+    }
+
+    private static void PropagateHeapAllocationFlags(MarkedContext context)
+    {
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var method in context.Methods.Values)
+            {
+                if (!method.IsUnspecializedTemplate && ScanBodyHeapAndObjectFlags(
+                    (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression, method.Model,
+                    method.UsesMemoryArena, method.UsesError, out var ma, out var er, context))
+                {
+                    if (ma && !method.UsesMemoryArena) { method.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
+                    if (er && !method.UsesError) { method.UsesError = true; changed = true; }
+                }
+            }
+            for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            {
+                var spec = context.EmittedSpecializations[i];
+                if (spec.Parameters.Any(static p => p.Kind == MarkedParamKind.LocalListRef) && !spec.UsesListHelper)
+                {
+                    spec.UsesListHelper = true;
+                    changed = true;
+                }
+                if (ScanBodyHeapAndObjectFlags(
+                    (SyntaxNode?)spec.Syntax.Body ?? spec.Syntax.ExpressionBody?.Expression, spec.Model,
+                    spec.UsesMemoryArena, spec.UsesError, out var ma, out var er, context))
+                {
+                    if (ma && !spec.UsesMemoryArena) { spec.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
+                    if (er && !spec.UsesError) { spec.UsesError = true; changed = true; }
+                }
+            }
+            if (PropagateCtorAndPropHeapFlags(context))
+                changed = true;
+        }
+    }
+
+    private static bool PropagateCtorAndPropHeapFlags(MarkedContext context)
+    {
+        var changed = false;
+        foreach (var ctor in context.ConstructorPlans.Values)
+        {
+            if (ctor.Owner.NeedsHeap && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+            if (PropagateBaseChainFlags(ctor, context))
+                changed = true;
+            if (ScanCtorInitAndFields(ctor, context))
+                changed = true;
+        }
+        foreach (var prop in context.PropertyPlans.Values)
+        {
+            if (prop.Owner.NeedsHeap && !prop.UsesError) { prop.UsesError = true; changed = true; }
+            if (ScanBodyHeapAndObjectFlags(prop.Syntax, prop.Model, prop.UsesMemoryArena, prop.UsesError, out var ma, out var er, context))
+            {
+                if (ma && !prop.UsesMemoryArena) { prop.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
+                if (er && !prop.UsesError) { prop.UsesError = true; changed = true; }
+            }
+            if (PropagateVirtualPropertyFlags(prop, context))
+                changed = true;
+        }
+        return changed;
+    }
+
+    private static bool PropagateBaseChainFlags(MarkedConstructorPlan ctor, MarkedContext context)
+    {
+        var changed = false;
+        for (var bp = ctor.Owner.BasePlan; bp is not null; bp = bp.BasePlan)
+        {
+            foreach (var baseCtor in context.ConstructorPlans.Values)
+            {
+                if (baseCtor.Owner == bp && baseCtor.Symbol.Parameters.Length == 0)
+                {
+                    if (baseCtor.UsesMemoryArena && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; changed = true; }
+                    if (baseCtor.UsesError && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+                }
+            }
+            if (ScanFieldInitializersHeapFlags(bp, ctor, context))
+                changed = true;
+        }
+        return changed;
+    }
+
+    private static bool PropagateVirtualPropertyFlags(MarkedPropertyPlan prop, MarkedContext context)
+    {
+        if (!prop.Symbol.IsVirtual && !prop.Symbol.IsAbstract && !prop.Symbol.IsOverride)
+            return false;
+        var changed = false;
+        var root = GetHierarchyRoot(prop.Owner);
+        foreach (var concrete in GetConcreteTypes(root))
+        {
+            var over = FindPropertyOverrideOnType(concrete.Symbol, prop.Symbol);
+            if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan))
+                continue;
+            if (overPlan.UsesMemoryArena && !prop.UsesMemoryArena) { prop.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
+            if (overPlan.UsesError && !prop.UsesError) { prop.UsesError = true; changed = true; }
+        }
+        return changed;
+    }
+
+    private static bool ScanCtorInitAndFields(MarkedConstructorPlan ctor, MarkedContext context)
+    {
+        var changed = false;
+        var root = (SyntaxNode?)ctor.Syntax.Body ?? ctor.Syntax.ExpressionBody?.Expression;
+        if (ScanBodyHeapAndObjectFlags(root, ctor.Model, ctor.UsesMemoryArena, ctor.UsesError, out var ma, out var er, context))
+        {
+            if (ma && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
+            if (er && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+        }
+        if (ctor.Syntax.Initializer is { } init && ctor.Model.GetSymbolInfo(init).Symbol is IMethodSymbol target &&
+            context.ConstructorPlans.TryGetValue(target, out var tp))
+        {
+            if (tp.UsesMemoryArena && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; changed = true; }
+            if (tp.UsesError && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+        }
+        if (ScanFieldInitializersHeapFlags(ctor.Owner, ctor, context))
+            changed = true;
+        return changed;
+    }
+
+    private static bool ScanFieldInitializersHeapFlags(MarkedClassPlan owner, MarkedConstructorPlan ctor, MarkedContext context)
+    {
+        var changed = false;
+        foreach (ref readonly var f in CollectionsMarshal.AsSpan(owner.DeclaredFields))
+        {
+            if (f.Initializer is not { } fInit)
+                continue;
+            var fModel = fInit.SyntaxTree == ctor.Model.SyntaxTree
+                ? ctor.Model
+                : ctor.Model.Compilation.GetSemanticModel(fInit.SyntaxTree);
+            if (ScanBodyHeapAndObjectFlags(fInit, fModel, ctor.UsesMemoryArena, ctor.UsesError, out var fma, out var fer, context))
+            {
+                if (fma && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
+                if (fer && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+            }
+        }
+        return changed;
+    }
+
+    private static bool ScanBodyHeapAndObjectFlags(
+        SyntaxNode? root, SemanticModel model, bool curArena, bool curError, out bool needArena, out bool needError, MarkedContext context)
+    {
+        needArena = curArena;
+        needError = curError;
+        if (root is null)
+            return false;
+        foreach (var node in root.DescendantNodesAndSelf())
+            ScanSingleNodeHeapFlags(node, model, ref needArena, ref needError, context);
+        return (needArena && !curArena) || (needError && !curError);
+    }
+
+    private static void ScanSingleNodeHeapFlags(
+        SyntaxNode node, SemanticModel model, ref bool needArena, ref bool needError, MarkedContext context)
+    {
+        if (node is BaseObjectCreationExpressionSyntax create)
+        {
+            var ct = model.GetTypeInfo(create).Type;
+            if (IsHeapClass(ct, context) || IsListType(ct)) { needArena = true; needError = true; }
+            if (model.GetSymbolInfo(create).Symbol is IMethodSymbol cs && context.ConstructorPlans.TryGetValue(cs, out var cp))
+            {
+                needArena |= cp.UsesMemoryArena;
+                needError |= cp.UsesError;
+            }
+        }
+        else if (node is WithExpressionSyntax we && IsHeapClass(model.GetTypeInfo(we).Type, context))
+        {
+            needArena = true;
+            needError = true;
+        }
+        else if (node is InvocationExpressionSyntax inv && model.GetSymbolInfo(inv).Symbol is IMethodSymbol ms &&
+                 context.Methods.TryGetValue(ms, out var mp))
+        {
+            needArena |= mp.UsesMemoryArena;
+            needError |= mp.UsesError;
+        }
+        else if (node is MemberAccessExpressionSyntax ma)
+        {
+            if (IsHeapClass(model.GetTypeInfo(ma.Expression).Type, context))
+                needError = true;
+            if (model.GetSymbolInfo(ma).Symbol is IPropertySymbol ps && context.PropertyPlans.TryGetValue(ps, out var pp))
+            {
+                needArena |= pp.UsesMemoryArena;
+                needError |= pp.UsesError;
+            }
+        }
+    }
+
+    private static void HandleUserConstructorDiscovery(IMethodSymbol? ctor, MarkedClassPlan owner, MarkedMethodPlan current, MarkedContext context)
+    {
+        _ = current;
+        RegisterBaseParameterlessCtor(owner, context);
+        if (ctor is null || ctor.IsImplicitlyDeclared || context.ConstructorPlans.ContainsKey(ctor))
+            return;
+        if (ctor.DeclaringSyntaxReferences.Length > 0 &&
+            ctor.DeclaringSyntaxReferences[0].GetSyntax() is ConstructorDeclarationSyntax syntax &&
+            context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
+        {
+            var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+            context.ConstructorPlans[ctor] = new MarkedConstructorPlan(ctor, syntax, model, owner);
+        }
+    }
+
+    private static void RegisterBaseParameterlessCtor(MarkedClassPlan owner, MarkedContext context)
+    {
+        for (var bp = owner.BasePlan; bp is not null; bp = bp.BasePlan)
+        {
+            var ctors = bp.Symbol.InstanceConstructors;
+            for (var i = 0; i < ctors.Length; i++)
+            {
+                var c = ctors[i];
+                if (c.Parameters.Length != 0 || c.IsImplicitlyDeclared || context.ConstructorPlans.ContainsKey(c))
+                    continue;
+                if (c.DeclaringSyntaxReferences.Length > 0 &&
+                    c.DeclaringSyntaxReferences[0].GetSyntax() is ConstructorDeclarationSyntax cs &&
+                    context.Compilation.ContainsSyntaxTree(cs.SyntaxTree))
+                {
+                    var m = context.Compilation.GetSemanticModel(cs.SyntaxTree, ignoreAccessibility: true);
+                    context.ConstructorPlans[c] = new MarkedConstructorPlan(c, cs, m, bp);
+                }
+            }
+        }
     }
 
     private static bool IsThrowOperand(IOperation op)
@@ -699,27 +1119,14 @@ internal static class CudaMarkedMethodTranspiler
         }
         if (IsSupportedIntrinsic(method))
         {
-            if (IsErrorThrowingIntrinsic(method))
-                current.UsesError = true;
-            if (IsListType(method.ContainingType) && string.Equals(method.Name, "Add", StringComparison.Ordinal))
-            {
-                current.UsesListHelper = true;
-                current.UsesError = true;
-                context.UsesListHelper = true;
-            }
+            RecordIntrinsicUsage(method, current, context);
             return;
         }
-        if (method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax syntax &&
+        if (method.DeclaringSyntaxReferences.Length > 0 &&
+            method.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax syntax &&
             context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
         {
-            current.Callees.Add(method);
-            if (!context.Methods.ContainsKey(method))
-            {
-                var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
-                var plan = CreateMethodPlan(method, syntax, model, isEntryPoint: false, context);
-                context.Methods[method] = plan;
-                queue.Enqueue(plan);
-            }
+            RegisterUserCallee(method, syntax, current, context, queue);
             return;
         }
         context.RefuseMethod(
@@ -728,6 +1135,55 @@ internal static class CudaMarkedMethodTranspiler
             invocation.Syntax.GetLocation(),
             "it has no C# source available to translate",
             "Call it before the marked method and pass the result as a parameter");
+    }
+
+    private static void RecordIntrinsicUsage(IMethodSymbol method, MarkedMethodPlan current, MarkedContext context)
+    {
+        if (IsErrorThrowingIntrinsic(method))
+            current.UsesError = true;
+        if (!IsListType(method.ContainingType))
+            return;
+        if (string.Equals(method.Name, "Add", StringComparison.Ordinal))
+        {
+            current.UsesListHelper = true;
+            current.UsesError = true;
+            context.UsesListHelper = true;
+        }
+        else if (string.Equals(method.Name, "ToArray", StringComparison.Ordinal))
+        {
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesMemoryArena = true;
+        }
+        else if (method.Name is "Contains" or "IndexOf")
+        {
+            context.UsesListSearchHelpers = true;
+        }
+    }
+
+    private static void RegisterUserCallee(
+        IMethodSymbol method,
+        MethodDeclarationSyntax syntax,
+        MarkedMethodPlan current,
+        MarkedContext context,
+        Queue<MarkedMethodPlan> queue)
+    {
+        current.Callees.Add(method);
+        if (context.Methods.ContainsKey(method))
+            return;
+        var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+        MarkedMethodPlan plan;
+        if (!method.IsStatic && IsUserObjectType(method.ContainingType))
+        {
+            var owner = RegisterUserType(method.ContainingType, context)!;
+            plan = CreateInstanceMethodPlan(method, syntax, model, owner, context);
+        }
+        else
+        {
+            plan = CreateMethodPlan(method, syntax, model, isEntryPoint: false, context);
+        }
+        context.Methods[method] = plan;
+        queue.Enqueue(plan);
     }
 
     private static void HandleStaticFieldDiscovery(
@@ -912,19 +1368,9 @@ internal static class CudaMarkedMethodTranspiler
     private static void RunCombinedMutabilityStaticAndErrorFixpoint(MarkedContext context)
     {
         foreach (var method in context.Methods.Values)
-        {
-            if (method.IsEntryPoint && method.ReturnKind == MarkedReturnKind.Sequence)
-                method.UsesError = true;
-            var body = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
-            if (body is null || method.Model.GetOperation(body) is not { } root)
-                continue;
-            var written = CollectWrittenParameters(root);
-            for (var i = 0; i < method.Parameters.Length; i++)
-            {
-                if (written.Contains(method.Parameters[i].Symbol))
-                    method.WrittenParamIndices.Add(i);
-            }
-        }
+            CollectMethodWrittenParams(method);
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            CollectMethodWrittenParams(context.EmittedSpecializations[i]);
 
         var changed = true;
         while (changed)
@@ -939,6 +1385,28 @@ internal static class CudaMarkedMethodTranspiler
 
         foreach (var method in context.Methods.Values)
             ApplyWrittenParameterKinds(method);
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            ApplyWrittenParameterKinds(context.EmittedSpecializations[i]);
+    }
+
+    private static void CollectMethodWrittenParams(MarkedMethodPlan method)
+    {
+        if (method.IsEntryPoint && method.ReturnKind == MarkedReturnKind.Sequence)
+            method.UsesError = true;
+        for (var i = 0; i < method.Parameters.Length; i++)
+        {
+            if (method.Parameters[i].IsInterfaceSequence || method.Parameters[i].Kind == MarkedParamKind.LocalListRef)
+                method.UsesError = true;
+        }
+        var body = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
+        if (body is null || method.Model.GetOperation(body) is not { } root)
+            return;
+        var written = CollectWrittenParameters(root);
+        for (var i = 0; i < method.Parameters.Length; i++)
+        {
+            if (written.Contains(method.Parameters[i].Symbol))
+                method.WrittenParamIndices.Add(i);
+        }
     }
 
     private static bool PropagateFromMethodCalls(MarkedMethodPlan method, MarkedContext context)
@@ -958,33 +1426,41 @@ internal static class CudaMarkedMethodTranspiler
 
         foreach (var calleeSymbol in method.Callees)
         {
-            if (!context.Methods.TryGetValue(calleeSymbol, out var callee))
-                continue;
-            if (callee.UsesError && !method.UsesError)
-            {
-                method.UsesError = true;
+            if (context.Methods.TryGetValue(calleeSymbol, out var callee) && PropagateCalleeFlags(method, callee))
                 changed = true;
-            }
-            if (callee.UsesMemoryArena && !method.UsesMemoryArena)
+        }
+        if (body is not null)
+        {
+            foreach (var inv in body.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
             {
-                method.UsesMemoryArena = true;
-                changed = true;
-            }
-            if (callee.UsesListHelper && !method.UsesListHelper)
-            {
-                method.UsesListHelper = true;
-                changed = true;
-            }
-            if (callee.WritesAnyStatic && !method.WritesAnyStatic)
-            {
-                method.WritesAnyStatic = true;
-                changed = true;
-            }
-            foreach (var sym in callee.UsedStaticSymbols)
-            {
-                if (method.UsedStaticSymbols.Add(sym))
+                if (context.CallTargets.TryGetValue((method.Symbol, method.SpecializationKey, inv), out var spec) && PropagateCalleeFlags(method, spec))
                     changed = true;
             }
+        }
+        if (method.IsInstanceMember && method.OwnerClass is not null && (method.Symbol.IsVirtual || method.Symbol.IsAbstract || method.Symbol.IsOverride))
+        {
+            var root = GetHierarchyRoot(method.OwnerClass);
+            foreach (var concrete in GetConcreteTypes(root))
+            {
+                var impl = FindOverrideOnType(concrete.Symbol, method.Symbol);
+                if (impl is not null && context.Methods.TryGetValue(impl, out var implPlan) && PropagateCalleeFlags(method, implPlan))
+                    changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static bool PropagateCalleeFlags(MarkedMethodPlan method, MarkedMethodPlan callee)
+    {
+        var changed = false;
+        if (callee.UsesError && !method.UsesError) { method.UsesError = true; changed = true; }
+        if (callee.UsesMemoryArena && !method.UsesMemoryArena) { method.UsesMemoryArena = true; changed = true; }
+        if (callee.UsesListHelper && !method.UsesListHelper) { method.UsesListHelper = true; changed = true; }
+        if (callee.WritesAnyStatic && !method.WritesAnyStatic) { method.WritesAnyStatic = true; changed = true; }
+        foreach (var sym in callee.UsedStaticSymbols)
+        {
+            if (method.UsedStaticSymbols.Add(sym))
+                changed = true;
         }
         return changed;
     }
@@ -1074,7 +1550,7 @@ internal static class CudaMarkedMethodTranspiler
                     MarkWrittenParam(invocation.Arguments[0].Value, written);
                     break;
                 case IInvocationOperation invocation
-                    when IsListType(invocation.TargetMethod.ContainingType) &&
+                    when (IsListType(invocation.TargetMethod.ContainingType) || IsCollectionInterface(invocation.TargetMethod.ContainingType, out _)) &&
                          invocation.TargetMethod.Name is "Add" or "Clear" &&
                          invocation.Instance is IParameterReferenceOperation listParam:
                     written.Add(listParam.Parameter);
@@ -1155,7 +1631,7 @@ internal static class CudaMarkedMethodTranspiler
             _ when IsNullableType(method.ContainingType) &&
                    string.Equals(method.Name, "GetValueOrDefault", StringComparison.Ordinal) => true,
             _ when IsListType(method.ContainingType) &&
-                   method.Name is "Add" or "Clear" => true,
+                   method.Name is "Add" or "Clear" or "Contains" or "IndexOf" or "ToArray" => true,
             _ => false
         };
     }
@@ -1212,7 +1688,8 @@ internal static class CudaMarkedMethodTranspiler
                 emitter.BuildKernelManifestParameters(method)))
             .ToImmutableArray();
         var functions = context.Methods.Values
-            .Where(static m => !m.IsEntryPoint)
+            .Where(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate && !m.IsInstanceMember)
+            .Concat(context.EmittedSpecializations)
             .Select(method => new CudaManifestFunction(
                 method.EmittedName,
                 $"{method.Symbol.ContainingType?.ToDisplayString()}.{method.Symbol.Name}",
