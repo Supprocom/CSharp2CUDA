@@ -1,9 +1,14 @@
+using System.Globalization;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
 public sealed class CudaUnrollTests
 {
+    private const string InvalidFactorMessage = "Cuda.Unroll takes no argument or a constant of 1 or more";
+    private const string InvalidPlacementMessage = "Cuda.Unroll must stand directly before a loop, once";
+    private const string AnyOrderHandWrittenMessage = "Cuda.AnyOrder works only in a method with [TranspileToCUDA]";
+
     private static readonly CudaTranspilationOptions NoLineDirectives = new()
     {
         EmitLineDirectives = false,
@@ -26,6 +31,15 @@ public sealed class CudaUnrollTests
             }
             """,
             options);
+
+    private static void AssertRefusedWithMessage(CudaTranspilationResult result, string id, string expectedMessage)
+    {
+        CudaTestCompiler.AssertRefused(result, id);
+        Assert.Contains(
+            result.Diagnostics,
+            d => string.Equals(d.Id, id, StringComparison.Ordinal) &&
+                 d.GetMessage(CultureInfo.InvariantCulture).Contains(expectedMessage, StringComparison.Ordinal));
+    }
 
     private static string[] NonEmptyTrimmedLines(string source) =>
         source.Replace("\r\n", "\n", StringComparison.Ordinal)
@@ -85,17 +99,26 @@ public sealed class CudaUnrollTests
     }
 
     [Fact]
-    public void Row4UnrollZeroOnDoWhileEmitsDirectlyAboveLoweredLoopHeader()
+    public void Row4UnrollZeroReportsCS2CUDA066WithMinimumOneMessage()
     {
         var result = TranspileBody("""
             Cuda.Unroll(0);
             do n--; while (n > 0);
             """, NoLineDirectives);
+        AssertRefusedWithMessage(result, "CS2CUDA066", InvalidFactorMessage);
+    }
+
+    [Fact]
+    public void UnrollOneOnDoWhileEmitsDirectlyAboveLoweredLoopHeader()
+    {
+        var result = TranspileBody("""
+            Cuda.Unroll(1);
+            do n--; while (n > 0);
+            """, NoLineDirectives);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         var lines = NonEmptyTrimmedLines(result.Source);
-        var pragmaIndex = Array.IndexOf(lines, "#pragma unroll 0");
+        var pragmaIndex = Array.IndexOf(lines, "#pragma unroll 1");
         Assert.True(pragmaIndex >= 0, result.Source);
-        // CudaCppBodyEmitter lowers do-while to while (true) with a trailing break check.
         Assert.Equal("while (true)", lines[pragmaIndex + 1]);
     }
 
@@ -121,7 +144,7 @@ public sealed class CudaUnrollTests
             for (int i = 0; i < 8; i++)
                 a[i] = i;
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA066");
+        AssertRefusedWithMessage(result, "CS2CUDA066", InvalidFactorMessage);
     }
 
     [Fact]
@@ -132,7 +155,7 @@ public sealed class CudaUnrollTests
             for (int i = 0; i < 8; i++)
                 a[i] = i;
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA066");
+        AssertRefusedWithMessage(result, "CS2CUDA066", InvalidFactorMessage);
     }
 
     [Fact]
@@ -142,7 +165,7 @@ public sealed class CudaUnrollTests
             Cuda.Unroll();
             a[0] = 1;
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA066");
+        AssertRefusedWithMessage(result, "CS2CUDA066", InvalidPlacementMessage);
     }
 
     [Fact]
@@ -190,6 +213,44 @@ public sealed class CudaUnrollTests
             for (int i = 0; i < 8; i++)
                 a[i] = i;
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA066");
+        AssertRefusedWithMessage(result, "CS2CUDA066", InvalidPlacementMessage);
+    }
+
+    [Fact]
+    public void AnyOrderInsideCudaGlobalReportsCS2CUDA066()
+    {
+        var result = TranspileBody("""
+            Cuda.AnyOrder();
+            for (int i = 0; i < 8; i++)
+                a[i] = i;
+            """);
+        AssertRefusedWithMessage(result, "CS2CUDA066", AnyOrderHandWrittenMessage);
+    }
+
+    [Fact]
+    public void AnyOrderInsideCudaDeviceReportsCS2CUDA066()
+    {
+        var result = CudaTestCompiler.Transpile("""
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaDevice]
+                private static void Fill(int* a, int n)
+                {
+                    Cuda.AnyOrder();
+                    for (int i = 0; i < n; i++)
+                        a[i] = i;
+                }
+
+                [CudaGlobal(Name = "k")]
+                public static void K(int* a, int n)
+                {
+                    Fill(a, n);
+                }
+            }
+            """);
+        AssertRefusedWithMessage(result, "CS2CUDA066", AnyOrderHandWrittenMessage);
     }
 }
