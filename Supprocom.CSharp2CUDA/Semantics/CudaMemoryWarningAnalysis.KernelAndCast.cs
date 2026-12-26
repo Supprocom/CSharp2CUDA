@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -46,13 +45,11 @@ internal sealed partial class CudaMemoryWarningAnalysis
             return;
         if (!state.ReportedRaces.Add(pointerArg.Syntax.Span))
             return;
-        var targetText = pointerArg.Syntax.ToString().Trim();
-        var suggestion = BuildRaceSuggestion(pointerArg, state);
         diagnostics.Add(Diagnostic.Create(
             CudaDiagnostics.KernelDataRace,
             pointerArg.Syntax.GetLocation(),
-            targetText,
-            suggestion));
+            pointerArg.Syntax.ToString().Trim(),
+            BuildRaceSuggestion(pointerArg, state)));
     }
 
     private void CheckRaceOnWrite(IOperation target, FunctionState state)
@@ -65,21 +62,18 @@ internal sealed partial class CudaMemoryWarningAnalysis
             return;
         if (!state.ReportedRaces.Add(target.Syntax.Span))
             return;
-
-        var targetText = target.Syntax.ToString().Trim();
-        var suggestion = BuildRaceSuggestion(target, state);
         diagnostics.Add(Diagnostic.Create(
             CudaDiagnostics.KernelDataRace,
             target.Syntax.GetLocation(),
-            targetText,
-            suggestion));
+            target.Syntax.ToString().Trim(),
+            BuildRaceSuggestion(target, state)));
     }
 
     private static bool IsGlobalOrSharedWriteTarget(IOperation target, FunctionState state)
     {
         var unwrapped = UnwrapExpression(target);
         if (unwrapped is ILocalReferenceOperation localRef)
-            return state.SharedLocals.Contains(localRef.Local) || state.SharedViewLocals.Contains(localRef.Local);
+            return state.SharedScalarLocals.Contains(localRef.Local);
         if (CudaStorageAnalysis.IsPointerElement(unwrapped) &&
             unwrapped.Syntax is ElementAccessExpressionSyntax element &&
             state.Function.Model.GetOperation(element.Expression) is { } baseOp)
@@ -93,19 +87,17 @@ internal sealed partial class CudaMemoryWarningAnalysis
         if (unwrapped is IPropertyReferenceOperation { Property.IsIndexer: true, Instance: { } propBase })
             return IsGlobalPointerSource(propBase, state) || IsSharedSource(propBase, state);
         if (CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
-            unwrapped.Syntax is PrefixUnaryExpressionSyntax prefix &&
-            state.Function.Model.GetOperation(prefix.Operand) is { } operand)
+            unwrapped.ChildOperations.FirstOrDefault() is { } operand)
         {
             return IsGlobalPointerSource(operand, state) || IsSharedSource(operand, state);
         }
-        if (unwrapped is IFieldReferenceOperation { Instance: { } instance } field &&
-            CudaStorageAnalysis.IsPointerMember(field))
+        if (unwrapped is IFieldReferenceOperation { Instance: { } instance } field)
         {
-            return IsGlobalPointerSource(instance, state) || IsSharedSource(instance, state);
+            return CudaStorageAnalysis.IsPointerMember(field)
+                ? IsGlobalPointerSource(instance, state) || IsSharedSource(instance, state)
+                : IsGlobalOrSharedWriteTarget(instance, state);
         }
-        if (TryGetEmulationSharedInfo(unwrapped, out _, out _))
-            return true;
-        return false;
+        return TryGetEmulationSharedInfo(unwrapped, out _, out _);
     }
 
     private static bool IsGlobalPointerSource(IOperation operation, FunctionState state)
@@ -162,13 +154,16 @@ internal sealed partial class CudaMemoryWarningAnalysis
             return (propIndexer.Instance is not null && IsThreadVarying(propIndexer.Instance, state)) ||
                 propIndexer.Arguments.Any(argument => IsThreadVarying(argument.Value, state));
         if (CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
-            unwrapped.Syntax is PrefixUnaryExpressionSyntax prefix &&
-            state.Function.Model.GetOperation(prefix.Operand) is { } operand)
+            unwrapped.ChildOperations.FirstOrDefault() is { } operand)
         {
             return IsThreadVarying(operand, state);
         }
-        if (unwrapped is IFieldReferenceOperation { Instance: { } instance })
-            return IsThreadVarying(instance, state);
+        if (unwrapped is IFieldReferenceOperation { Instance: { } instance } field)
+        {
+            return CudaStorageAnalysis.IsPointerMember(field)
+                ? IsThreadVarying(instance, state)
+                : IsAddressThreadVarying(instance, state);
+        }
         return false;
     }
 
@@ -197,6 +192,45 @@ internal sealed partial class CudaMemoryWarningAnalysis
         return false;
     }
 
+    private bool IsIntraBlockThreadVarying(IOperation operation, FunctionState state)
+    {
+        foreach (var node in operation.DescendantsAndSelf())
+        {
+            switch (node)
+            {
+                case IPropertyReferenceOperation property
+                    when plan.IsIntraBlockThreadMember(property.Property, property.Instance):
+                    return true;
+                case IFieldReferenceOperation field
+                    when field.Instance is IPropertyReferenceOperation parent &&
+                         plan.IsIntraBlockThreadProperty(parent.Property):
+                    return true;
+                case ILocalReferenceOperation localRef
+                    when IsLocalIntraBlockVarying(localRef.Local, state):
+                    return true;
+                case IInvocationOperation invocation
+                    when CudaEmulationMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var emulation) &&
+                         string.Equals(emulation.Name, "__lane_id", StringComparison.Ordinal):
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private bool IsLocalIntraBlockVarying(ILocalSymbol local, FunctionState state)
+    {
+        foreach (var reference in local.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
+                state.Function.Model.GetOperation(init) is { } op &&
+                IsIntraBlockThreadVarying(op, state))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private bool IsSingleThreadGuard(IOperation condition, FunctionState state)
     {
         var unwrapped = UnwrapExpression(condition);
@@ -204,13 +238,13 @@ internal sealed partial class CudaMemoryWarningAnalysis
             return IsSingleThreadGuard(andOp.LeftOperand, state) || IsSingleThreadGuard(andOp.RightOperand, state);
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } eq)
         {
-            return (IsThreadVarying(eq.LeftOperand, state) && TryGetConstantInt(eq.RightOperand, out _)) ||
-                (IsThreadVarying(eq.RightOperand, state) && TryGetConstantInt(eq.LeftOperand, out _));
+            return (IsIntraBlockThreadVarying(eq.LeftOperand, state) && TryGetConstantInt(eq.RightOperand, out _)) ||
+                (IsIntraBlockThreadVarying(eq.RightOperand, state) && TryGetConstantInt(eq.LeftOperand, out _));
         }
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan } lt)
-            return IsThreadVarying(lt.LeftOperand, state) && TryGetConstantInt(lt.RightOperand, out var bound) && bound == 1;
+            return IsIntraBlockThreadVarying(lt.LeftOperand, state) && TryGetConstantInt(lt.RightOperand, out var bound) && bound == 1;
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThanOrEqual } le)
-            return IsThreadVarying(le.LeftOperand, state) && TryGetConstantInt(le.RightOperand, out var bound) && bound == 0;
+            return IsIntraBlockThreadVarying(le.LeftOperand, state) && TryGetConstantInt(le.RightOperand, out var bound) && bound == 0;
         return false;
     }
 
@@ -221,16 +255,15 @@ internal sealed partial class CudaMemoryWarningAnalysis
             return IsSingleThreadDisqualifyingGuard(orOp.LeftOperand, state) || IsSingleThreadDisqualifyingGuard(orOp.RightOperand, state);
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.NotEquals } ne)
         {
-            return (IsThreadVarying(ne.LeftOperand, state) && TryGetConstantInt(ne.RightOperand, out _)) ||
-                (IsThreadVarying(ne.RightOperand, state) && TryGetConstantInt(ne.LeftOperand, out _));
+            return (IsIntraBlockThreadVarying(ne.LeftOperand, state) && TryGetConstantInt(ne.RightOperand, out _)) ||
+                (IsIntraBlockThreadVarying(ne.RightOperand, state) && TryGetConstantInt(ne.LeftOperand, out _));
         }
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.GreaterThan } gt)
-            return IsThreadVarying(gt.LeftOperand, state) && TryGetConstantInt(gt.RightOperand, out var bound) && bound == 0;
+            return IsIntraBlockThreadVarying(gt.LeftOperand, state) && TryGetConstantInt(gt.RightOperand, out var bound) && bound == 0;
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.GreaterThanOrEqual } ge)
-            return IsThreadVarying(ge.LeftOperand, state) && TryGetConstantInt(ge.RightOperand, out var bound) && bound == 1;
-        if (unwrapped is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } notOp)
-            return IsSingleThreadGuard(notOp.Operand, state);
-        return false;
+            return IsIntraBlockThreadVarying(ge.LeftOperand, state) && TryGetConstantInt(ge.RightOperand, out var bound) && bound == 1;
+        return unwrapped is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } notOp &&
+            IsSingleThreadGuard(notOp.Operand, state);
     }
 
     private static bool HasOnlySingleValueClauses(ISwitchCaseOperation section) =>
@@ -239,14 +272,17 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static string BuildRaceSuggestion(IOperation target, FunctionState state)
     {
+        var unwrapped = UnwrapExpression(target);
+        if (unwrapped is ILocalReferenceOperation localRef && state.SharedScalarLocals.Contains(localRef.Local))
+            return "Let one thread write, or use a function such as Cuda.AtomicAdd";
         var indexExpression = UsesEmulationSyntax(state.Function.Syntax.Node)
             ? "CudaCalls.threadIdx.x"
             : "Cuda.ThreadIdx.X";
         if (target.Syntax is ElementAccessExpressionSyntax element)
-            return $"{element.Expression}[{indexExpression}]";
+            return $"Write to '{element.Expression}[{indexExpression}]', let one thread write, or use a function such as Cuda.AtomicAdd";
         if (target.Syntax is PrefixUnaryExpressionSyntax prefix && prefix.IsKind(SyntaxKind.PointerIndirectionExpression))
-            return $"{prefix.Operand}[{indexExpression}]";
-        return $"a per-thread element using {indexExpression}";
+            return $"Write to '{prefix.Operand}[{indexExpression}]', let one thread write, or use a function such as Cuda.AtomicAdd";
+        return $"Write to a per-thread element using {indexExpression}, let one thread write, or use a function such as Cuda.AtomicAdd";
     }
 
     private static bool UsesEmulationSyntax(SyntaxNode node) =>
@@ -255,18 +291,17 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private void CheckMisalignedCast(IOperation operation, FunctionState state)
     {
-        if (operation is not IConversionOperation { Type: IPointerTypeSymbol targetPointer } conversion)
+        if (operation is not IConversionOperation { Type: IPointerTypeSymbol targetPointer } conversion ||
+            conversion.IsImplicit)
+        {
             return;
-        if (conversion.IsImplicit)
-            return;
+        }
         if (!plan.TryGetTypeLayout(targetPointer.PointedAtType, out _, out var targetAlign) || targetAlign <= 1)
             return;
         if (ResolvePointerAlignment(conversion.Operand, state) is not { } info)
             return;
         var remainder = ((info.Offset % targetAlign) + targetAlign) % targetAlign;
-        if (remainder == 0)
-            return;
-        if (!state.ReportedMisaligned.Add(conversion.Syntax.Span))
+        if (remainder == 0 || !state.ReportedMisaligned.Add(conversion.Syntax.Span))
             return;
 
         diagnostics.Add(Diagnostic.Create(
@@ -279,36 +314,32 @@ internal sealed partial class CudaMemoryWarningAnalysis
             info.BaseAlignment));
     }
 
-    private AlignmentInfo? ResolvePointerAlignment(IOperation operation, FunctionState state)
+    private AlignmentInfo? ResolvePointerAlignment(IOperation operation, FunctionState state) => operation switch
     {
-        switch (operation)
+        IParenthesizedOperation parenthesized => ResolvePointerAlignment(parenthesized.Operand, state),
+        IConversionOperation { Type: IPointerTypeSymbol } cast => ResolvePointerAlignment(cast.Operand, state),
+        IConversionOperation { Operand.Type: IPointerTypeSymbol } toInt => ResolvePointerAlignment(toInt.Operand, state),
+        ILocalReferenceOperation localRef => ResolveLocalAlignment(localRef.Local, state),
+        IParameterReferenceOperation paramRef
+            when paramRef.Parameter.Type is IPointerTypeSymbol paramPtr &&
+                 plan.TryGetTypeLayout(paramPtr.PointedAtType, out _, out var paramAlign) =>
+            new AlignmentInfo(paramAlign, 0),
+        IAddressOfOperation address => ResolveAddressAlignment(address.Reference, state),
+        IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary =>
+            ResolveBinaryAlignment(binary, state),
+        _ => null
+    };
+
+    private AlignmentInfo? ResolveLocalAlignment(ILocalSymbol local, FunctionState state)
+    {
+        if (state.Alignments.TryGetValue(local, out var existing))
+            return existing;
+        if (local.Type is IPointerTypeSymbol localPtr &&
+            plan.TryGetTypeLayout(localPtr.PointedAtType, out _, out var localAlign))
         {
-            case IParenthesizedOperation parenthesized:
-                return ResolvePointerAlignment(parenthesized.Operand, state);
-            case IConversionOperation { Type: IPointerTypeSymbol } cast:
-                return ResolvePointerAlignment(cast.Operand, state);
-            case IConversionOperation { Operand.Type: IPointerTypeSymbol } toInt:
-                return ResolvePointerAlignment(toInt.Operand, state);
-            case ILocalReferenceOperation localRef:
-                if (state.Alignments.TryGetValue(localRef.Local, out var existing))
-                    return existing;
-                if (localRef.Local.Type is IPointerTypeSymbol localPtr &&
-                    plan.TryGetTypeLayout(localPtr.PointedAtType, out _, out var localAlign))
-                {
-                    return new AlignmentInfo(localAlign, 0);
-                }
-                return null;
-            case IParameterReferenceOperation paramRef
-                when paramRef.Parameter.Type is IPointerTypeSymbol paramPtr &&
-                     plan.TryGetTypeLayout(paramPtr.PointedAtType, out _, out var paramAlign):
-                return new AlignmentInfo(paramAlign, 0);
-            case IAddressOfOperation address:
-                return ResolveAddressAlignment(address.Reference, state);
-            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary:
-                return ResolveBinaryAlignment(binary, state);
-            default:
-                return null;
+            return new AlignmentInfo(localAlign, 0);
         }
+        return null;
     }
 
     private AlignmentInfo? ResolveAddressAlignment(IOperation reference, FunctionState state)
@@ -360,4 +391,144 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static bool IsViewOrSpanType(ITypeSymbol? type) =>
         type is INamedTypeSymbol named && named.Name is "Span" or "ReadOnlySpan";
+
+    private sealed partial class FunctionState
+    {
+        public FunctionState Clone() => new(Function)
+        {
+            IsThreadGuarded = IsThreadGuarded,
+            ScopeDepth = ScopeDepth,
+            LocalDepths = new(LocalDepths, SymbolEqualityComparer.Default),
+            KnownLengths = new(KnownLengths, SymbolEqualityComparer.Default),
+            Alignments = new(Alignments, SymbolEqualityComparer.Default),
+            Aliases = new(Aliases, SymbolEqualityComparer.Default),
+            UninitializedKeys = new(UninitializedKeys),
+            InitializedKeys = [.. InitializedKeys],
+            PendingBarrierInitKeys = [.. PendingBarrierInitKeys],
+            PointsTo = CloneTargetSets(PointsTo),
+            DeadLocals = new(DeadLocals, SymbolEqualityComparer.Default),
+            DanglingLocals = new(DanglingLocals, SymbolEqualityComparer.Default),
+            SharedLocals = new(SharedLocals, SymbolEqualityComparer.Default),
+            SharedScalarLocals = new(SharedScalarLocals, SymbolEqualityComparer.Default),
+            SharedViewLocals = new(SharedViewLocals, SymbolEqualityComparer.Default),
+            GlobalLocals = new(GlobalLocals, SymbolEqualityComparer.Default),
+            ThreadVaryingLocals = ThreadVaryingLocals,
+            ReportedOob = ReportedOob,
+            ReportedUninitialized = ReportedUninitialized,
+            ReportedDangling = ReportedDangling,
+            ReportedRaces = ReportedRaces,
+            ReportedMisaligned = ReportedMisaligned
+        };
+
+        public void Adopt(FunctionState other)
+        {
+            IsThreadGuarded = other.IsThreadGuarded;
+            ScopeDepth = other.ScopeDepth;
+            LocalDepths = other.LocalDepths;
+            KnownLengths = other.KnownLengths;
+            Alignments = other.Alignments;
+            Aliases = other.Aliases;
+            UninitializedKeys = other.UninitializedKeys;
+            InitializedKeys = other.InitializedKeys;
+            PendingBarrierInitKeys = other.PendingBarrierInitKeys;
+            PointsTo = other.PointsTo;
+            DeadLocals = other.DeadLocals;
+            DanglingLocals = other.DanglingLocals;
+            SharedLocals = other.SharedLocals;
+            SharedScalarLocals = other.SharedScalarLocals;
+            SharedViewLocals = other.SharedViewLocals;
+            GlobalLocals = other.GlobalLocals;
+        }
+
+        public static FunctionState Join(FunctionState left, FunctionState right)
+        {
+            var joined = new FunctionState(left.Function)
+            {
+                IsThreadGuarded = left.IsThreadGuarded && right.IsThreadGuarded,
+                ScopeDepth = Math.Min(left.ScopeDepth, right.ScopeDepth),
+                LocalDepths = IntersectEqual(left.LocalDepths, right.LocalDepths, SymbolEqualityComparer.Default),
+                KnownLengths = IntersectEqual(left.KnownLengths, right.KnownLengths, SymbolEqualityComparer.Default),
+                Alignments = IntersectEqual(left.Alignments, right.Alignments, SymbolEqualityComparer.Default),
+                Aliases = IntersectEqual(left.Aliases, right.Aliases, SymbolEqualityComparer.Default),
+                UninitializedKeys = UnionDictionary(left.UninitializedKeys, right.UninitializedKeys),
+                InitializedKeys = left.InitializedKeys.Intersect(right.InitializedKeys).ToHashSet(),
+                PendingBarrierInitKeys = left.PendingBarrierInitKeys.Intersect(right.PendingBarrierInitKeys).ToHashSet(),
+                PointsTo = UnionTargetSets(left.PointsTo, right.PointsTo),
+                DeadLocals = UnionSet(left.DeadLocals, right.DeadLocals),
+                DanglingLocals = UnionDictionary(left.DanglingLocals, right.DanglingLocals, SymbolEqualityComparer.Default),
+                SharedLocals = UnionSet(left.SharedLocals, right.SharedLocals),
+                SharedScalarLocals = UnionSet(left.SharedScalarLocals, right.SharedScalarLocals),
+                SharedViewLocals = UnionSet(left.SharedViewLocals, right.SharedViewLocals),
+                GlobalLocals = UnionSet(left.GlobalLocals, right.GlobalLocals),
+                ThreadVaryingLocals = left.ThreadVaryingLocals,
+                ReportedOob = left.ReportedOob,
+                ReportedUninitialized = left.ReportedUninitialized,
+                ReportedDangling = left.ReportedDangling,
+                ReportedRaces = left.ReportedRaces,
+                ReportedMisaligned = left.ReportedMisaligned
+            };
+            return joined;
+        }
+
+        private static Dictionary<TKey, TValue> IntersectEqual<TKey, TValue>(
+            Dictionary<TKey, TValue> left,
+            Dictionary<TKey, TValue> right,
+            IEqualityComparer<TKey> comparer) where TKey : notnull
+        {
+            var result = new Dictionary<TKey, TValue>(comparer);
+            foreach (var (key, value) in left)
+            {
+                if (right.TryGetValue(key, out var otherValue) &&
+                    EqualityComparer<TValue>.Default.Equals(value, otherValue))
+                {
+                    result[key] = value;
+                }
+            }
+            return result;
+        }
+
+        private static Dictionary<TKey, TValue> UnionDictionary<TKey, TValue>(
+            Dictionary<TKey, TValue> left,
+            Dictionary<TKey, TValue> right,
+            IEqualityComparer<TKey>? comparer = null) where TKey : notnull
+        {
+            var result = comparer is null ? new Dictionary<TKey, TValue>(left) : new Dictionary<TKey, TValue>(left, comparer);
+            foreach (var (key, value) in right)
+                result.TryAdd(key, value);
+            return result;
+        }
+
+        private static HashSet<ILocalSymbol> UnionSet(HashSet<ILocalSymbol> left, HashSet<ILocalSymbol> right)
+        {
+            var result = new HashSet<ILocalSymbol>(left, SymbolEqualityComparer.Default);
+            result.UnionWith(right);
+            return result;
+        }
+
+        private static Dictionary<ILocalSymbol, HashSet<ILocalSymbol>> CloneTargetSets(
+            Dictionary<ILocalSymbol, HashSet<ILocalSymbol>> source)
+        {
+            var result = new Dictionary<ILocalSymbol, HashSet<ILocalSymbol>>(SymbolEqualityComparer.Default);
+            foreach (var (key, targets) in source)
+                result[key] = new HashSet<ILocalSymbol>(targets, SymbolEqualityComparer.Default);
+            return result;
+        }
+
+        private static Dictionary<ILocalSymbol, HashSet<ILocalSymbol>> UnionTargetSets(
+            Dictionary<ILocalSymbol, HashSet<ILocalSymbol>> left,
+            Dictionary<ILocalSymbol, HashSet<ILocalSymbol>> right)
+        {
+            var result = new Dictionary<ILocalSymbol, HashSet<ILocalSymbol>>(SymbolEqualityComparer.Default);
+            foreach (var (key, targets) in left)
+                result[key] = new HashSet<ILocalSymbol>(targets, SymbolEqualityComparer.Default);
+            foreach (var (key, targets) in right)
+            {
+                if (result.TryGetValue(key, out var existing))
+                    existing.UnionWith(targets);
+                else
+                    result[key] = new HashSet<ILocalSymbol>(targets, SymbolEqualityComparer.Default);
+            }
+            return result;
+        }
+    }
 }

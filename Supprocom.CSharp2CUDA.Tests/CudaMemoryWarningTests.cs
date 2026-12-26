@@ -34,6 +34,7 @@ public sealed class CudaMemoryWarningTests
                 [CudaName("__shared__")] public static Span<T> sharedArray<T>(string name, int length) where T : unmanaged => throw null!;
                 [CudaName("extern __shared__")] public static Span<T> sharedDynamic<T>(string name) where T : unmanaged => throw null!;
                 [CudaName("atomicAdd")] public static int atomicAdd(ref int address, int val) => val;
+                [CudaName("volatile")] public static void volatileStore(ref int address, int val) => address = val;
             }
         }
         """;
@@ -77,6 +78,10 @@ public sealed class CudaMemoryWarningTests
         "int* lanes = Cuda.SharedArray<int>(16); *(lanes + 16) = 3;",
         "'lanes' has 16 elements, and this writes element 16.")]
     [InlineData(
+        "shared_array_self_offset_oob",
+        "int* p = Cuda.SharedArray<int>(16); p = p + 16; *p = 3;",
+        "'p' has 16 elements, and this writes element 16.")]
+    [InlineData(
         "stackalloc_pointer_oob",
         "int* buf = stackalloc int[4]; buf[4] = 7;",
         "'buf' has 4 elements, and this writes element 4.")]
@@ -116,6 +121,7 @@ public sealed class CudaMemoryWarningTests
     [InlineData("shared_variable_index", "int* lanes = Cuda.SharedArray<int>(16); int i = (int)Cuda.ThreadIdx.X; lanes[i] = 1; result[i] = lanes[i];")]
     [InlineData("stackalloc_pointer_in_bounds", "int* buf = stackalloc int[4]; buf[0] = 1; buf[3] = 2; result[Cuda.ThreadIdx.X] = buf[3];")]
     [InlineData("checked_span_stackalloc", "Span<int> buf = stackalloc int[4]; buf[3] = 1; result[Cuda.ThreadIdx.X] = buf[3];")]
+    [InlineData("branch_only_advances_pointer", "int* buf = stackalloc int[4]; if (Cuda.ThreadIdx.X == 0) buf += 4; else result[Cuda.ThreadIdx.X] = buf[0];")]
     public void CS2CUDA055DoesNotWarnWhenInBoundsOrChecked(string name, string body)
     {
         _ = name;
@@ -169,9 +175,14 @@ public sealed class CudaMemoryWarningTests
     [InlineData("shared_array_read_before_write", "int* lanes = Cuda.SharedArray<int>(8); result[Cuda.ThreadIdx.X] = lanes[0];")]
     [InlineData("shared_scalar_read_before_write", "int s = Cuda.Shared<int>(); result[Cuda.ThreadIdx.X] = s;")]
     [InlineData("dynamic_shared_view_read_before_write", "byte* raw = Cuda.DynamicSharedBytes(4); int* v = Cuda.DynamicSharedView<int>(raw, 0UL); result[Cuda.ThreadIdx.X] = v[0];")]
+    [InlineData("shared_self_assign_zero_read", "int* s = Cuda.SharedArray<int>(8); s = s + 0; result[Cuda.ThreadIdx.X] = s[0];")]
+    [InlineData("shared_written_only_on_one_branch", "int* s = Cuda.SharedArray<int>(8); if (result[Cuda.ThreadIdx.X] > 0) s[0] = 1; result[Cuda.ThreadIdx.X] = s[0];")]
+    [InlineData("skip_locals_init_written_only_on_one_branch", "int x; int* px = &x; if (result[Cuda.ThreadIdx.X] > 0) x = 1; result[Cuda.ThreadIdx.X] = *px;", true)]
     [InlineData("skip_locals_init_stackalloc_pointer", "int* buf = stackalloc int[4]; result[Cuda.ThreadIdx.X] = buf[0];", true)]
     [InlineData("skip_locals_init_stackalloc_span", "Span<int> buf = stackalloc int[4]; result[Cuda.ThreadIdx.X] = buf[0];", true)]
     [InlineData("skip_locals_init_local_via_pointer", "int x; int* p = &x; result[Cuda.ThreadIdx.X] = *p;", true)]
+    [InlineData("skip_locals_init_compound_before_write", "int* buf = stackalloc int[4]; buf[0] += 1; result[Cuda.ThreadIdx.X] = buf[0];", true)]
+    [InlineData("skip_locals_init_try_copy_to_not_guaranteed", "Span<int> src = stackalloc int[4] { 1, 2, 3, 4 }; Span<int> dst = stackalloc int[4]; _ = src.TryCopyTo(dst); result[Cuda.ThreadIdx.X] = dst[0];", true)]
     public void CS2CUDA056WarnsOnUninitializedReadWithoutAborting(string name, string body, bool skipLocalsInit = false)
     {
         _ = name;
@@ -241,6 +252,7 @@ public sealed class CudaMemoryWarningTests
     [InlineData("write_after_block", "int* p = null; { int x = 5; p = &x; } *p = 7;")]
     [InlineData("read_after_if", "int* p = null; if (Cuda.ThreadIdx.X == 0) { int x = 5; p = &x; } result[Cuda.ThreadIdx.X] = *p;")]
     [InlineData("read_after_loop", "int* p = null; for (int i = 0; i < 2; i++) { int x = i; p = &x; } result[Cuda.ThreadIdx.X] = *p;")]
+    [InlineData("reassigned_only_on_one_branch", "int* p = null; { int x = 5; p = &x; } if (result[Cuda.ThreadIdx.X] > 0) p = result; result[Cuda.ThreadIdx.X] = *p;")]
     [InlineData("alias_after_block", "int* q = null; { int x = 5; int* p = &x; q = p; } result[Cuda.ThreadIdx.X] = *q;")]
     public void CS2CUDA057WarnsOnDanglingLocalPointerUse(string name, string body)
     {
@@ -248,6 +260,19 @@ public sealed class CudaMemoryWarningTests
         var result = CudaTestCompiler.Transpile(GlobalKernel(body));
         var warning = AssertSingleWarning(result, "CS2CUDA057");
         Assert.Contains("goes out of scope or escapes", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CS2CUDA057PreservesDanglingTargetAcrossSelfAssign()
+    {
+        var result = CudaTestCompiler.Transpile(GlobalKernel("int* p = null; { int x = 5; p = &x; } p = p + 0; result[Cuda.ThreadIdx.X] = *p;"));
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotEmpty(result.Source);
+        var warnings = result.Diagnostics
+            .Where(static d => string.Equals(d.Id, "CS2CUDA057", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(2, warnings.Length);
+        Assert.All(warnings, static w => Assert.Equal(DiagnosticSeverity.Warning, w.Severity));
     }
 
     [Fact]
@@ -300,6 +325,7 @@ public sealed class CudaMemoryWarningTests
     [InlineData("used_in_same_block", "{ int x = 5; int* p = &x; result[Cuda.ThreadIdx.X] = *p; }")]
     [InlineData("copy_value_out", "int x = 5; int* p = &x; result[Cuda.ThreadIdx.X] = *p;")]
     [InlineData("reassigned_after_block", "int* p = null; { int x = 5; p = &x; } p = result + Cuda.ThreadIdx.X; *p = 7;")]
+    [InlineData("dangling_branch_returns", "int* p = result + Cuda.ThreadIdx.X; if (Cuda.ThreadIdx.X == 0) { int x = 5; p = &x; return; } result[Cuda.ThreadIdx.X] = *p;")]
     [InlineData("caller_element_address", "int* p = &result[Cuda.ThreadIdx.X]; *p = 7;")]
     public void CS2CUDA057DoesNotWarnWhenPointerStaysLive(string name, string body)
     {
@@ -311,8 +337,10 @@ public sealed class CudaMemoryWarningTests
     [InlineData("write_result_zero_with_tid", "result[0] = (int)Cuda.ThreadIdx.X;", "result[Cuda.ThreadIdx.X]")]
     [InlineData("write_result_zero_constant", "result[0] = 1;", "result[Cuda.ThreadIdx.X]")]
     [InlineData("rhs_varies_address_constant", "int t = (int)Cuda.ThreadIdx.X; result[0] = t;", "result[Cuda.ThreadIdx.X]")]
-    [InlineData("shared_scalar_unguarded", "int s = Cuda.Shared<int>(); s = (int)Cuda.ThreadIdx.X;", "Cuda.ThreadIdx.X")]
+    [InlineData("shared_scalar_unguarded", "int s = Cuda.Shared<int>(); s = (int)Cuda.ThreadIdx.X;", "Let one thread write")]
     [InlineData("shared_array_zero_unguarded", "int* s = Cuda.SharedArray<int>(8); s[0] = 1;", "s[Cuda.ThreadIdx.X]")]
+    [InlineData("self_assign_zero_global_pointer", "int* p = result; p = p + 0; *p = 1;", "p[Cuda.ThreadIdx.X]")]
+    [InlineData("block_idx_alone_still_races", "if (Cuda.BlockIdx.X == 0) result[0] = 1;", "result[Cuda.ThreadIdx.X]")]
     [InlineData("volatile_store_unguarded", "Cuda.VolatileStore(result, 1);", "Cuda.ThreadIdx.X")]
     [InlineData("multi_thread_guard_still_races", "if (Cuda.ThreadIdx.X > 0) result[0] = 1;", "result[Cuda.ThreadIdx.X]")]
     public void CS2CUDA058WarnsOnKernelDataRaceWithoutAborting(string name, string body, string expectedSuggestion)
@@ -321,6 +349,30 @@ public sealed class CudaMemoryWarningTests
         var result = CudaTestCompiler.Transpile(GlobalKernel(body));
         var warning = AssertSingleWarning(result, "CS2CUDA058");
         Assert.Contains(expectedSuggestion, warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CS2CUDA058WarnsOnMemberWritesAndEmulationVolatileStore()
+    {
+        var source = EmulationSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                public struct Cell { public int X; }
+
+                [CudaGlobal]
+                public static void K(Cell* cells, int* data)
+                {
+                    cells[0].X = 1;
+                    (*cells).X = 2;
+                    CudaCalls.volatileStore(ref data[0], 3);
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotEmpty(result.Source);
+        Assert.Equal(3, result.Diagnostics.Count(static d => string.Equals(d.Id, "CS2CUDA058", StringComparison.Ordinal)));
     }
 
     [Fact]
@@ -347,6 +399,8 @@ public sealed class CudaMemoryWarningTests
     [InlineData("indexed_by_tid_local", "int tid = (int)Cuda.ThreadIdx.X; result[tid] = 1;")]
     [InlineData("pointer_offset_by_tid", "int* p = result + Cuda.ThreadIdx.X; *p = 1;")]
     [InlineData("guarded_tid_zero", "if (Cuda.ThreadIdx.X == 0) result[0] = 1;")]
+    [InlineData("guarded_bid_and_tid_zero", "if (Cuda.BlockIdx.X == 0 && Cuda.ThreadIdx.X == 0) result[0] = 1;")]
+    [InlineData("advancing_shared_pointer_handle", "int* s = Cuda.SharedArray<int>(8); s++; s += 1; result[Cuda.ThreadIdx.X] = s == null ? 0 : 1;")]
     [InlineData("early_return_guard", "if (Cuda.ThreadIdx.X != 0) return; result[0] = 1;")]
     [InlineData("atomic_add", "Cuda.AtomicAdd(ref result[0], 1);")]
     [InlineData("local_scalar_write", "int x = 0; x = 1; result[Cuda.ThreadIdx.X] = x;")]
@@ -382,6 +436,7 @@ public sealed class CudaMemoryWarningTests
     [InlineData("int_plus_1_to_long", "long* p = (long*)(result + 1); result[Cuda.ThreadIdx.X] = (int)p[0];", "requires 8-byte alignment")]
     [InlineData("bytes_plus_1_to_short", "short* p = (short*)(bytes + 1); result[Cuda.ThreadIdx.X] = p[0];", "requires 2-byte alignment")]
     [InlineData("local_offset_byte_to_int", "byte* b = bytes + 1; int* p = (int*)b; result[Cuda.ThreadIdx.X] = p[0];", "byte offset 1")]
+    [InlineData("self_offset_byte_to_int", "byte* b = bytes + 1; b = b + 0; int* p = (int*)b; result[Cuda.ThreadIdx.X] = p[0];", "byte offset 1")]
     public void CS2CUDA059WarnsOnMisalignedPointerCast(string name, string body, string expectedText)
     {
         _ = name;
@@ -395,6 +450,7 @@ public sealed class CudaMemoryWarningTests
     [InlineData("aligned_4_offset", "int* p = (int*)(bytes + 4); result[Cuda.ThreadIdx.X] = p[0];")]
     [InlineData("round_trip_int_offset", "int* p = (int*)(byte*)(result + 1); result[Cuda.ThreadIdx.X] = p[0];")]
     [InlineData("aligned_2_offset_short", "short* p = (short*)(bytes + 2); result[Cuda.ThreadIdx.X] = p[0];")]
+    [InlineData("branch_only_misaligns_byte_pointer", "byte* b = bytes; if (Cuda.ThreadIdx.X == 0) b += 1; else { int* q = (int*)b; result[Cuda.ThreadIdx.X] = q[0]; }")]
     [InlineData("to_byte_pointer", "byte* p = (byte*)(result + 1); result[Cuda.ThreadIdx.X] = p[0];")]
     public void CS2CUDA059DoesNotWarnOnAlignedOrByteCast(string name, string body)
     {
@@ -404,6 +460,7 @@ public sealed class CudaMemoryWarningTests
 
     [Theory]
     [InlineData("single_large_stackalloc_pointer", "int* buf = stackalloc int[2048]; buf[0] = 1; result[Cuda.ThreadIdx.X] = buf[0];", "8192 bytes")]
+    [InlineData("element_limit_exceeded_under_byte_limit", "byte* buf = stackalloc byte[2048]; buf[0] = 1; result[Cuda.ThreadIdx.X] = buf[0];", "1024-element safe limit")]
     [InlineData("combined_stackalloc_pointers", "int* a = stackalloc int[300]; int* b = stackalloc int[300]; int* c = stackalloc int[300]; int* d = stackalloc int[300]; int* e = stackalloc int[300]; a[0] = 1; b[0] = 1; c[0] = 1; d[0] = 1; e[0] = 1; result[Cuda.ThreadIdx.X] = a[0] + b[0] + c[0] + d[0] + e[0];", "6000 bytes")]
     public void CS2CUDA060WarnsOnExcessiveLocalStorage(string name, string body, string expectedText)
     {
@@ -440,6 +497,7 @@ public sealed class CudaMemoryWarningTests
 
     [Theory]
     [InlineData("exact_4096_bytes_with_scalars", "int* buf = stackalloc int[1024]; int i = 0; buf[i] = 1; result[Cuda.ThreadIdx.X] = buf[i];")]
+    [InlineData("local_function_not_double_counted", "int Helper() { int* h = stackalloc int[600]; h[0] = 1; return h[0]; } int* buf = stackalloc int[600]; buf[0] = Helper(); result[Cuda.ThreadIdx.X] = buf[0];")]
     [InlineData("small_stackalloc", "int* buf = stackalloc int[16]; buf[0] = 1; result[Cuda.ThreadIdx.X] = buf[0];")]
     public void CS2CUDA060DoesNotWarnWithinSafeLimit(string name, string body)
     {

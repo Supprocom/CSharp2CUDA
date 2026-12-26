@@ -450,7 +450,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor KernelDataRace = new(
         "CS2CUDA058",
         "Every thread writes the same location",
-        "Every thread writes '{0}', and which value stays is chance. Write to '{1}', let one thread write, or use a function such as Cuda.AtomicAdd.",
+        "Every thread writes '{0}', and which value stays is chance. {1}.",
         Category,
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
@@ -466,7 +466,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor ExcessiveLocalStorage = new(
         "CS2CUDA060",
         "Per-thread local storage exceeds safe limit",
-        "Function '{0}' allocates {1} bytes ({2} elements) of per-thread local storage, which exceeds the {3}-byte safe limit and can overflow CUDA's per-thread stack. Reduce local array sizes or use global or shared memory.",
+        "Function '{0}' allocates {1} bytes ({2} elements) of per-thread local storage, which exceeds the {3} and can overflow CUDA's per-thread stack. Reduce local array sizes or use global or shared memory.",
         Category,
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);

@@ -5279,6 +5279,17 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
              CudaEmulationMetadata.IsAtomicTargetCall(emulation.Name));
     }
 
+    internal bool IsSyncThreadsMethod(IMethodSymbol method)
+    {
+        if (symbols.IsCudaType(method.ContainingType) &&
+            string.Equals(method.Name, nameof(Cuda.SyncThreads), StringComparison.Ordinal))
+        {
+            return true;
+        }
+        return CudaEmulationMetadata.TryGetMethodCallPlan(method, out var emulation) &&
+            string.Equals(emulation.Name, "__syncthreads", StringComparison.Ordinal);
+    }
+
     internal bool IsThreadCoordinateProperty(IPropertySymbol property)
     {
         if (symbols.IsCudaType(property.ContainingType) &&
@@ -5288,6 +5299,37 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
         if (CudaEmulationMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
             cudaName is "threadIdx" or "blockIdx" or "laneid")
+        {
+            return true;
+        }
+        return false;
+    }
+
+    internal bool IsIntraBlockThreadProperty(IPropertySymbol property)
+    {
+        if (symbols.IsCudaType(property.ContainingType) &&
+            string.Equals(property.Name, nameof(Cuda.ThreadIdx), StringComparison.Ordinal))
+        {
+            return true;
+        }
+        if (CudaEmulationMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
+            cudaName is "threadIdx" or "laneid")
+        {
+            return true;
+        }
+        return false;
+    }
+
+    internal bool IsIntraBlockThreadMember(IPropertySymbol property, IOperation? instance)
+    {
+        if (IsIntraBlockThreadProperty(property))
+            return true;
+        if (instance is IPropertyReferenceOperation parent && IsIntraBlockThreadProperty(parent.Property))
+            return true;
+        if (instance is IFieldReferenceOperation field &&
+            CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out _) &&
+            field.Instance is IPropertyReferenceOperation vecParent &&
+            IsIntraBlockThreadProperty(vecParent.Property))
         {
             return true;
         }
