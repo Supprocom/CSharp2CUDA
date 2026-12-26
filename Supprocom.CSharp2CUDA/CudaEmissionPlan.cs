@@ -1202,8 +1202,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         ValidateTileCrossKindCalls(functions);
-        ValidateManagedVariableAddresses();
-        FinalizeDeviceVariables();
         AnalyzeCaptures(functions);
         ValidateTableUnchanged();
         AnalyzeViewParameters(functions);
@@ -1211,6 +1209,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         foreach (ref readonly var structure in CollectionsMarshal.AsSpan(structures))
             ValidateStruct(structure);
+        ValidateManagedVariableAddresses();
+        FinalizeDeviceVariables();
         ValidateStructLayouts(structures);
         MergeIdenticalStructs(structures);
 

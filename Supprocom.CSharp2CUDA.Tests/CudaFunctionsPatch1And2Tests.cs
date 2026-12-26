@@ -64,10 +64,10 @@ public sealed class CudaFunctionsPatch1And2Tests
                 private CLong _y;
                 private CLong _z;
                 private CLong _w;
-                [CudaName("x")] public ref CLong x => ref _x;
-                [CudaName("y")] public ref CLong y => ref _y;
-                [CudaName("z")] public ref CLong z => ref _z;
-                [CudaName("w")] public ref CLong w => ref _w;
+                [UnscopedRef, CudaName("x")] public ref CLong x => ref _x;
+                [UnscopedRef, CudaName("y")] public ref CLong y => ref _y;
+                [UnscopedRef, CudaName("z")] public ref CLong z => ref _z;
+                [UnscopedRef, CudaName("w")] public ref CLong w => ref _w;
             }
 
             [CudaName("__half_raw")]
@@ -78,6 +78,8 @@ public sealed class CudaFunctionsPatch1And2Tests
                 public static explicit operator __half_raw(Half value) => default;
                 public static bool operator ==(__half_raw left, __half_raw right) => false;
                 public static bool operator !=(__half_raw left, __half_raw right) => false;
+                public override bool Equals(object? obj) => false;
+                public override int GetHashCode() => 0;
             }
 
             [CudaName("__half2_raw")]
@@ -87,6 +89,8 @@ public sealed class CudaFunctionsPatch1And2Tests
                 public ushort y;
                 public static bool operator ==(__half2_raw left, __half2_raw right) => false;
                 public static bool operator !=(__half2_raw left, __half2_raw right) => false;
+                public override bool Equals(object? obj) => false;
+                public override int GetHashCode() => 0;
             }
 
             [CudaName("__nv_bfloat16_raw")]
@@ -95,6 +99,8 @@ public sealed class CudaFunctionsPatch1And2Tests
                 public ushort x;
                 public static bool operator ==(__nv_bfloat16_raw left, __nv_bfloat16_raw right) => false;
                 public static bool operator !=(__nv_bfloat16_raw left, __nv_bfloat16_raw right) => false;
+                public override bool Equals(object? obj) => false;
+                public override int GetHashCode() => 0;
             }
 
             [CudaName("__nv_bfloat162_raw")]
@@ -104,6 +110,8 @@ public sealed class CudaFunctionsPatch1And2Tests
                 public ushort y;
                 public static bool operator ==(__nv_bfloat162_raw left, __nv_bfloat162_raw right) => false;
                 public static bool operator !=(__nv_bfloat162_raw left, __nv_bfloat162_raw right) => false;
+                public override bool Equals(object? obj) => false;
+                public override int GetHashCode() => 0;
             }
 
             [CudaName("__nv_bfloat16")]
@@ -245,6 +253,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;
@@ -293,6 +302,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;
@@ -356,6 +366,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;
@@ -384,6 +395,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;
@@ -434,6 +446,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;
@@ -460,6 +473,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;
@@ -486,6 +500,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;
@@ -511,6 +526,7 @@ public sealed class CudaFunctionsPatch1And2Tests
     {
         var source = $$"""
             using System;
+            using System.Diagnostics.CodeAnalysis;
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
             using Supprocom.CSharp2CUDA.Functions;

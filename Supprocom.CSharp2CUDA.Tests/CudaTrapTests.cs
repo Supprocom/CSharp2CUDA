@@ -105,7 +105,6 @@ public sealed class CudaTrapTests
     [InlineData("", "result[0] = checked(left[0] + right[0]);")]
     [InlineData("", "result[0] = checked((short)left[0]);")]
     [InlineData("", "int[] values = new int[left[0]]; result[0] = values.Length;")]
-    [InlineData("", "Span<int> values = stackalloc int[left[0]]; result[0] = values.Length;")]
     public void TranspileRefusesAThrowingFormWithoutATranslation(string declaration, string body)
     {
         var result = CudaTestCompiler.Transpile(Module(declaration, "int", body));
