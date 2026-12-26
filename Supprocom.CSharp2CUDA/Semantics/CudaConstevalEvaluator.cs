@@ -1332,7 +1332,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         var shift = (int)(r & (is64 ? 63 : 31));
         if (isChecked && kind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply)
         {
-            if (!TryCheckedSignedArithmetic(kind, l, r, is64, out value))
+            if (!TryCheckedSignedArithmetic(kind, l, r, out value))
                 return false;
         }
         else
@@ -1368,20 +1368,16 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         BinaryOperatorKind kind,
         long l,
         long r,
-        bool is64,
         out object? value)
     {
         value = null;
         try
         {
-            value = (is64, kind) switch
+            value = kind switch
             {
-                (true, BinaryOperatorKind.Add) => checked(l + r),
-                (true, BinaryOperatorKind.Subtract) => checked(l - r),
-                (true, BinaryOperatorKind.Multiply) => checked(l * r),
-                (false, BinaryOperatorKind.Add) => checked((int)l + (int)r),
-                (false, BinaryOperatorKind.Subtract) => checked((int)l - (int)r),
-                (false, BinaryOperatorKind.Multiply) => checked((int)l * (int)r),
+                BinaryOperatorKind.Add => checked(l + r),
+                BinaryOperatorKind.Subtract => checked(l - r),
+                BinaryOperatorKind.Multiply => checked(l * r),
                 _ => null
             };
             return value is not null;

@@ -217,7 +217,7 @@ internal sealed partial class CudaOperationLowerer
             else
                 new CudaConstevalEvaluator(semanticModel.Compilation).TryEvaluateConstant(argument, out value);
         }
-        if (argument is null || value is null || IsNonFiniteOrNegativeZero(value))
+        if (argument?.Type is not { } argumentType || value is null || IsNonFiniteOrNegativeZero(value))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidTemplateArgument,
@@ -225,10 +225,10 @@ internal sealed partial class CudaOperationLowerer
                 callName));
             return "0";
         }
-        plan.RecordFunctionsTypeHeaders(ResolveType(argument.Type));
-        if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argument.Type, value, out var enumName))
+        plan.RecordFunctionsTypeHeaders(ResolveType(argumentType));
+        if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argumentType, value, out var enumName))
             return enumName;
-        return CudaOperationLowerer.FormatConstant(value, argument.Type);
+        return CudaOperationLowerer.FormatConstant(value, argumentType);
     }
 
     private static bool IsNonFiniteOrNegativeZero(object value) => value switch

@@ -394,6 +394,63 @@ public sealed class CudaConstevalTests
     }
 
     [Fact]
+    public void ConstevalCheckedUInt32IncrementOverflowIsRefusedAndDecrementAboveInt32MaxSucceeds()
+    {
+        var overflowSource = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            internal static class ConstUInt
+            {
+                [CudaConsteval]
+                public static uint IncMax(uint u) => checked(++u);
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class UIntIncOverflowModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(uint* output)
+                {
+                    output[0] = ConstUInt.IncMax(uint.MaxValue);
+                }
+            }
+            """;
+        var overflow = CudaTestCompiler.Transpile(overflowSource);
+        CudaTestCompiler.AssertRefused(overflow, "CS2CUDA005");
+
+        var okSource = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            internal static class ConstUInt
+            {
+                [CudaConsteval]
+                public static uint DecHigh(uint u) => checked(--u);
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class UIntDecHighModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(uint* output)
+                {
+                    output[0] = ConstUInt.DecHigh(3_000_000_000u);
+                }
+            }
+            """;
+        var ok = CudaTestCompiler.Transpile(okSource, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(ok.Succeeded, string.Join(Environment.NewLine, ok.Diagnostics));
+        Assert.Contains("2999999999u", ok.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ConstevalConstructorDefaultsNestedStruct()
     {
         var source = $$"""
