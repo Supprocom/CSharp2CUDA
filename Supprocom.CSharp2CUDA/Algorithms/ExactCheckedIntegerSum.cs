@@ -108,7 +108,7 @@ internal static class ExactCheckedIntegerSum
             return new CheckedInt32SumResult(Overflowed: false, initialSum, FirstOverflowIndex: -1);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         Int32PieceSummary[] summaries = SummarizeInt32Pieces(values, pieceSize, pieceCount);
 
         long currentSum = initialSum;
@@ -116,7 +116,7 @@ internal static class ExactCheckedIntegerSum
         {
             Int32PieceSummary summary = summaries[p];
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             if (currentSum + summary.MinPrefix < int.MinValue || currentSum + summary.MaxPrefix > int.MaxValue)
             {
                 return FindFirstInt32Overflow(values, start, end, currentSum);
@@ -139,7 +139,7 @@ internal static class ExactCheckedIntegerSum
             return new CheckedInt64SumResult(Overflowed: false, initialSum, FirstOverflowIndex: -1);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         Int64PieceSummary[] summaries = SummarizeInt64Pieces(values, pieceSize, pieceCount);
 
         Int128 currentSum = initialSum;
@@ -147,7 +147,7 @@ internal static class ExactCheckedIntegerSum
         {
             Int64PieceSummary summary = summaries[p];
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             if (currentSum + summary.MinPrefix < long.MinValue || currentSum + summary.MaxPrefix > long.MaxValue)
             {
                 return FindFirstInt64Overflow(values, start, end, currentSum);
@@ -171,12 +171,17 @@ internal static class ExactCheckedIntegerSum
             throw new ArgumentException("Output span length must match input span length.", nameof(output));
         }
 
+        if (values.Overlaps(output, out int overlapOffset) && overlapOffset != 0)
+        {
+            throw new ArgumentException("Output span must not partially overlap input span.", nameof(output));
+        }
+
         if (values.IsEmpty)
         {
             return new CheckedInt32SumResult(Overflowed: false, initialSum, FirstOverflowIndex: -1);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         Int32PieceSummary[] summaries = SummarizeInt32Pieces(values, pieceSize, pieceCount);
 
         int[] pieceStarts = new int[pieceCount];
@@ -187,7 +192,7 @@ internal static class ExactCheckedIntegerSum
         {
             Int32PieceSummary summary = summaries[p];
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             if (currentSum + summary.MinPrefix < int.MinValue || currentSum + summary.MaxPrefix > int.MaxValue)
             {
                 overflowIndex = WriteInt32PrefixUntilOverflow(values, output, start, end, currentSum);
@@ -217,12 +222,17 @@ internal static class ExactCheckedIntegerSum
             throw new ArgumentException("Output span length must match input span length.", nameof(output));
         }
 
+        if (values.Overlaps(output, out int overlapOffset) && overlapOffset != 0)
+        {
+            throw new ArgumentException("Output span must not partially overlap input span.", nameof(output));
+        }
+
         if (values.IsEmpty)
         {
             return new CheckedInt64SumResult(Overflowed: false, initialSum, FirstOverflowIndex: -1);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         Int64PieceSummary[] summaries = SummarizeInt64Pieces(values, pieceSize, pieceCount);
 
         long[] pieceStarts = new long[pieceCount];
@@ -233,7 +243,7 @@ internal static class ExactCheckedIntegerSum
         {
             Int64PieceSummary summary = summaries[p];
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             if (currentSum + summary.MinPrefix < long.MinValue || currentSum + summary.MaxPrefix > long.MaxValue)
             {
                 overflowIndex = WriteInt64PrefixUntilOverflow(values, output, start, end, currentSum);
@@ -263,17 +273,22 @@ internal static class ExactCheckedIntegerSum
             throw new ArgumentException("Output span length must match input span length.", nameof(output));
         }
 
+        if (values.Overlaps(output, out int overlapOffset) && overlapOffset != 0)
+        {
+            throw new ArgumentException("Output span must not partially overlap input span.", nameof(output));
+        }
+
         if (values.IsEmpty)
         {
             return initialSum;
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         int[] pieceTotals = new int[pieceCount];
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             int total = 0;
             foreach (ref readonly int value in values[start..end])
             {
@@ -307,17 +322,22 @@ internal static class ExactCheckedIntegerSum
             throw new ArgumentException("Output span length must match input span length.", nameof(output));
         }
 
+        if (values.Overlaps(output, out int overlapOffset) && overlapOffset != 0)
+        {
+            throw new ArgumentException("Output span must not partially overlap input span.", nameof(output));
+        }
+
         if (values.IsEmpty)
         {
             return initialSum;
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         long[] pieceTotals = new long[pieceCount];
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             long total = 0L;
             foreach (ref readonly long value in values[start..end])
             {
@@ -353,7 +373,7 @@ internal static class ExactCheckedIntegerSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             summaries[p] = SummarizeInt32Piece(values[start..end]);
         }
 
@@ -366,7 +386,7 @@ internal static class ExactCheckedIntegerSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             summaries[p] = SummarizeInt64Piece(values[start..end]);
         }
 
@@ -443,7 +463,7 @@ internal static class ExactCheckedIntegerSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             int localSum = pieceStarts[p];
             for (int i = start; i < end; i++)
             {
@@ -463,7 +483,7 @@ internal static class ExactCheckedIntegerSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             long localSum = pieceStarts[p];
             for (int i = start; i < end; i++)
             {

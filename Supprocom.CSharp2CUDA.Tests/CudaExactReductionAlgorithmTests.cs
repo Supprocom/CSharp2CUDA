@@ -360,6 +360,222 @@ public sealed class CudaExactReductionAlgorithmTests(ITestOutputHelper output)
         Assert.Throws<ArgumentException>(() => ExactFloatingPointSum.DotProductFloat(f, new float[1]));
     }
 
+    [Theory]
+    [InlineData(int.MaxValue)]
+    [InlineData(int.MaxValue - 1)]
+    public void PieceSizeNearIntMaxValueHandlesShortInputsWithoutOverflow(int pieceSize)
+    {
+        double[] d = [1.0, 2.0, 4.0];
+        double[] dRight = [3.0, 5.0, 7.0];
+        float[] f = [1.0f, 2.0f, 4.0f];
+        float[] fRight = [3.0f, 5.0f, 7.0f];
+        int[] i32 = [10, 20, 30];
+        long[] i64 = [10L, 20L, 30L];
+
+        AssertAllDoubleOperationsMatchSequential($"MaxPieceD_{pieceSize}", d, 0.0, pieceSize);
+        AssertDotProductDoubleMatchesSequential($"MaxPieceDDot_{pieceSize}", d, dRight, 0.0, pieceSize);
+        AssertAllSingleOperationsMatchSequential($"MaxPieceF_{pieceSize}", f, 0.0f, pieceSize);
+        AssertDotProductSingleMatchesSequential($"MaxPieceFDot_{pieceSize}", f, fRight, 0.0f, pieceSize);
+        AssertCheckedInt32MatchesSequential($"MaxPieceI32_{pieceSize}", i32, 0, pieceSize);
+        AssertCheckedInt64MatchesSequential($"MaxPieceI64_{pieceSize}", i64, 0L, pieceSize);
+        AssertUncheckedInt32PrefixMatchesSequential(i32, 5, pieceSize);
+        AssertUncheckedInt64PrefixMatchesSequential(i64, 5L, pieceSize);
+    }
+
+    [Fact]
+    public void TwoStepScalingBoundaryTiesMatchSequential()
+    {
+        foreach (int exp in new[] { -971, -972 })
+        {
+            double baseVal = BitConverter.Int64BitsToDouble((long)(exp + 1023) << 52);
+            double ulp = BitConverter.Int64BitsToDouble((long)(exp - 52 + 1023) << 52);
+            double[] deltas = [0.5 * ulp, -0.5 * ulp, 1.5 * ulp, -1.5 * ulp, Math.BitDecrement(0.5 * ulp), Math.BitIncrement(0.5 * ulp)];
+            foreach (double sign in new[] { 1.0, -1.0 })
+            {
+                for (int offset = 0; offset < 4; offset++)
+                {
+                    double start = sign * (baseVal + (offset * ulp));
+                    foreach (double delta in deltas)
+                    {
+                        AssertDoubleRuleMatchesSequential(start, [delta]);
+                        AssertDoubleRuleMatchesSequential(start, [delta, delta]);
+                    }
+                }
+            }
+        }
+
+        foreach (int exp in new[] { -104, -105 })
+        {
+            float baseVal = BitConverter.Int32BitsToSingle((exp + 127) << 23);
+            float ulp = BitConverter.Int32BitsToSingle((exp - 23 + 127) << 23);
+            float[] deltas = [0.5f * ulp, -0.5f * ulp, 1.5f * ulp, -1.5f * ulp, MathF.BitDecrement(0.5f * ulp), MathF.BitIncrement(0.5f * ulp)];
+            foreach (float sign in new[] { 1.0f, -1.0f })
+            {
+                for (int offset = 0; offset < 4; offset++)
+                {
+                    float start = sign * (baseVal + (offset * ulp));
+                    foreach (float delta in deltas)
+                    {
+                        AssertSingleRuleMatchesSequential(start, [delta]);
+                        AssertSingleRuleMatchesSequential(start, [delta, delta]);
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void MaxExponentLowerBoundaryWithEpsilonMatchesSequential()
+    {
+        double dMaxPow2 = BitConverter.Int64BitsToDouble((long)(1023 + 1023) << 52);
+        foreach (double start in new[] { dMaxPow2, -dMaxPow2 })
+        {
+            AssertDoubleRuleMatchesSequential(start, [-double.Epsilon]);
+            AssertDoubleRuleMatchesSequential(start, [double.Epsilon]);
+            AssertDoubleRuleMatchesSequential(start, [double.Epsilon, -double.Epsilon]);
+            AssertDoubleRuleMatchesSequential(start, [-double.Epsilon, double.Epsilon]);
+        }
+
+        float fMaxPow2 = BitConverter.Int32BitsToSingle((127 + 127) << 23);
+        foreach (float start in new[] { fMaxPow2, -fMaxPow2 })
+        {
+            AssertSingleRuleMatchesSequential(start, [-float.Epsilon]);
+            AssertSingleRuleMatchesSequential(start, [float.Epsilon]);
+            AssertSingleRuleMatchesSequential(start, [float.Epsilon, -float.Epsilon]);
+            AssertSingleRuleMatchesSequential(start, [-float.Epsilon, float.Epsilon]);
+        }
+    }
+
+    [Fact]
+    public void CombineAtSubnormalExponentAndSingleTrackValidRulesMatchSequential()
+    {
+        double dMinSub = double.Epsilon;
+        double dMaxSub = Math.BitDecrement(BitConverter.Int64BitsToDouble(0x0010_0000_0000_0000L));
+        double[] dSeq = [dMinSub, dMinSub, 2.0 * dMinSub, -dMinSub, dMinSub];
+        foreach (double start in new[] { dMinSub, 2.0 * dMinSub, dMaxSub, -dMaxSub })
+        {
+            for (int split = 0; split <= dSeq.Length; split++)
+            {
+                var combined = ExactFloatingPointSum.CombineDouble(BuildDoubleRule(start, dSeq.AsSpan(0, split)), BuildDoubleRule(start, dSeq.AsSpan(split)));
+                double actual = start;
+                if (!ExactFloatingPointSum.TryApplyDouble(combined, ref actual))
+                {
+                    actual = SequentialSumDouble(dSeq, start);
+                }
+
+                AssertSameDoubleBits(SequentialSumDouble(dSeq, start), actual, $"Double subnormal combine start={start:R} split={split}");
+            }
+        }
+
+        double dHalfStep = ((1L << 52) - 1L) * dMinSub;
+        var dOddOnly = ExactFloatingPointSum.ThenDouble(ExactFloatingPointSum.ThenDouble(ExactFloatingPointSum.CreateDoubleRule(dMinSub), dHalfStep), dHalfStep);
+        Assert.False(dOddOnly.EvenValid);
+        Assert.True(dOddOnly.OddValid);
+        var dCombinedOdd = ExactFloatingPointSum.CombineDouble(dOddOnly, ExactFloatingPointSum.ThenDouble(ExactFloatingPointSum.CreateDoubleRule(dMinSub), -dMinSub));
+        Assert.False(dCombinedOdd.EvenValid);
+        Assert.True(dCombinedOdd.OddValid);
+        double dOddActual = dMinSub;
+        Assert.True(ExactFloatingPointSum.TryApplyDouble(dCombinedOdd, ref dOddActual));
+        AssertSameDoubleBits(SequentialSumDouble([dHalfStep, dHalfStep, -dMinSub], dMinSub), dOddActual, "Double odd-only combine");
+
+        AssertSingleSubnormalCombineAndSingleTrack();
+    }
+
+    private static void AssertSingleSubnormalCombineAndSingleTrack()
+    {
+        float fMinSub = float.Epsilon;
+        float fMaxSub = MathF.BitDecrement(BitConverter.Int32BitsToSingle(0x0080_0000));
+        float[] fSeq = [fMinSub, fMinSub, 2.0f * fMinSub, -fMinSub, fMinSub];
+        foreach (float start in new[] { fMinSub, 2.0f * fMinSub, fMaxSub, -fMaxSub })
+        {
+            for (int split = 0; split <= fSeq.Length; split++)
+            {
+                var combined = ExactFloatingPointSum.CombineSingle(BuildSingleRule(start, fSeq.AsSpan(0, split)), BuildSingleRule(start, fSeq.AsSpan(split)));
+                float actual = start;
+                if (!ExactFloatingPointSum.TryApplySingle(combined, ref actual))
+                {
+                    actual = SequentialSumSingle(fSeq, start);
+                }
+
+                AssertSameSingleBits(SequentialSumSingle(fSeq, start), actual, $"Single subnormal combine start={start:R} split={split}");
+            }
+        }
+
+        float fHalfStep = ((1 << 23) - 1) * fMinSub;
+        var fOddOnly = ExactFloatingPointSum.ThenSingle(ExactFloatingPointSum.ThenSingle(ExactFloatingPointSum.CreateSingleRule(fMinSub), fHalfStep), fHalfStep);
+        Assert.False(fOddOnly.EvenValid);
+        Assert.True(fOddOnly.OddValid);
+        var fCombinedOdd = ExactFloatingPointSum.CombineSingle(fOddOnly, ExactFloatingPointSum.ThenSingle(ExactFloatingPointSum.CreateSingleRule(fMinSub), -fMinSub));
+        Assert.False(fCombinedOdd.EvenValid);
+        Assert.True(fCombinedOdd.OddValid);
+        float fOddActual = fMinSub;
+        Assert.True(ExactFloatingPointSum.TryApplySingle(fCombinedOdd, ref fOddActual));
+        AssertSameSingleBits(SequentialSumSingle([fHalfStep, fHalfStep, -fMinSub], fMinSub), fOddActual, "Single odd-only combine");
+    }
+
+    [Fact]
+    public void PrefixSumAllowsExactSameSpanAndRejectsPartialOverlap()
+    {
+        double[] d = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        double[] dExp = SequentialPrefixSumDouble(d, 0.0);
+        ExactFloatingPointSum.PrefixSumDouble(d, d, pieceSize: 2);
+        for (int i = 0; i < d.Length; i++)
+        {
+            AssertSameDoubleBits(dExp[i], d[i], $"In-place PrefixSumDouble[{i}]");
+        }
+
+        float[] f = [1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f];
+        float[] fExp = SequentialPrefixSumSingle(f, 0.0f);
+        ExactFloatingPointSum.PrefixSumFloat(f, f, pieceSize: 2);
+        for (int i = 0; i < f.Length; i++)
+        {
+            AssertSameSingleBits(fExp[i], f[i], $"In-place PrefixSumFloat[{i}]");
+        }
+
+        int[] i32 = [1, 2, 3, 4, 5, 6];
+        int[] i32Exp = [1, 3, 6, 10, 15, 21];
+        Assert.False(ExactCheckedIntegerSum.PrefixSumCheckedInt32(i32, i32, pieceSize: 2).Overflowed);
+        Assert.True(i32Exp.AsSpan().SequenceEqual(i32));
+
+        int[] i32u = [1, 2, 3, 4, 5, 6];
+        ExactCheckedIntegerSum.PrefixSumUncheckedInt32(i32u, i32u, pieceSize: 2);
+        Assert.True(i32Exp.AsSpan().SequenceEqual(i32u));
+
+        long[] i64 = [1L, 2L, 3L, 4L, 5L, 6L];
+        long[] i64Exp = [1L, 3L, 6L, 10L, 15L, 21L];
+        Assert.False(ExactCheckedIntegerSum.PrefixSumCheckedInt64(i64, i64, pieceSize: 2).Overflowed);
+        Assert.True(i64Exp.AsSpan().SequenceEqual(i64));
+
+        long[] i64u = [1L, 2L, 3L, 4L, 5L, 6L];
+        ExactCheckedIntegerSum.PrefixSumUncheckedInt64(i64u, i64u, pieceSize: 2);
+        Assert.True(i64Exp.AsSpan().SequenceEqual(i64u));
+
+        AssertPartialOverlapRejected();
+    }
+
+    private static void AssertPartialOverlapRejected()
+    {
+        double[] dBuf = new double[5];
+        Assert.Throws<ArgumentException>(() => ExactFloatingPointSum.PrefixSumDouble(dBuf.AsSpan(0, 4), dBuf.AsSpan(1, 4)));
+        Assert.Throws<ArgumentException>(() => ExactFloatingPointSum.PrefixSumDouble(dBuf.AsSpan(1, 4), dBuf.AsSpan(0, 4)));
+
+        float[] fBuf = new float[5];
+        Assert.Throws<ArgumentException>(() => ExactFloatingPointSum.PrefixSumFloat(fBuf.AsSpan(0, 4), fBuf.AsSpan(1, 4)));
+        Assert.Throws<ArgumentException>(() => ExactFloatingPointSum.PrefixSumFloat(fBuf.AsSpan(1, 4), fBuf.AsSpan(0, 4)));
+
+        int[] i32Buf = new int[5];
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumCheckedInt32(i32Buf.AsSpan(0, 4), i32Buf.AsSpan(1, 4)));
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumCheckedInt32(i32Buf.AsSpan(1, 4), i32Buf.AsSpan(0, 4)));
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumUncheckedInt32(i32Buf.AsSpan(0, 4), i32Buf.AsSpan(1, 4)));
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumUncheckedInt32(i32Buf.AsSpan(1, 4), i32Buf.AsSpan(0, 4)));
+
+        long[] i64Buf = new long[5];
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumCheckedInt64(i64Buf.AsSpan(0, 4), i64Buf.AsSpan(1, 4)));
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumCheckedInt64(i64Buf.AsSpan(1, 4), i64Buf.AsSpan(0, 4)));
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumUncheckedInt64(i64Buf.AsSpan(0, 4), i64Buf.AsSpan(1, 4)));
+        Assert.Throws<ArgumentException>(() => ExactCheckedIntegerSum.PrefixSumUncheckedInt64(i64Buf.AsSpan(1, 4), i64Buf.AsSpan(0, 4)));
+    }
+
     [Fact]
     public void CheckedInt32SumAndPrefixSumHandleExtremesAndCancelBack()
     {

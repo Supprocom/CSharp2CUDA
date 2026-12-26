@@ -40,7 +40,8 @@ namespace Supprocom.CSharp2CUDA.Algorithms;
 /// <c>m + t</c> stays strictly below <c>H + 0.5</c> (so rounding cannot reach <c>2^(e+1)</c> or
 /// infinity) iff <c>m + upNeed &lt;= H</c> where <c>upNeed = (f &gt;= 0.5) ? q + 1 : q</c> for
 /// <c>t &gt; 0</c>, and stays at or above <c>L</c> (so rounding never drops into the lower binade
-/// with spacing <c>u / 2</c> or reaches zero) iff <c>m - downNeed &gt;= L</c> where
+/// with spacing <c>u / 2</c> or reaches zero) if <c>m - downNeed &gt;= L</c> (a sufficient
+/// condition; values slightly below <c>L</c> within rounding distance fall back safely) where
 /// <c>downNeed = (f &gt; 0) ? q + 1 : q</c> for <c>t &lt; 0</c>.
 /// </item>
 /// <item>
@@ -151,7 +152,7 @@ internal static class ExactFloatingPointSum
             ? CreateDoubleRuleForBinade(negative, exponent)
             : default;
 
-    internal static DoubleRule CreateDoubleRuleForBinade(bool negative, int exponent) =>
+    private static DoubleRule CreateDoubleRuleForBinade(bool negative, int exponent) =>
         new(
             negative,
             exponent,
@@ -327,7 +328,7 @@ internal static class ExactFloatingPointSum
             ? CreateSingleRuleForBinade(negative, exponent)
             : default;
 
-    internal static SingleRule CreateSingleRuleForBinade(bool negative, int exponent) =>
+    private static SingleRule CreateSingleRuleForBinade(bool negative, int exponent) =>
         new(
             negative,
             exponent,
@@ -511,7 +512,7 @@ internal static class ExactFloatingPointSum
             return new DoubleSumResult(initialSum, 0, 0, 0, 0, 0);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         DoubleSubPiece[] subPieces = BuildDoubleSubPiecePlan(
             values,
             initialSum,
@@ -568,7 +569,7 @@ internal static class ExactFloatingPointSum
             return new SingleSumResult(initialSum, 0, 0, 0, 0, 0);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         SingleSubPiece[] subPieces = BuildSingleSubPiecePlan(
             values,
             initialSum,
@@ -626,12 +627,17 @@ internal static class ExactFloatingPointSum
             throw new ArgumentException("Output span length must match input span length.", nameof(output));
         }
 
+        if (values.Overlaps(output, out int overlapOffset) && overlapOffset != 0)
+        {
+            throw new ArgumentException("Output span must not partially overlap input span.", nameof(output));
+        }
+
         if (values.IsEmpty)
         {
             return new DoubleSumResult(initialSum, 0, 0, 0, 0, 0);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         DoubleSubPiece[] subPieces = BuildDoubleSubPiecePlan(
             values,
             initialSum,
@@ -673,12 +679,17 @@ internal static class ExactFloatingPointSum
             throw new ArgumentException("Output span length must match input span length.", nameof(output));
         }
 
+        if (values.Overlaps(output, out int overlapOffset) && overlapOffset != 0)
+        {
+            throw new ArgumentException("Output span must not partially overlap input span.", nameof(output));
+        }
+
         if (values.IsEmpty)
         {
             return new SingleSumResult(initialSum, 0, 0, 0, 0, 0);
         }
 
-        int pieceCount = (values.Length + pieceSize - 1) / pieceSize;
+        int pieceCount = 1 + ((values.Length - 1) / pieceSize);
         SingleSubPiece[] subPieces = BuildSingleSubPiecePlan(
             values,
             initialSum,
@@ -989,7 +1000,7 @@ internal static class ExactFloatingPointSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             BuildDoubleSubPieces(values, start, end, nearValues[p], adaptiveSubPieces, minSubPieceSize, subPieces, ref subPieceCount);
         }
 
@@ -1006,7 +1017,7 @@ internal static class ExactFloatingPointSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             double local = 0.0;
             foreach (ref readonly double value in values[start..end])
             {
@@ -1092,7 +1103,7 @@ internal static class ExactFloatingPointSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             BuildSingleSubPieces(values, start, end, nearValues[p], adaptiveSubPieces, minSubPieceSize, subPieces, ref subPieceCount);
         }
 
@@ -1109,7 +1120,7 @@ internal static class ExactFloatingPointSum
         for (int p = 0; p < pieceCount; p++)
         {
             int start = p * pieceSize;
-            int end = Math.Min(values.Length, start + pieceSize);
+            int end = pieceSize > values.Length - start ? values.Length : start + pieceSize;
             float local = 0.0f;
             foreach (ref readonly float value in values[start..end])
             {
