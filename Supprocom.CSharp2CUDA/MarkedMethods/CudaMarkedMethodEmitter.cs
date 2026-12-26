@@ -376,8 +376,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 state.Body.Append(indent).Append('{').Append(nl);
                 EmitStatements(block.Statements, state, indent + "    ");
                 state.BlockOomFrames.Pop();
-                if (oomSlot.Label is not null)
-                    state.Body.Append(indent).Append("    ").Append(oomSlot.Label).Append(": ;").Append(nl);
+                for (var k = 0; k < oomSlot.OpenElseBraces; k++)
+                    state.Body.Append(indent).Append("    ").Append('}').Append(nl);
                 state.Body.Append(indent).Append('}').Append(nl);
                 break;
             case LockStatementSyntax lockStmt:
@@ -543,9 +543,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             {
                 if (state.BlockOomFrames.Count > 0)
                 {
-                    var oomSlot = state.BlockOomFrames.Peek();
-                    oomSlot.Label ??= state.NextTemp("c2c_oom_end");
-                    state.Body.Append(indent).Append("if (").Append(arrName).Append(" == nullptr) { csharp2cuda_throw(error, ").Append(oomCode).Append("); goto ").Append(oomSlot.Label).Append("; }").Append(nl);
+                    state.BlockOomFrames.Peek().OpenElseBraces++;
+                    state.Body.Append(indent).Append("if (").Append(arrName).Append(" == nullptr) { csharp2cuda_throw(error, ").Append(oomCode).Append("); }").Append(nl);
+                    state.Body.Append(indent).Append("else").Append(nl);
+                    state.Body.Append(indent).Append('{').Append(nl);
                 }
                 else
                 {
@@ -783,11 +784,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 state.Body.Append(indent).Append("goto ").Append(frame.FinallyLabel).Append(';').Append(nl);
                 return;
             }
-            if (state.ThreadZeroExitLabel is { } t0Label && state.Method.NeedsCooperativeKernel)
-            {
-                state.Body.Append(indent).Append("goto ").Append(t0Label).Append(';').Append(nl);
-                return;
-            }
             state.Body.Append(indent).Append("return ").Append(lowered).Append(';').Append(nl);
             return;
         }
@@ -803,11 +799,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             var frame = state.TryFrames.Peek();
             state.Body.Append(indent).Append(frame.HasReturnVar).Append(" = true;").Append(nl);
             state.Body.Append(indent).Append("goto ").Append(frame.FinallyLabel).Append(';').Append(nl);
-            return;
-        }
-        if (state.ThreadZeroExitLabel is { } t0Label && state.Method.NeedsCooperativeKernel)
-        {
-            state.Body.Append(indent).Append("goto ").Append(t0Label).Append(';').Append(nl);
             return;
         }
         state.Body.Append(indent).Append("return;").Append(nl);

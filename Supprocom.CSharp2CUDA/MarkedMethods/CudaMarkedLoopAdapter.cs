@@ -63,6 +63,8 @@ internal static class CudaMarkedLoopAdapter
                         changed = true;
                     if (PropagateFlag(callee.ForceSingleThread, method.ForceSingleThread, v => method.ForceSingleThread = v))
                         changed = true;
+                    if (PropagateFlag(method.ForceSingleThread, callee.ForceSingleThread, v => callee.ForceSingleThread = v))
+                        changed = true;
                     if (PropagateFlag(callee.UsesMinError, method.UsesMinError, v => method.UsesMinError = v))
                         changed = true;
                     if (PropagateFlag(callee.UsesWait, method.UsesWait, v => method.UsesWait = v))

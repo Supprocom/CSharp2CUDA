@@ -705,7 +705,8 @@ public sealed class CudaMarkedMethodSlice2BTests
                     if (flag)
                     {
                         int[] tmp = new int[n];
-                        tmp[0] = 42;
+                        int y = 5;
+                        tmp[0] = y;
                     }
                     for (int i = 0; i < n; i++)
                         dst[i] = src[i];
@@ -715,9 +716,44 @@ public sealed class CudaMarkedMethodSlice2BTests
 
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("goto c2c_oom_end_1;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("c2c_oom_end_1: ;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("if (tmp == nullptr) { csharp2cuda_throw(error,", result.Source, StringComparison.Ordinal);
+        Assert.Contains("else", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("goto c2c_oom_end_", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ForceSingleThreadPropagatesToCooperativeHelper()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class SingleThreadCallerSample
+            {
+                [TranspileToCUDA]
+                public static int Run(int[] a, int[] b, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (a[i] == 0)
+                            return i;
+                    }
+                    Helper(a, b, n);
+                    return -1;
+                }
+
+                private static void Helper(int[] a, int[] b, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                        b[i] = a[i] / (a[i] + 1);
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.DoesNotContain("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
+        Assert.Contains("if (csharp2cuda_thread() != 0) return;", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Phase 1: agree on earliest failing step", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

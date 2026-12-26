@@ -12,7 +12,7 @@ internal sealed partial class CudaMarkedMethodEmitter
 {
     private sealed class BlockOomSlot
     {
-        public string? Label { get; set; }
+        public int OpenElseBraces { get; set; }
     }
 
     private sealed record TryFrame(
