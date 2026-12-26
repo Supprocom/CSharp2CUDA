@@ -748,8 +748,7 @@ public sealed class CudaMarkedMethodPatch6StringsRecursionTests
                     parameters,
                     retKind,
                     retElem,
-                    tupleFields,
-                    ImmutableDictionary<string, CudaLoopOrder>.Empty);
+                    tupleFields);
                 context.Methods[sym] = plan;
             }
         }

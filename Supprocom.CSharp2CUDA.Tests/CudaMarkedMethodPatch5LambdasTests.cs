@@ -817,8 +817,7 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
                 paramBuilder.MoveToImmutable(),
                 retKind,
                 retElem,
-                tupleFields,
-                ImmutableDictionary<string, CudaLoopOrder>.Empty);
+                tupleFields);
             context.Methods[symbol] = plan;
             if (isEntry)
                 context.EntryPoints.Add(plan);

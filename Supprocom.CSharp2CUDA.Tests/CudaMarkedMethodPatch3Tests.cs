@@ -14,9 +14,11 @@ public sealed class CudaMarkedMethodPatch3Tests
         Assert.Equal("Exact-order sum loop", descriptor.Title.ToString(CultureInfo.InvariantCulture));
         Assert.Equal(DiagnosticSeverity.Info, descriptor.DefaultSeverity);
         Assert.True(descriptor.IsEnabledByDefault);
-        Assert.Equal(
-            "The loop over '{0}' adds '{1}' in C#'s order, which is slower than a free order. [CudaLoop(\"{0}\", CudaLoopOrder.Any)] allows a free order: the last digits can then differ from C#. CudaLoopOrder.AsWritten keeps C#'s order without this finding.",
-            descriptor.MessageFormat.ToString(CultureInfo.InvariantCulture));
+        var messageFormat = descriptor.MessageFormat.ToString(CultureInfo.InvariantCulture);
+        Assert.Contains("The loop over '{0}' adds '{1}' in C#'s order", messageFormat, StringComparison.Ordinal);
+        Assert.Contains("Cuda.AnyOrder()", messageFormat, StringComparison.Ordinal);
+        Assert.DoesNotContain("CudaLoop", messageFormat, StringComparison.Ordinal);
+        Assert.DoesNotContain("AsWritten", messageFormat, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -80,19 +82,20 @@ public sealed class CudaMarkedMethodPatch3Tests
     }
 
     [Fact]
-    public void AsWrittenOrderSuppressesCs2Cuda062AndKeepsExactRules()
+    public void PragmaDisableSuppressesCs2Cuda062AndKeepsExactRules()
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
-            public static class AsWrittenSumSample
+            public static class PragmaDisableSumSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.AsWritten)]
                 public static double Sum(double[] values)
                 {
                     double sum = 0.0;
+            #pragma warning disable CS2CUDA062
                     for (int i = 0; i < values.Length; i++)
                         sum += values[i];
+            #pragma warning restore CS2CUDA062
                     return sum;
                 }
             }
@@ -114,10 +117,10 @@ public sealed class CudaMarkedMethodPatch3Tests
             public static class FreeOrderSumSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static double Sum(double[] values)
                 {
                     double sum = 0.0;
+                    Cuda.AnyOrder();
                     for (int i = 0; i < values.Length; i++)
                         sum += values[i];
                     return sum;
@@ -370,10 +373,10 @@ public sealed class CudaMarkedMethodPatch3Tests
                 }
 
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static double FreeOrder(double[] a, double[] b, int n)
                 {
                     double sum = 0.0;
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                         sum += a[i] * b[i];
                     return sum;
@@ -475,10 +478,10 @@ public sealed class CudaMarkedMethodPatch3Tests
             public static class ProductAnySample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static double Product(double[] values)
                 {
                     double prod = 1.0;
+                    Cuda.AnyOrder();
                     for (int i = 0; i < values.Length; i++)
                         prod *= values[i];
                     return prod;

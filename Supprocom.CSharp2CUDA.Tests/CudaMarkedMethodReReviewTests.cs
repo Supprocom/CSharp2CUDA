@@ -120,16 +120,16 @@ public sealed class CudaMarkedMethodReReviewTests
     }
 
     [Theory]
-    [InlineData("var b = a; for (int i = 1; i < n; i++) { b[i] = a[i - 1]; }")]
-    [InlineData("int sum = 0; for (int i = 0; (sum += a[i]) < 10; i++) { }")]
-    [InlineData("for (int i = 0; i < n; i++) { HelperWriteStatic(); }")]
-    [InlineData("for (int i = 0; i < n; i++) { HelperWriteArray(a); }")]
-    [InlineData("for (int i = 0; i < n; i++) { System.Threading.Interlocked.Increment(ref shared); }")]
-    [InlineData("for (int i = 0; i < n; i++) { a[0] = x[i]; }")]
-    [InlineData("for (int i = 0; i < n; i++) { ref int r = ref a[0]; r += x[i]; }")]
-    [InlineData("for (int i = 0; i < n; i++) { System.Threading.Interlocked.Increment(ref a[0]); }")]
-    [InlineData("for (int i = 0; i < n; i++) { Bump(ref a[0]); }")]
-    [InlineData("for (int i = 0; i < n; i++) { ref int r = ref a[0]; System.Threading.Interlocked.Increment(ref r); }")]
+    [InlineData("var b = a; Cuda.AnyOrder(); for (int i = 1; i < n; i++) { b[i] = a[i - 1]; }")]
+    [InlineData("int sum = 0; Cuda.AnyOrder(); for (int i = 0; (sum += a[i]) < 10; i++) { }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { HelperWriteStatic(); }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { HelperWriteArray(a); }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { System.Threading.Interlocked.Increment(ref shared); }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { a[0] = x[i]; }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { ref int r = ref a[0]; r += x[i]; }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { System.Threading.Interlocked.Increment(ref a[0]); }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { Bump(ref a[0]); }")]
+    [InlineData("Cuda.AnyOrder(); for (int i = 0; i < n; i++) { ref int r = ref a[0]; System.Threading.Interlocked.Increment(ref r); }")]
     public void B5LoopOrderAnyRefusesSoundlyOnClosedGaps(string body)
     {
         var source = $$"""
@@ -142,7 +142,6 @@ public sealed class CudaMarkedMethodReReviewTests
                 private static void Bump(ref int v) { v++; }
 
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Kernel(int[] a, int[] x, int n)
                 {
                     {{body}}
@@ -161,9 +160,9 @@ public sealed class CudaMarkedMethodReReviewTests
             public static class ScatterOk
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Kernel(int[] target, int[] idx, int[] values, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                         target[idx[i]] = values[i];
                 }
