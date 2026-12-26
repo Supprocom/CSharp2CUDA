@@ -2,8 +2,8 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven "test" rows from the C++ language feature table (integer and floating-point rules).
-// sizeof_long is excluded because CudaCalls.@sizeof<CLong>() is not in dev yet.
+// Proven and implemented Phase 2 rows from the C++ language feature table (integer and floating-point rules).
+// sizeof_long is still excluded because CudaCalls.@sizeof<CLong>() is not in dev yet (waiting on Functions Patch 1).
 public sealed class CudaArithmeticLanguageTests
 {
     internal static readonly string[] CaseNames =
@@ -19,6 +19,8 @@ public sealed class CudaArithmeticLanguageTests
         "char_types",
         "plain_char",
         "long_width_cpp",
+        "three_way",
+        "narrow_compare_dotnet",
         "enum_auto"
     ];
 
@@ -90,6 +92,18 @@ public sealed class CudaArithmeticLanguageTests
             "long_width_cpp", 0, 0, 1099511627777,
             """
             [CudaDevice] static long Run(int a, int b) { long l = 1; l <<= 40; int n = 65537; char c = unchecked((char)n); return l + c; }
+            """
+        ),
+        (
+            "three_way", 1, 2, -9,
+            """
+            [CudaDevice] static long Run(int a, int b) => a.CompareTo(b) * 10 + b.CompareTo(a);
+            """
+        ),
+        (
+            "narrow_compare_dotnet", 1, 5, -4,
+            """
+            [CudaDevice] static long Run(int a, int b) => ((short)a).CompareTo((short)b);
             """
         ),
         (

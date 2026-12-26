@@ -43,5 +43,11 @@ internal enum CudaCallKind
     FunctionsSharedDynamic,
     FunctionsVolatileLoad,
     FunctionsVolatileStore,
-    FunctionsAtomicRefMethod
+    FunctionsAtomicRefMethod,
+    CompareTo,
+    SizeOf,
+    UnsafeAdd,
+    UnsafeAreSame,
+    UnsafeIsAddressLessThan,
+    UnsafeByteOffset
 }

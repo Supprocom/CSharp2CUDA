@@ -134,6 +134,37 @@ internal static class CudaIdentifier
         char.IsAsciiLetterLower(name[1]) &&
         IsValid(name[1..]);
 
+    public static bool ContainsNonAscii(string name)
+    {
+        foreach (var character in name)
+        {
+            if (character > 127)
+                return true;
+        }
+        return false;
+    }
+
+    // Deterministically and injectively encodes a valid non-ASCII C# identifier into a valid ASCII C++ identifier
+    // with no "__" sequence and without colliding with the "csharp2cuda_" runtime prefix.
+    public static string MangleUnicode(string name)
+    {
+        var builder = new StringBuilder(name.Length + 8);
+        builder.Append("cs2cu");
+        foreach (var character in name)
+        {
+            if (IsAsciiLetter(character) || char.IsAsciiDigit(character))
+            {
+                builder.Append(character);
+            }
+            else
+            {
+                builder.Append("_x");
+                builder.Append(((int)character).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        return builder.ToString();
+    }
+
     private static bool IsAsciiLetter(char character) =>
         character is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
 }

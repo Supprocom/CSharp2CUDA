@@ -296,6 +296,18 @@ internal sealed class CudaSymbolCatalog
             "Int32BitsToSingle",
             "__int_as_float",
             SpecialType.System_Int32);
+        AddRuntime(
+            compilation,
+            "System.BitConverter",
+            "SingleToUInt32Bits",
+            "__float_as_uint",
+            SpecialType.System_Single);
+        AddRuntime(
+            compilation,
+            "System.BitConverter",
+            "UInt32BitsToSingle",
+            "__uint_as_float",
+            SpecialType.System_UInt32);
         AddRuntime(compilation, "System.Numerics.BitOperations", "LeadingZeroCount", "__clz", SpecialType.System_UInt32);
         AddRuntime(compilation, "System.Numerics.BitOperations", "LeadingZeroCount", "__clzll", SpecialType.System_UInt64);
         AddRuntime(compilation, "System.Numerics.BitOperations", "PopCount", "__popc", SpecialType.System_UInt32);
@@ -421,8 +433,10 @@ internal sealed class CudaSymbolCatalog
                     ? IsType(type, FieldOffsetAttributeType)
                     : string.Equals(metadataName, CudaEmissionPlan.InlineArrayStructAttributeName, StringComparison.Ordinal)
                         ? IsType(type, InlineArrayStructAttributeType)
-                        : string.Equals(metadataName, CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal) &&
-                          string.Equals(type?.ToDisplayString(), CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal);
+                        : string.Equals(metadataName, CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal)
+                            ? string.Equals(type?.ToDisplayString(), CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal)
+                            : metadataName is "System.ObsoleteAttribute" or "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute" &&
+                              string.Equals(type?.ToDisplayString(), metadataName, StringComparison.Ordinal);
 
     public AttributeData? GetStructLayoutAttribute(INamedTypeSymbol type) =>
         GetExactAttribute(type, StructLayoutAttributeType);
