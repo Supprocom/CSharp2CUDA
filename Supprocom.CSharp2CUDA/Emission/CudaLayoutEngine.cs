@@ -146,13 +146,17 @@ internal sealed class CudaLayoutEngine(
             if (IsNoUniqueEmpty(member))
             {
                 if (!explicitLayout)
-                    fieldLayout = PlaceNoUniqueEmptyField(fieldLayout, offset, emptyOffsets, ref maximumEnd);
+                {
+                    var place = PlaceFieldSubobjects(fieldLayout, offset, emptyOffsets);
+                    fieldLayout = fieldLayout with { Offset = place, Size = 0 };
+                    maximumEnd = Math.Max(maximumEnd, checked(place + 1));
+                }
                 builder.Add(fieldLayout);
                 continue;
             }
-            builder.Add(fieldLayout);
             if (!explicitLayout)
-                CollectEmptySubobjects(member.ElementType, fieldLayout.Offset, emptyOffsets);
+                fieldLayout = fieldLayout with { Offset = PlaceFieldSubobjects(fieldLayout, offset, emptyOffsets) };
+            builder.Add(fieldLayout);
             var fieldEnd = checked(fieldLayout.Offset + fieldLayout.Size);
             maximumEnd = Math.Max(maximumEnd, fieldEnd);
             if (!explicitLayout)
@@ -367,32 +371,35 @@ internal sealed class CudaLayoutEngine(
         return true;
     }
 
-    private CudaFieldLayout PlaceNoUniqueEmptyField(
+    private int PlaceFieldSubobjects(
         CudaFieldLayout fieldLayout,
         int offset,
-        Dictionary<ITypeSymbol, HashSet<int>> emptyOffsets,
-        ref int maximumEnd)
+        Dictionary<ITypeSymbol, HashSet<int>> emptyOffsets)
     {
         var candidateSubobjects = new List<(ITypeSymbol Type, int RelativeOffset)>();
-        CollectEmptySubobjectList(fieldLayout.Member.ElementType, 0, candidateSubobjects);
+        CollectFieldEmptySubobjects(fieldLayout.Member, fieldLayout.Size, 0, candidateSubobjects);
         var place = Align(offset, fieldLayout.Alignment);
         while (HasEmptyOffsetConflict(candidateSubobjects, place, emptyOffsets))
             place = checked(place + fieldLayout.Alignment);
         foreach (var (subType, relOffset) in candidateSubobjects)
             AddEmptyOffset(subType, checked(place + relOffset), emptyOffsets);
-        maximumEnd = Math.Max(maximumEnd, checked(place + 1));
-        return fieldLayout with { Offset = place, Size = 0 };
+        return place;
     }
 
-    private void CollectEmptySubobjects(
-        ITypeSymbol type,
+    private void CollectFieldEmptySubobjects(
+        CudaStorageMember member,
+        int size,
         int baseOffset,
-        Dictionary<ITypeSymbol, HashSet<int>> emptyOffsets)
+        List<(ITypeSymbol Type, int RelativeOffset)> items)
     {
-        var items = new List<(ITypeSymbol Type, int RelativeOffset)>();
-        CollectEmptySubobjectList(type, baseOffset, items);
-        foreach (var (subType, offset) in items)
-            AddEmptyOffset(subType, offset, emptyOffsets);
+        if (member.InlineArrayLength > 0)
+        {
+            var stride = size / member.InlineArrayLength;
+            for (var index = 0; index < member.InlineArrayLength; index++)
+                CollectEmptySubobjectList(member.ElementType, checked(baseOffset + (index * stride)), items);
+            return;
+        }
+        CollectEmptySubobjectList(member.ElementType, baseOffset, items);
     }
 
     private void CollectEmptySubobjectList(
@@ -409,18 +416,7 @@ internal sealed class CudaLayoutEngine(
             return;
         }
         foreach (var field in nestedLayout.Fields)
-        {
-            if (field.Member.InlineArrayLength > 0)
-            {
-                var stride = field.Size / field.Member.InlineArrayLength;
-                for (var index = 0; index < field.Member.InlineArrayLength; index++)
-                    CollectEmptySubobjectList(field.Member.ElementType, checked(baseOffset + field.Offset + (index * stride)), items);
-            }
-            else
-            {
-                CollectEmptySubobjectList(field.Member.ElementType, checked(baseOffset + field.Offset), items);
-            }
-        }
+            CollectFieldEmptySubobjects(field.Member, field.Size, checked(baseOffset + field.Offset), items);
     }
 
     private static bool HasEmptyOffsetConflict(

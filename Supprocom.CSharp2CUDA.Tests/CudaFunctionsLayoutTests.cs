@@ -191,6 +191,49 @@ public sealed class CudaFunctionsLayoutTests
     }
 
     [Fact]
+    public void CudaNoUniqueAddressAvoidsConflictsForReverseOrderAndInlineArrays()
+    {
+        var result = Transpile("""
+            struct Empty { }
+            struct Inner { [CudaNoUniqueAddress] public Empty A; public int X; }
+            struct Reverse { [CudaNoUniqueAddress] public Empty First; public Inner Second; }
+            struct RevEmpty { [CudaNoUniqueAddress] public Empty First; public Empty Second; }
+            [InlineArray(2)]
+            struct Empty2 { private Empty _e0; }
+            struct WithEmptyArray { public Empty2 Arr; [CudaNoUniqueAddress] public Empty Tag; }
+            struct ReverseWithEmptyArray { [CudaNoUniqueAddress] public Empty First; public Empty2 Arr; }
+
+            [CudaDevice]
+            static int Run() =>
+                CudaCalls.@sizeof<Reverse>() +
+                CudaCalls.@sizeof<RevEmpty>() +
+                CudaCalls.@sizeof<WithEmptyArray>() +
+                CudaCalls.@sizeof<ReverseWithEmptyArray>();
+            """);
+
+        AssertSucceeded(result);
+        var reverse = FindStruct(result.Manifest.Structs, "Reverse");
+        Assert.Equal(0, FindField(reverse, "First").Offset);
+        Assert.Equal(4, FindField(reverse, "Second").Offset);
+        Assert.Equal(8, reverse.Size);
+
+        var revEmpty = FindStruct(result.Manifest.Structs, "RevEmpty");
+        Assert.Equal(0, FindField(revEmpty, "First").Offset);
+        Assert.Equal(1, FindField(revEmpty, "Second").Offset);
+        Assert.Equal(2, revEmpty.Size);
+
+        var withArray = FindStruct(result.Manifest.Structs, "WithEmptyArray");
+        Assert.Equal(0, FindField(withArray, "Arr").Offset);
+        Assert.Equal(2, FindField(withArray, "Tag").Offset);
+        Assert.Equal(3, withArray.Size);
+
+        var reverseWithArray = FindStruct(result.Manifest.Structs, "ReverseWithEmptyArray");
+        Assert.Equal(0, FindField(reverseWithArray, "First").Offset);
+        Assert.Equal(1, FindField(reverseWithArray, "Arr").Offset);
+        Assert.Equal(3, reverseWithArray.Size);
+    }
+
+    [Fact]
     public void CudaWCharAndSizeOfEmitExpectedTypesAndLayouts()
     {
         var result = Transpile("""
