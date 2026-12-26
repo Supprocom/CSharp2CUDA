@@ -127,6 +127,12 @@ internal sealed partial class CudaEmissionPlan
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<string> reportedTypes = new(StringComparer.Ordinal);
     private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
+    private readonly Dictionary<(ITypeSymbol Type, bool DeepReadOnly), string> formattedTypes =
+        new(FormattedTypeKeyComparer.Instance);
+    private readonly Dictionary<INamedTypeSymbol, CudaStructPlan> structPlansByDefinition =
+        new(SymbolEqualityComparer.Default);
+    private bool structPlansByDefinitionDirty;
+    private int formatTypeErrorStamp;
 
     private CudaEmissionPlan(
         CSharpCompilation compilation,
@@ -140,10 +146,13 @@ internal sealed partial class CudaEmissionPlan
         this.options = options;
         this.diagnostics = diagnostics;
         symbols = new CudaSymbolCatalog(compilation);
-        Units = units.Select(unit => new CudaUnitPlan(
-            unit,
-            GetSemanticModel(unit)))
-            .ToImmutableArray();
+        var unitPlans = ImmutableArray.CreateBuilder<CudaUnitPlan>(units.Count);
+        for (var index = 0; index < units.Count; index++)
+        {
+            var unit = units[index];
+            unitPlans.Add(new CudaUnitPlan(unit, GetSemanticModel(unit)));
+        }
+        Units = unitPlans.MoveToImmutable();
     }
 
     public ImmutableArray<CudaUnitPlan> Units { get; }
@@ -261,6 +270,7 @@ internal sealed partial class CudaEmissionPlan
         {
             if (functionsTypeName is "cuda::binary_semaphore" or "cuda::counting_semaphore" or "cuda::aligned_size_t")
             {
+                formatTypeErrorStamp++;
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.InvalidTemplateArgument,
                     location,
@@ -270,7 +280,11 @@ internal sealed partial class CudaEmissionPlan
             CudaFunctionsMetadata.CollectHeadersForTypeName(functionsTypeName, this);
             if (type is INamedTypeSymbol { IsGenericType: true } generic)
             {
-                var args = generic.TypeArguments.Select(arg => FormatType(arg, false, location));
+                var typeArguments = generic.TypeArguments;
+                var args = new string[typeArguments.Length];
+                var index = 0;
+                foreach (var typeArgument in typeArguments)
+                    args[index++] = FormatType(typeArgument, false, location);
                 return $"{functionsTypeName}<{string.Join(", ", args)}>";
             }
             return functionsTypeName;
@@ -293,12 +307,15 @@ internal sealed partial class CudaEmissionPlan
     }
 
     // One model for each file: a model keeps what it has bound, a new one binds the whole member again.
-    public SemanticModel GetSemanticModel(SyntaxNode node)
+    public SemanticModel GetSemanticModel(SyntaxNode node) =>
+        GetSemanticModel(node.SyntaxTree);
+
+    public SemanticModel GetSemanticModel(SyntaxTree tree)
     {
-        if (!semanticModels.TryGetValue(node.SyntaxTree, out var model))
+        if (!semanticModels.TryGetValue(tree, out var model))
         {
-            model = compilation.GetSemanticModel(node.SyntaxTree, ignoreAccessibility: true);
-            semanticModels.Add(node.SyntaxTree, model);
+            model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
+            semanticModels.Add(tree, model);
         }
 
         return model;
@@ -324,12 +341,18 @@ internal sealed partial class CudaEmissionPlan
         if (!method.IsGenericMethod)
             return method;
 
-        var arguments = method.TypeArguments
-            .Select(type => SubstituteType(type, caller))
-            .ToArray();
-        if (arguments.Any(static type => type.TypeKind == TypeKind.TypeParameter))
-            return method;
-        return method.OriginalDefinition.Construct(arguments);
+        var typeArguments = method.TypeArguments;
+        var arguments = new ITypeSymbol[typeArguments.Length];
+        var hasTypeParameter = false;
+        var index = 0;
+        foreach (var typeArgument in typeArguments)
+        {
+            var substituted = SubstituteType(typeArgument, caller);
+            arguments[index++] = substituted;
+            if (substituted.TypeKind == TypeKind.TypeParameter)
+                hasTypeParameter = true;
+        }
+        return hasTypeParameter ? method : method.OriginalDefinition.Construct(arguments);
     }
 
     // A call through a constraint, x.Bump() or T.F() with T a type parameter, is a call of the implementing type's own method.
@@ -491,11 +514,17 @@ internal sealed partial class CudaEmissionPlan
 
         if (type is INamedTypeSymbol { IsGenericType: true } named)
         {
-            var arguments = named.TypeArguments
-                .Select(argument => SubstituteType(argument, function))
-                .ToArray();
-            var changed = arguments.Where((argument, index) =>
-                !SymbolEqualityComparer.Default.Equals(argument, named.TypeArguments[index])).Any();
+            var typeArguments = named.TypeArguments;
+            var arguments = new ITypeSymbol[typeArguments.Length];
+            var changed = false;
+            var index = 0;
+            foreach (var original in typeArguments)
+            {
+                var substituted = SubstituteType(original, function);
+                arguments[index++] = substituted;
+                if (!SymbolEqualityComparer.Default.Equals(substituted, original))
+                    changed = true;
+            }
             return changed ? named.OriginalDefinition.Construct(arguments) : named;
         }
 
@@ -506,11 +535,24 @@ internal sealed partial class CudaEmissionPlan
     {
         if (structPlans.TryGetValue(type, out structure!))
             return true;
-        structure = structPlans.Values.FirstOrDefault(item =>
-            SymbolEqualityComparer.Default.Equals(
-                item.DefinitionSymbol,
-                type.OriginalDefinition))!;
-        return structure is not null;
+        if (structPlansByDefinitionDirty)
+            RebuildStructPlansByDefinition();
+        return structPlansByDefinition.TryGetValue(type.OriginalDefinition, out structure!);
+    }
+
+    private void RebuildStructPlansByDefinition()
+    {
+        structPlansByDefinition.Clear();
+        foreach (var item in structPlans.Values)
+            structPlansByDefinition.TryAdd(item.DefinitionSymbol, item);
+        structPlansByDefinitionDirty = false;
+    }
+
+    private void RemapStructPlan(INamedTypeSymbol symbol, CudaStructPlan canonical)
+    {
+        structPlans[symbol] = canonical;
+        structPlansByDefinitionDirty = true;
+        formattedTypes.Clear();
     }
 
     // True when the field is an inline array buffer in the struct that is emitted for its type. An
@@ -530,11 +572,17 @@ internal sealed partial class CudaEmissionPlan
         {
             return false;
         }
-        return structure.Fields.Any(candidate =>
-            !candidate.Symbol.IsStatic &&
-            string.Equals(candidate.Symbol.Name, field.Name, StringComparison.Ordinal) &&
-            candidate.InlineArrayLength > 0 &&
-            candidate.Symbol.Type is IPointerTypeSymbol);
+        foreach (ref readonly var candidate in CollectionsMarshal.AsSpan(structure.Fields))
+        {
+            if (!candidate.Symbol.IsStatic &&
+                string.Equals(candidate.Symbol.Name, field.Name, StringComparison.Ordinal) &&
+                candidate.InlineArrayLength > 0 &&
+                candidate.Symbol.Type is IPointerTypeSymbol)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public bool TryGetField(IFieldSymbol field, out CudaFieldPlan fieldPlan) =>
@@ -988,6 +1036,19 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public string FormatType(ITypeSymbol type, bool deepReadOnly, Location location)
     {
+        var key = (type, deepReadOnly);
+        if (formattedTypes.TryGetValue(key, out var cached))
+            return cached;
+        var diagnosticsBefore = diagnostics.Count;
+        var errorStampBefore = formatTypeErrorStamp;
+        var formatted = FormatTypeCore(type, deepReadOnly, location);
+        if (diagnostics.Count == diagnosticsBefore && formatTypeErrorStamp == errorStampBefore)
+            formattedTypes[key] = formatted;
+        return formatted;
+    }
+
+    private string FormatTypeCore(ITypeSymbol type, bool deepReadOnly, Location location)
+    {
         if (symbols.IsCudaInt32Type(type))
             return "int";
 
@@ -1037,9 +1098,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             tuple.TupleElements.Length is >= 2 and <= 7)
         {
             UsesTupleTypes = true;
-            var elements = tuple.TupleElements
-                .Select(element => FormatType(element.Type, false, location));
-            return $"csharp2cuda_tuple{tuple.TupleElements.Length}<" +
+            var tupleElements = tuple.TupleElements;
+            var elements = new string[tupleElements.Length];
+            var index = 0;
+            foreach (var tupleElement in tupleElements)
+                elements[index++] = FormatType(tupleElement.Type, false, location);
+            return $"csharp2cuda_tuple{tupleElements.Length}<" +
                 string.Join(", ", elements) + ">";
         }
 
@@ -1329,14 +1393,28 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
     }
 
-    private bool HasErrors() =>
-        diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+    private bool HasErrors()
+    {
+        for (var index = 0; index < diagnostics.Count; index++)
+        {
+            if (diagnostics[index].Severity == DiagnosticSeverity.Error)
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>The length of the array that a variable is declared with and keeps.</summary>
     public bool TryGetArrayLength(ILocalSymbol local, out int length)
     {
-        var array = fixedLocalArrays.Values.FirstOrDefault(
-            item => SymbolEqualityComparer.Default.Equals(item.Symbol, local));
+        CudaFixedLocalArrayPlan? array = null;
+        foreach (var item in fixedLocalArrays.Values)
+        {
+            if (SymbolEqualityComparer.Default.Equals(item.Symbol, local))
+            {
+                array = item;
+                break;
+            }
+        }
         length = array?.Length ?? 0;
         return array is not null && IsNeverRebound(local, GetSemanticModel(local.DeclaringSyntaxReferences[0].GetSyntax()));
     }
@@ -1359,9 +1437,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             if (array is not null)
                 PlanDeclaredArray(creation, use, array);
             // Only an array of a declaration gets rows; a copy or an expanded argument is refused instead.
-            else if (!IsEmptyArray(GetSemanticModel(creation).GetOperation(creation)) &&
+            else if (GetSemanticModel(creation) is { } creationModel &&
+                !IsEmptyArray(creationModel.GetOperation(creation)) &&
                 (IsLost(creation, use) ||
-                    !CudaLoopArrays.Holders(creation, use, GetSemanticModel(creation), GetElementType).IsEmpty))
+                    !CudaLoopArrays.Holders(creation, use, creationModel, GetElementType).IsEmpty))
             {
                 ReportArrayEscape(creation, creation.ToString());
             }
@@ -2054,6 +2133,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             externalAttribute is not null);
         structures.Add(structure);
         structPlans[symbol] = structure;
+        structPlansByDefinition.TryAdd(definitionSymbol, structure);
         if (syntax is RecordDeclarationSyntax record)
             RegisterPositionalRecordProperties(structure, record);
     }
@@ -4673,7 +4753,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             foreach (var duplicate in definitions.Skip(1))
             {
                 structures.Remove(duplicate);
-                structPlans[duplicate.Symbol] = canonical;
+                RemapStructPlan(duplicate.Symbol, canonical);
             }
 
             // An external declaration is a partial view: each of its members must exist in the definition.
@@ -4695,7 +4775,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                         view.Syntax.Identifier.GetLocation());
                 }
                 structures.Remove(view);
-                structPlans[view.Symbol] = canonical;
+                RemapStructPlan(view.Symbol, canonical);
             }
         }
     }
@@ -4725,7 +4805,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             if (!ReferenceEquals(view, canonical))
             {
                 structures.Remove(view);
-                structPlans[view.Symbol] = canonical;
+                RemapStructPlan(view.Symbol, canonical);
             }
         }
     }
@@ -6031,6 +6111,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private string ReportUnsupportedType(ITypeSymbol type, Location location)
     {
+        formatTypeErrorStamp++;
         var key = $"{location.SourceTree?.FilePath}|{location.SourceSpan}|{type.ToDisplayString()}";
         if (reportedTypes.Add(key))
         {
@@ -6040,6 +6121,22 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 type.ToDisplayString()));
         }
         return "csharp2cuda_unsupported_type";
+    }
+
+    private sealed class FormattedTypeKeyComparer : IEqualityComparer<(ITypeSymbol Type, bool DeepReadOnly)>
+    {
+        public static readonly FormattedTypeKeyComparer Instance = new();
+
+        public bool Equals(
+            (ITypeSymbol Type, bool DeepReadOnly) x,
+            (ITypeSymbol Type, bool DeepReadOnly) y) =>
+            x.DeepReadOnly == y.DeepReadOnly &&
+            SymbolEqualityComparer.Default.Equals(x.Type, y.Type);
+
+        public int GetHashCode((ITypeSymbol Type, bool DeepReadOnly) obj) =>
+            HashCode.Combine(
+                SymbolEqualityComparer.Default.GetHashCode(obj.Type),
+                obj.DeepReadOnly);
     }
 
     private void ReportUnsupportedSyntax(SyntaxNode syntax) =>
