@@ -52,7 +52,7 @@ internal static class MarkedDictionaryHelpers
         }
         static __device__ __forceinline__ int csharp2cuda_hash_expand_prime(int old_size)
         {
-            int new_size = 2 * old_size;
+            int new_size = (int)((unsigned int)old_size * 2u);
             if ((unsigned int)new_size > 0x7FFFFFC3u && 0x7FFFFFC3 > old_size)
             {
                 return 0x7FFFFFC3;

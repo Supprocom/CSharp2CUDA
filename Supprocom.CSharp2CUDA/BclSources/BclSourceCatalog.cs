@@ -498,6 +498,7 @@ internal static class BclSourceCatalog
         """;
 
     public const string ArrayResizeHelper = """
+        static __device__ alignas(16) unsigned char csharp2cuda_empty_array_sentinel[16];
         template <typename T>
         static __device__ __forceinline__ void csharp2cuda_array_resize(T** array, int* length, int new_size, char* memory, long long memory_length, unsigned long long* memory_used, csharp2cuda_error* error, int neg_code, int oom_code)
         {
@@ -505,8 +506,14 @@ internal static class BclSourceCatalog
             T* old_array = *array;
             int old_length = old_array == nullptr ? 0 : *length;
             if (old_array != nullptr && old_length == new_size) return;
+            if (new_size == 0)
+            {
+                *array = (T*)csharp2cuda_empty_array_sentinel;
+                *length = 0;
+                return;
+            }
             T* next = csharp2cuda_new<T>(memory, memory_length, memory_used, new_size, error, oom_code);
-            if (next == nullptr && new_size > 0) return;
+            if (next == nullptr) return;
             int copy_count = old_length < new_size ? old_length : new_size;
             for (int i = 0; i < copy_count; i++) next[i] = old_array[i];
             *array = next;

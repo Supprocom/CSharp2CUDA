@@ -65,8 +65,10 @@ public sealed class CudaMarkedMethodPatch6DictionaryAndBclTests
         Assert.DoesNotContain("Advanced Micro Devices", baseNotice, StringComparison.Ordinal);
 
         var fullNotice = DotNetMitLicenseNotice.FormatCompleteNotice(includesScaleB: true, includesILogB: true, "\r\n");
-        Assert.Contains("Rich Felker", fullNotice, StringComparison.Ordinal);
-        Assert.Contains("Advanced Micro Devices", fullNotice, StringComparison.Ordinal);
+        Assert.Contains("Copyright (c) 2005-2020 Rich Felker, et al.", fullNotice, StringComparison.Ordinal);
+        Assert.Contains("Copyright (C) 2008-2022 Advanced Micro Devices, Inc.", fullNotice, StringComparison.Ordinal);
+        Assert.Contains("Redistribution and use in source and binary forms, with or without modification,", fullNotice, StringComparison.Ordinal);
+        Assert.Contains("THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS", fullNotice, StringComparison.Ordinal);
         Assert.Contains("\r\n", fullNotice, StringComparison.Ordinal);
 
         var section = DotNetMitLicenseNotice.FormatSectionHeader("Array.Sort");
@@ -194,6 +196,9 @@ public sealed class CudaMarkedMethodPatch6DictionaryAndBclTests
         Assert.Contains("csharp2cuda_array_binary_search", cuda, StringComparison.Ordinal);
         Assert.Contains("return ~lo;", cuda, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_array_resize", cuda, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_empty_array_sentinel", cuda, StringComparison.Ordinal);
+        Assert.Contains("if (new_size == 0)", cuda, StringComparison.Ordinal);
+        Assert.Contains("if (next == nullptr) return;", cuda, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_new<T>(memory, memory_length, memory_used", cuda, StringComparison.Ordinal);
         Assert.Contains("if (isnan(a)) return isnan(b) ? 0 : -1;", cuda, StringComparison.Ordinal);
 
@@ -232,6 +237,7 @@ public sealed class CudaMarkedMethodPatch6DictionaryAndBclTests
         Assert.Contains("Copyright (c) .NET Foundation and Contributors", cuda, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_hash_primes[72]", cuda, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_hash_expand_prime", cuda, StringComparison.Ordinal);
+        Assert.Contains("(unsigned int)old_size * 2u", cuda, StringComparison.Ordinal);
         Assert.Contains("struct csharp2cuda_dict", cuda, StringComparison.Ordinal);
         Assert.Contains("struct csharp2cuda_hashset", cuda, StringComparison.Ordinal);
         Assert.Contains("-3 - dict->free_list", cuda, StringComparison.Ordinal);
