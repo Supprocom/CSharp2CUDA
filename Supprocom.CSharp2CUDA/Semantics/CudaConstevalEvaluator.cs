@@ -110,7 +110,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             if (!TryGetMemberInitializer(member, out var initExpr))
                 continue;
             var model = compilation.GetSemanticModel(initExpr.SyntaxTree);
-            var op = model.GetOperation(initExpr);
+            var op = GetExpressionOperation(model, initExpr);
             if (op is null ||
                 !TryEvalExpression(op, new Dictionary<ISymbol, object>(SymbolEqualityComparer.Default), instance, out var value) ||
                 value is null ||
@@ -230,7 +230,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             }
             if (syntax is BaseMethodDeclarationSyntax { ExpressionBody.Expression: { } expr })
             {
-                var op = model.GetOperation(expr);
+                var op = GetExpressionOperation(model, expr);
                 if (op is null || !TryEvalExpression(op, env, thisValue, out var value))
                     return Result.Unsupported();
                 if (method.ReturnsVoid)
@@ -282,7 +282,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
                 : index < method.Parameters.Length ? method.Parameters[index] : null;
             if (parameter is null || parameter.RefKind != RefKind.None)
                 return false;
-            var op = model.GetOperation(argSyntax.Expression);
+            var op = GetExpressionOperation(model, argSyntax.Expression);
             if (op is null ||
                 !TryEvalExpression(op, callerEnv, callerThis, out var value) ||
                 value is null ||
@@ -347,7 +347,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             case LocalDeclarationStatementSyntax local:
                 return ExecuteLocalDeclaration(local.Declaration, model, env, thisValue);
             case ExpressionStatementSyntax exprStatement:
-                var exprOp = model.GetOperation(exprStatement.Expression);
+                var exprOp = GetExpressionOperation(model, exprStatement.Expression);
                 return exprOp is not null && TryEvalExpression(exprOp, env, thisValue, out _);
             case ReturnStatementSyntax ret:
                 return ExecuteReturn(ret, model, env, thisValue, returnType, out flow, ref returnValue);
@@ -383,7 +383,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             object value;
             if (variable.Initializer is { Value: { } init })
             {
-                var op = model.GetOperation(init);
+                var op = GetExpressionOperation(model, init);
                 if (op is null || !TryEvalExpression(op, env, thisValue, out var evaluated) || evaluated is null)
                     return false;
                 if (!TryConvertValue(evaluated, local.Type, out var converted))
@@ -414,7 +414,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             returnValue = null;
             return true;
         }
-        var op = model.GetOperation(ret.Expression);
+        var op = GetExpressionOperation(model, ret.Expression);
         if (op is null || !TryEvalExpression(op, env, thisValue, out var evaluated) || evaluated is null)
             return false;
         if (!TryConvertValue(evaluated, returnType, out var converted))
@@ -433,7 +433,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         ref object? returnValue)
     {
         flow = FlowKind.None;
-        var condOp = model.GetOperation(syntax.Condition);
+        var condOp = GetExpressionOperation(model, syntax.Condition);
         if (condOp is null || !TryEvalExpression(condOp, env, thisValue, out var cond) || cond is not bool flag)
             return false;
         if (flag)
@@ -458,7 +458,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         }
         foreach (var initializer in syntax.Initializers)
         {
-            var initOp = model.GetOperation(initializer);
+            var initOp = GetExpressionOperation(model, initializer);
             if (initOp is null || !TryEvalExpression(initOp, env, thisValue, out _))
                 return false;
         }
@@ -466,7 +466,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         {
             if (syntax.Condition is not null)
             {
-                var condOp = model.GetOperation(syntax.Condition);
+                var condOp = GetExpressionOperation(model, syntax.Condition);
                 if (condOp is null || !TryEvalExpression(condOp, env, thisValue, out var cond) || cond is not bool flag)
                     return false;
                 if (!flag)
@@ -483,7 +483,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
                 return true;
             foreach (var incrementor in syntax.Incrementors)
             {
-                var incOp = model.GetOperation(incrementor);
+                var incOp = GetExpressionOperation(model, incrementor);
                 if (incOp is null || !TryEvalExpression(incOp, env, thisValue, out _))
                     return false;
             }
@@ -503,7 +503,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         flow = FlowKind.None;
         while (Step())
         {
-            var condOp = model.GetOperation(syntax.Condition);
+            var condOp = GetExpressionOperation(model, syntax.Condition);
             if (condOp is null || !TryEvalExpression(condOp, env, thisValue, out var cond) || cond is not bool flag)
                 return false;
             if (!flag)
@@ -544,7 +544,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             }
             if (bodyFlow == FlowKind.Break)
                 return true;
-            var condOp = model.GetOperation(syntax.Condition);
+            var condOp = GetExpressionOperation(model, syntax.Condition);
             if (condOp is null || !TryEvalExpression(condOp, env, thisValue, out var cond) || cond is not bool flag)
                 return false;
             if (!flag)
@@ -563,6 +563,11 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             return false;
         while (operation is IParenthesizedOperation parenthesized)
             operation = parenthesized.Operand;
+        if (operation.Kind == OperationKind.None && operation.Syntax is CheckedExpressionSyntax checkedSyntax)
+        {
+            var innerOp = GetExpressionOperation(compilation.GetSemanticModel(checkedSyntax.SyntaxTree), checkedSyntax.Expression);
+            return innerOp is not null && TryEvalExpression(innerOp, env, thisValue, out value);
+        }
         if (operation.ConstantValue is { HasValue: true, Value: not null } constant &&
             operation is not IInvocationOperation)
         {
@@ -586,6 +591,17 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             IObjectCreationOperation creation => TryEvalNestedCreation(creation, env, thisValue, out value),
             _ => false
         };
+    }
+
+    private static IOperation? GetExpressionOperation(SemanticModel model, ExpressionSyntax expression)
+    {
+        while (expression is ParenthesizedExpressionSyntax or CheckedExpressionSyntax)
+        {
+            expression = expression is ParenthesizedExpressionSyntax parenthesized
+                ? parenthesized.Expression
+                : ((CheckedExpressionSyntax)expression).Expression;
+        }
+        return model.GetOperation(expression);
     }
 
     private static bool TryEvalDefault(ITypeSymbol type, out object? value)

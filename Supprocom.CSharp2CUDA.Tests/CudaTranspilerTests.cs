@@ -259,16 +259,16 @@ public sealed class CudaTranspilerTests
     }
 
     [Fact]
-    public void TranspileRejectsDynamicStackAllocation()
+    public void TranspileLowersDynamicStackAllocation()
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
-            internal static unsafe class InvalidModule
+            internal static unsafe class ValidModule
             {
                 [CudaDevice]
-                private static double invalid_method(int count)
+                private static double valid_method(int count)
                 {
                     double* values = stackalloc double[count];
                     return values[0];
@@ -278,9 +278,12 @@ public sealed class CudaTranspilerTests
 
         var result = CudaTestCompiler.Transpile(source);
 
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.Contains("#include <alloca.h>", result.Source, StringComparison.Ordinal);
+        Assert.Contains("alloca(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("sizeof(double)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("< 0)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("asm volatile(\"trap;\");", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
