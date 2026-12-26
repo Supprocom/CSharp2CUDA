@@ -146,6 +146,7 @@ internal sealed class CudaEmissionPlan
 
     private bool usesAtomics;
     private bool usesReadOnly;
+    private bool usesInlineArrays;
 
     public bool UsesDotNetHelper(string name) => dotNetHelpers.Contains(name);
 
@@ -887,8 +888,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
 
-        // An atomic or a write is judged only in a module that the lowering accepts and that asks for it.
-        if ((usesAtomics || usesReadOnly) && !HasErrors())
+        // An atomic, a write, or a comparison of inline arrays is judged only in a module that the lowering accepts and that asks for it.
+        if ((usesAtomics || usesReadOnly || usesInlineArrays) && !HasErrors())
             diagnostics.AddRange(addresses);
     }
 
@@ -1594,6 +1595,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             length > 0)
         {
             inlineArrayLength = length;
+            usesInlineArrays = true;
             FormatType(pointer.PointedAtType, false, field.Declaration.Type.GetLocation());
         }
         else if (inlineArray is null)
