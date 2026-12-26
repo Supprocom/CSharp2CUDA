@@ -567,6 +567,30 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor InvalidStringArgument = new(
+        "CS2CUDA071",
+        "String argument must be constant",
+        "Argument of '{0}' must be a constant string",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidTemplateArgument = new(
+        "CS2CUDA072",
+        "Template argument must be constant",
+        "Argument of '{0}' must be a compile-time constant",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UnsupportedBarrierCompletion = new(
+        "CS2CUDA073",
+        "Barrier completion handler is not supported",
+        "Barrier completion handler is not supported: the C++ type of '{0}' names the completion function's type",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -637,6 +661,9 @@ internal static class CudaDiagnostics
         InvalidQualifierOrLaunch,
         InvalidGridConstant,
         InvalidDeviceVariable,
-        InvalidAsmMethod
+        InvalidAsmMethod,
+        InvalidStringArgument,
+        InvalidTemplateArgument,
+        UnsupportedBarrierCompletion
     ];
 }

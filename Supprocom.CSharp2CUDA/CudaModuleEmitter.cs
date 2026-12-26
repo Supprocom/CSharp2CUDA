@@ -109,6 +109,10 @@ internal sealed class CudaModuleEmitter(
             headers.Add(CudaModuleSection.Raw("#include <cuda_bf16.h>"));
         if (plan.UsesCudaAtomicHeader)
             headers.Add(CudaModuleSection.Raw("#include <cuda/atomic>"));
+        if (plan.UsesTileHeader)
+            headers.Add(CudaModuleSection.Raw("#include \"cuda_tile.h\""));
+        foreach (var header in plan.SystemHeaders)
+            headers.Add(CudaModuleSection.Raw($"#include {header}"));
         if (headers.Count > 0)
             sections.InsertRange(0, headers);
     }
@@ -480,6 +484,7 @@ internal sealed class CudaModuleEmitter(
         {
             CudaDeviceVariableKind.Device => "__device__",
             CudaDeviceVariableKind.Managed => "__device__ __managed__",
+            CudaDeviceVariableKind.TileMemory => "__tile__",
             _ => "__constant__"
         };
         var suffix = variable.IsArray
@@ -496,7 +501,7 @@ internal sealed class CudaModuleEmitter(
         EmitFunctionPragmas(output, function);
         if (function.Kind == CudaFunctionKind.Device)
         {
-            output.Write("__device__ ");
+            output.Write(function.IsTile ? "__tile__ " : "__device__ ");
             if (function.Inlining is { } inlining)
             {
                 output.Write(inlining switch
@@ -513,7 +518,7 @@ internal sealed class CudaModuleEmitter(
         {
             if (function.ExternC)
                 output.Write("extern \"C\" ");
-            output.Write("__global__ ");
+            output.Write(function.IsTile ? "__tile_global__ " : "__global__ ");
         }
 
         var signature = GetSignature(function);

@@ -1,0 +1,468 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Supprocom.CSharp2CUDA.Semantics;
+
+internal sealed partial class CudaOperationLowerer
+{
+    private readonly Dictionary<ILocalSymbol, string> functionsPipelineStateTypes =
+        new(SymbolEqualityComparer.Default);
+
+    private string LowerFunctionsStringArgument(IOperation operation, string callName)
+    {
+        if (operation.ConstantValue is not { HasValue: true, Value: string text } ||
+            text.Contains('\0', StringComparison.Ordinal))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidStringArgument,
+                operation.Syntax.GetLocation(),
+                callName));
+            return "\"\"";
+        }
+        return FormatCudaStringLiteral(text);
+    }
+
+    private static string FormatCudaStringLiteral(string text)
+    {
+        var builder = new StringBuilder(text.Length + 2);
+        builder.Append('"');
+        foreach (var value in Encoding.UTF8.GetBytes(text))
+        {
+            switch (value)
+            {
+                case (byte)'\\':
+                    builder.Append("\\\\");
+                    break;
+                case (byte)'"':
+                    builder.Append("\\\"");
+                    break;
+                case (byte)'\n':
+                    builder.Append("\\n");
+                    break;
+                case (byte)'\r':
+                    builder.Append("\\r");
+                    break;
+                case (byte)'\t':
+                    builder.Append("\\t");
+                    break;
+                case < 0x20:
+                case >= 0x80:
+                    builder.Append('\\');
+                    builder.Append(Convert.ToString(value, 8).PadLeft(3, '0'));
+                    break;
+                default:
+                    builder.Append((char)value);
+                    break;
+            }
+        }
+        builder.Append('"');
+        return builder.ToString();
+    }
+
+    private void ExpandFunctionsParamsArgument(
+        IArgumentOperation argument,
+        string callName,
+        List<string> expanded,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var elements = argument.Value switch
+        {
+            IArrayCreationOperation { Initializer: { } initializer } => initializer.ElementValues,
+            ICollectionExpressionOperation collection => collection.Elements,
+            _ => ImmutableArray<IOperation>.Empty
+        };
+        var isPrintf = string.Equals(callName, "printf", StringComparison.Ordinal);
+        foreach (var rawElement in elements)
+        {
+            var element = rawElement;
+            while (element is IConversionOperation { Conversion.IsImplicit: true, Type.SpecialType: SpecialType.System_Object })
+                element = ((IConversionOperation)element).Operand;
+            var elementType = ResolveType(element.Type) ?? element.Type;
+            if (elementType?.SpecialType == SpecialType.System_String)
+            {
+                expanded.Add(LowerFunctionsStringArgument(element, callName));
+                continue;
+            }
+            var code = Materialize(LowerOperation(element), prefix).Code;
+            if (isPrintf && elementType is not null)
+                expanded.Add(PromotePrintfArgument(code, elementType));
+            else if (elementType is not null && CudaFunctionsMetadata.IsScalarOrCLongCastType(elementType))
+                expanded.Add($"(({FormatType(elementType, false, element.Syntax.GetLocation())})({code}))");
+            else
+                expanded.Add(code);
+        }
+    }
+
+    private static string PromotePrintfArgument(string code, ITypeSymbol elementType) =>
+        elementType.SpecialType switch
+        {
+            SpecialType.System_Single => $"((double)({code}))",
+            SpecialType.System_Boolean or
+                SpecialType.System_Char or
+                SpecialType.System_Byte or
+                SpecialType.System_SByte or
+                SpecialType.System_Int16 or
+                SpecialType.System_UInt16 => $"((int)({code}))",
+            _ => code
+        };
+
+    private string LowerFunctionsDelegateArgument(
+        IOperation operation,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        while (operation is IParenthesizedOperation parenthesized)
+            operation = parenthesized.Operand;
+        if (operation is IDelegateCreationOperation creation)
+            operation = creation.Target;
+        if (operation is IMethodReferenceOperation methodRef)
+        {
+            var resolved = plan.ResolveMethod(methodRef.Method, function);
+            if (plan.TryGetFunction(resolved, out var target))
+                return target.EmittedName;
+            ReportUnsupported(operation.Syntax);
+            return "csharp2cuda_invalid";
+        }
+        if (operation is IAnonymousFunctionOperation anonymous &&
+            plan.TryGetFunction(anonymous.Symbol, out var helper))
+        {
+            var paramDecls = new List<string>(anonymous.Symbol.Parameters.Length);
+            var callArgs = new List<string>(anonymous.Symbol.Parameters.Length + helper.Captures.Length);
+            foreach (var parameter in anonymous.Symbol.Parameters)
+            {
+                var paramType = FormatType(
+                    ResolveType(parameter.Type) ?? parameter.Type,
+                    false,
+                    operation.Syntax.GetLocation());
+                var paramName = plan.GetIdentifier(parameter);
+                paramDecls.Add($"{paramType} {paramName}");
+                callArgs.Add(paramName);
+            }
+            foreach (var capture in helper.Captures)
+                callArgs.Add(LowerCaptureArgument(capture, prefix));
+            var helperCall = $"{helper.EmittedName}({string.Join(", ", callArgs)})";
+            var body = anonymous.Symbol.ReturnsVoid ? $"{helperCall};" : $"return {helperCall};";
+            return $"[&]({string.Join(", ", paramDecls)}) {{ {body} }}";
+        }
+        ReportUnsupported(operation.Syntax);
+        return "csharp2cuda_invalid";
+    }
+
+    private string BuildFunctionsTemplateSuffix(
+        IInvocationOperation invocation,
+        IMethodSymbol targetMethod,
+        string cudaName,
+        Location location,
+        HashSet<int> templateParamOrdinals)
+    {
+        if (CudaFunctionsMetadata.IsTileResultTypeFactory(cudaName))
+        {
+            var resultType = ResolveType(invocation.Type) ?? invocation.Type!;
+            return $"<{FormatType(resultType, false, location)}>";
+        }
+        var args = new List<string>();
+        if (CudaFunctionsMetadata.IsTileCat(cudaName))
+        {
+            var axisParam = targetMethod.Parameters.FirstOrDefault(static p =>
+                string.Equals(p.Name, "axis", StringComparison.Ordinal)) ?? targetMethod.Parameters.LastOrDefault();
+            if (axisParam is not null)
+            {
+                templateParamOrdinals.Add(axisParam.Ordinal);
+                var axisArg = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == axisParam.Ordinal)?.Value;
+                args.Add(ReadFunctionsTemplateConstant(axisArg, cudaName, location));
+            }
+            return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
+        }
+        if (!cudaName.StartsWith("cuda::tiles::", StringComparison.Ordinal) && targetMethod.IsGenericMethod)
+        {
+            var original = targetMethod.OriginalDefinition;
+            for (var index = 0; index < original.TypeParameters.Length; index++)
+            {
+                var tp = original.TypeParameters[index];
+                if (!CudaFunctionsMetadata.IsGenericTypeArgMentioned(tp, original))
+                {
+                    var resolvedArg = ResolveType(targetMethod.TypeArguments[index]) ?? targetMethod.TypeArguments[index];
+                    args.Add(FormatType(resolvedArg, false, location));
+                }
+            }
+        }
+        foreach (var parameter in targetMethod.Parameters)
+        {
+            if (!CudaFunctionsMetadata.IsTemplateArgumentParameter(parameter))
+                continue;
+            templateParamOrdinals.Add(parameter.Ordinal);
+            var arg = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal)?.Value;
+            args.Add(ReadFunctionsTemplateConstant(arg, cudaName, location));
+        }
+        return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
+    }
+
+    private string ReadFunctionsTemplateConstant(IOperation? argument, string callName, Location location)
+    {
+        if (argument?.ConstantValue is not { HasValue: true, Value: not null } constant)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidTemplateArgument,
+                argument?.Syntax.GetLocation() ?? location,
+                callName));
+            return "0";
+        }
+        if (CudaFunctionsMetadata.TryGetEnumValueCudaName(argument.Type, constant.Value, out var enumName))
+            return enumName;
+        if (constant.Value is bool boolean)
+            return boolean ? "true" : "false";
+        return Convert.ToString(constant.Value, CultureInfo.InvariantCulture) ?? "0";
+    }
+
+    private bool CheckBarrierInitCompletion(IInvocationOperation invocation, IMethodSymbol targetMethod, string cudaName)
+    {
+        var isBarrierInit = (string.Equals(cudaName, "init", StringComparison.Ordinal) &&
+                CudaFunctionsMetadata.IsBarrierType(targetMethod.ContainingType)) ||
+            (cudaName.StartsWith("cuda::barrier", StringComparison.Ordinal) &&
+                string.Equals(targetMethod.Name, "init", StringComparison.Ordinal));
+        if (!isBarrierInit)
+            return false;
+        if (!targetMethod.Parameters.Any(static p => p.Type.TypeKind == TypeKind.Delegate))
+            return false;
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.UnsupportedBarrierCompletion,
+            invocation.Syntax.GetLocation(),
+            cudaName));
+        return true;
+    }
+
+    private string FormatPipelineSharedStateTypeName(
+        IObjectCreationOperation creation,
+        Location location,
+        out bool valid)
+    {
+        plan.RequireSystemHeader("<cuda/pipeline>");
+        var stageArg = creation.Arguments.FirstOrDefault(static a => a.Parameter?.Ordinal == 0)?.Value;
+        if (stageArg?.ConstantValue is { HasValue: true, Value: not null } constant)
+        {
+            valid = true;
+            var stages = Convert.ToString(constant.Value, CultureInfo.InvariantCulture) ?? "1";
+            return $"cuda::pipeline_shared_state<cuda::thread_scope_block, {stages}>";
+        }
+        valid = false;
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.InvalidTemplateArgument,
+            stageArg?.Syntax.GetLocation() ?? location,
+            "cuda::pipeline_shared_state"));
+        return "cuda::pipeline_shared_state<cuda::thread_scope_block, 1>";
+    }
+
+    private CudaExpressionIr LowerFunctionsLaunchCore(
+        IInvocationOperation invocation,
+        bool isClusterLaunch)
+    {
+        var location = invocation.Syntax.GetLocation();
+        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var kernelOrdinal = invocation.TargetMethod.Parameters.Length - 1;
+        var kernelArg = ordered.FirstOrDefault(item => item.Parameter?.Ordinal == kernelOrdinal);
+        if (!TryResolveLaunchTarget(kernelArg?.Value, out var target, out var callInvocation))
+        {
+            ReportUnsupported(kernelArg?.Syntax ?? invocation.Syntax);
+            return InvalidExpression(location);
+        }
+        if (target.IsTile)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidQualifierOrLaunch,
+                location,
+                target.Symbol.Name,
+                "a tile kernel can only be launched by the host"));
+            return InvalidExpression(location);
+        }
+        if (isClusterLaunch && !ValidateClusterLaunchDims(target, ordered, location))
+            return InvalidExpression(location);
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var slotOperands = new List<OperandSlot>();
+        var configList = LowerLaunchConfig(ordered, kernelOrdinal, isClusterLaunch, slotOperands, prefix);
+        var launchArgs = LowerLaunchArguments(target, callInvocation, slotOperands, prefix);
+        var config = string.Join(", ", configList);
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr(
+                $"{target.EmittedName}<<<{config}>>>({string.Join(", ", launchArgs)})",
+                invocation.Type,
+                CudaEffectIr.Call,
+                false,
+                location));
+    }
+
+    private bool ValidateClusterLaunchDims(CudaFunctionPlan target, IArgumentOperation[] ordered, Location location)
+    {
+        var clusterArg = ordered.FirstOrDefault(static item => item.Parameter?.Ordinal == 2)?.Value;
+        if (target.ClusterDims is { IsEmpty: false } dims &&
+            TryReadConstantDim3(clusterArg, out var cx, out var cy, out var cz) &&
+            cx == dims.X && cy == dims.Y && cz == dims.Z)
+        {
+            return true;
+        }
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.InvalidQualifierOrLaunch,
+            location,
+            target.Symbol.Name,
+            "the cluster size can't be passed from device code"));
+        return false;
+    }
+
+    private List<string> LowerLaunchConfig(
+        IArgumentOperation[] ordered,
+        int kernelOrdinal,
+        bool isClusterLaunch,
+        List<OperandSlot> slotOperands,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var configList = new List<string>();
+        foreach (var argument in ordered)
+        {
+            var ordinal = argument.Parameter?.Ordinal ?? 0;
+            if (ordinal >= kernelOrdinal || (isClusterLaunch && ordinal == 2))
+                continue;
+            PinEarlierOperands(slotOperands, argument.Value, prefix);
+            var value = Materialize(LowerOperation(argument.Value), prefix).Code;
+            slotOperands.Add(new OperandSlot(argument.Value, value));
+            configList.Add($"({value})");
+        }
+        return configList;
+    }
+
+    private List<string> LowerLaunchArguments(
+        CudaFunctionPlan target,
+        IInvocationOperation? callInvocation,
+        List<OperandSlot> slotOperands,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var launchArgs = new List<string>();
+        if (callInvocation is null)
+            return launchArgs;
+        var launchOrdered = callInvocation.Arguments.OrderBy(static a => a.Syntax.SpanStart).ToArray();
+        var argSlots = new string?[target.Symbol.Parameters.Length];
+        foreach (var argument in launchOrdered)
+        {
+            if (argument.Parameter is null)
+                continue;
+            PinEarlierOperands(slotOperands, argument.Value, prefix);
+            var lowered = LowerOperation(argument.Value);
+            prefix.AddRange(lowered.Prefix);
+            var resolvedType = ResolveType(lowered.Value.Type);
+            var valueIr = resolvedType is not null && !SymbolEqualityComparer.Default.Equals(resolvedType, lowered.Value.Type)
+                ? lowered.Value with { Type = resolvedType }
+                : lowered.Value;
+            var value = valueIr.Type is not null &&
+                valueIr.Type.SpecialType != SpecialType.System_Void &&
+                !argument.Value.ConstantValue.HasValue &&
+                !valueIr.IsSimple
+                ? DeclareTemporary(TemporaryTypeName(valueIr.Type, valueIr), valueIr, prefix)
+                : MaterializeValue(valueIr, prefix);
+            slotOperands.Add(new OperandSlot(argument.Value, value.Code));
+            argSlots[argument.Parameter.Ordinal] = value.Code;
+        }
+        foreach (var argSlot in argSlots)
+            launchArgs.Add(argSlot ?? "csharp2cuda_invalid");
+        return launchArgs;
+    }
+
+    private CudaExpressionIr LowerFunctionsTileLaunch(IInvocationOperation invocation)
+    {
+        var location = invocation.Syntax.GetLocation();
+        var kernelArg = invocation.Arguments.FirstOrDefault(item =>
+            item.Parameter?.Ordinal == invocation.TargetMethod.Parameters.Length - 1);
+        var name = TryResolveLaunchTarget(kernelArg?.Value, out var target, out _)
+            ? target.Symbol.Name
+            : invocation.TargetMethod.Name;
+        diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.InvalidQualifierOrLaunch,
+            location,
+            name,
+            "a tile kernel can only be launched by the host"));
+        return InvalidExpression(location);
+    }
+
+    private bool TryResolveLaunchTarget(
+        IOperation? value,
+        out CudaFunctionPlan target,
+        out IInvocationOperation? callInvocation)
+    {
+        target = null!;
+        callInvocation = null;
+        while (value is IParenthesizedOperation parenthesized)
+            value = parenthesized.Operand;
+        if (value is not IDelegateCreationOperation delegateCreation)
+            return false;
+        if (delegateCreation.Target is IMethodReferenceOperation reference)
+        {
+            var method = plan.ResolveMethod(reference.Method, function);
+            return plan.TryGetFunction(method, out target) && target.Kind == CudaFunctionKind.Global;
+        }
+        if (delegateCreation.Target is IAnonymousFunctionOperation { Symbol.Parameters.Length: 0 } anonymous &&
+            CudaEmissionPlan.TryExtractSingleLaunchInvocation(anonymous, out var invocation))
+        {
+            var method = plan.ResolveMethod(invocation.TargetMethod, function);
+            if (plan.TryGetFunction(method, out target) && target.Kind == CudaFunctionKind.Global)
+            {
+                callInvocation = invocation;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryReadConstantDim3(IOperation? operation, out uint x, out uint y, out uint z)
+    {
+        x = y = z = 1;
+        while (operation is IParenthesizedOperation parenthesized)
+            operation = parenthesized.Operand;
+        if (operation is IConversionOperation { Operand: { } convOperand } &&
+            TryReadConstantUInt(convOperand, out var single))
+        {
+            x = single;
+            return true;
+        }
+        if (operation is not IObjectCreationOperation creation || creation.Initializer is not null)
+            return false;
+        var ordered = creation.Arguments.OrderBy(static a => a.Parameter?.Ordinal ?? 0).ToArray();
+        if (ordered.Length is < 1 or > 3)
+            return false;
+        if (!TryReadConstantUInt(ordered[0].Value, out x))
+            return false;
+        if (ordered.Length >= 2 && !TryReadConstantUInt(ordered[1].Value, out y))
+            return false;
+        if (ordered.Length >= 3 && !TryReadConstantUInt(ordered[2].Value, out z))
+            return false;
+        return true;
+    }
+
+    private static bool TryReadConstantUInt(IOperation? operation, out uint value)
+    {
+        value = 0;
+        if (operation?.ConstantValue is not { HasValue: true, Value: { } raw })
+            return false;
+        return raw switch
+        {
+            uint u => (value = u) == u,
+            int i when i > 0 => (value = (uint)i) == (uint)i,
+            _ => false
+        };
+    }
+
+    private string LowerFunctionsMakePtr(
+        IInvocationOperation invocation,
+        ImmutableArray<CudaStatementIr>.Builder prefix)
+    {
+        var arg = invocation.Arguments.FirstOrDefault()?.Value;
+        if (arg is null)
+            return "nullptr";
+        var code = Materialize(LowerOperation(arg), prefix).Code;
+        var argType = ResolveType(arg.Type) ?? arg.Type;
+        if (CudaFunctionsMetadata.IsSystemMemoryType(argType))
+            return $"&({code})[0]";
+        if (argType is not null && plan.IsArrayViewType(argType))
+            return $"&(({code}).data)[0]";
+        return $"&({code})";
+    }
+}

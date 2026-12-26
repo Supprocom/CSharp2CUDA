@@ -283,3 +283,11 @@ Supprocom.CSharp2CUDA.CudaLoopAttribute
 Supprocom.CSharp2CUDA.CudaLoopAttribute.CudaLoopAttribute(string! variable, Supprocom.CSharp2CUDA.CudaLoopOrder order) -> void
 Supprocom.CSharp2CUDA.CudaLoopAttribute.Variable.get -> string!
 Supprocom.CSharp2CUDA.CudaLoopAttribute.Order.get -> Supprocom.CSharp2CUDA.CudaLoopOrder
+Supprocom.CSharp2CUDA.CudaGlobalAttribute.Tile.get -> bool
+Supprocom.CSharp2CUDA.CudaGlobalAttribute.Tile.set -> void
+Supprocom.CSharp2CUDA.CudaDeviceAttribute.Tile.get -> bool
+Supprocom.CSharp2CUDA.CudaDeviceAttribute.Tile.set -> void
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.CudaTileMemoryAttribute() -> void
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.Length.set -> void

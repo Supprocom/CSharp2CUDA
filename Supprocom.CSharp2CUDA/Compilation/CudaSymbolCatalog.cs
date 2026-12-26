@@ -69,6 +69,7 @@ internal sealed class CudaSymbolCatalog
         AddPackageAttribute(compilation, CudaEmissionPlan.DeviceMemoryAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ManagedAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ConstantMemoryAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.TileMemoryAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.NvPureAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.NvAbiAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.MmaThroughputAttributeName);

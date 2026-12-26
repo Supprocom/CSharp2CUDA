@@ -7,10 +7,11 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 /// Recognizes Supprocom.CSharp2CUDA.Functions types, fields, properties, and methods purely from Roslyn metadata
 /// (<c>[CudaName]</c> attributes and namespace), with no assembly dependency and no compiler-flag emission.
 /// </summary>
-internal static class CudaFunctionsMetadata
+internal static partial class CudaFunctionsMetadata
 {
     internal const string Namespace = "Supprocom.CSharp2CUDA.Functions";
     internal const string CudaNameAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaNameAttribute";
+    internal const string CudaTemplateArgumentAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaTemplateArgumentAttribute";
     internal const string CLongTypeName = "System.Runtime.InteropServices.CLong";
     internal const string CULongTypeName = "System.Runtime.InteropServices.CULong";
     internal const string HalfTypeName = "System.Half";
@@ -108,7 +109,7 @@ internal static class CudaFunctionsMetadata
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
             IsInFunctionsNamespace(named) &&
             TryGetCudaName(named, out var name) &&
-            IsPlainIdentifier(name))
+            (IsValidCudaName(name) || IsNumericMarker(name) || name is "*"))
         {
             cudaTypeName = name;
             return true;
@@ -118,13 +119,14 @@ internal static class CudaFunctionsMetadata
     }
 
     public static bool IsFunctionsNamedType(ITypeSymbol? type) =>
-        TryGetBuiltInTypeName(type, out _) || IsAtomicRefType(type);
+        TryGetBuiltInTypeName(type, out _) || IsAtomicRefType(type) || IsBarrierType(type) ||
+        IsPipelineSharedStateType(type) || IsTilePtrType(type) || IsSystemMemoryType(type);
 
     public static bool IsFunctionsVectorOrDimType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
         IsInFunctionsNamespace(named) &&
         TryGetCudaName(named, out var name) &&
-        IsPlainIdentifier(name);
+        IsValidCudaName(name);
 
     public static bool IsScalarOrCLongCastType(ITypeSymbol? type) =>
         type is not null &&
@@ -157,7 +159,7 @@ internal static class CudaFunctionsMetadata
             field.HasConstantValue &&
             IsInFunctionsNamespace(field.ContainingType) &&
             TryGetCudaName(field, out var cudaName) &&
-            IsPlainIdentifier(cudaName))
+            IsValidCudaName(cudaName))
         {
             name = cudaName;
             return true;
@@ -170,7 +172,7 @@ internal static class CudaFunctionsMetadata
     {
         if (IsInFunctionsNamespace(property.ContainingType) &&
             TryGetCudaName(property, out var cudaName) &&
-            IsPlainIdentifier(cudaName))
+            IsValidCudaName(cudaName))
         {
             name = cudaName;
             return true;
@@ -315,6 +317,8 @@ internal static class CudaFunctionsMetadata
     public static bool IsFunctionsCallKind(CudaCallKind kind) => kind is
         CudaCallKind.FunctionsCall or
         CudaCallKind.FunctionsLaunch or
+        CudaCallKind.FunctionsClusterLaunch or
+        CudaCallKind.FunctionsTileLaunch or
         CudaCallKind.FunctionsShared or
         CudaCallKind.FunctionsSharedArray or
         CudaCallKind.FunctionsSharedDynamic or
@@ -325,6 +329,8 @@ internal static class CudaFunctionsMetadata
     private static CudaCallKind? ClassifyCallKind(IMethodSymbol method, string cudaName) => cudaName switch
     {
         "<<<grid, block, sharedBytes>>>" => CudaCallKind.FunctionsLaunch,
+        "cudaLaunchAttributeClusterDimension" => CudaCallKind.FunctionsClusterLaunch,
+        "<<<grid, 1>>>" => CudaCallKind.FunctionsTileLaunch,
         "__shared__" when string.Equals(method.Name, "shared", StringComparison.Ordinal) =>
             CudaCallKind.FunctionsShared,
         "__shared__" when string.Equals(method.Name, "sharedArray", StringComparison.Ordinal) =>
@@ -335,7 +341,9 @@ internal static class CudaFunctionsMetadata
             CudaCallKind.FunctionsVolatileLoad,
         "volatile" when string.Equals(method.Name, "volatileStore", StringComparison.Ordinal) =>
             CudaCallKind.FunctionsVolatileStore,
-        _ when IsPlainIdentifier(cudaName) => CudaCallKind.FunctionsCall,
+        "&" when string.Equals(method.Name, "make_ptr", StringComparison.Ordinal) =>
+            CudaCallKind.FunctionsCall,
+        _ when IsValidCudaName(cudaName) => CudaCallKind.FunctionsCall,
         _ => null
     };
 
