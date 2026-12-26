@@ -1002,6 +1002,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             if (usesAtomics || usesReadOnly || usesInlineArrays)
                 diagnostics.AddRange(addresses);
         }
+        if (!HasErrors())
+        {
+            new CudaMemoryWarningAnalysis(this, diagnostics).Analyze();
+        }
     }
 
     private void RegisterUnitMembers(
@@ -5237,7 +5241,76 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return true;
     }
 
-    private static bool IsSkipLocalsInit(ILocalSymbol local)
+    internal bool TryGetTypeLayout(ITypeSymbol type, out int size, out int alignment) =>
+        new CudaLayoutEngine(symbols, structPlans).TryGetTypeLayout(type, out size, out alignment, out _);
+
+    internal bool IsCudaStorageMethod(IMethodSymbol method, out string name)
+    {
+        if (symbols.IsCudaType(method.ContainingType) &&
+            method.Name is nameof(Cuda.Shared) or nameof(Cuda.SharedArray) or nameof(Cuda.DynamicSharedBytes))
+        {
+            name = method.Name;
+            return true;
+        }
+        name = string.Empty;
+        return false;
+    }
+
+    internal bool IsCudaDynamicSharedViewMethod(IMethodSymbol method) =>
+        symbols.IsCudaType(method.ContainingType) &&
+        string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordinal);
+
+    internal bool IsCudaVolatileStoreMethod(IMethodSymbol method) =>
+        symbols.IsCudaType(method.ContainingType) &&
+        method.Name is nameof(Cuda.VolatileStore) or nameof(Cuda.VolatileStoreInt32) or nameof(Cuda.VolatileStoreUInt64);
+
+    internal bool IsAtomicMethod(IMethodSymbol method)
+    {
+        if (symbols.IsCudaType(method.ContainingType) &&
+            method.Name is nameof(Cuda.AtomicAdd) or nameof(Cuda.AtomicExchange) or
+                nameof(Cuda.AtomicCompareExchange) or nameof(Cuda.AtomicXor) or nameof(Cuda.AtomicMin))
+        {
+            return true;
+        }
+        if (CudaEmulationMetadata.IsAtomicRefType(method.ContainingType))
+            return true;
+        return CudaEmulationMetadata.TryGetMethodCallPlan(method, out var emulation) &&
+            (emulation.Kind == CudaCallKind.EmulationAtomicRefMethod ||
+             CudaEmulationMetadata.IsAtomicTargetCall(emulation.Name));
+    }
+
+    internal bool IsThreadCoordinateProperty(IPropertySymbol property)
+    {
+        if (symbols.IsCudaType(property.ContainingType) &&
+            property.Name is nameof(Cuda.ThreadIdx) or nameof(Cuda.BlockIdx))
+        {
+            return true;
+        }
+        if (CudaEmulationMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
+            cudaName is "threadIdx" or "blockIdx" or "laneid")
+        {
+            return true;
+        }
+        return false;
+    }
+
+    internal bool IsThreadCoordinateMember(IPropertySymbol property, IOperation? instance)
+    {
+        if (IsThreadCoordinateProperty(property))
+            return true;
+        if (instance is IPropertyReferenceOperation parent && IsThreadCoordinateProperty(parent.Property))
+            return true;
+        if (instance is IFieldReferenceOperation field &&
+            CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out _) &&
+            field.Instance is IPropertyReferenceOperation vecParent &&
+            IsThreadCoordinateProperty(vecParent.Property))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    internal static bool IsSkipLocalsInit(ILocalSymbol local)
     {
         for (ISymbol? symbol = local.ContainingSymbol; symbol is not null; symbol = symbol.ContainingSymbol)
         {

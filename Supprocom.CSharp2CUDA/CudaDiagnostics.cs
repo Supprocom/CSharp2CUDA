@@ -423,6 +423,54 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor OutOfBoundsAccess = new(
+        "CS2CUDA055",
+        "Access is outside the storage bounds",
+        "'{0}' has {1} elements, and this {2} element {3}. In CUDA this {4} other memory without an error. Use an index from 0 to {5}.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UninitializedRead = new(
+        "CS2CUDA056",
+        "Memory may be read before it is written",
+        "'{0}' may be read before any value is written to it. {1}.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor DanglingLocalPointer = new(
+        "CS2CUDA057",
+        "Pointer to a local variable escapes its lifetime",
+        "Pointer to local '{0}' is used after '{0}' goes out of scope or escapes '{1}'. In CUDA that memory can be reused, causing silent corruption. Keep the value in a wider scope or write to a caller buffer instead.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor KernelDataRace = new(
+        "CS2CUDA058",
+        "Every thread writes the same location",
+        "Every thread writes '{0}', and which value stays is chance. Write to '{1}', let one thread write, or use a function such as Cuda.AtomicAdd.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor MisalignedPointerCast = new(
+        "CS2CUDA059",
+        "Pointer cast may be misaligned",
+        "Casting '{0}' to '{1}' requires {2}-byte alignment, but this address has byte offset {3} from a base aligned to {4} bytes. In CUDA a misaligned access traps. Copy byte by byte or use an aligned offset.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor ExcessiveLocalStorage = new(
+        "CS2CUDA060",
+        "Per-thread local storage exceeds safe limit",
+        "Function '{0}' allocates {1} bytes ({2} elements) of per-thread local storage, which exceeds the {3}-byte safe limit and can overflow CUDA's per-thread stack. Reduce local array sizes or use global or shared memory.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor NoTranslation = new(
         "CS2CUDA061",
         "Method has no CUDA translation",
@@ -500,6 +548,12 @@ internal static class CudaDiagnostics
         InvalidSpecialization,
         RuntimeParameterInShape,
         UnreadEntireProjectValue,
+        OutOfBoundsAccess,
+        UninitializedRead,
+        DanglingLocalPointer,
+        KernelDataRace,
+        MisalignedPointerCast,
+        ExcessiveLocalStorage,
         NoTranslation,
         UnusedProjectOutputPath,
         MisalignedAddress

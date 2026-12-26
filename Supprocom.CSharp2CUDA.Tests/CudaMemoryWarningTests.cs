@@ -1,0 +1,510 @@
+using Microsoft.CodeAnalysis;
+using Xunit;
+
+namespace Supprocom.CSharp2CUDA.Tests;
+
+public sealed class CudaMemoryWarningTests
+{
+    private static readonly string[] MemoryWarningIds =
+    [
+        "CS2CUDA055",
+        "CS2CUDA056",
+        "CS2CUDA057",
+        "CS2CUDA058",
+        "CS2CUDA059",
+        "CS2CUDA060"
+    ];
+
+    private const string EmulationStubs = """
+        namespace Supprocom.CSharp2CUDA.Emulation
+        {
+            [AttributeUsage(AttributeTargets.All)]
+            public sealed class CudaNameAttribute(string name) : Attribute
+            {
+                public string Name { get; } = name;
+            }
+
+            [CudaName("uint3")]
+            public struct uint3 { public uint x; public uint y; public uint z; }
+
+            public static unsafe class CudaCalls
+            {
+                [CudaName("threadIdx")] public static uint3 threadIdx => default;
+                [CudaName("__shared__")] public static ref T shared<T>(string name) where T : unmanaged => throw null!;
+                [CudaName("__shared__")] public static Span<T> sharedArray<T>(string name, int length) where T : unmanaged => throw null!;
+                [CudaName("extern __shared__")] public static Span<T> sharedDynamic<T>(string name) where T : unmanaged => throw null!;
+                [CudaName("atomicAdd")] public static int atomicAdd(ref int address, int val) => val;
+            }
+        }
+        """;
+
+    private static string EmulationSource(string body) =>
+        """
+        using System;
+        using Supprocom.CSharp2CUDA;
+        using Supprocom.CSharp2CUDA.Emulation;
+
+        """ + EmulationStubs + "\n\n" + body;
+
+    [Fact]
+    public void AllSixWarningsAreEnabledByDefaultWarningsInCatalog()
+    {
+        foreach (var id in MemoryWarningIds)
+        {
+            var matches = CudaDiagnostics.All.Where(item => string.Equals(item.Id, id, StringComparison.Ordinal)).ToArray();
+            Assert.True(matches.Length == 1, $"Expected exactly one descriptor for {id}, found {matches.Length}.");
+            var descriptor = matches[0];
+            Assert.Equal(DiagnosticSeverity.Warning, descriptor.DefaultSeverity);
+            Assert.True(descriptor.IsEnabledByDefault);
+        }
+    }
+
+    [Theory]
+    [InlineData(
+        "shared_array_write_oob",
+        "int* lanes = Cuda.SharedArray<int>(16); lanes[16] = 3;",
+        "'lanes' has 16 elements, and this writes element 16.")]
+    [InlineData(
+        "shared_array_read_negative",
+        "int* lanes = Cuda.SharedArray<int>(16); lanes[0] = 1; result[0] = lanes[-1];",
+        "'lanes' has 16 elements, and this reads element -1.")]
+    [InlineData(
+        "shared_array_offset_alias_oob",
+        "int* lanes = Cuda.SharedArray<int>(16); int* q = lanes + 2; q[14] = 3;",
+        "has 16 elements, and this writes element 16.")]
+    [InlineData(
+        "shared_array_pointer_add_deref_oob",
+        "int* lanes = Cuda.SharedArray<int>(16); *(lanes + 16) = 3;",
+        "'lanes' has 16 elements, and this writes element 16.")]
+    [InlineData(
+        "stackalloc_pointer_oob",
+        "int* buf = stackalloc int[4]; buf[4] = 7;",
+        "'buf' has 4 elements, and this writes element 4.")]
+    public void CS2CUDA055WarnsOnOutOfBoundsWithoutAborting(string name, string body, string expectedText)
+    {
+        _ = name;
+        var result = CudaTestCompiler.Transpile(GlobalKernel(body));
+        var warning = AssertSingleWarning(result, "CS2CUDA055");
+        Assert.Contains(expectedText, warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("without an error.", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CS2CUDA055WarnsOnEmulationSharedArraySpanOob()
+    {
+        var source = EmulationSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    Span<int> lanes = CudaCalls.sharedArray<int>("lanes", 16);
+                    lanes[16] = 3;
+                    result[CudaCalls.threadIdx.x] = lanes[0];
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        var warning = AssertSingleWarning(result, "CS2CUDA055");
+        Assert.Contains("'lanes' has 16 elements, and this writes element 16.", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("shared_in_bounds", "int* lanes = Cuda.SharedArray<int>(16); if (Cuda.ThreadIdx.X == 0) { lanes[0] = 1; lanes[15] = 2; } Cuda.SyncThreads(); if (Cuda.ThreadIdx.X == 0) result[0] = lanes[15];")]
+    [InlineData("shared_offset_in_bounds", "int* lanes = Cuda.SharedArray<int>(16); int* q = lanes + 2; if (Cuda.ThreadIdx.X == 0) q[13] = 3; Cuda.SyncThreads(); if (Cuda.ThreadIdx.X == 0) result[0] = lanes[15];")]
+    [InlineData("shared_variable_index", "int* lanes = Cuda.SharedArray<int>(16); int i = (int)Cuda.ThreadIdx.X; lanes[i] = 1; result[i] = lanes[i];")]
+    [InlineData("stackalloc_pointer_in_bounds", "int* buf = stackalloc int[4]; buf[0] = 1; buf[3] = 2; result[Cuda.ThreadIdx.X] = buf[3];")]
+    [InlineData("checked_span_stackalloc", "Span<int> buf = stackalloc int[4]; buf[3] = 1; result[Cuda.ThreadIdx.X] = buf[3];")]
+    public void CS2CUDA055DoesNotWarnWhenInBoundsOrChecked(string name, string body)
+    {
+        _ = name;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(GlobalKernel(body)));
+    }
+
+    [Fact]
+    public void CS2CUDA055RescalesBoundsAcrossPointerCast()
+    {
+        const string inBounds = """
+            using Supprocom.CSharp2CUDA;
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                public struct Triple { public int A; public int B; public int C; }
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    Triple* p = stackalloc Triple[1];
+                    int* q = (int*)p;
+                    q[0] = 1;
+                    q[1] = 2;
+                    q[2] = 3;
+                    result[Cuda.ThreadIdx.X] = p[0].A + p[0].B + p[0].C;
+                }
+            }
+            """;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(inBounds));
+
+        const string outOfBounds = """
+            using Supprocom.CSharp2CUDA;
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                public struct Triple { public int A; public int B; public int C; }
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    Triple* p = stackalloc Triple[1];
+                    int* q = (int*)p;
+                    q[3] = 4;
+                    result[Cuda.ThreadIdx.X] = p[0].A;
+                }
+            }
+            """;
+        var warning = AssertSingleWarning(CudaTestCompiler.Transpile(outOfBounds), "CS2CUDA055");
+        Assert.Contains("'p' has 3 elements, and this writes element 3.", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("shared_array_read_before_write", "int* lanes = Cuda.SharedArray<int>(8); result[Cuda.ThreadIdx.X] = lanes[0];")]
+    [InlineData("shared_scalar_read_before_write", "int s = Cuda.Shared<int>(); result[Cuda.ThreadIdx.X] = s;")]
+    [InlineData("dynamic_shared_view_read_before_write", "byte* raw = Cuda.DynamicSharedBytes(4); int* v = Cuda.DynamicSharedView<int>(raw, 0UL); result[Cuda.ThreadIdx.X] = v[0];")]
+    [InlineData("skip_locals_init_stackalloc_pointer", "int* buf = stackalloc int[4]; result[Cuda.ThreadIdx.X] = buf[0];", true)]
+    [InlineData("skip_locals_init_stackalloc_span", "Span<int> buf = stackalloc int[4]; result[Cuda.ThreadIdx.X] = buf[0];", true)]
+    [InlineData("skip_locals_init_local_via_pointer", "int x; int* p = &x; result[Cuda.ThreadIdx.X] = *p;", true)]
+    public void CS2CUDA056WarnsOnUninitializedReadWithoutAborting(string name, string body, bool skipLocalsInit = false)
+    {
+        _ = name;
+        var result = CudaTestCompiler.Transpile(GlobalKernel(body, skipLocalsInit));
+        var warning = AssertSingleWarning(result, "CS2CUDA056");
+        Assert.Contains("before any value is written", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CS2CUDA056WarnsOnEmulationSharedBeforeWrite()
+    {
+        var source = EmulationSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    Span<int> buf = CudaCalls.sharedArray<int>("hist", 8);
+                    result[CudaCalls.threadIdx.x] = buf[0];
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        AssertSingleWarning(result, "CS2CUDA056");
+    }
+
+    [Fact]
+    public void CS2CUDA056WarnsOnEmulationSharedScalarAndDynamicBeforeWrite()
+    {
+        var source = EmulationSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    ref int slot = ref CudaCalls.shared<int>("slot");
+                    Span<int> dyn = CudaCalls.sharedDynamic<int>("dyn");
+                    result[CudaCalls.threadIdx.x] = slot + dyn[0];
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotEmpty(result.Source);
+        Assert.Equal(2, result.Diagnostics.Count(static d => string.Equals(d.Id, "CS2CUDA056", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("shared_written_by_thread_zero_before_sync", "int* s = Cuda.SharedArray<int>(8); if (Cuda.ThreadIdx.X == 0) s[0] = 1; Cuda.SyncThreads(); result[Cuda.ThreadIdx.X] = s[0];")]
+    [InlineData("shared_written_via_ref_atomic", "int c = Cuda.Shared<int>(); ref int r = ref c; Cuda.AtomicAdd(ref r, 1); result[Cuda.ThreadIdx.X] = c;")]
+    [InlineData("shared_written_via_alias", "int* s = Cuda.SharedArray<int>(8); int* p = s; if (Cuda.ThreadIdx.X == 0) p[0] = 1; Cuda.SyncThreads(); result[Cuda.ThreadIdx.X] = s[0];")]
+    [InlineData("stackalloc_without_skip_locals_init", "int* buf = stackalloc int[4]; result[Cuda.ThreadIdx.X] = buf[0];", false)]
+    [InlineData("skip_locals_init_stackalloc_with_initializer", "int* buf = stackalloc int[4] { 1, 2, 3, 4 }; result[Cuda.ThreadIdx.X] = buf[0];", true)]
+    [InlineData("skip_locals_init_stackalloc_written_first", "int* buf = stackalloc int[4]; buf[0] = 9; result[Cuda.ThreadIdx.X] = buf[0];", true)]
+    [InlineData("dynamic_shared_view_written_before_read", "byte* storage = Cuda.DynamicSharedBytes(8); int* v = Cuda.DynamicSharedView<int>(storage, 0UL); if (Cuda.ThreadIdx.X == 0) v[0] = 1; Cuda.SyncThreads(); result[Cuda.ThreadIdx.X] = v[0];")]
+    [InlineData("skip_locals_init_span_cleared_first", "Span<int> buf = stackalloc int[4]; buf.Clear(); result[Cuda.ThreadIdx.X] = buf[0];", true)]
+    public void CS2CUDA056DoesNotWarnWhenInitialized(string name, string body, bool skipLocalsInit = false)
+    {
+        _ = name;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(GlobalKernel(body, skipLocalsInit)));
+    }
+
+    [Theory]
+    [InlineData("read_after_block", "int* p = null; { int x = 5; p = &x; } result[Cuda.ThreadIdx.X] = *p;")]
+    [InlineData("write_after_block", "int* p = null; { int x = 5; p = &x; } *p = 7;")]
+    [InlineData("read_after_if", "int* p = null; if (Cuda.ThreadIdx.X == 0) { int x = 5; p = &x; } result[Cuda.ThreadIdx.X] = *p;")]
+    [InlineData("read_after_loop", "int* p = null; for (int i = 0; i < 2; i++) { int x = i; p = &x; } result[Cuda.ThreadIdx.X] = *p;")]
+    [InlineData("alias_after_block", "int* q = null; { int x = 5; int* p = &x; q = p; } result[Cuda.ThreadIdx.X] = *q;")]
+    public void CS2CUDA057WarnsOnDanglingLocalPointerUse(string name, string body)
+    {
+        _ = name;
+        var result = CudaTestCompiler.Transpile(GlobalKernel(body));
+        var warning = AssertSingleWarning(result, "CS2CUDA057");
+        Assert.Contains("goes out of scope or escapes", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CS2CUDA057WarnsOnReturnAndCallerEscape()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaDevice]
+                private static int* ReturnLocal()
+                {
+                    int x = 1;
+                    return &x;
+                }
+
+                [CudaDevice]
+                private static void StoreLocal(long* outAddress)
+                {
+                    int y = 2;
+                    outAddress[0] = (long)&y;
+                }
+
+                [CudaDevice]
+                private static void StorePointerLocal(int** slot)
+                {
+                    int z = 3;
+                    *slot = &z;
+                }
+
+                [CudaGlobal]
+                public static void K(long* addresses, int** slots)
+                {
+                    int tid = (int)Cuda.ThreadIdx.X;
+                    _ = ReturnLocal();
+                    StoreLocal(addresses + tid);
+                    StorePointerLocal(slots + tid);
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotEmpty(result.Source);
+        Assert.Equal(3, result.Diagnostics.Count(static d => string.Equals(d.Id, "CS2CUDA057", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData("used_in_same_block", "{ int x = 5; int* p = &x; result[Cuda.ThreadIdx.X] = *p; }")]
+    [InlineData("copy_value_out", "int x = 5; int* p = &x; result[Cuda.ThreadIdx.X] = *p;")]
+    [InlineData("reassigned_after_block", "int* p = null; { int x = 5; p = &x; } p = result + Cuda.ThreadIdx.X; *p = 7;")]
+    [InlineData("caller_element_address", "int* p = &result[Cuda.ThreadIdx.X]; *p = 7;")]
+    public void CS2CUDA057DoesNotWarnWhenPointerStaysLive(string name, string body)
+    {
+        _ = name;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(GlobalKernel(body)));
+    }
+
+    [Theory]
+    [InlineData("write_result_zero_with_tid", "result[0] = (int)Cuda.ThreadIdx.X;", "result[Cuda.ThreadIdx.X]")]
+    [InlineData("write_result_zero_constant", "result[0] = 1;", "result[Cuda.ThreadIdx.X]")]
+    [InlineData("rhs_varies_address_constant", "int t = (int)Cuda.ThreadIdx.X; result[0] = t;", "result[Cuda.ThreadIdx.X]")]
+    [InlineData("shared_scalar_unguarded", "int s = Cuda.Shared<int>(); s = (int)Cuda.ThreadIdx.X;", "Cuda.ThreadIdx.X")]
+    [InlineData("shared_array_zero_unguarded", "int* s = Cuda.SharedArray<int>(8); s[0] = 1;", "s[Cuda.ThreadIdx.X]")]
+    [InlineData("volatile_store_unguarded", "Cuda.VolatileStore(result, 1);", "Cuda.ThreadIdx.X")]
+    [InlineData("multi_thread_guard_still_races", "if (Cuda.ThreadIdx.X > 0) result[0] = 1;", "result[Cuda.ThreadIdx.X]")]
+    public void CS2CUDA058WarnsOnKernelDataRaceWithoutAborting(string name, string body, string expectedSuggestion)
+    {
+        _ = name;
+        var result = CudaTestCompiler.Transpile(GlobalKernel(body));
+        var warning = AssertSingleWarning(result, "CS2CUDA058");
+        Assert.Contains(expectedSuggestion, warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CS2CUDA058SuggestsEmulationThreadIdxWhenUsingCudaCalls()
+    {
+        var source = EmulationSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    result[0] = (int)CudaCalls.threadIdx.x;
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        var warning = AssertSingleWarning(result, "CS2CUDA058");
+        Assert.Contains("result[CudaCalls.threadIdx.x]", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("indexed_by_tid", "result[Cuda.ThreadIdx.X] = 1;")]
+    [InlineData("indexed_by_tid_local", "int tid = (int)Cuda.ThreadIdx.X; result[tid] = 1;")]
+    [InlineData("pointer_offset_by_tid", "int* p = result + Cuda.ThreadIdx.X; *p = 1;")]
+    [InlineData("guarded_tid_zero", "if (Cuda.ThreadIdx.X == 0) result[0] = 1;")]
+    [InlineData("early_return_guard", "if (Cuda.ThreadIdx.X != 0) return; result[0] = 1;")]
+    [InlineData("atomic_add", "Cuda.AtomicAdd(ref result[0], 1);")]
+    [InlineData("local_scalar_write", "int x = 0; x = 1; result[Cuda.ThreadIdx.X] = x;")]
+    [InlineData("stackalloc_write", "int* buf = stackalloc int[4]; buf[0] = 1; result[Cuda.ThreadIdx.X] = buf[0];")]
+    public void CS2CUDA058DoesNotWarnWhenSafeOrGuarded(string name, string body)
+    {
+        _ = name;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(GlobalKernel(body)));
+    }
+
+    [Fact]
+    public void CS2CUDA058DoesNotWarnInDeviceHelper()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaDevice]
+                private static void WriteOne(int* target) => target[0] = 1;
+
+                [CudaGlobal]
+                public static void K(int* result) => WriteOne(result + Cuda.ThreadIdx.X);
+            }
+            """;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(source));
+    }
+
+    [Theory]
+    [InlineData("bytes_plus_1_to_int", "int* p = (int*)(bytes + 1); result[Cuda.ThreadIdx.X] = p[0];", "requires 4-byte alignment")]
+    [InlineData("int_cast_byte_plus_1_to_int", "int* p = (int*)((byte*)result + 1); result[Cuda.ThreadIdx.X] = p[0];", "byte offset 1")]
+    [InlineData("int_plus_1_to_long", "long* p = (long*)(result + 1); result[Cuda.ThreadIdx.X] = (int)p[0];", "requires 8-byte alignment")]
+    [InlineData("bytes_plus_1_to_short", "short* p = (short*)(bytes + 1); result[Cuda.ThreadIdx.X] = p[0];", "requires 2-byte alignment")]
+    [InlineData("local_offset_byte_to_int", "byte* b = bytes + 1; int* p = (int*)b; result[Cuda.ThreadIdx.X] = p[0];", "byte offset 1")]
+    public void CS2CUDA059WarnsOnMisalignedPointerCast(string name, string body, string expectedText)
+    {
+        _ = name;
+        var result = CudaTestCompiler.Transpile(GlobalKernelWithBytes(body));
+        var warning = AssertSingleWarning(result, "CS2CUDA059");
+        Assert.Contains(expectedText, warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("aligned_zero_offset", "int* p = (int*)bytes; result[Cuda.ThreadIdx.X] = p[0];")]
+    [InlineData("aligned_4_offset", "int* p = (int*)(bytes + 4); result[Cuda.ThreadIdx.X] = p[0];")]
+    [InlineData("round_trip_int_offset", "int* p = (int*)(byte*)(result + 1); result[Cuda.ThreadIdx.X] = p[0];")]
+    [InlineData("aligned_2_offset_short", "short* p = (short*)(bytes + 2); result[Cuda.ThreadIdx.X] = p[0];")]
+    [InlineData("to_byte_pointer", "byte* p = (byte*)(result + 1); result[Cuda.ThreadIdx.X] = p[0];")]
+    public void CS2CUDA059DoesNotWarnOnAlignedOrByteCast(string name, string body)
+    {
+        _ = name;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(GlobalKernelWithBytes(body)));
+    }
+
+    [Theory]
+    [InlineData("single_large_stackalloc_pointer", "int* buf = stackalloc int[2048]; buf[0] = 1; result[Cuda.ThreadIdx.X] = buf[0];", "8192 bytes")]
+    [InlineData("combined_stackalloc_pointers", "int* a = stackalloc int[300]; int* b = stackalloc int[300]; int* c = stackalloc int[300]; int* d = stackalloc int[300]; int* e = stackalloc int[300]; a[0] = 1; b[0] = 1; c[0] = 1; d[0] = 1; e[0] = 1; result[Cuda.ThreadIdx.X] = a[0] + b[0] + c[0] + d[0] + e[0];", "6000 bytes")]
+    public void CS2CUDA060WarnsOnExcessiveLocalStorage(string name, string body, string expectedText)
+    {
+        _ = name;
+        var result = CudaTestCompiler.Transpile(GlobalKernel(body));
+        var warning = AssertSingleWarning(result, "CS2CUDA060");
+        Assert.Contains(expectedText, warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CS2CUDA060WarnsOnLargeLocalInlineArrayStruct()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                public struct Big { [CudaInlineArray(1025)] public int* Data; }
+
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    Big b = default;
+                    b.Data[0] = 1;
+                    result[Cuda.ThreadIdx.X] = b.Data[0];
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        var warning = AssertSingleWarning(result, "CS2CUDA060");
+        Assert.Contains("4100 bytes", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("exact_4096_bytes_with_scalars", "int* buf = stackalloc int[1024]; int i = 0; buf[i] = 1; result[Cuda.ThreadIdx.X] = buf[i];")]
+    [InlineData("small_stackalloc", "int* buf = stackalloc int[16]; buf[0] = 1; result[Cuda.ThreadIdx.X] = buf[0];")]
+    public void CS2CUDA060DoesNotWarnWithinSafeLimit(string name, string body)
+    {
+        _ = name;
+        AssertNoMemoryWarnings(CudaTestCompiler.Transpile(GlobalKernel(body)));
+    }
+
+    private static string GlobalKernel(string body, bool skipLocalsInit = false)
+    {
+        var attribute = skipLocalsInit
+            ? "[module: System.Runtime.CompilerServices.SkipLocalsInit]\n"
+            : string.Empty;
+        return $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+
+            {{attribute}}[TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal]
+                public static void K(int* result)
+                {
+                    {{body}}
+                }
+            }
+            """;
+    }
+
+    private static string GlobalKernelWithBytes(string body) => $$"""
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        public static unsafe class M
+        {
+            [CudaGlobal]
+            public static void K(byte* bytes, int* result)
+            {
+                {{body}}
+            }
+        }
+        """;
+
+    private static Diagnostic AssertSingleWarning(CudaTranspilationResult result, string expectedId)
+    {
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotEmpty(result.Source);
+        var matches = result.Diagnostics
+            .Where(d => string.Equals(d.Id, expectedId, StringComparison.Ordinal))
+            .ToArray();
+        Assert.True(
+            matches.Length == 1,
+            $"Expected exactly one {expectedId} warning, found {matches.Length}: {string.Join(Environment.NewLine, result.Diagnostics)}");
+        var warning = matches[0];
+        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
+        return warning;
+    }
+
+    private static void AssertNoMemoryWarnings(CudaTranspilationResult result)
+    {
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotEmpty(result.Source);
+        var found = result.Diagnostics
+            .Where(static d => MemoryWarningIds.Contains(d.Id, StringComparer.Ordinal))
+            .ToArray();
+        Assert.True(found.Length == 0, "Unexpected memory warning(s): " + string.Join(Environment.NewLine, found.Select(static d => d.ToString())));
+    }
+}

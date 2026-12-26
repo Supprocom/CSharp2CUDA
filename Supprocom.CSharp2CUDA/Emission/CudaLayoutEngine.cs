@@ -201,7 +201,7 @@ internal sealed class CudaLayoutEngine(
         return true;
     }
 
-    private bool TryGetTypeLayout(
+    internal bool TryGetTypeLayout(
         ITypeSymbol type,
         out int size,
         out int alignment,
