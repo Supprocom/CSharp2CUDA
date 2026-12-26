@@ -2472,8 +2472,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     argumentOffset + ordinal));
             }
         }
-        foreach (var (slot, slotIndex) in CollectionsMarshal.AsSpan(slots))
+        foreach (ref readonly var slotEntry in CollectionsMarshal.AsSpan(slots))
+        {
+            var (slot, slotIndex) = slotEntry;
             arguments[slotIndex] = slot.Code;
+        }
         foreach (var argument in invocation.Arguments.Where(
             static item => item.ArgumentKind == ArgumentKind.DefaultValue))
         {
