@@ -1,9 +1,9 @@
 # Portable C# profile
 
-CSharp2CUDA 0.3.9 translates a deliberately bounded, value-oriented subset of
-regular C#. Start with an ordinary static algorithm and call it from a small
-`[CudaGlobal]` adapter. Only the adapter needs to know about thread indexes,
-pointers, and the CUDA launch boundary.
+CSharp2CUDA translates a bounded, value-oriented subset of regular C#. Start
+with an ordinary static algorithm and call it from a small `[CudaGlobal]`
+adapter. Only the adapter needs to know about thread indexes, pointers, and
+the CUDA launch boundary.
 
 Translation is fail-closed. Roslyn must first accept the C# program. If any
 reachable operation has no semantics-preserving CUDA rule, CSharp2CUDA reports
@@ -13,12 +13,12 @@ a diagnostic and emits no partial CUDA source.
 
 | Area | Portable forms | Boundary |
 | --- | --- | --- |
-| Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, and supported unmanaged structs | No `decimal`, native-sized integers (except `nint`/`nuint` for `Supprocom.CSharp2CUDA.Functions` interop; see [cuda-interop.md](cuda-interop.md)), nullable values, strings, `object`, boxing, or ordinary managed classes |
-| Methods | Statically reachable static and struct instance methods, closed generic methods, calls through a generic interface constraint on a struct (`where T : unmanaged, IBump`), optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | No virtual dispatch, runtime interface dispatch, arbitrary recursion, exceptions, async methods, iterators, or reflection |
-| Arrays and views | One-dimensional array views, `Span<T>`, `ReadOnlySpan<T>`, indexing, slicing, ranges, fixed local collections, and bounded span operations | No multidimensional or jagged arrays, `Memory<T>`, runtime-sized local allocation, or observable managed array identity |
-| Value types | Ordinary portable structs with field and property initializers and `this(...)`, structs that implement interfaces, closed portable generic structs, device-internal tuples of arity 2–7, and record structs | Tuples and record structs cannot cross a global or external CUDA ABI |
+| Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, `BitConverter` bit-reinterpretation helpers, `CompareTo` on primitive types, UTF-8 string literals (`"..."u8` as `ReadOnlySpan<byte>`), plain `static readonly` constant scalars, and supported unmanaged structs (including offset-0 `LayoutKind.Explicit` unions) | No `decimal`, `Int128`/`UInt128`, native-sized integers outside `Supprocom.CSharp2CUDA.Functions` interop (see [cuda-interop.md](cuda-interop.md)), nullable values, managed strings, `object`, or boxing; classes and `List<T>` are supported inside `[TranspileToCUDA]` marked methods via the runtime `memory` arena |
+| Methods | Statically reachable static and struct instance methods, closed generic methods, `static abstract` interface members, `System.Numerics` operator interfaces on core primitives, calls through a generic interface constraint on a struct (`where T : struct, IBump`), optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | Inside explicit `[CudaGlobal]`/`[CudaDevice]` modules: no virtual dispatch, runtime interface dispatch, recursion (`CS2CUDA027`), exceptions, async methods, iterators, or reflection. Marked `[TranspileToCUDA]` methods additionally support polymorphic class hierarchies (type-tag switch dispatch), collection interface specialization, and structured exceptions via error status |
+| Arrays and views | One-dimensional array views, `Span<T>`, `ReadOnlySpan<T>`, indexing, slicing, ranges, fixed local collections, runtime `stackalloc T[n]` (`alloca` outside loops), `Unsafe.SizeOf`/`Add`/`AreSame`/`IsAddressLessThan`/`ByteOffset`, `Volatile.Read`/`Write`, and bounded span operations; plus runtime-sized 1D/2D arrays and `List<T>` inside `[TranspileToCUDA]` marked methods | Inside explicit `[CudaGlobal]`/`[CudaDevice]` modules: no multidimensional or jagged arrays, `Memory<T>` (except tile kernel parameters), or observable managed array identity |
+| Value types | Ordinary portable structs with field and property initializers and `this(...)`, structs that implement interfaces, offset-0 unions, closed portable generic structs, device-internal tuples of arity 2–7, and record structs (plus record classes in marked methods) | Tuples and record structs cannot cross a global or external CUDA ABI |
 | Functional forms | Nonescaping local functions with portable captures and directly invoked lambdas | No general delegates, escaping closures, events, LINQ, or observable delegate identity |
-| Control flow | Conditional and loop statements, constant and relational/logical patterns, `var` patterns, guards, switch statements, and switch expressions | No type, property, positional, recursive, or list patterns |
+| Control flow | Conditional and loop statements, `goto` / `goto case` / `goto default`, constant and relational/logical patterns, `var` patterns, guards, switch statements, and switch expressions | No property, positional, recursive, or list patterns |
 | References | `ref` and `ref readonly` locals, ref reassignment, constrained ref returns, `scoped`, and ref iteration over arrays or spans | A ref cannot outlive its storage or gain write access through a read-only root; ref fields are not supported |
 
 ## Ordinary methods and the kernel ABI
@@ -202,6 +202,30 @@ fixed local storage, inline-array elements, ref parameters, or addressable
 fields of supported structs. A ref return cannot refer to a local, temporary,
 by-value parameter, or expired fixed storage. `CS2CUDA034` reports an escaping
 closure; `CS2CUDA035` reports an invalid lifetime or mutability path.
+
+## Marked methods (`[TranspileToCUDA]` on ordinary static methods)
+
+Placing `[TranspileToCUDA]` directly on an ordinary `static` method translates
+the whole method into a CUDA kernel without writing a manual `[CudaGlobal]`
+adapter:
+
+- **Parallel loops and `[CudaLoop]`:** Proven-independent loops run across
+  threads with cooperative waiting. `[CudaLoop("var", CudaLoopOrder.Any)]`
+  allows free ordering; `CudaLoopOrder.AsWritten` keeps sequential order.
+  See [Getting started](getting-started.md) for the loop diagnostics.
+- **Parallel patterns and exact sums:** Reductions, prefix sums, min/max, and
+  safe loop rewrites are recognized automatically. Floating-point sum loops
+  preserve C#'s exact addition order by default. Checked integer sums preserve
+  overflow semantics deterministically.
+- **Runtime `memory` arena:** Marked methods support runtime-sized 1D and 2D
+  arrays, `List<T>` (`Add`, `Clear`, `Count`, indexer, `Contains`, `IndexOf`,
+  `ToArray`, `foreach`), non-escaping stack-lowered classes, arena-allocated
+  classes with null checks, record structs and record classes (`with` and value
+  equality), polymorphic class hierarchies (type-tag switch dispatch), and
+  per-call-site collection interface specialization.
+- **Warnings and exact-math rules:** Static memory and data-race warnings are
+  listed in [Getting started](getting-started.md). Non-exact `Math`/`MathF`
+  methods (`Exp`, `Log`, `Pow`, `Sin`, etc.) remain refused with `CS2CUDA061`.
 
 ## Trap policy
 
