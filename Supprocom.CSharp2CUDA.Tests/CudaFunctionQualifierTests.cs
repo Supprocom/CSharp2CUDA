@@ -13,6 +13,7 @@ public sealed class CudaFunctionQualifierTests
     private static CudaTranspilationResult TranspileModule(string members, CudaTranspilationOptions? options = null) =>
         CudaTestCompiler.Transpile(
             $$"""
+            using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
@@ -51,10 +52,10 @@ public sealed class CudaFunctionQualifierTests
     }
 
     [Fact]
-    public void Row2InlineAlwaysAndNvPureEmitInOrder()
+    public void Row2AggressiveInliningAndNvPureEmitInOrder()
     {
         var result = TranspileModule("""
-            [CudaDevice, CudaInline(CudaInlining.Always), CudaNvPure]
+            [CudaDevice, MethodImpl(MethodImplOptions.AggressiveInlining), CudaNvPure]
             private static int F(int x) => x + 1;
 
             [CudaGlobal(Name = "k")]
@@ -71,7 +72,7 @@ public sealed class CudaFunctionQualifierTests
     public void Row3InlineHintEmitsInlineHintKeyword()
     {
         var result = TranspileModule("""
-            [CudaDevice, CudaInline(CudaInlining.Hint)]
+            [CudaDevice, CudaInlineHint]
             private static int F(int x) => x + 1;
 
             [CudaGlobal(Name = "k")]
@@ -189,13 +190,13 @@ public sealed class CudaFunctionQualifierTests
     }
 
     [Fact]
-    public void Row10InlineNeverAndAlwaysKeepExistingKeywords()
+    public void Row10NoInliningAndAggressiveInliningEmitExpectedKeywords()
     {
         var result = TranspileModule("""
-            [CudaDevice, CudaInline(CudaInlining.Never)]
+            [CudaDevice, MethodImpl(MethodImplOptions.NoInlining)]
             private static int A(int x) => x + 1;
 
-            [CudaDevice, CudaInline(CudaInlining.Always)]
+            [CudaDevice, MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static int B(int x) => x + 2;
 
             [CudaGlobal(Name = "k")]
@@ -207,5 +208,77 @@ public sealed class CudaFunctionQualifierTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Equal(2, Count(result.Source, "__device__ __noinline__ int A("));
         Assert.Equal(2, Count(result.Source, "__device__ __forceinline__ int B("));
+    }
+
+    [Theory]
+    [InlineData("AggressiveOptimization")]
+    [InlineData("NoOptimization")]
+    public void MethodImplOptimizationOptionsEmitNoInlineKeywordAndSucceed(string option)
+    {
+        var result = TranspileModule($$"""
+            [CudaDevice, MethodImpl(MethodImplOptions.{{option}})]
+            private static int F(int x) => x + 1;
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                o[0] = F(1);
+            }
+            """);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(2, Count(result.Source, "__device__ int F("));
+        Assert.DoesNotContain("__noinline__", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__forceinline__", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__inline_hint__", result.Source, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Synchronized")]
+    [InlineData("InternalCall")]
+    [InlineData("Unmanaged")]
+    public void MethodImplUnsupportedOptionsReportCS2CUDA005(string option)
+    {
+        var result = TranspileModule($$"""
+            [CudaDevice, MethodImpl(MethodImplOptions.{{option}})]
+            private static int F(int x) => x + 1;
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                o[0] = F(1);
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Theory]
+    [InlineData("NoInlining")]
+    [InlineData("AggressiveInlining")]
+    public void CudaInlineHintCombinedWithMethodImplInliningReportsCS2CUDA067(string option)
+    {
+        var result = TranspileModule($$"""
+            [CudaDevice, CudaInlineHint, MethodImpl(MethodImplOptions.{{option}})]
+            private static int F(int x) => x + 1;
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                o[0] = F(1);
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA067");
+    }
+
+    [Fact]
+    public void CudaInlineHintOnKernelReportsCS2CUDA067()
+    {
+        var result = TranspileModule("""
+            [CudaGlobal(Name = "k"), CudaInlineHint]
+            public static void K(int* o)
+            {
+                o[0] = 1;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA067");
     }
 }

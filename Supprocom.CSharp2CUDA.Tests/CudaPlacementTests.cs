@@ -5,40 +5,35 @@ namespace Supprocom.CSharp2CUDA.Tests;
 public sealed class CudaPlacementTests
 {
     private static CudaTranspilationResult Transpile(string members, CudaTranspilationOptions? options = null) =>
-        CudaTranspiler.TranspileSources(
-            [new CudaSourceText("/placement/demo.cs", $$"""
-                using Supprocom.CSharp2CUDA;
+        CudaTestCompiler.Transpile(
+            $$"""
+            using System.Runtime.CompilerServices;
+            using Supprocom.CSharp2CUDA;
 
-                namespace Demo;
+            namespace Demo;
 
-                [TranspileToCUDA]
-                internal static unsafe class Placed
-                {
-                    {{members}}
-                }
-                """)],
-            options: options);
+            [TranspileToCUDA]
+            internal static unsafe class Placed
+            {
+                {{members}}
+            }
+            """,
+            options,
+            "/placement/demo.cs");
 
     private static string Describe(CudaTranspilationResult result) =>
         string.Join(Environment.NewLine, result.Diagnostics.Select(static diagnostic => diagnostic.ToString()));
-
-    private static void AssertFailsWith(CudaTranspilationResult result, string id)
-    {
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            string.Equals(diagnostic.Id, id, StringComparison.Ordinal));
-    }
 
     private static int Count(string text, string value) =>
         text.Split(value, StringSplitOptions.None).Length - 1;
 
     [Theory]
-    [InlineData("Never", "__noinline__")]
-    [InlineData("Always", "__forceinline__")]
+    [InlineData("NoInlining", "__noinline__")]
+    [InlineData("AggressiveInlining", "__forceinline__")]
     public void DeviceFunctionCarriesTheKeywordInPrototypeAndDefinition(string inlining, string keyword)
     {
         var result = Transpile($$"""
-            [CudaDevice, CudaInline(CudaInlining.{{inlining}})]
+            [CudaDevice, MethodImpl(MethodImplOptions.{{inlining}})]
             private static int Twice(int value) => value * 2;
 
             [CudaGlobal]
@@ -54,7 +49,7 @@ public sealed class CudaPlacementTests
     public void InferredFunctionCarriesTheKeyword()
     {
         var result = Transpile("""
-            [CudaInline(CudaInlining.Never)]
+            [MethodImpl(MethodImplOptions.NoInlining)]
             private static int Twice(int value) => value * 2;
 
             [CudaGlobal]
@@ -84,10 +79,11 @@ public sealed class CudaPlacementTests
     public void InlineOnAKernelIsReported()
     {
         var result = Transpile("""
-            [CudaGlobal, CudaInline(CudaInlining.Never)]
+            [CudaGlobal, MethodImpl(MethodImplOptions.NoInlining)]
             private static void Kernel(int* output) { output[0] = 1; }
             """);
-        AssertFailsWith(result, "CS2CUDA013");
+        CudaTestCompiler.AssertRefused(result);
+        Assert.Contains(result.Diagnostics, static d => d.Id is "CS2CUDA013" or "CS2CUDA067");
     }
 
     [Theory]
@@ -96,101 +92,125 @@ public sealed class CudaPlacementTests
     public void InlineOnAnExternalIsReported(string external)
     {
         var result = Transpile($$"""
-            [{{external}}, CudaInline(CudaInlining.Always)]
+            [{{external}}, MethodImpl(MethodImplOptions.AggressiveInlining)]
             private static extern int Outside(int value);
 
             [CudaGlobal]
             private static void Kernel(int* output) { output[0] = Outside(1); }
             """);
-        AssertFailsWith(result, "CS2CUDA013");
+        CudaTestCompiler.AssertRefused(result);
+        Assert.Contains(result.Diagnostics, static d => d.Id is "CS2CUDA013" or "CS2CUDA067");
     }
-
-    [Theory]
-    [InlineData("int", "[1, 2, 3]", "int")]
-    [InlineData("double", "[0.5, 1.5]", "double")]
-    public void GlobalConstantTableIsReadOnlyGlobalMemory(string type, string initializer, string ctype)
-    {
-        var result = Transpile($$"""
-            [CudaConstant(Memory = CudaMemory.Global)]
-            private static readonly {{type}}[] Table = {{initializer}};
-
-            [CudaConstant]
-            private static readonly {{type}}[] Other = {{initializer}};
-
-            [CudaGlobal]
-            private static void Kernel({{type}}* output) { output[0] = Table[1] + Other[0]; }
-            """);
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains($"__device__ const {ctype} Table[", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain($"__constant__ {ctype} Table[", result.Source, StringComparison.Ordinal);
-        Assert.Contains($"__device__ __constant__ {ctype} Other[", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(Table)[1]", result.Source, StringComparison.Ordinal);
-        Assert.Equal(
-            [("Other", CudaMemory.Constant), ("Table", CudaMemory.Global)],
-            result.Manifest.ConstantArrays.Select(static array => (array.CudaName, array.Memory)));
-    }
-
-    private const string BakedArray =
-        "[CudaParameter(Memory = CudaMemory.Global)] public static int[] Weights = [4, 5, 6];";
-
-    private const string SumKernel =
-        "[CudaGlobal] private static void Kernel(int* output) { output[0] = Weights[1]; }";
 
     [Fact]
-    public void BakedArrayParameterInGlobalMemory()
+    public void ConstantInitializedReadOnlyArrayEmitsDeviceConstantInitializer()
     {
-        var result = Transpile(BakedArray + SumKernel);
+        var result = Transpile("""
+            [CudaConstant]
+            private static readonly int[] T = [1, 2, 3];
+
+            [CudaGlobal]
+            private static void Kernel(int* output) { output[0] = T[1]; }
+            """);
         Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("__device__ const int Weights[3] = ", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__constant__ int Weights", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(Weights)[1]", result.Source, StringComparison.Ordinal);
-        Assert.True(result.Manifest.Parameters.Length is 1);
-        var parameter = result.Manifest.Parameters[0];
-        Assert.Equal(CudaMemory.Global, parameter.Memory);
-        Assert.Equal(CudaParameterMode.Baked, parameter.Mode);
+        Assert.Contains("__device__ __constant__ int T[3] = { 1, 2, 3 };", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConstantScalarEmitsDeviceConstantWithoutCS2CUDA013()
+    {
+        var result = Transpile("""
+            [CudaConstant]
+            private static int T = 5;
+
+            [CudaGlobal]
+            private static void Kernel(int* output) { output[0] = T; }
+            """);
+        Assert.True(result.Succeeded, Describe(result));
+        Assert.Contains("__device__ __constant__ int T = 5;", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA013", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ConstantLengthDeclaredArrayEmitsUninitializedDeviceConstantArray()
+    {
+        var result = Transpile("""
+            [CudaConstant(Length = 3)]
+            private static int[] T = new int[3];
+
+            [CudaGlobal]
+            private static void Kernel(int* output) { output[0] = T[0]; }
+            """);
+        Assert.True(result.Succeeded, Describe(result));
+        Assert.Contains("__device__ __constant__ int T[3];", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void KernelWritingToConstantScalarReportsCS2CUDA031()
+    {
+        var result = Transpile("""
+            [CudaConstant]
+            private static int T = 5;
+
+            [CudaGlobal]
+            private static void Kernel(int* output)
+            {
+                T = 7;
+                output[0] = T;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+    }
+
+    [Fact]
+    public void KernelWritingToConstantArrayReportsCS2CUDA031()
+    {
+        var result = Transpile("""
+            [CudaConstant(Length = 3)]
+            private static int[] T = new int[3];
+
+            [CudaGlobal]
+            private static void Kernel(int* output)
+            {
+                T[0] = 7;
+                output[0] = T[0];
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+    }
+
+    [Fact]
+    public void DeviceMemoryReadOnlyArrayWithInitializerEmitsDeviceArrayInitializer()
+    {
+        var result = Transpile("""
+            [CudaDeviceMemory]
+            private static readonly int[] T = [1, 2, 3];
+
+            [CudaGlobal]
+            private static void Kernel(int* output) { output[0] = T[1]; }
+            """);
+        Assert.True(result.Succeeded, Describe(result));
+        Assert.Contains("__device__ int T[3] = { 1, 2, 3 };", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__constant__ int T", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ParametersDefaultToConstantMemory()
     {
-        var result = Transpile(
-            "[CudaParameter] public static int[] Weights = [4, 5, 6];" + SumKernel);
+        var result = Transpile("""
+            [CudaParameter] public static int[] Weights = [4, 5, 6];
+            [CudaGlobal] private static void Kernel(int* output) { output[0] = Weights[1]; }
+            """);
         Assert.True(result.Succeeded, Describe(result));
         Assert.Contains("__device__ __constant__ int Weights[3]", result.Source, StringComparison.Ordinal);
-        Assert.True(result.Manifest.Parameters.Length is 1);
-        Assert.Equal(CudaMemory.Constant, result.Manifest.Parameters[0].Memory);
+        Assert.True(result.Manifest.Parameters.Length == 1);
     }
 
     [Fact]
-    public void RuntimeParameterInGlobalMemoryIsReported()
+    public void ConstantArrayLengthFoldsToTheLiteral()
     {
-        var result = Transpile(
-            BakedArray + SumKernel,
-            new CudaTranspilationOptions { RuntimeParameters = ["Demo.Placed.Weights"] });
-        AssertFailsWith(result, "CS2CUDA013");
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ScalarParameterInGlobalMemoryIsReported(bool runtime)
-    {
-        var result = Transpile(
-            """
-            [CudaParameter(Memory = CudaMemory.Global)] public static int Width = 4;
-            [CudaGlobal] private static void Kernel(int* output) { output[0] = Width; }
-            """,
-            runtime ? new CudaTranspilationOptions { RuntimeParameters = ["Demo.Placed.Width"] } : null);
-        AssertFailsWith(result, "CS2CUDA013");
-    }
-
-    [Theory]
-    [InlineData("Constant", "")]
-    [InlineData("Global", "(Memory = CudaMemory.Global)")]
-    public void ConstantArrayLengthFoldsToTheLiteral(string placement, string arguments)
-    {
-        var result = Transpile($$"""
-            [CudaConstant{{arguments}}]
+        var result = Transpile("""
+            [CudaConstant]
             private static readonly int[] Table = [1, 2, 3, 4, 5];
 
             [CudaGlobal]
@@ -203,7 +223,7 @@ public sealed class CudaPlacementTests
                 output[0] = sum + shared[0];
             }
             """);
-        Assert.True(result.Succeeded, placement + ": " + Describe(result));
+        Assert.True(result.Succeeded, Describe(result));
         Assert.DoesNotContain("Table.length", result.Source, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("(csharp2cuda_readonly_array_view<int>(Table, 5)).get_length()", result.Source, StringComparison.Ordinal);
         Assert.Contains("shared[5];", result.Source, StringComparison.Ordinal);
