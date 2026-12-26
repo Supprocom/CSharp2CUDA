@@ -355,12 +355,22 @@ internal sealed partial class CudaOperationLowerer(
                 }
                 var reference = LowerReferenceExpression(variable.Initializer.Value);
                 statements.AddRange(reference.Prefix);
+                var refDeepReadOnly = local.Type is IPointerTypeSymbol && reference.Value.HoldsReadOnlyPointer;
                 var typeName = FormatType(
                     local.Type,
-                    false,
+                    refDeepReadOnly,
                     declaration.Type.GetLocation());
-                if (local.RefKind == RefKind.RefReadOnly)
+                if (refDeepReadOnly)
+                    readOnlyPointerLocals.Add(local);
+                if (local.Type is IPointerTypeSymbol &&
+                    (reference.Value.PointsToReadOnlySlot || local.RefKind == RefKind.RefReadOnly))
+                {
+                    typeName += " const";
+                }
+                else if (local.RefKind == RefKind.RefReadOnly)
+                {
                     typeName = "const " + typeName;
+                }
                 statements.Add(new CudaVariableDeclarationStatementIr(
                     typeName + "*",
                     plan.GetIdentifier(local),
@@ -2036,6 +2046,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 }
                 PinEarlierOperands(slotOperands, argument.Value, prefix);
                 RejectReadOnlyArgument(argument.Value, targetParameter);
+                RejectScopedAtomicRefArgument(argument.Value, targetParameter);
                 var lowered = LowerOperation(argument.Value);
                 if (plan.IsViewParameterWritable(targetParameter) &&
                     lowered.Value.ViewMutability == CudaViewMutability.ReadOnly)
@@ -2240,6 +2251,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IParameterSymbol parameter,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
+        RejectScopedAtomicRefArgument(operation, parameter);
         if (parameter.RefKind == RefKind.None)
         {
             RejectReadOnlyArgument(operation, parameter);
@@ -3392,6 +3404,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return LowerPropertySetter(property, assignment.Value, setter, setterCall);
         }
 
+        if (CudaFunctionsMetadata.IsAtomicRefType(assignment.Type))
+        {
+            ReportUnsupported(assignment.Syntax);
+            return InvalidExpression(assignment.Syntax.GetLocation());
+        }
         var place = LowerPlace(assignment.Target);
         RejectWrite(place, assignment.Target);
         RejectDroppedConst(assignment.Type, assignment.Value, IsReadOnlyPointerExpression(assignment.Target));
@@ -6245,6 +6262,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
         PinEarlierOperands(earlier, operation, prefix);
+        RejectScopedAtomicRefArgument(operation, parameter);
         if (parameter.RefKind == RefKind.None)
             RejectReadOnlyArgument(operation, parameter);
         var slot = parameter.RefKind == RefKind.None
@@ -7235,6 +7253,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private bool IsCastToMutableInlineArray(IFieldReferenceOperation field, IOperation fieldInstance) =>
         IsInlineArrayMember(field) && !(field.Parent is { } parent && IsPointerElement(parent)) &&
+        !IsReadOnlyPlace(field) &&
         CudaStorageAnalysis.IsConstInCuda(fieldInstance, function);
 
     private bool IsInlineArrayBufferField(IFieldSymbol field) =>

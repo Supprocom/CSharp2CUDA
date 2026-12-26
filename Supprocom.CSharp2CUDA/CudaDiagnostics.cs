@@ -378,7 +378,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor ExternalDeclarationMismatch = new(
         "CS2CUDA046",
         "External declaration does not match its definition",
-        "External declaration '{0}' does not match the definition of '{0}'",
+        "External declaration '{0}' does not match its definition",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);

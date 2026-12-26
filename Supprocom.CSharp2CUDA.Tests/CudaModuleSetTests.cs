@@ -162,6 +162,7 @@ public sealed class CudaModuleSetTests
 
         var diagnostic = Only(result, "CS2CUDA046");
         Assert.True(diagnostic.AdditionalLocations.Count == 1);
+        Assert.Equal("External declaration 'Shared' does not match its definition", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
         Assert.DoesNotContain(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA011", StringComparison.Ordinal));
     }
 

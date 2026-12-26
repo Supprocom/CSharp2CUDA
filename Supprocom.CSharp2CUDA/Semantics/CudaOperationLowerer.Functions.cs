@@ -13,6 +13,9 @@ internal sealed partial class CudaOperationLowerer
         new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> functionsDynamicSharedNames =
         new(StringComparer.Ordinal);
+    private readonly Dictionary<ILocalSymbol, string> functionsAtomicRefTypes =
+        new(SymbolEqualityComparer.Default);
+    private HashSet<string>? functionsReservedSharedNames;
 
     private CudaExpressionIr LowerFunctionsInvocation(
         IInvocationOperation invocation,
@@ -61,8 +64,7 @@ internal sealed partial class CudaOperationLowerer
         }
         foreach (var (slot, index) in slots)
             arguments[index] = slot.Code;
-        foreach (ref var argument in arguments.AsSpan())
-            argument ??= "csharp2cuda_invalid";
+        PopulateFunctionsDefaultArguments(targetMethod, arguments, invocation.Syntax.GetLocation());
 
         var callCode = $"{call.Name}({string.Join(", ", arguments)})";
         var resultType = ResolveType(invocation.Type);
@@ -148,8 +150,7 @@ internal sealed partial class CudaOperationLowerer
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var place = LowerPlace(addressArg);
-        var readOnly = place.HoldsReadOnlyPointer ||
-            IsReadOnlyPlace(addressArg, throughCasts: true) ||
+        var isConstSlot = IsReadOnlyPlace(addressArg, throughCasts: true) ||
             CudaStorageAnalysis.IsConstInCuda(addressArg, function);
         var arguments = new string?[targetMethod.Parameters.Length];
         var slotOperands = new List<OperandSlot>();
@@ -165,7 +166,7 @@ internal sealed partial class CudaOperationLowerer
                 operandValue = implicitConv.Operand;
             }
             var code = ordinal == 0
-                ? PinAddress(readOnly ? place with { IsConst = true } : place, prefix)
+                ? PinAddress(isConstSlot ? place with { IsConst = true } : place, prefix)
                 : $"((size_t)({Materialize(LowerOperation(operandValue), prefix).Code}))";
             slotOperands.Add(new OperandSlot(argument.Value, code));
             arguments[ordinal] = code;
@@ -173,8 +174,8 @@ internal sealed partial class CudaOperationLowerer
         foreach (ref var argument in arguments.AsSpan())
             argument ??= "0";
         var elementType = ResolveType(targetMethod.ReturnType) ?? targetMethod.ReturnType;
-        var cudaType = FormatType(elementType, false, location);
-        var pointerType = readOnly ? $"{cudaType} const*" : $"{cudaType}*";
+        var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, location);
+        var pointerType = isConstSlot ? $"{cudaType} const*" : $"{cudaType}*";
         var castCall = $"static_cast<{pointerType}>(__builtin_assume_aligned({string.Join(", ", arguments)}))";
         var resultCode = preserveReference ? castCall : $"(*{castCall})";
         var resultType = preserveReference
@@ -184,7 +185,9 @@ internal sealed partial class CudaOperationLowerer
             prefix.ToImmutable(),
             new CudaValueIr(resultCode, resultType, CudaEffectIr.Call, false, location)
             {
-                PointsToReadOnly = preserveReference && readOnly
+                PointsToReadOnly = preserveReference ? (isConstSlot || place.HoldsReadOnlyPointer) : place.HoldsReadOnlyPointer,
+                PointsToReadOnlySlot = preserveReference && isConstSlot,
+                HoldsReadOnlyPointer = preserveReference && place.HoldsReadOnlyPointer
             });
     }
 
@@ -293,6 +296,36 @@ internal sealed partial class CudaOperationLowerer
         return MaterializeTarget(place, prefix);
     }
 
+    private void PopulateFunctionsDefaultArguments(
+        IMethodSymbol targetMethod,
+        string?[] arguments,
+        Location location)
+    {
+        for (var index = 0; index < arguments.Length; index++)
+        {
+            if (arguments[index] is not null)
+                continue;
+            var parameter = targetMethod.Parameters[index];
+            if (!parameter.HasExplicitDefaultValue)
+            {
+                arguments[index] = "csharp2cuda_invalid";
+                continue;
+            }
+            var parameterType = ResolveType(parameter.Type) ?? parameter.Type;
+            var cudaType = FormatType(parameterType, false, location);
+            if (parameter.ExplicitDefaultValue is null && parameterType.IsValueType)
+            {
+                plan.RecordFunctionsTypeHeaders(parameterType);
+                arguments[index] = $"{cudaType}{{}}";
+                continue;
+            }
+            var literal = FormatConstant(parameter.ExplicitDefaultValue, parameterType);
+            arguments[index] = CudaFunctionsMetadata.IsScalarOrCLongCastType(parameterType)
+                ? $"(({cudaType})({literal}))"
+                : literal;
+        }
+    }
+
     private string? TryGetFunctionsLocalTypeName(
         ILocalSymbol local,
         ExpressionSyntax? initializerSyntax,
@@ -302,13 +335,51 @@ internal sealed partial class CudaOperationLowerer
             return null;
         while (initializerSyntax is ParenthesizedExpressionSyntax parenthesized)
             initializerSyntax = parenthesized.Expression;
-        if (initializerSyntax is not null &&
-            semanticModel.GetOperation(initializerSyntax) is IObjectCreationOperation creation &&
-            CudaFunctionsMetadata.IsAtomicRefCtor(creation.Constructor))
+        if (initializerSyntax is not null)
         {
-            return FormatAtomicRefTypeName(creation, (INamedTypeSymbol)local.Type, location, out _);
+            var operation = semanticModel.GetOperation(initializerSyntax);
+            while (operation is IParenthesizedOperation parenthesizedOp)
+                operation = parenthesizedOp.Operand;
+            if (operation is IObjectCreationOperation creation &&
+                CudaFunctionsMetadata.IsAtomicRefCtor(creation.Constructor))
+            {
+                var createdType = FormatAtomicRefTypeName(creation, (INamedTypeSymbol)local.Type, location, out _);
+                functionsAtomicRefTypes[local] = createdType;
+                return createdType;
+            }
+            if (operation is ILocalReferenceOperation { Local: var source } &&
+                functionsAtomicRefTypes.TryGetValue(source, out var sourceType))
+            {
+                functionsAtomicRefTypes[local] = sourceType;
+                return sourceType;
+            }
+            ReportUnsupported(initializerSyntax);
+            return FormatType(local.Type, false, location);
         }
-        return FormatType(local.Type, false, location);
+        var defaultType = FormatType(local.Type, false, location);
+        functionsAtomicRefTypes[local] = defaultType;
+        return defaultType;
+    }
+
+    private bool RejectScopedAtomicRefArgument(IOperation argumentValue, IParameterSymbol parameter)
+    {
+        if (!CudaFunctionsMetadata.IsAtomicRefType(parameter.Type))
+            return false;
+        while (argumentValue is IParenthesizedOperation parenthesized)
+            argumentValue = parenthesized.Operand;
+        var hasNonDefaultScope = argumentValue switch
+        {
+            ILocalReferenceOperation { Local: var local } =>
+                functionsAtomicRefTypes.TryGetValue(local, out var localType) &&
+                localType.Contains("thread_scope_", StringComparison.Ordinal),
+            IObjectCreationOperation creation =>
+                creation.Arguments.Any(static item => item.Parameter?.Ordinal == 1),
+            _ => false
+        };
+        if (!hasNonDefaultScope)
+            return false;
+        ReportUnsupported(argumentValue.Syntax);
+        return true;
     }
 
     private string FormatAtomicRefTypeName(
@@ -558,6 +629,14 @@ internal sealed partial class CudaOperationLowerer
                 $"shared '{name}'"));
             return false;
         }
+        if (GetReservedSharedNames().Contains(name))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidIdentifier,
+                location,
+                name));
+            return false;
+        }
         functionsSharedNames.Add(name, (typeName, length));
         functionsSharedDeclarations.Add(new CudaStorageDeclarationStatementIr(
             typeName,
@@ -567,6 +646,50 @@ internal sealed partial class CudaOperationLowerer
             0,
             location));
         return true;
+    }
+
+    private HashSet<string> GetReservedSharedNames()
+    {
+        if (functionsReservedSharedNames is not null)
+            return functionsReservedSharedNames;
+        var reserved = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var parameter in function.Symbol.Parameters)
+        {
+            reserved.Add(parameter.Name);
+            if (plan.TryGetIdentifier(parameter, out var parameterId))
+                reserved.Add(parameterId);
+        }
+        CollectOwnLocalNames(function.Syntax.Node, reserved);
+        foreach (var other in plan.Functions)
+            reserved.Add(other.EmittedName);
+        foreach (var structure in plan.Structs)
+            reserved.Add(structure.EmittedName);
+        foreach (var constant in plan.ConstantArrays)
+            reserved.Add(constant.EmittedName);
+        functionsReservedSharedNames = reserved;
+        return reserved;
+    }
+
+    private void CollectOwnLocalNames(SyntaxNode root, HashSet<string> reserved)
+    {
+        var stack = new Stack<SyntaxNode>();
+        foreach (var child in root.ChildNodes())
+            stack.Push(child);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            if (node is LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)
+                continue;
+            if (node is VariableDeclaratorSyntax or ForEachStatementSyntax or SingleVariableDesignationSyntax &&
+                semanticModel.GetDeclaredSymbol(node) is ILocalSymbol local)
+            {
+                reserved.Add(local.Name);
+                if (plan.TryGetIdentifier(local, out var localId))
+                    reserved.Add(localId);
+            }
+            foreach (var child in node.ChildNodes())
+                stack.Push(child);
+        }
     }
 
     private bool TryLowerFunctionsObjectCreation(
