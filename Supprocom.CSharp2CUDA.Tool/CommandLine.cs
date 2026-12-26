@@ -83,38 +83,26 @@ internal static class CommandLine
         {
             var raw = arguments[index];
             if (!raw.StartsWith("--", StringComparison.Ordinal) || raw.Length == 2)
-            {
-                throw new ToolException(
-                    "CS2CUDA100",
-                    $"Argument '{raw}' requires a name and a value.");
-            }
+                throw new ToolException("CS2CUDA100", $"Argument '{raw}' requires a name and a value.");
             var name = raw[2..];
             if (FlagOptions.Contains(name))
             {
-                if (!result.TryAdd(name, string.Empty))
-                {
-                    throw new ToolException(
-                        "CS2CUDA100",
-                        $"Argument '--{name}' is specified more than once.");
-                }
+                AddOption(result, name, string.Empty);
                 index++;
                 continue;
             }
             if (index + 1 >= arguments.Length)
-            {
-                throw new ToolException(
-                    "CS2CUDA100",
-                    $"Argument '{raw}' requires a name and a value.");
-            }
-            if (!result.TryAdd(name, arguments[index + 1]))
-            {
-                throw new ToolException(
-                    "CS2CUDA100",
-                    $"Argument '--{name}' is specified more than once.");
-            }
+                throw new ToolException("CS2CUDA100", $"Argument '{raw}' requires a name and a value.");
+            AddOption(result, name, arguments[index + 1]);
             index += 2;
         }
         return result;
+    }
+
+    private static void AddOption(Dictionary<string, string> result, string name, string value)
+    {
+        if (!result.TryAdd(name, value))
+            throw new ToolException("CS2CUDA100", $"Argument '--{name}' is specified more than once.");
     }
 
     private static (string? CacheDirectory, bool NoCache) ParseCacheOptions(

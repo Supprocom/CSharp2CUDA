@@ -69,16 +69,31 @@ internal static class ToolApplication
         return 0;
     }
 
-    private static CudaTranspilationCacheOptions CreateCacheOptions(ToolCommand command) =>
-        command.NoCache
-            ? new CudaTranspilationCacheOptions { EnableMemoryCache = false }
-            : new CudaTranspilationCacheOptions
+    private static CudaTranspilationCacheOptions CreateCacheOptions(ToolCommand command)
+    {
+        if (command.NoCache)
+            return new CudaTranspilationCacheOptions { EnableMemoryCache = false };
+        string? diskCacheDirectory = null;
+        if (command.CacheDirectory is not null)
+        {
+            try
             {
-                EnableMemoryCache = true,
-                DiskCacheDirectory = command.CacheDirectory is null
-                    ? null
-                    : Path.GetFullPath(command.CacheDirectory)
-            };
+                diskCacheDirectory = Path.GetFullPath(command.CacheDirectory);
+            }
+            catch (Exception exception) when (
+                exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                throw new ToolException(
+                    "CS2CUDA100",
+                    $"Argument '--cache-dir' path '{command.CacheDirectory}' is not valid: {exception.Message}");
+            }
+        }
+        return new CudaTranspilationCacheOptions
+        {
+            EnableMemoryCache = true,
+            DiskCacheDirectory = diskCacheDirectory
+        };
+    }
 
     private static async Task<int> CheckAsync(
         ToolCommand command,
@@ -87,27 +102,34 @@ internal static class ToolApplication
         CancellationToken cancellationToken)
     {
         var cacheOptions = CreateCacheOptions(command);
-        using var project = await CudaProjectLoader.LoadAsync(
-            command.ProjectPath!,
-            error,
-            cancellationToken).ConfigureAwait(false);
+        using var project = await CudaProjectLoader.LoadAsync(command.ProjectPath!, error, cancellationToken)
+            .ConfigureAwait(false);
         var method = CudaMethodSelector.Select(project.Compilation, command.Method!);
         using var elementwiseErrors = new StringWriter();
         using var singleThreadErrors = new StringWriter();
-        var elementwiseTask = Task.Run(
-            () => CheckMapping(project, method, CudaAdapterMapping.Elementwise, elementwiseErrors, cacheOptions),
-            cancellationToken);
-        var singleThreadTask = Task.Run(
-            () => CheckMapping(project, method, CudaAdapterMapping.SingleThread, singleThreadErrors, cacheOptions),
-            cancellationToken);
-        var rows = await Task.WhenAll(elementwiseTask, singleThreadTask).ConfigureAwait(false);
-        var firstErrors = elementwiseErrors.ToString();
-        if (firstErrors.Length > 0)
-            await error.WriteAsync(firstErrors).ConfigureAwait(false);
-        var secondErrors = singleThreadErrors.ToString();
-        if (secondErrors.Length > 0)
-            await error.WriteAsync(secondErrors).ConfigureAwait(false);
+        var rows = await Task.WhenAll(
+            Task.Run(() => CheckMapping(project, method, CudaAdapterMapping.Elementwise, elementwiseErrors, cacheOptions), cancellationToken),
+            Task.Run(() => CheckMapping(project, method, CudaAdapterMapping.SingleThread, singleThreadErrors, cacheOptions), cancellationToken))
+            .ConfigureAwait(false);
+        await WriteBufferedAsync(error, elementwiseErrors).ConfigureAwait(false);
+        await WriteBufferedAsync(error, singleThreadErrors).ConfigureAwait(false);
+        await WriteCheckReportAsync(output, project, method, rows).ConfigureAwait(false);
+        return rows.Any(static row => row.Supported) ? 0 : 1;
+    }
 
+    private static async Task WriteBufferedAsync(TextWriter target, StringWriter source)
+    {
+        var text = source.ToString();
+        if (text.Length > 0)
+            await target.WriteAsync(text).ConfigureAwait(false);
+    }
+
+    private static async Task WriteCheckReportAsync(
+        TextWriter output,
+        CudaProjectContext project,
+        CudaMethodSelection method,
+        CudaCompatibilityRow[] rows)
+    {
         await output.WriteLineAsync($"Project: {project.Model.ProjectPath}").ConfigureAwait(false);
         await output.WriteLineAsync($"Method: {method.CanonicalName}").ConfigureAwait(false);
         await output.WriteLineAsync(string.Empty).ConfigureAwait(false);
@@ -120,7 +142,6 @@ internal static class ToolApplication
                 $"{CudaScaffoldBuilder.FormatMapping(row.Mapping),-13} {row.Status,-12} {row.Detail}")
                 .ConfigureAwait(false);
         }
-        return rows.Any(static row => row.Supported) ? 0 : 1;
     }
 
     private static CudaCompatibilityRow CheckMapping(
