@@ -1077,7 +1077,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             // Only an array of a declaration gets rows; a copy or an expanded argument is refused instead.
             else if (!IsEmptyArray(GetSemanticModel(creation).GetOperation(creation)) &&
                 (IsLost(creation, use) ||
-                    !use.ReusesMemory && !CudaLoopArrays.Holders(creation, use, GetSemanticModel(creation), GetElementType).IsEmpty))
+                    !CudaLoopArrays.Holders(creation, use, GetSemanticModel(creation), GetElementType).IsEmpty))
             {
                 ReportArrayEscape(creation, creation.ToString());
             }

@@ -14,4 +14,10 @@ internal sealed record CudaValueIr(
 
     // The value is a pointer to const.
     public bool PointsToReadOnly { get; init; }
+
+    // For a pointer-to-pointer returned by ref, the slot itself is const.
+    public bool PointsToReadOnlySlot { get; init; }
+
+    // For a pointer-to-pointer returned by ref, the inner pointer points to const.
+    public bool HoldsReadOnlyPointer { get; init; }
 }

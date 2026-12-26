@@ -49,6 +49,8 @@ public sealed class CudaLoopArrayTests
     [InlineData("int[] kept = [0]; for (int i = 0; i < a; i++) kept = Spread(i, b); return kept[0]; static int[] Spread(params int[] v) => v;", "CS2CUDA033", "Spread(i, b)")]
     [InlineData("Span<int> kept = [0]; for (int i = 0; i < a; i++) { int[] c = new int[600]; kept = c; } return kept[0];", "CS2CUDA040", "'c'")]
     [InlineData("Span<int> kept = [0]; for (int i = 0; i < a; i++) { int[] c = new int[512]; kept = c; } return kept[0];", "CS2CUDA040", "'c'")]
+    [InlineData("Span<int> kept = [9]; for (int i = 0; i < a; i++) { kept = Id(i + 1, i + 2); } return kept[0]; static Span<int> Id(params Span<int> v) => v;", "CS2CUDA033", "Id(i + 1, i + 2)")]
+    [InlineData("ReadOnlySpan<int> kept = [9]; for (int i = 0; i < a; i++) { kept = Id(1, 2); } return kept[0]; static ReadOnlySpan<int> Id(params ReadOnlySpan<int> v) => v;", "CS2CUDA033", "Id(1, 2)")]
     public void TranspileRefuses(string body, string id, string named)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
