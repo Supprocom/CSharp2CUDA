@@ -26,7 +26,7 @@ internal sealed partial class CudaAddressAnalysis
     private readonly List<(int Variable, string Path)> writtenPlaces = [];
     private int memoryWriteCount;
 
-    private bool IsMark(int index) => index == ReadOnlyMemory || IsArrayMark(index);
+    private bool IsMark(int index) => index is ReadOnlyMemory or NullPointer || IsArrayMark(index);
 
     private bool IsArrayMark(int index) =>
         keys[index].Kind is ObjectKind.UnknownArray or ObjectKind.ArrayInPlace or ObjectKind.ArrayAtSite;
@@ -242,6 +242,28 @@ internal sealed partial class CudaAddressAnalysis
                     return;
                 }
             }
+        }
+    }
+
+    private static bool IsOrdering(BinaryOperatorKind kind) => kind is
+        BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
+        BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual;
+
+    private void CheckPointerOrdering(ImmutableHashSet<Entry> left, ImmutableHashSet<Entry> right, SyntaxNode syntax)
+    {
+        var leftNonMarks = left
+            .Where(item => !IsMark(item.To.Object))
+            .Select(static item => item.To.Object)
+            .ToHashSet();
+        var rightNonMarks = right
+            .Where(item => !IsMark(item.To.Object))
+            .Select(static item => item.To.Object)
+            .ToHashSet();
+        if (left.Contains(NullMark) && leftNonMarks.Count == 0 ||
+            right.Contains(NullMark) && rightNonMarks.Count == 0 ||
+            leftNonMarks.Count > 0 && rightNonMarks.Count > 0 && !leftNonMarks.Overlaps(rightNonMarks))
+        {
+            Report(syntax);
         }
     }
 

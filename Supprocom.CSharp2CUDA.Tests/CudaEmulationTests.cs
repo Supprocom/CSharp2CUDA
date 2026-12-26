@@ -214,6 +214,7 @@ public sealed class CudaEmulationTests
                 [CudaName("__builtin_constant_p")] public static int __builtin_constant_p<T>(T expression) => 0;
                 [CudaName("__builtin_assume_aligned")] public static ref T __builtin_assume_aligned<T>(ref T address, nuint align) => ref address;
                 [CudaName("__builtin_assume_aligned")] public static ref T __builtin_assume_aligned<T>(ref T address, nuint align, nint offset) => ref address;
+                [CudaName("__builtin_assume_aligned")] public static ref int* __builtin_assume_aligned(ref int* address, nuint align) => ref address;
                 [CudaName("__builtin_assume_aligned")] public static void* __builtin_assume_aligned(void* address, nuint align) => address;
                 [CudaName("__builtin_assume_aligned")] public static void* __builtin_assume_aligned(void* address, nuint align, nint offset) => address;
 
@@ -228,6 +229,23 @@ public sealed class CudaEmulationTests
                 [CudaName("volatile")] public static void volatileStore(ref int* x, int* v) { x = v; }
 
                 [CudaName("__future_call")] public static int futureCall(int a, float b) => a;
+                [CudaName("__future_opt")] public static int futureOpt(int a, int b = 7, float c = 1.5f) => a + b;
+                [CudaName("__future_opt_ext")] public static int futureOptExt(
+                    int a,
+                    bool flag = true,
+                    double d = 2.5,
+                    long l = 9,
+                    FutureMode mode = FutureMode.Two,
+                    CLong cl = default,
+                    CULong cul = default,
+                    Half h = default,
+                    dim3 dim = default) => a;
+            }
+
+            public enum FutureMode
+            {
+                Zero = 0,
+                Two = 2
             }
         }
         """;
@@ -338,6 +356,169 @@ public sealed class CudaEmulationTests
             """);
         var result = CudaTestCompiler.Transpile(source);
         Assert.False(result.Succeeded, "Expected CudaAtomicRef<int> global parameter to be refused");
+    }
+
+    [Fact]
+    public void AssumeAlignedSeparatesConstSlotFromReadOnlyPointee()
+    {
+        var source = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int** data, [CudaReadOnly] int** ro, int* outp)
+                {
+                    int* p = ro[0];
+                    ref int* w = ref CudaCalls.__builtin_assume_aligned(ref data[0], 16);
+                    ref int* q = ref CudaCalls.__builtin_assume_aligned(ref p, 16);
+                    ref int* r = ref CudaCalls.__builtin_assume_aligned(ref ro[0], 16);
+                    outp[0] = *w + *q + *r;
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("static_cast<int**>(__builtin_assume_aligned(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("int** w =", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_cast<const int**>(__builtin_assume_aligned(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("const int** q =", result.Source, StringComparison.Ordinal);
+        Assert.Contains("static_cast<const int* const*>(__builtin_assume_aligned(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("const int* const* r =", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ScopedAtomicRefLocalCopyPreservesScope()
+    {
+        var source = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* data)
+                {
+                    var a = new CudaAtomicRef<int>(ref data[0], CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+                    var b = a;
+                    data[1] = b.load();
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("cuda::atomic_ref<int, cuda::thread_scope_block> b = a;", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ScopedAtomicRefRefusedWhenPassedToHelperOrReassigned()
+    {
+        var passSource = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaDevice] private static int Read(CudaAtomicRef<int> r) => r.load();
+                [CudaGlobal(Name = "k")]
+                public static void K(int* data)
+                {
+                    var a = new CudaAtomicRef<int>(ref data[0], CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+                    data[1] = Read(a);
+                }
+            }
+            """);
+        var assignSource = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* data)
+                {
+                    var a = new CudaAtomicRef<int>(ref data[0], CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+                    var b = new CudaAtomicRef<int>(ref data[1], CudaCalls.__NV_THREAD_SCOPE_DEVICE);
+                    a = b;
+                    data[2] = a.load();
+                }
+            }
+            """);
+        var passInSource = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                static int ReadIn(in CudaAtomicRef<int> r) => r.load();
+                [CudaGlobal(Name = "k")]
+                public static void K(int* data)
+                {
+                    var a = new CudaAtomicRef<int>(ref data[0], CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+                    data[1] = ReadIn(in a);
+                }
+            }
+            """);
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(passSource), "CS2CUDA005");
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(passInSource), "CS2CUDA005");
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(assignSource), "CS2CUDA005");
+    }
+
+    [Fact]
+    public void OptionalParametersEmitDefaultValues()
+    {
+        var source = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* outp)
+                {
+                    outp[0] = CudaCalls.futureOpt(outp[0]);
+                    outp[1] = CudaCalls.futureOptExt(outp[0]);
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("nullptr", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__future_opt(((int)(csharp2cuda_temp_1)), ((int)(7)), ((float)(1.5f)))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__future_opt_ext(((int)(csharp2cuda_temp_4)), ((bool)(true)), ((double)(2.5)), ((long long)(9LL)), 2, long{}, unsigned long{}, __half{}, dim3{})", result.Source, StringComparison.Ordinal);
+        Assert.Contains("#include <cuda_fp16.h>", result.Source, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("parameter", "public static void K(int* acc) { ref int s = ref CudaCalls.shared<int>(\"acc\"); s = 1; }")]
+    [InlineData("local", "public static void K(int* data) { int acc = 0; ref int s = ref CudaCalls.shared<int>(\"acc\"); s = acc; data[0] = s; }")]
+    [InlineData("foreach", "public static void K(int* data) { Span<int> span = new Span<int>(data, 2); foreach (int acc in span) { ref int s = ref CudaCalls.shared<int>(\"acc\"); s = acc; } }")]
+    [InlineData("out_var", "public static void K(int* data) { Set(out var acc); ref int s = ref CudaCalls.shared<int>(\"acc\"); s = acc; data[0] = s; static void Set(out int v) { v = 1; } }")]
+    [InlineData("function", "public static void K(int* data) { ref int s = ref CudaCalls.shared<int>(\"k\"); s = 1; data[0] = s; }")]
+    public void SharedNameCollisionIsRefused(string kind, string method)
+    {
+        var source = ModuleSource($$"""
+            [TranspileToCUDA]
+            public static unsafe class CollisionModule
+            {
+                [CudaGlobal(Name = "k")]
+                {{method}}
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.False(result.Succeeded, $"{kind}: expected CS2CUDA010");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA010");
+    }
+
+    [Fact]
+    public void SharedNameDoesNotCollideWithNestedLocalFunctionLocal()
+    {
+        var source = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class CollisionModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* data)
+                {
+                    ref int s = ref CudaCalls.shared<int>("acc");
+                    s = Inner();
+                    data[0] = s;
+                    static int Inner() { int acc = 7; return acc; }
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
     }
 
     [Theory]

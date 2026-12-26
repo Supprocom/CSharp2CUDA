@@ -113,7 +113,54 @@ public sealed class CudaInlineArrayComparisonTests
         "U u = default; int* p = u.A.V; u.B = y; int* r = u.A.V; result[0] = p == r ? 1 : 0;",
         "Holder h = new Holder(x.V, Swap(ref x, y)); int* q = x.V; result[0] = h.First == q ? 1 : 0; static int Swap(ref P v, P other) { v = other; return 0; }",
         "Comparer cmp = default; result[0] = cmp.Equals((long)x.V, (long)y.V) ? 1 : 0;",
+        "int* z = null; result[0] = z < x.V ? 1 : 0;",
+        "int* z = null; result[0] = x.V <= z ? 1 : 0;",
+        "int u = 1, v = 2; int* pa = &u; int* pb = &v; result[0] = pa < pb ? 1 : 0;",
+        "int* l = stackalloc int[2]; int* r = stackalloc int[2]; result[0] = l > r ? 1 : 0;",
+        "int* l = stackalloc int[2]; result[0] = l >= result ? 1 : 0;",
+        "int* z = (int*)0; result[0] = z < x.V ? 1 : 0;",
+        "result[0] = (int*)0 < result ? 1 : 0;",
+        "result[0] = (int*)0L <= result ? 1 : 0;",
+        "result[0] = (int*)0u > result ? 1 : 0;",
+        "result[0] = (int*)0UL >= result ? 1 : 0;",
+        "result[0] = (int*)(sbyte)0 < result ? 1 : 0;",
+        "result[0] = (int*)(nint)0 < result ? 1 : 0;",
+        "result[0] = (int*)(void*)0 < result ? 1 : 0;",
     };
+
+    [Fact]
+    public void AllowsSameAllocationAndParameterOrderingAndNullEquality()
+    {
+        var source = Source(Values +
+            "int* p = result; int* end = result + a; int n = 0; while (p < end) { p++; n++; } " +
+            "int* q = null; if (a > 0) q = result; " +
+            "result[0] = n + (q != null && q < result + 1 ? 1 : 0) + (&x.V[0] < &x.V[1] ? 1 : 0);");
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+    }
+
+    [Fact]
+    public void ReadOnlyPointerInlineArrayDoesNotEmitConstCast()
+    {
+        var source = """
+            using Supprocom.CSharp2CUDA;
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                public struct P { [CudaInlineArray(4)] public int* V; }
+                [CudaGlobal(Name = "k")]
+                public static void K([CudaReadOnly] P* ro, int* outp)
+                {
+                    int* p = ro->V;
+                    int* q = ro[0].V;
+                    outp[0] = p[0] + q[1];
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain("const_cast", result.Source, StringComparison.Ordinal);
+    }
 
     [Theory]
     [MemberData(nameof(ExtraRefusedCases))]

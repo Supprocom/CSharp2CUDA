@@ -26,9 +26,13 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     // The mark of an inline array of which the struct value is not known.
     private const int UnknownArray = 2;
 
+    // A mark representing a null pointer value.
+    private const int NullPointer = 3;
+
     private static readonly Target Outside = new(Elsewhere, string.Empty, false);
     private static readonly ImmutableHashSet<Entry> Nothing = ImmutableHashSet<Entry>.Empty;
     private static readonly Entry ReadOnlyMark = new(string.Empty, new Target(ReadOnlyMemory, string.Empty, false));
+    private static readonly Entry NullMark = new(string.Empty, new Target(NullPointer, string.Empty, false));
     private static readonly ImmutableHashSet<Entry> Unknown = Nothing.Add(new Entry(string.Empty, Outside));
 
     private readonly Dictionary<(object Key, ObjectKind Kind), int> objects = [];
@@ -36,7 +40,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         [
             (string.Empty, ObjectKind.Elsewhere),
             (string.Empty, ObjectKind.ReadOnly),
-            (string.Empty, ObjectKind.UnknownArray)
+            (string.Empty, ObjectKind.UnknownArray),
+            (string.Empty, ObjectKind.NullPointer)
         ];
     private readonly Dictionary<IMethodSymbol, ControlFlowGraph> graphs = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = [];
@@ -442,7 +447,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             var held = state.Get(target.Object);
             if (target.Object == Elsewhere)
             {
-                Put(Elsewhere, held.Union(value.Where(static item => item.To.Object is not (Elsewhere or ReadOnlyMemory))));
+                Put(Elsewhere, held.Union(value.Where(static item => item.To.Object is not (Elsewhere or ReadOnlyMemory or NullPointer))));
                 continue;
             }
             // Only one variable can be meant, so what it held is gone.
@@ -776,6 +781,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         switch (operation)
         {
             case null:
+            case IDefaultValueOperation { Type: IPointerTypeSymbol }:
+                return Nothing.Add(NullMark);
             case ILiteralOperation or IDefaultValueOperation or IDiscardOperation or IFlowAnonymousFunctionOperation:
                 return Nothing;
             case IFieldReferenceOperation { Field: var field } when IsElements(field):
@@ -919,8 +926,27 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
     }
 
+    private static bool IsNullPointerConstant(IOperation operand) =>
+        operand.ConstantValue is { HasValue: true, Value: var value } && value switch
+        {
+            null => true,
+            sbyte number => number == 0,
+            byte number => number == 0,
+            short number => number == 0,
+            ushort number => number == 0,
+            int number => number == 0,
+            uint number => number == 0,
+            long number => number == 0,
+            ulong number => number == 0,
+            nint number => number == 0,
+            nuint number => number == 0,
+            _ => false
+        };
+
     private ImmutableHashSet<Entry> Convert(IConversionOperation conversion)
     {
+        if (conversion.Type is IPointerTypeSymbol && IsNullPointerConstant(conversion.Operand))
+            return Nothing.Add(NullMark);
         var value = Evaluate(conversion.Operand);
         if (conversion.OperatorMethod is { } method)
         {
@@ -981,6 +1007,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         if (Compares(binary.OperatorKind))
         {
             CheckSameArray(left, right, binary.Syntax);
+            if (IsOrdering(binary.OperatorKind) &&
+                binary.LeftOperand.Type is IPointerTypeSymbol &&
+                binary.RightOperand.Type is IPointerTypeSymbol)
+            {
+                CheckPointerOrdering(left, right, binary.Syntax);
+            }
             return Nothing;
         }
 
@@ -1446,6 +1478,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         Elsewhere,
         ReadOnly,
         UnknownArray,
+        NullPointer,
         ArrayInPlace,
         ArrayAtSite,
         Function,
