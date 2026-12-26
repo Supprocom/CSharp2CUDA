@@ -661,6 +661,57 @@ public sealed class CudaMarkedMethodPatch3Tests
     }
 
     [Fact]
+    public void CheckedLoopConditionMultiplicationRefusesCs2Cuda012()
+    {
+        const string condMulSource = """
+            using Supprocom.CSharp2CUDA;
+            public static class CheckedCondMulSample
+            {
+                [TranspileToCUDA]
+                public static int BadCondMul(int[] a, int n)
+                {
+                    int total = 0;
+                    checked
+                    {
+                        for (int i = 0; i < n * 2; i++)
+                            total += a[i];
+                    }
+                    return total;
+                }
+            }
+            """;
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(condMulSource), "CS2CUDA012");
+    }
+
+    [Fact]
+    public void PrefixSumWithReassignedLocalArrayAliasDoesNotUseParallelPrefixPattern()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class ReassignedAliasPrefixSample
+            {
+                [TranspileToCUDA]
+                public static void ShiftAliasPrefix(int[] a)
+                {
+                    int[] b = new int[a.Length];
+                    b = a;
+                    int sum = 0;
+                    for (int i = 0; i < a.Length - 1; i++)
+                    {
+                        sum += b[i + 1];
+                        a[i] = sum;
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.DoesNotContain("c2c_totals_", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_starts_", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void NonVoidHelperWithExactSumPropagatesCooperativeFlagsAndReturnsDefaultOnOom()
     {
         const string source = """

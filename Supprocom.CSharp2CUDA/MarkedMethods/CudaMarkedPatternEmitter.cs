@@ -139,6 +139,14 @@ internal sealed partial class CudaMarkedMethodEmitter
         {
             return false;
         }
+        if (IsInsideCheckedContext(forStmt) &&
+            (!IsOverflowFreeCheckedExpr(condBin.Left, model) ||
+             !IsOverflowFreeCheckedExpr(condBin.Right, model) ||
+             (forStmt.Declaration.Variables[0].Initializer?.Value is { } initExpr &&
+              !IsOverflowFreeCheckedExpr(initExpr, model))))
+        {
+            return false;
+        }
         if (!TryExtractStatements(forStmt.Statement, out var stmts))
             return false;
         if (stmts.Count == 1)
@@ -806,25 +814,12 @@ internal sealed partial class CudaMarkedMethodEmitter
                 return false;
             var readType = model.GetTypeInfo(ea.Expression).Type;
             if (readType is IArrayTypeSymbol { Rank: 1 } readArrType &&
-                SymbolEqualityComparer.Default.Equals(readArrType.ElementType, outArrType.ElementType) &&
-                !IsDistinctFreshLocalArray(readBaseSym, outBaseSym))
+                SymbolEqualityComparer.Default.Equals(readArrType.ElementType, outArrType.ElementType))
             {
                 return false;
             }
         }
         return true;
-    }
-
-    private static bool IsDistinctFreshLocalArray(ISymbol? readBaseSym, ISymbol? outBaseSym)
-    {
-        if (readBaseSym is not ILocalSymbol local || SymbolEqualityComparer.Default.Equals(readBaseSym, outBaseSym))
-            return false;
-        if (local.DeclaringSyntaxReferences.Length == 0)
-            return false;
-        return local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax
-        {
-            Initializer.Value: ArrayCreationExpressionSyntax or ImplicitArrayCreationExpressionSyntax or CollectionExpressionSyntax
-        };
     }
 
     private static bool AreEquivalentElementAccesses(ElementAccessExpressionSyntax a, ExpressionSyntax bExpr, SemanticModel model) =>
