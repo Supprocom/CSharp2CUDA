@@ -9,9 +9,6 @@ namespace Supprocom.CSharp2CUDA.Tests;
 
 internal static class CudaTestCompiler
 {
-    private static readonly int DefaultMaxInlineArrayLength =
-        new CudaTranspilationOptions().MaxInlineArrayLength;
-
     private static readonly Lazy<ImmutableArray<MetadataReference>> References =
         new(CreateReferences, LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -93,12 +90,9 @@ internal static class CudaTestCompiler
             NewLine = options?.NewLine ?? "\n",
             EmitLineDirectives = options?.EmitLineDirectives ?? true,
             SourceRoot = options?.SourceRoot,
-            MaxInlineArrayLength = options?.MaxInlineArrayLength ?? DefaultMaxInlineArrayLength,
-            RequireExternalDefinitions = options?.RequireExternalDefinitions ?? false,
             RequireExactMathOptions = options?.RequireExactMathOptions ?? true,
             Specializations = options?.Specializations ?? new Dictionary<string, object>(StringComparer.Ordinal),
-            RuntimeParameters = options?.RuntimeParameters ?? [],
-            EntryPointNames = options?.EntryPointNames ?? new Dictionary<string, string>(StringComparer.Ordinal),
+            Cache = options?.Cache,
             TranspileAttributedClassesOnly = true
         };
 

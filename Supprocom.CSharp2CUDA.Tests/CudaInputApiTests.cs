@@ -155,12 +155,12 @@ public sealed class CudaInputApiTests
     }
 
     [Fact]
-    public void TranspileSourcesReturnsEmptySourceForACompilerError()
+    public void TranspileReturnsEmptySourceForACompilerError()
     {
-        var result = CudaTranspiler.TranspileSources(
-            [new CudaSourceText(
-                "/memory/Broken.cs",
-                "public static class Broken { public static int Value() => missing; }")]);
+        var compilation = CudaTestCompiler.CreateCompilation(
+            "public static class Broken { public static int Value() => missing; }",
+            "/memory/Broken.cs");
+        var result = CudaTranspiler.Transpile(compilation);
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.Source);

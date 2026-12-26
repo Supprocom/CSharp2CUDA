@@ -25,13 +25,10 @@ public sealed class CudaArrayParameterTests
     private const string SumKernel =
         "[CudaGlobal] private static void Run(double* output) { double sum = 0.0; for (var i = 0; i < Weights.Length; i++) sum += Weights[i]; output[0] = sum; }";
 
-    private static CudaTranspilationOptions Options(
-        Dictionary<string, object>? specializations = null,
-        string[]? runtime = null) =>
+    private static CudaTranspilationOptions Options(Dictionary<string, object>? specializations = null) =>
         new()
         {
             Specializations = specializations ?? [],
-            RuntimeParameters = runtime ?? [],
         };
 
     private static string Describe(CudaTranspilationResult result) =>
@@ -43,13 +40,6 @@ public sealed class CudaArrayParameterTests
         Assert.Empty(result.Source);
         Assert.Contains(result.Diagnostics, diagnostic =>
             string.Equals(diagnostic.Id, id, StringComparison.Ordinal));
-    }
-
-    private static T One<T>(IEnumerable<T> items)
-    {
-        var list = items.ToList();
-        Assert.True(list.Count is 1, $"Expected exactly one element but found {list.Count}.");
-        return list[0];
     }
 
     public static TheoryData<string, string, string, string, int> ConstantElementTypes => new()
@@ -90,8 +80,6 @@ public sealed class CudaArrayParameterTests
 
         Assert.True(result.Succeeded, Describe(result));
         Assert.Contains($"__device__ __constant__ {ctype} Values[{count}] = {list};", result.Source, StringComparison.Ordinal);
-        var constant = One(result.Manifest.ConstantArrays);
-        Assert.Equal(ctype, constant.ElementType);
     }
 
     [Fact]
@@ -115,7 +103,6 @@ public sealed class CudaArrayParameterTests
 
         Assert.True(result.Succeeded, Describe(result));
         Assert.Contains("__device__ __constant__ int Values[3] = { 1, -2, (-2147483647 - 1) };", result.Source, StringComparison.Ordinal);
-        Assert.Equal("int", One(result.Manifest.ConstantArrays).ElementType);
     }
 
     [Fact]
@@ -154,14 +141,6 @@ public sealed class CudaArrayParameterTests
         Assert.Contains("__device__ __constant__ double Weights[3] = { 1.5, 2.5, 3.5 };", result.Source, StringComparison.Ordinal);
         Assert.Contains("(Weights)[", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("Weights_length", result.Source, StringComparison.Ordinal);
-        var parameter = One(result.Manifest.Parameters);
-        Assert.Equal(Weights, parameter.ManagedName);
-        Assert.Equal("Weights", parameter.CudaName);
-        Assert.Equal("double[]", parameter.CudaType);
-        Assert.Equal(CudaParameterMode.Baked, parameter.Mode);
-        Assert.Equal("{ 1.5, 2.5, 3.5 }", parameter.BakedValue);
-        Assert.Equal(3, parameter.Length);
-        Assert.Empty(result.Manifest.ConstantArrays);
     }
 
     [Fact]
@@ -173,9 +152,6 @@ public sealed class CudaArrayParameterTests
 
         Assert.True(result.Succeeded, Describe(result));
         Assert.Contains("Weights[2] = { 0.5, 0.25 };", result.Source, StringComparison.Ordinal);
-        var parameter = One(result.Manifest.Parameters);
-        Assert.Equal("{ 0.5, 0.25 }", parameter.BakedValue);
-        Assert.Equal(2, parameter.Length);
     }
 
     [Fact]
@@ -265,75 +241,28 @@ public sealed class CudaArrayParameterTests
             "CS2CUDA016");
     }
 
-    [Fact]
-    public void RuntimeArrayEmitsBothSymbolsAndIndexesThePointer()
-    {
-        var result = CudaTestCompiler.Transpile(
-            Module(SumKernel, "[CudaParameter] public static double[] Weights;"),
-            Options(runtime: [Weights]));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("__device__ __constant__ const double* Weights;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__device__ __constant__ int Weights_length;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(Weights)[", result.Source, StringComparison.Ordinal);
-        Assert.True(result.Source.Split("Weights_length").Length > 2, "Weights_length is declared and read.");
-        var parameter = One(result.Manifest.Parameters);
-        Assert.Equal("double[]", parameter.CudaType);
-        Assert.Equal(CudaParameterMode.Runtime, parameter.Mode);
-        Assert.Null(parameter.BakedValue);
-        Assert.Null(parameter.Length);
-    }
-
-    [Fact]
-    public void RuntimeArrayWithAnInitializerStillEmitsASymbol()
-    {
-        var result = CudaTestCompiler.Transpile(Module(SumKernel), Options(runtime: [Weights]));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.DoesNotContain("= {", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RuntimeArrayLengthInAShapePositionIsAnError()
-    {
-        var members = "[CudaGlobal] private static void Run(double* output) { int* shared = Cuda.SharedArray<int>(Weights.Length); shared[0] = 1; output[0] = 1; }";
-
-        var result = CudaTestCompiler.Transpile(Module(members), Options(runtime: [Weights]));
-
-        AssertFailsWith(result, "CS2CUDA050");
-    }
-
     [Theory]
-    [InlineData("Weights[0] = 1.0;", false)]
-    [InlineData("Weights[0] += 1.0;", false)]
-    [InlineData("Weights[0]++;", false)]
-    [InlineData("Weights = null;", false)]
-    [InlineData("Weights[0] = 1.0;", true)]
-    [InlineData("Weights[1]--;", true)]
-    [InlineData("Weights = null;", true)]
-    [InlineData("Layout.Weights[0] = 2.0;", true)]
-    public void WritingAnArrayParameterIsAnError(string statement, bool runtime)
+    [InlineData("Weights[0] = 1.0;")]
+    [InlineData("Weights[0] += 1.0;")]
+    [InlineData("Weights[0]++;")]
+    [InlineData("Weights = null;")]
+    [InlineData("Layout.Weights[0] = 2.0;")]
+    public void WritingAnArrayParameterIsAnError(string statement)
     {
         var members = $"[CudaGlobal] private static void Run(double* output) {{ {statement} output[0] = 1; }}";
 
-        var result = CudaTestCompiler.Transpile(
-            Module(members),
-            runtime ? Options(runtime: [Weights]) : null);
+        var result = CudaTestCompiler.Transpile(Module(members));
 
         AssertFailsWith(result, "CS2CUDA020");
     }
 
-    [Theory]
-    [InlineData("Bump(ref Weights[0]);", false)]
-    [InlineData("Bump(ref Weights[0]);", true)]
-    public void ARefArrayElementOfAParameterIsAWrite(string statement, bool runtime)
+    [Fact]
+    public void ARefArrayElementOfAParameterIsAWrite()
     {
         var members = "[CudaDevice] private static void Bump(ref double value) { value = 1.0; } " +
-            $"[CudaGlobal] private static void Run(double* output) {{ {statement} output[0] = 1; }}";
+            "[CudaGlobal] private static void Run(double* output) { Bump(ref Weights[0]); output[0] = 1; }";
 
-        var result = CudaTestCompiler.Transpile(
-            Module(members),
-            runtime ? Options(runtime: [Weights]) : null);
+        var result = CudaTestCompiler.Transpile(Module(members));
 
         AssertFailsWith(result, "CS2CUDA020");
     }
@@ -344,31 +273,6 @@ public sealed class CudaArrayParameterTests
         var members = "[CudaGlobal] private static void Run(double* output) { output[0] = Weights[1]; }";
 
         Assert.True(CudaTestCompiler.Transpile(Module(members)).Succeeded);
-        Assert.True(CudaTestCompiler.Transpile(Module(members), Options(runtime: [Weights])).Succeeded);
-    }
-
-    [Fact]
-    public void RuntimeArrayNamesJoinTheCollisionCheck()
-    {
-        var field = "[CudaParameter] public static double[] Weights; [CudaParameter] public static int Weights_length;";
-
-        var result = CudaTestCompiler.Transpile(
-            Module(SumKernel, field),
-            Options(runtime: [Weights, "Demo.Layout.Weights_length"]));
-
-        AssertFailsWith(result, "CS2CUDA011");
-    }
-
-    [Fact]
-    public void BakedArrayNameJoinsTheCollisionCheck()
-    {
-        var field = "[CudaParameter] public static double[] Weights = [1.0]; [CudaParameter(Name = \"Weights\")] public static int Other;";
-
-        var result = CudaTestCompiler.Transpile(
-            Module(SumKernel, field),
-            Options(runtime: ["Demo.Layout.Other"]));
-
-        AssertFailsWith(result, "CS2CUDA011");
     }
 
     [Fact]
@@ -383,7 +287,7 @@ public sealed class CudaArrayParameterTests
             internal static unsafe class Layout
             {
                 [CudaParameter] public static int[] Ints = [1, 2];
-                [CudaParameter] public static ulong[] Longs;
+                [CudaParameter] public static ulong[] Longs = [1UL, 2UL];
                 [CudaParameter] public static char[] Chars = ['a'];
 
                 [CudaGlobal]
@@ -391,13 +295,11 @@ public sealed class CudaArrayParameterTests
             }
             """;
 
-        var result = CudaTestCompiler.Transpile(source, Options(runtime: ["Demo.Layout.Longs"]));
+        var result = CudaTestCompiler.Transpile(source);
 
         Assert.True(result.Succeeded, Describe(result));
         Assert.Contains("__device__ __constant__ int Ints[2] = { 1, 2 };", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__device__ __constant__ const unsigned long long* Longs;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__device__ __constant__ unsigned long long Longs[2] = { 1ull, 2ull };", result.Source, StringComparison.Ordinal);
         Assert.Contains("__device__ __constant__ unsigned short Chars[1] = { 97 };", result.Source, StringComparison.Ordinal);
-        var types = result.Manifest.Parameters.Select(static item => item.CudaType).OrderBy(static type => type, StringComparer.Ordinal);
-        Assert.True(types.SequenceEqual(["int[]", "unsigned long long[]", "unsigned short[]"], StringComparer.Ordinal), string.Join(";", types));
     }
 }

@@ -235,8 +235,12 @@ public sealed partial class CudaPublicTextHygieneTests
             """);
         var d65 = AssertSingleDiagnostic(restrictResult, "CS2CUDA065");
         Assert.Equal("'n' is not a pointer, so it cannot use [CudaRestrict]", d65.GetMessage(CultureInfo.InvariantCulture));
+    }
 
-        var unrollResult = CudaTestCompiler.Transpile("""
+    [Fact]
+    public void ExactApprovedDiagnosticMessagesForLoopDirectives()
+    {
+        var unrollPlacement = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             [TranspileToCUDA]
             public static unsafe class UnrollBad
@@ -249,22 +253,42 @@ public sealed partial class CudaPublicTextHygieneTests
                 }
             }
             """);
-        var d66 = AssertSingleDiagnostic(unrollResult, "CS2CUDA066");
-        Assert.Equal("Cuda.Unroll must stand directly before a loop, once, and take no argument or a constant of 0 or more", d66.GetMessage(CultureInfo.InvariantCulture));
+        var d66Placement = AssertSingleDiagnostic(unrollPlacement, "CS2CUDA066");
+        Assert.Equal("Cuda.Unroll must stand directly before a loop, once", d66Placement.GetMessage(CultureInfo.InvariantCulture));
 
-        var gridConstResult = CudaTestCompiler.Transpile("""
+        var unrollArg = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             [TranspileToCUDA]
-            public static unsafe class GridConstBad
+            public static unsafe class UnrollZeroBad
             {
-                public struct S { public int N; }
-
                 [CudaGlobal]
-                public static void K([CudaGridConstant] S s) { _ = s.N; }
+                public static void K(int* a)
+                {
+                    Cuda.Unroll(0);
+                    for (int i = 0; i < 4; i++)
+                        a[i] = i;
+                }
             }
             """);
-        var d68 = AssertSingleDiagnostic(gridConstResult, "CS2CUDA068");
-        Assert.Equal("'s' cannot use [CudaGridConstant]: it needs an 'in' parameter of a [CudaGlobal] method", d68.GetMessage(CultureInfo.InvariantCulture));
+        var d66Arg = AssertSingleDiagnostic(unrollArg, "CS2CUDA066");
+        Assert.Equal("Cuda.Unroll takes no argument or a constant of 1 or more", d66Arg.GetMessage(CultureInfo.InvariantCulture));
+
+        var anyOrderBad = CudaTestCompiler.Transpile("""
+            using Supprocom.CSharp2CUDA;
+            [TranspileToCUDA]
+            public static unsafe class AnyOrderBad
+            {
+                [CudaGlobal]
+                public static void K(int* a)
+                {
+                    Cuda.AnyOrder();
+                    for (int i = 0; i < 4; i++)
+                        a[i] = i;
+                }
+            }
+            """);
+        var d66AnyOrder = AssertSingleDiagnostic(anyOrderBad, "CS2CUDA066");
+        Assert.Equal("Cuda.AnyOrder works only in a method with [TranspileToCUDA]", d66AnyOrder.GetMessage(CultureInfo.InvariantCulture));
     }
 
     private static void AssertCleanResult(string label, CudaTranspilationResult result)
