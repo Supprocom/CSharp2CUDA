@@ -4575,10 +4575,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             var tupleElements = tupleType.TupleElements;
             types = new ITypeSymbol[tupleElements.Length];
             parts = new string[tupleElements.Length];
-            for (var index = 0; index < tupleElements.Length; index++)
+            var index = 0;
+            foreach (var element in tupleElements)
             {
-                types[index] = tupleElements[index].Type;
+                types[index] = element.Type;
                 parts[index] = $"({source}).item{index + 1}";
+                index++;
             }
             return true;
         }
