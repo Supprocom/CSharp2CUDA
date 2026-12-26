@@ -39,11 +39,18 @@ internal sealed partial class CudaEmissionPlan
         parameter.RefKind == RefKind.In &&
         HasAttribute(parameter, GridConstantAttributeName);
 
-    private bool HasDeviceVariableAttribute(SemanticModel model, FieldDeclarationSyntax syntax) =>
-        syntax.Declaration.Variables
-            .Select(variable => model.GetDeclaredSymbol(variable))
-            .OfType<IFieldSymbol>()
-            .Any(symbol => TryGetDeviceVariableKind(symbol, out _, out _));
+    private bool HasDeviceVariableAttribute(SemanticModel model, FieldDeclarationSyntax syntax)
+    {
+        foreach (var variable in syntax.Declaration.Variables)
+        {
+            if (model.GetDeclaredSymbol(variable) is IFieldSymbol symbol &&
+                TryGetDeviceVariableKind(symbol, out _, out _))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private bool TryGetDeviceVariableKind(
         IFieldSymbol symbol,
@@ -135,8 +142,7 @@ internal sealed partial class CudaEmissionPlan
             } symbol ||
             symbol.Type is IArrayTypeSymbol ||
             !symbol.Type.IsUnmanagedType ||
-            symbol.ContainingType.StaticConstructors.Any(static ctor =>
-                !ctor.IsImplicitlyDeclared || !ctor.DeclaringSyntaxReferences.IsEmpty) ||
+            HasExplicitStaticConstructor(symbol.ContainingType) ||
             !IsFileScopeConstantValue(model.GetConstantValue(initializer)) ||
             !TryFormatScalarInitializer(initializer, model, symbol.Type, out var literal))
         {
@@ -363,72 +369,128 @@ internal sealed partial class CudaEmissionPlan
         out ImmutableArray<object> values)
     {
         values = [];
-        IEnumerable<ExpressionSyntax>? expressions = initializer switch
-        {
-            CollectionExpressionSyntax collection when collection.Elements.All(static item => item is ExpressionElementSyntax) =>
-                collection.Elements.Cast<ExpressionElementSyntax>().Select(static item => item.Expression),
-            ArrayCreationExpressionSyntax { Initializer: { } array } => array.Expressions,
-            ImplicitArrayCreationExpressionSyntax { Initializer: { } array } => array.Expressions,
-            _ => null
-        };
-        if (expressions is null)
-            return false;
-
         var clrType = GetParameterClrType(elementType.SpecialType);
         var builder = ImmutableArray.CreateBuilder<object>();
-        foreach (var expression in expressions)
+        switch (initializer)
         {
-            var constant = model.GetConstantValue(expression);
-            if (constant is not { HasValue: true, Value: { } raw })
-                return false;
-            if (clrType is not null)
-            {
-                if (!TryConvertConstant(raw, clrType, out var converted))
+            case CollectionExpressionSyntax collection:
+                foreach (var element in collection.Elements)
+                {
+                    if (element is not ExpressionElementSyntax expressionElement ||
+                        !TryAppendInitializerValue(expressionElement.Expression, model, elementType, clrType, builder))
+                    {
+                        return false;
+                    }
+                }
+                break;
+            case ArrayCreationExpressionSyntax { Initializer: { } array }:
+                if (!TryAppendInitializerValues(array.Expressions, model, elementType, clrType, builder))
                     return false;
-                builder.Add(converted);
-            }
-            else if (elementType.TypeKind == TypeKind.Enum)
-            {
-                builder.Add(raw);
-            }
-            else
-            {
+                break;
+            case ImplicitArrayCreationExpressionSyntax { Initializer: { } array }:
+                if (!TryAppendInitializerValues(array.Expressions, model, elementType, clrType, builder))
+                    return false;
+                break;
+            default:
                 return false;
-            }
         }
         values = builder.ToImmutable();
         return values.Length > 0;
+    }
+
+    private static bool HasExplicitStaticConstructor(INamedTypeSymbol type)
+    {
+        foreach (var ctor in type.StaticConstructors)
+        {
+            if (!ctor.IsImplicitlyDeclared || !ctor.DeclaringSyntaxReferences.IsEmpty)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool TryAppendInitializerValues(
+        SeparatedSyntaxList<ExpressionSyntax> expressions,
+        SemanticModel model,
+        ITypeSymbol elementType,
+        Type? clrType,
+        ImmutableArray<object>.Builder builder)
+    {
+        foreach (var expression in expressions)
+        {
+            if (!TryAppendInitializerValue(expression, model, elementType, clrType, builder))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool TryAppendInitializerValue(
+        ExpressionSyntax expression,
+        SemanticModel model,
+        ITypeSymbol elementType,
+        Type? clrType,
+        ImmutableArray<object>.Builder builder)
+    {
+        var constant = model.GetConstantValue(expression);
+        if (constant is not { HasValue: true, Value: { } raw })
+            return false;
+        if (clrType is not null)
+        {
+            if (!TryConvertConstant(raw, clrType, out var converted))
+                return false;
+            builder.Add(converted);
+            return true;
+        }
+        if (elementType.TypeKind == TypeKind.Enum)
+        {
+            builder.Add(raw);
+            return true;
+        }
+        return false;
     }
 
     private void ValidateManagedVariableAddresses()
     {
         if (deviceVariablePlans.Count == 0)
             return;
-        var fields = Units
-            .SelectMany(static unit => unit.Syntax.DescendantNodes().OfType<FieldDeclarationSyntax>())
-            .Concat(topLevelStructs.SelectMany(static structure => structure.DescendantNodes().OfType<FieldDeclarationSyntax>()));
-        foreach (var field in fields)
+        foreach (var unit in Units)
+            ValidateManagedAddressesInNode(unit.Syntax);
+        foreach (var structure in topLevelStructs)
+            ValidateManagedAddressesInNode(structure);
+    }
+
+    private void ValidateManagedAddressesInNode(SyntaxNode root)
+    {
+        foreach (var node in root.DescendantNodes())
         {
+            if (node is not FieldDeclarationSyntax field)
+                continue;
             foreach (var variable in field.Declaration.Variables)
             {
-                if (variable.Initializer?.Value is not { } initializer)
-                    continue;
-                var model = GetSemanticModel(initializer);
-                foreach (var address in initializer.DescendantNodesAndSelf()
-                             .OfType<PrefixUnaryExpressionSyntax>()
-                             .Where(static node => node.IsKind(SyntaxKind.AddressOfExpression)))
-                {
-                    var operand = WithoutParentheses(address.Operand);
-                    if (model.GetSymbolInfo(operand).Symbol is IFieldSymbol target &&
-                        deviceVariablePlans.TryGetValue(target, out var plan) &&
-                        plan.Kind == CudaDeviceVariableKind.Managed)
-                    {
-                        ReportInvalidDeviceVariable(
-                            address,
-                            target.Name,
-                            "the address of a managed variable cannot be used in a field initializer");
-                    }
-                }
+                if (variable.Initializer?.Value is { } initializer)
+                    ValidateManagedAddressesInInitializer(initializer);
+            }
+        }
+    }
+
+    private void ValidateManagedAddressesInInitializer(ExpressionSyntax initializer)
+    {
+        var model = GetSemanticModel(initializer);
+        foreach (var candidate in initializer.DescendantNodesAndSelf())
+        {
+            if (candidate is not PrefixUnaryExpressionSyntax address ||
+                !address.IsKind(SyntaxKind.AddressOfExpression))
+            {
+                continue;
+            }
+            var operand = WithoutParentheses(address.Operand);
+            if (model.GetSymbolInfo(operand).Symbol is IFieldSymbol target &&
+                deviceVariablePlans.TryGetValue(target, out var plan) &&
+                plan.Kind == CudaDeviceVariableKind.Managed)
+            {
+                ReportInvalidDeviceVariable(
+                    address,
+                    target.Name,
+                    "the address of a managed variable cannot be used in a field initializer");
             }
         }
     }
@@ -496,25 +558,29 @@ internal sealed partial class CudaEmissionPlan
         out IInvocationOperation invocation)
     {
         invocation = null!;
-        var statements = anonymous.Body.Operations
-            .Where(static op => op is not IReturnOperation { ReturnedValue: null })
-            .ToArray();
-        if (statements.Length != 1)
-            return false;
-        var candidate = statements[0] switch
+        IInvocationOperation? found = null;
+        foreach (var operation in anonymous.Body.Operations)
         {
-            IExpressionStatementOperation expression => expression.Operation,
-            IReturnOperation { ReturnedValue: { } returned } => returned,
-            _ => null
-        };
-        while (candidate is IParenthesizedOperation parenthesized)
-            candidate = parenthesized.Operand;
-        if (candidate is IInvocationOperation found)
-        {
-            invocation = found;
-            return true;
+            if (operation is IReturnOperation { ReturnedValue: null })
+                continue;
+            if (found is not null)
+                return false;
+            var candidate = operation switch
+            {
+                IExpressionStatementOperation expression => expression.Operation,
+                IReturnOperation { ReturnedValue: { } returned } => returned,
+                _ => null
+            };
+            while (candidate is IParenthesizedOperation parenthesized)
+                candidate = parenthesized.Operand;
+            if (candidate is not IInvocationOperation match)
+                return false;
+            found = match;
         }
-        return false;
+        if (found is null)
+            return false;
+        invocation = found;
+        return true;
     }
 
     private void ValidateFunctionQualifiersAndAsm(CudaFunctionPlan function)
@@ -582,7 +648,7 @@ internal sealed partial class CudaEmissionPlan
 
     private void ValidateClusterDims(CudaFunctionPlan function, IMethodSymbol symbol)
     {
-        if (CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, CudaFunctionQualifiers.ClusterDimsAttributeName) is not { } attribute)
+        if (CudaFunctionsMetadata.TryGetFunctionsAttribute(symbol, "ClusterDimsAttribute") is not { } attribute)
             return;
         if (function.Kind != CudaFunctionKind.Global)
         {
@@ -670,9 +736,7 @@ internal sealed partial class CudaEmissionPlan
 
     private void ValidateCutileHints(CudaFunctionPlan function, IMethodSymbol symbol)
     {
-        var attributes = CudaFunctionQualifiers.GetAttributesByFullName(
-            symbol,
-            CudaFunctionQualifiers.CutileHintAttributeName);
+        var attributes = CudaFunctionsMetadata.GetFunctionsAttributes(symbol, "CutileHintAttribute");
         if (attributes.IsEmpty)
             return;
         if (!function.IsTile)

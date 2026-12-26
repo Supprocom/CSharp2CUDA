@@ -100,9 +100,7 @@ internal sealed partial class CudaOperationLowerer
         List<string>? paramsExpanded = null;
         string? spanViewCode = null;
         var spanViewMutability = CudaViewMutability.None;
-        foreach (var argument in invocation.Arguments
-                     .Where(static item => item.ArgumentKind != ArgumentKind.DefaultValue)
-                     .OrderBy(static item => item.Syntax.SpanStart))
+        foreach (var argument in OrderArgumentsBySpan(invocation.Arguments, excludeDefaultValues: true))
         {
             if (argument.Parameter is null)
             {
@@ -294,8 +292,8 @@ internal sealed partial class CudaOperationLowerer
         bool preserveReference)
     {
         var location = invocation.Syntax.GetLocation();
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
-        var addressArg = ordered.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
+        var ordered = OrderArgumentsBySpan(invocation.Arguments);
+        var addressArg = FindArgumentByOrdinal(ordered, 0)?.Value;
         if (addressArg is null || !IsVariable(addressArg))
         {
             ReportUnsupported(addressArg?.Syntax ?? invocation.Syntax);
@@ -385,9 +383,7 @@ internal sealed partial class CudaOperationLowerer
     {
         var arguments = new string?[targetMethod.Parameters.Length];
         var slotOperands = new List<OperandSlot>();
-        foreach (var argument in invocation.Arguments
-                     .Where(static item => item.ArgumentKind != ArgumentKind.DefaultValue)
-                     .OrderBy(static item => item.Syntax.SpanStart))
+        foreach (var argument in OrderArgumentsBySpan(invocation.Arguments, excludeDefaultValues: true))
         {
             if (argument.Parameter is null)
                 continue;
@@ -503,7 +499,7 @@ internal sealed partial class CudaOperationLowerer
                 functionsAtomicRefTypes.TryGetValue(local, out var localType) &&
                 localType.Contains("thread_scope_", StringComparison.Ordinal),
             IObjectCreationOperation creation =>
-                creation.Arguments.Any(static item => item.Parameter?.Ordinal == 1),
+                FindArgumentByOrdinal(creation.Arguments, 1) is not null,
             _ => false
         };
         if (!hasNonDefaultScope)
@@ -522,7 +518,7 @@ internal sealed partial class CudaOperationLowerer
         plan.RequireCudaAtomicHeader();
         var elementType = ResolveType(atomicRefType.TypeArguments[0]) ?? atomicRefType.TypeArguments[0];
         var cudaElement = FormatType(elementType, false, location);
-        var scopeArg = creation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 1)?.Value;
+        var scopeArg = FindArgumentByOrdinal(creation.Arguments, 1)?.Value;
         if (scopeArg is null)
             return $"cuda::atomic_ref<{cudaElement}>";
         if (CudaFunctionsMetadata.TryGetCudaScope(scopeArg, out var scope))
@@ -537,7 +533,7 @@ internal sealed partial class CudaOperationLowerer
         bool preserveReference)
     {
         var location = invocation.Syntax.GetLocation();
-        var nameArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
+        var nameArg = FindArgumentByOrdinal(invocation.Arguments, 0)?.Value;
         if (!TryGetValidSharedName(nameArg, out var name))
             return InvalidExpression(location);
         var elementType = ResolveType(targetMethod.TypeArguments[0]) ?? targetMethod.TypeArguments[0];
@@ -556,8 +552,8 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod)
     {
         var location = invocation.Syntax.GetLocation();
-        var nameArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
-        var lengthArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 1)?.Value;
+        var nameArg = FindArgumentByOrdinal(invocation.Arguments, 0)?.Value;
+        var lengthArg = FindArgumentByOrdinal(invocation.Arguments, 1)?.Value;
         if (!TryGetValidSharedName(nameArg, out var name))
             return InvalidExpression(location);
         if (lengthArg?.ConstantValue is not { HasValue: true, Value: int length } || length <= 0)
@@ -617,7 +613,7 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerFunctionsVolatileLoad(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
-        var target = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
+        var target = FindArgumentByOrdinal(invocation.Arguments, 0)?.Value;
         if (target is null || !IsVariable(target))
         {
             ReportUnsupported(target?.Syntax ?? invocation.Syntax);
@@ -644,9 +640,9 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerFunctionsVolatileStore(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
-        var targetArg = ordered.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
-        var valueArg = ordered.FirstOrDefault(static item => item.Parameter?.Ordinal == 1)?.Value;
+        var ordered = OrderArgumentsBySpan(invocation.Arguments);
+        var targetArg = FindArgumentByOrdinal(ordered, 0)?.Value;
+        var valueArg = FindArgumentByOrdinal(ordered, 1)?.Value;
         if (targetArg is null || valueArg is null || !IsVariable(targetArg))
         {
             ReportUnsupported(targetArg?.Syntax ?? invocation.Syntax);
@@ -806,7 +802,7 @@ internal sealed partial class CudaOperationLowerer
         {
             var bracePrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
             var braceArgs = new List<string>();
-            foreach (var argument in creation.Arguments.OrderBy(static a => a.Syntax.SpanStart))
+            foreach (var argument in OrderArgumentsBySpan(creation.Arguments))
             {
                 if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || argument.Parameter?.IsParams == true)
                     ExpandFunctionsParamsArgument(argument, braceName, braceArgs, bracePrefix);
@@ -858,11 +854,11 @@ internal sealed partial class CudaOperationLowerer
         var typeName = FormatAtomicRefTypeName(creation, structure, location, out var valid);
         if (!valid)
         {
-            var scopeArg = creation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 1);
+            var scopeArg = FindArgumentByOrdinal(creation.Arguments, 1);
             ReportUnsupported(scopeArg?.Syntax ?? creation.Syntax);
             return InvalidExpression(location);
         }
-        var targetArg = creation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
+        var targetArg = FindArgumentByOrdinal(creation.Arguments, 0)?.Value;
         if (targetArg is null || !IsVariable(targetArg))
         {
             ReportUnsupported(targetArg?.Syntax ?? creation.Syntax);
@@ -883,7 +879,7 @@ internal sealed partial class CudaOperationLowerer
         Location location)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var ordered = creation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var ordered = OrderArgumentsBySpan(creation.Arguments);
         var args = new string?[ordered.Length];
         var slotOperands = new List<OperandSlot>();
         foreach (var argument in ordered)

@@ -13,35 +13,34 @@ internal sealed partial class CudaOperationLowerer
     private CudaFunctionBodyIr LowerAsmBody(CudaAsmPlan asm)
     {
         var location = function.Syntax.Identifier.GetLocation();
-        var outputs = asm.Operands
-            .Where(static operand => operand.IsOutput)
-            .Select(static operand => $"{QuoteCppString(operand.Constraint)}(*{operand.ParameterName})")
-            .ToArray();
-        var inputs = asm.Operands
-            .Where(static operand => !operand.IsOutput)
-            .Select(static operand => $"{QuoteCppString(operand.Constraint)}({operand.ParameterName})")
-            .ToArray();
-        var clobbers = asm.Clobbers
-            .Select(QuoteCppString)
-            .ToArray();
+        var hasOutputs = false;
+        var hasInputs = false;
+        foreach (var operand in asm.Operands)
+        {
+            if (operand.IsOutput)
+                hasOutputs = true;
+            else
+                hasInputs = true;
+        }
+        var hasClobbers = !asm.Clobbers.IsEmpty;
 
         var builder = new StringBuilder();
         builder.Append(asm.Volatile ? "asm volatile(" : "asm(")
             .Append(QuoteCppString(asm.Template));
-        if (clobbers.Length > 0)
+        if (hasClobbers)
         {
-            AppendAsmSection(builder, string.Join(", ", outputs));
-            AppendAsmSection(builder, string.Join(", ", inputs));
-            AppendAsmSection(builder, string.Join(", ", clobbers));
+            AppendAsmOperands(builder, asm.Operands, isOutput: true);
+            AppendAsmOperands(builder, asm.Operands, isOutput: false);
+            AppendAsmClobbers(builder, asm.Clobbers);
         }
-        else if (inputs.Length > 0)
+        else if (hasInputs)
         {
-            AppendAsmSection(builder, string.Join(", ", outputs));
-            AppendAsmSection(builder, string.Join(", ", inputs));
+            AppendAsmOperands(builder, asm.Operands, isOutput: true);
+            AppendAsmOperands(builder, asm.Operands, isOutput: false);
         }
-        else if (outputs.Length > 0)
+        else if (hasOutputs)
         {
-            AppendAsmSection(builder, string.Join(", ", outputs));
+            AppendAsmOperands(builder, asm.Operands, isOutput: true);
         }
         builder.Append(')');
 
@@ -51,12 +50,36 @@ internal sealed partial class CudaOperationLowerer
         return new CudaFunctionBodyIr(new CudaBlockStatementIr([statement], location));
     }
 
-    private static void AppendAsmSection(StringBuilder builder, string section)
+    private static void AppendAsmOperands(
+        StringBuilder builder,
+        ImmutableArray<CudaAsmOperandPlan> operands,
+        bool isOutput)
     {
-        if (section.Length == 0)
-            builder.Append(" :");
-        else
-            builder.Append(" : ").Append(section);
+        builder.Append(" :");
+        var first = true;
+        foreach (var operand in operands)
+        {
+            if (operand.IsOutput != isOutput)
+                continue;
+            builder.Append(first ? " " : ", ");
+            first = false;
+            builder.Append(QuoteCppString(operand.Constraint))
+                .Append(isOutput ? "(*" : "(")
+                .Append(operand.ParameterName)
+                .Append(')');
+        }
+    }
+
+    private static void AppendAsmClobbers(StringBuilder builder, ImmutableArray<string> clobbers)
+    {
+        builder.Append(" :");
+        var first = true;
+        foreach (var clobber in clobbers)
+        {
+            builder.Append(first ? " " : ", ");
+            first = false;
+            builder.Append(QuoteCppString(clobber));
+        }
     }
 
     private static string QuoteCppString(string value)

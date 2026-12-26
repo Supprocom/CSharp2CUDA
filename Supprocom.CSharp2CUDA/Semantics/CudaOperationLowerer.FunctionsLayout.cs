@@ -61,8 +61,8 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerFunctionsStaticAssert(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
-        var conditionArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
-        var messageArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 1)?.Value;
+        var conditionArg = FindArgumentByOrdinal(invocation.Arguments, 0)?.Value;
+        var messageArg = FindArgumentByOrdinal(invocation.Arguments, 1)?.Value;
         if (conditionArg?.ConstantValue is not { HasValue: true, Value: bool conditionValue })
         {
             diagnostics.Add(Diagnostic.Create(
@@ -152,7 +152,7 @@ internal sealed partial class CudaOperationLowerer
         {
             var parameter = targetMethod.Parameters[ordinal];
             var callOrdinal = isReducedExtension ? ordinal - 1 : ordinal;
-            var argument = invocation.Arguments.FirstOrDefault(item => item.Parameter?.Ordinal == callOrdinal)?.Value;
+            var argument = FindArgumentByOrdinal(invocation.Arguments, callOrdinal)?.Value;
             if (argument is not null &&
                 TryFormatTemplateArgumentConstant(argument, parameter.Type, location, out var formatted))
             {
