@@ -2072,7 +2072,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         {
             var found = new HashSet<int>(roots.Count);
             var pending = new Stack<int>(roots.Count);
-            foreach (var root in CollectionsMarshal.AsSpan(roots))
+            foreach (ref readonly var root in CollectionsMarshal.AsSpan(roots))
             {
                 if (found.Add(root))
                     pending.Push(root);
@@ -2124,7 +2124,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 sortedKeys.Add(key);
             sortedKeys.Sort();
             var entries = new List<string>();
-            foreach (var index in CollectionsMarshal.AsSpan(sortedKeys))
+            foreach (ref readonly var index in CollectionsMarshal.AsSpan(sortedKeys))
             {
                 text.Append(';');
                 text.Append(index.ToString(CultureInfo.InvariantCulture));
@@ -2132,7 +2132,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 foreach (var item in contents[index])
                     entries.Add(item.ToString());
                 entries.Sort(StringComparer.Ordinal);
-                foreach (var entry in CollectionsMarshal.AsSpan(entries))
+                foreach (ref readonly var entry in CollectionsMarshal.AsSpan(entries))
                     text.Append(entry);
             }
             return text.ToString();

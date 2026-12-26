@@ -223,7 +223,7 @@ internal sealed partial class CudaAddressAnalysis
         writtenPlaces.Add((variable, path));
         if (!marksByVariable.TryGetValue(variable, out var marks))
             return;
-        foreach (var mark in CollectionsMarshal.AsSpan(marks))
+        foreach (ref readonly var mark in CollectionsMarshal.AsSpan(marks))
         {
             if (readBy.TryGetValue(mark, out var read) && ReadsOverlappingPath(read, variable, path))
                 Replace(mark);
@@ -509,7 +509,7 @@ internal sealed partial class CudaAddressAnalysis
     {
         if (operands.Count < 2 || method.Name is not (nameof(Equals) or nameof(IComparable.CompareTo)))
             return;
-        foreach (var operand in CollectionsMarshal.AsSpan(operands))
+        foreach (ref readonly var operand in CollectionsMarshal.AsSpan(operands))
         {
             if (HoldsInlineArray(operand.Type))
             {
