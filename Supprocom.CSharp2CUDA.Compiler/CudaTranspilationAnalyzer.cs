@@ -149,7 +149,15 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
         var result = CudaTranspiler.Transpile(
             compilation,
             options);
-        if (options.Cache is { } cache && before is not null)
+        var reportedCacheUnavailable = false;
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            if (string.Equals(diagnostic.Id, CudaDiagnostics.CacheUnavailable.Id, StringComparison.Ordinal))
+                reportedCacheUnavailable = true;
+            if (diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal))
+                context.ReportDiagnostic(diagnostic);
+        }
+        if (!reportedCacheUnavailable && options.Cache is { } cache && before is not null)
         {
             var after = cache.GetStatistics();
             if (after.DiskReadErrors > before.DiskReadErrors ||
@@ -161,11 +169,6 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                     cache.Options.DiskCacheDirectory ?? string.Empty,
                     cache.LastDiskError ?? "I/O error"));
             }
-        }
-        foreach (var diagnostic in result.Diagnostics)
-        {
-            if (diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal))
-                context.ReportDiagnostic(diagnostic);
         }
         if (designTimeBuild || !result.Succeeded || string.IsNullOrEmpty(result.Source))
             return;
