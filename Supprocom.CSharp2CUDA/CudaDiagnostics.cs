@@ -423,6 +423,30 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor LoopNotProvenIndependent = new(
+        "CS2CUDA052",
+        "Loop is not proven independent",
+        "The loop over '{0}' runs in order, because {1}. Give each step its own place, or add [CudaLoop(\"{0}\", CudaLoopOrder.Any)] when the steps do not conflict. To keep the order without this finding, use CudaLoopOrder.AsWritten.",
+        Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor LoopCarriedDependency = new(
+        "CS2CUDA053",
+        "Loop step depends on an earlier step",
+        "The loop over '{0}' runs in order, because '{1}' needs its value from the step before (line {2}). It can become threads if each step calculates independently.",
+        Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor LoopOrderAnyConflict = new(
+        "CS2CUDA054",
+        "Loop cannot run in any order",
+        "'{0}' needs its value from the step before (line {1}), so the loop over '{2}' can't run in any order. Remove [CudaLoop(\"{2}\", CudaLoopOrder.Any)].",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor OutOfBoundsAccess = new(
         "CS2CUDA055",
         "Access is outside the storage bounds",
@@ -596,6 +620,9 @@ internal static class CudaDiagnostics
         InvalidSpecialization,
         RuntimeParameterInShape,
         UnreadEntireProjectValue,
+        LoopNotProvenIndependent,
+        LoopCarriedDependency,
+        LoopOrderAnyConflict,
         OutOfBoundsAccess,
         UninitializedRead,
         DanglingLocalPointer,

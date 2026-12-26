@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -183,26 +184,42 @@ public static class CudaTranspiler
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
 
         var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
+        var markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
+            compilation,
+            attribute,
+            validateInvalidTargets: true,
+            diagnostics);
+        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, diagnostics) is { } markedResult)
+            return markedResult;
         var selection = FindTranslationUnits(
             compilation,
             attribute,
             options.TranspileAttributedClassesOnly,
             diagnostics);
-        var units = selection.Units;
-        if (units.Count == 0)
-        {
-            if (diagnostics.Any(static diagnostic =>
-                    diagnostic.Severity == DiagnosticSeverity.Error))
-            {
-                return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
-            }
-            if (options.TranspileAttributedClassesOnly)
-                return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
-            diagnostics.Add(Diagnostic.Create(CudaDiagnostics.MissingTranslationUnit, Location.None));
-            return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
-        }
+        if (selection.Units.Count == 0)
+            return EmptyUnitsResult(options, diagnostics);
+        return EmitClassUnits(compilation, selection, options, diagnostics);
+    }
 
-        var plan = CudaEmissionPlan.Create(compilation, units, selection.Structures, options, diagnostics);
+    private static CudaTranspilationResult EmptyUnitsResult(
+        CudaTranspilationOptions options,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
+    {
+        if (diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+            return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
+        if (options.TranspileAttributedClassesOnly)
+            return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
+        diagnostics.Add(Diagnostic.Create(CudaDiagnostics.MissingTranslationUnit, Location.None));
+        return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
+    }
+
+    private static CudaTranspilationResult EmitClassUnits(
+        CSharpCompilation compilation,
+        TranslationUnitSelection selection,
+        CudaTranspilationOptions options,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
+    {
+        var plan = CudaEmissionPlan.Create(compilation, selection.Units, selection.Structures, options, diagnostics);
         if (diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
 
@@ -221,6 +238,54 @@ public static class CudaTranspiler
             failed ? CudaModuleManifest.Empty : emission.Manifest);
     }
 
+    private static CudaTranspilationResult? TryHandleMarkedMethods(
+        CSharpCompilation compilation,
+        List<MethodDeclarationSyntax> markedMethods,
+        INamedTypeSymbol? attribute,
+        CudaTranspilationOptions options,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
+    {
+        if (markedMethods.Count == 0)
+            return null;
+        if (HasAttributedClass(compilation, attribute))
+        {
+            foreach (ref readonly var markedMethod in CollectionsMarshal.AsSpan(markedMethods))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.InvalidTranslationUnit,
+                    markedMethod.Identifier.GetLocation(),
+                    markedMethod.Identifier.ValueText));
+            }
+            return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
+        }
+        if (diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+            return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
+        return MarkedMethods.CudaMarkedMethodTranspiler.Transpile(
+            compilation,
+            markedMethods,
+            options,
+            diagnostics);
+    }
+
+    private static bool HasAttributedClass(CSharpCompilation compilation, INamedTypeSymbol? attribute)
+    {
+        if (attribute is null)
+            return false;
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
+            foreach (var candidate in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
+            {
+                if (model.GetDeclaredSymbol(candidate) is ISymbol symbol &&
+                    GetMarker(symbol, attribute) is not null)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     internal static bool HasAttributedTranslationUnit(CSharpCompilation compilation)
     {
         var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
@@ -232,6 +297,14 @@ public static class CudaTranspiler
             var root = tree.GetRoot();
             var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
             foreach (var candidate in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+            {
+                if (model.GetDeclaredSymbol(candidate) is ISymbol symbol &&
+                    GetMarker(symbol, attribute) is not null)
+                {
+                    return true;
+                }
+            }
+            foreach (var candidate in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
             {
                 if (model.GetDeclaredSymbol(candidate) is ISymbol symbol &&
                     GetMarker(symbol, attribute) is not null)

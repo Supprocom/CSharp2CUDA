@@ -23,6 +23,9 @@ CS2CUDA048 | Supprocom.CSharp2CUDA | Error | Reports a baked [CudaParameter] wit
 CS2CUDA049 | Supprocom.CSharp2CUDA | Error | Reports a specialization, runtime parameter or entry point name option that does not match a parameter or kernel, or whose value has the wrong type.
 CS2CUDA050 | Supprocom.CSharp2CUDA | Error | Reports a runtime-mode [CudaParameter] used where a compile-time constant is required.
 CS2CUDA051 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDA value that is not a boolean and is read as false.
+CS2CUDA052 | Supprocom.CSharp2CUDA | Info | Reports a loop that is not proven independent and runs in order.
+CS2CUDA053 | Supprocom.CSharp2CUDA | Info | Reports a loop with a loop-carried dependency that runs in order.
+CS2CUDA054 | Supprocom.CSharp2CUDA | Error | Reports CudaLoopOrder.Any placed on a loop with a loop-carried dependency.
 CS2CUDA055 | Supprocom.CSharp2CUDA | Warning | Reports an out-of-bounds access on pointer, stackalloc, or shared array storage with a known length.
 CS2CUDA056 | Supprocom.CSharp2CUDA | Warning | Reports reading [SkipLocalsInit] local storage or shared memory before any value is written to it.
 CS2CUDA057 | Supprocom.CSharp2CUDA | Warning | Reports a pointer to a local variable used after its scope ends or escaping its declaring function.

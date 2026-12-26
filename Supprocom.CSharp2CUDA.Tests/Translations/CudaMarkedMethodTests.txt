@@ -1,0 +1,24 @@
+The full CUDA output of Slice 2A marked-method tests.
+
+=== case sqrt_add
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+public static class PairSample
+{
+    [TranspileToCUDA]
+    public static double SqrtAdd(double a, double b) => Math.Sqrt(a + b);
+}
+--- CUDA
+static __device__ __forceinline__ long long csharp2cuda_thread() { return (long long)blockIdx.x * blockDim.x + threadIdx.x; }
+static __device__ __forceinline__ long long csharp2cuda_threads() { return (long long)gridDim.x * blockDim.x; }
+
+// SqrtAdd, input.cs line 5
+//   execution: single-thread (Slice 2A); loop verdicts reported via CS2CUDA052-CS2CUDA054
+//   result: returned value
+extern "C" __global__ void SqrtAdd(double a, double b, double* result)
+{
+    if (csharp2cuda_thread() != 0) return;
+    *result = __dsqrt_rn(__dadd_rn(a, b));
+    return;
+}
