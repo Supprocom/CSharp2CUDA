@@ -1196,6 +1196,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             return Unknown;
         if (call is not null && CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
             return AnalyzeFunctionsCall(invocation, resolved, call, operands);
+        if (TryAnalyzeLanguageCall(invocation, kind, operands, out var languageResult))
+            return languageResult;
         CheckIntrinsicWrite(invocation, kind, operands);
         if (TryGetBody(method, out var target))
         {
@@ -1213,6 +1215,56 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             invocation.Type,
             invocation.TargetMethod.ReturnsByRef || invocation.TargetMethod.ReturnsByRefReadonly);
         return kind is CudaCallKind.Unwrap or CudaCallKind.ReadOnlyArrayView ? result.Add(ReadOnlyMark) : result;
+    }
+
+    private bool TryAnalyzeLanguageCall(
+        IInvocationOperation invocation,
+        CudaCallKind? kind,
+        List<Operand> operands,
+        out ImmutableHashSet<Entry> result)
+    {
+        if (kind == CudaCallKind.UnsafeAdd && operands.Count >= 2)
+        {
+            var pointerMarks = ArrayMarks(operands[0].Value);
+            var offsetMarks = ArrayMarks(operands[1].Value);
+            if (!pointerMarks.IsEmpty && !offsetMarks.IsEmpty)
+                CheckSameArray(pointerMarks, offsetMarks, invocation.Syntax);
+            result = Outward(Spread(operands[0].Value).Union(offsetMarks));
+            return true;
+        }
+        if (kind == CudaCallKind.UnsafeAreSame && operands.Count >= 2)
+        {
+            CheckSameArray(operands[0].Value, operands[1].Value, invocation.Syntax);
+            result = Nothing;
+            return true;
+        }
+        if (kind == CudaCallKind.UnsafeIsAddressLessThan && operands.Count >= 2)
+        {
+            CheckSameArray(operands[0].Value, operands[1].Value, invocation.Syntax);
+            CheckPointerOrdering(operands[0].Value, operands[1].Value, invocation.Syntax);
+            result = Nothing;
+            return true;
+        }
+        if (kind == CudaCallKind.UnsafeByteOffset && operands.Count >= 2)
+        {
+            var distance = operands[0].Value.Union(operands[1].Value);
+            if (!ArrayMarks(operands[0].Value).IsEmpty && !ArrayMarks(operands[1].Value).IsEmpty)
+            {
+                CheckSameArray(operands[0].Value, operands[1].Value, invocation.Syntax);
+                distance = WithoutArrayMarks(distance);
+            }
+            result = distance
+                .Select(item => !IsOwn(item.To.Object) ? item : item with { To = item.To with { Distance = true } })
+                .ToImmutableHashSet();
+            return true;
+        }
+        if (kind is CudaCallKind.CompareTo or CudaCallKind.SizeOf)
+        {
+            result = Nothing;
+            return true;
+        }
+        result = Nothing;
+        return false;
     }
 
     // Copying, filling and clearing a view, a volatile store, and a writable view over a pointer.

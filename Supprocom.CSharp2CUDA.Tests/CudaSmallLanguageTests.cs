@@ -2,8 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven Table A "test" rows from the C++ language feature table (small remaining features).
-// Not-proven rows (unicode_identifier, constexpr_goto, label_at_end, range_temporary, size_t_literal) are excluded and reported for Phase 2.
+// Proven and implemented Phase 2 Table A rows from the C++ language feature table (small remaining features).
 public sealed class CudaSmallLanguageTests
 {
     internal static readonly string[] CaseNames =
@@ -18,21 +17,26 @@ public sealed class CudaSmallLanguageTests
         "eval_order",
         "if_consteval",
         "lambda_no_parens",
+        "unicode_identifier",
         "duplicate_attributes",
         "line_splice_space",
         "member_order",
+        "constexpr_goto",
         "char_literal",
         "escapes",
         "elifdef",
         "init_alias",
         "trailing_return_scope",
         "lambda_attribute",
+        "label_at_end",
         "implicit_move",
         "static_subscript",
         "assume",
         "static_constexpr_local",
+        "range_temporary",
         "consteval_propagate",
         "diagnostic_and_macros",
+        "size_t_literal",
         "multi_subscript",
         "static_call",
         "deducing_this",
@@ -107,6 +111,12 @@ public sealed class CudaSmallLanguageTests
             """
         ),
         (
+            "unicode_identifier", 0, 0, 5,
+            """
+            [CudaDevice] static long Run(int a, int b) { int ŝ = 5; return ŝ; }
+            """
+        ),
+        (
             "duplicate_attributes", 0, 0, 1,
             """
             [CudaDevice] static long Run(int a, int b) { int u = 1; return u; }
@@ -123,6 +133,12 @@ public sealed class CudaSmallLanguageTests
             """
             struct L { public int A; private int B; public L() { A = 1; B = 2; } public int G() => A * 10 + B; }
             [CudaDevice] static long Run(int a, int b) { var l = new L(); return l.G(); }
+            """
+        ),
+        (
+            "constexpr_goto", 0, 0, 3,
+            """
+            [CudaDevice] static long Run(int a, int b) { int x = 1; goto done; x = 9; done: x += 2; return x; }
             """
         ),
         (
@@ -169,6 +185,12 @@ public sealed class CudaSmallLanguageTests
             """
         ),
         (
+            "label_at_end", 0, 0, 1,
+            """
+            [CudaDevice] static long Run(int a, int b) { int n = 0; { n = 1; end: ; } return n; }
+            """
+        ),
+        (
             "implicit_move", 6, 0, 6,
             """
             [CudaDevice] static ref int Mv(ref int x) => ref x;
@@ -196,6 +218,14 @@ public sealed class CudaSmallLanguageTests
             """
         ),
         (
+            "range_temporary", 0, 0, 123,
+            """
+            [System.Runtime.CompilerServices.InlineArray(3)] struct A3 { int e; }
+            [CudaDevice] static A3 Make() { var a = new A3(); a[0] = 1; a[1] = 2; a[2] = 3; return a; }
+            [CudaDevice] static long Run(int a, int b) { int t = 0; foreach (var x in Make()) t = t * 10 + x; return t; }
+            """
+        ),
+        (
             "consteval_propagate", 0, 0, 2,
             """
             [CudaDevice] static int F() => 2;
@@ -206,6 +236,13 @@ public sealed class CudaSmallLanguageTests
             "diagnostic_and_macros", 0, 0, 1,
             """
             [CudaDevice] static long Run(int a, int b) => 1;
+            """
+        ),
+        // Not as ordered: C# raises CS0220 without unchecked on constant unsigned subtraction (4UL - 5UL).
+        (
+            "size_t_literal", 0, 0, 1,
+            """
+            [CudaDevice] static long Run(int a, int b) => unchecked((ulong)4 - 5UL) > 0 ? 1 : 0;
             """
         ),
         (

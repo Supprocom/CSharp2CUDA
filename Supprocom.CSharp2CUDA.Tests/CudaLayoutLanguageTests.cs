@@ -2,13 +2,16 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven "test" rows from the C++ language feature table (memory shapes and initialisation).
-// union_layout is excluded because it emits raw byte storage + pointer cast instead of union member access.
+// Proven and implemented Phase 2 rows from the C++ language feature table (memory shapes and initialisation).
 public sealed class CudaLayoutLanguageTests
 {
     internal static readonly string[] CaseNames =
     [
         "bitfield",
+        "bitfield_sizeof",
+        "union_layout",
+        "union_bitcast",
+        "padding",
         "array_in_struct",
         "placement_new",
         "designated_init",
@@ -29,6 +32,34 @@ public sealed class CudaLayoutLanguageTests
                 public uint Hi { get => (v >> 3) & 31u; set => v = (v & ~(31u << 3)) | ((value & 31u) << 3); }
             }
             [CudaDevice] static long Run(int a, int b) { var s = new Bits(); s.Lo = a; s.Hi = 33; return s.Lo * 100L + s.Hi; }
+            """
+        ),
+        (
+            "bitfield_sizeof", 0, 0, 4,
+            """
+            struct Bits { uint v; }
+            [CudaDevice] static long Run(int a, int b) => System.Runtime.CompilerServices.Unsafe.SizeOf<Bits>();
+            """
+        ),
+        (
+            "union_layout", 1, 0, 1065353216,
+            """
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+            struct U { [System.Runtime.InteropServices.FieldOffset(0)] public float F; [System.Runtime.InteropServices.FieldOffset(0)] public uint I; }
+            [CudaDevice] static long Run(int a, int b) { var u = new U(); u.F = a; return u.I; }
+            """
+        ),
+        (
+            "union_bitcast", 1, 0, 1065353216,
+            """
+            [CudaDevice] static long Run(int a, int b) => System.BitConverter.SingleToUInt32Bits((float)a);
+            """
+        ),
+        (
+            "padding", 0, 0, 24,
+            """
+            struct S { public byte C; public double D; public byte E; }
+            [CudaDevice] static long Run(int a, int b) => System.Runtime.CompilerServices.Unsafe.SizeOf<S>();
             """
         ),
         (

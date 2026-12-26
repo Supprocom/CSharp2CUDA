@@ -323,7 +323,7 @@ internal sealed class CudaModuleEmitter(
         {
             if (!first)
                 output.WriteLine();
-            output.Write("struct ");
+            output.Write(CudaEmissionPlan.IsUnionStruct(structure) ? "union " : "struct ");
             output.Write(structure.EmittedName);
             output.Write(';');
             first = false;
@@ -340,7 +340,7 @@ internal sealed class CudaModuleEmitter(
             output.Write(packedLayout.Pack.ToString(CultureInfo.InvariantCulture));
             output.WriteLine(")");
         }
-        output.Write("struct ");
+        output.Write(CudaEmissionPlan.IsUnionStruct(structure) ? "union " : "struct ");
         if (structure.Layout is { IsExplicit: true } explicitLayout)
         {
             output.Write("alignas(");
@@ -382,7 +382,7 @@ internal sealed class CudaModuleEmitter(
 
     private void EmitStructMembers(TextWriter output, CudaStructPlan structure)
     {
-        if (structure.Layout is { IsExplicit: true } rawLayout)
+        if (structure.Layout is { IsExplicit: true } rawLayout && !CudaEmissionPlan.IsUnionStruct(structure))
         {
             output.Write("    unsigned char csharp2cuda_storage[");
             output.Write(rawLayout.Size.ToString(CultureInfo.InvariantCulture));
