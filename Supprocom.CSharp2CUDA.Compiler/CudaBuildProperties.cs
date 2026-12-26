@@ -42,7 +42,7 @@ internal static class CudaBuildProperties
             !TryParseRuntimeParameters(Read(properties, RuntimeParametersName), out var runtimeParameters, out error) ||
             !TryParseSpecializations(Read(properties, SpecializationsName), out var specializations, out error) ||
             !TryParseEntryPointNames(Read(properties, EntryPointNamesName), out var entryPointNames, out error) ||
-            !TryParseCacheDirectory(Read(properties, CacheDirectoryName), sourceRoot, out var cacheOptions, out error))
+            !TryParseCacheDirectory(Read(properties, CacheDirectoryName), sourceRoot, out var cache, out error))
         {
             return false;
         }
@@ -60,7 +60,7 @@ internal static class CudaBuildProperties
             Specializations = specializations,
             EntryPointNames = entryPointNames,
             TranspileAttributedClassesOnly = transpileAttributedClassesOnly,
-            Cache = cacheOptions
+            Cache = cache
         };
         error = null;
         return true;
@@ -225,10 +225,10 @@ internal static class CudaBuildProperties
     public static bool TryParseCacheDirectory(
         string? value,
         string? sourceRoot,
-        out CudaTranspilationCacheOptions? cacheOptions,
+        out CudaTranspilationCache? cache,
         out string? error)
     {
-        cacheOptions = null;
+        cache = null;
         error = null;
         if (string.IsNullOrWhiteSpace(value))
             return true;
@@ -238,10 +238,10 @@ internal static class CudaBuildProperties
             var combined = !Path.IsPathFullyQualified(trimmed) && !string.IsNullOrWhiteSpace(sourceRoot)
                 ? Path.Combine(sourceRoot, trimmed)
                 : trimmed;
-            cacheOptions = new CudaTranspilationCacheOptions
+            cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
             {
                 DiskCacheDirectory = Path.GetFullPath(combined)
-            };
+            });
             return true;
         }
         catch (Exception exception) when (

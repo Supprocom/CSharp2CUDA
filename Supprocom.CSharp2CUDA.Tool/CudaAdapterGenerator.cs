@@ -43,7 +43,7 @@ internal static class CudaAdapterGenerator
         CudaAdapterSource adapter,
         string sourceRoot,
         string adapterPath,
-        CudaTranspilationCacheOptions? cacheOptions = null)
+        CudaTranspilationCache? cache = null)
     {
         var parseOptions = compilation.SyntaxTrees
             .Select(static tree => tree.Options)
@@ -60,7 +60,7 @@ internal static class CudaAdapterGenerator
             {
                 SourceRoot = sourceRoot,
                 TranspileAttributedClassesOnly = true,
-                Cache = cacheOptions
+                Cache = cache
             });
     }
 

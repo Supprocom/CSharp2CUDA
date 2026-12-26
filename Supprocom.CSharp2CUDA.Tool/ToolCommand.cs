@@ -6,5 +6,4 @@ internal sealed record ToolCommand(
     string? Method,
     CudaAdapterMapping? Mapping,
     string? OutputPath,
-    string? CacheDirectory = null,
-    bool NoCache = false);
+    string? CacheDirectory = null);

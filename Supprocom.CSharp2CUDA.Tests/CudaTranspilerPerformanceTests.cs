@@ -29,17 +29,16 @@ public sealed class CudaTranspilerPerformanceTests
                 new CudaTranspilationOptions
                 {
                     TranspileAttributedClassesOnly = true,
-                    Cache = new CudaTranspilationCacheOptions { EnableMemoryCache = false }
+                    Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { MaxMemoryEntries = 0 })
                 });
             var cachedOptions = new CudaTranspilationOptions
             {
                 TranspileAttributedClassesOnly = true,
-                Cache = new CudaTranspilationCacheOptions
+                Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
                 {
-                    EnableMemoryCache = true,
                     MaxMemoryEntries = 256,
                     DiskCacheDirectory = cacheDirectory
-                }
+                })
             };
             var coldCached = CudaTranspiler.Transpile(compilation, cachedOptions);
             var warmCached = CudaTranspiler.Transpile(compilation, cachedOptions);
@@ -77,12 +76,11 @@ public sealed class CudaTranspilerPerformanceTests
             var options = new CudaTranspilationOptions
             {
                 TranspileAttributedClassesOnly = true,
-                Cache = new CudaTranspilationCacheOptions
+                Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
                 {
-                    EnableMemoryCache = true,
                     MaxMemoryEntries = 256,
                     DiskCacheDirectory = cacheDirectory
-                }
+                })
             };
 
             var tasks = Enumerable.Range(0, 6)

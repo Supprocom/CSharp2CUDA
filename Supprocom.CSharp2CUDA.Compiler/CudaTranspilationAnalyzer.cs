@@ -75,7 +75,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
-            if (designTimeBuild && options!.Cache is { DiskCacheDirectory: not null })
+            if (designTimeBuild && options!.Cache is { Options.DiskCacheDirectory: not null })
                 options = WithReadOnlyDiskCache(options);
 
             ReportUnusedProjectOutputPath(context, globalOptions, entireProject);
@@ -113,14 +113,12 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
             Specializations = options.Specializations,
             EntryPointNames = options.EntryPointNames,
             TranspileAttributedClassesOnly = options.TranspileAttributedClassesOnly,
-            Cache = new CudaTranspilationCacheOptions
+            Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
             {
-                EnableMemoryCache = cache.EnableMemoryCache,
-                MaxMemoryEntries = cache.MaxMemoryEntries,
-                DiskCacheDirectory = cache.DiskCacheDirectory,
-                ReadOnlyDiskCache = true,
-                SharedCache = cache.SharedCache
-            }
+                MaxMemoryEntries = cache.Options.MaxMemoryEntries,
+                DiskCacheDirectory = cache.Options.DiskCacheDirectory,
+                ReadOnlyDiskCache = true
+            })
         };
     }
 
@@ -147,9 +145,23 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
         bool entireProject,
         bool designTimeBuild)
     {
+        var before = options.Cache?.GetStatistics();
         var result = CudaTranspiler.Transpile(
             compilation,
             options);
+        if (options.Cache is { } cache && before is not null)
+        {
+            var after = cache.GetStatistics();
+            if (after.DiskReadErrors > before.DiskReadErrors ||
+                after.DiskWriteErrors > before.DiskWriteErrors)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.CacheUnavailable,
+                    Location.None,
+                    cache.Options.DiskCacheDirectory ?? string.Empty,
+                    cache.LastDiskError ?? "I/O error"));
+            }
+        }
         foreach (var diagnostic in result.Diagnostics)
         {
             if (diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal))
