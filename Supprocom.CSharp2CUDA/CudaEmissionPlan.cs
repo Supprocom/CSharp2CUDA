@@ -1097,7 +1097,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public static bool IsUnionStruct(CudaStructPlan structure)
     {
-        if (structure.Layout is not { IsExplicit: true, Fields.Length: > 0 } layout ||
+        if (structure.Layout is not { IsExplicit: true, Fields.Length: > 1 } layout ||
             layout.Fields.Any(static field => field.Offset != 0 || field.Member.InlineArrayLength != 0))
         {
             return false;
@@ -6288,6 +6288,36 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     private bool IsRefusedReference(IMethodReferenceOperation reference, CudaFunctionPlan caller) =>
         TryGetRefusedCall(ResolveMethod(reference.Method, caller), reference.ConstrainedToType, caller, out _, out _);
 
+    private IEnumerable<CudaCallSite> GetGeneratedRecordCallSites(IInvocationOperation invocation)
+    {
+        if (invocation.Instance is not { Type: INamedTypeSymbol record })
+            yield break;
+        var called = invocation.TargetMethod.Name switch
+        {
+            nameof(object.Equals) => GetComparedEquals(record),
+            "Deconstruct" => GetComponentGetters(record),
+            _ => []
+        };
+        foreach (var method in called)
+            yield return new CudaCallSite(method, invocation.Syntax);
+    }
+
+    private IEnumerable<CudaCallSite> GetPropertyAccessorCallSites(IPropertyReferenceOperation property, CudaFunctionPlan function)
+    {
+        if (property.Property.GetMethod is { } getter)
+        {
+            var resolvedGetter = InvokedAccessor(property, getter, function);
+            if (HasSourceBody(resolvedGetter))
+                yield return new CudaCallSite(resolvedGetter, property.Syntax);
+        }
+        if (property.Property.SetMethod is { } setter)
+        {
+            var resolvedSetter = InvokedAccessor(property, setter, function);
+            if (HasSourceBody(resolvedSetter))
+                yield return new CudaCallSite(resolvedSetter, property.Syntax);
+        }
+    }
+
     private IEnumerable<CudaCallSite> GetOperationCallSites(IOperation operation, CudaFunctionPlan function)
     {
         switch (operation)
@@ -6329,17 +6359,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case IInvocationOperation invocation
                 when IsGeneratedRecordMember(invocation.TargetMethod) &&
                     !CudaFunctionsMetadata.IsFunctionsNamedType(invocation.TargetMethod.ContainingType):
-                if (invocation.Instance is { Type: INamedTypeSymbol record })
-                {
-                    var called = invocation.TargetMethod.Name switch
-                    {
-                        nameof(object.Equals) => GetComparedEquals(record),
-                        "Deconstruct" => GetComponentGetters(record),
-                        _ => []
-                    };
-                    foreach (var method in called)
-                        yield return new CudaCallSite(method, invocation.Syntax);
-                }
+                foreach (var site in GetGeneratedRecordCallSites(invocation))
+                    yield return site;
                 break;
             case ITupleBinaryOperation tuple:
                 foreach (var equals in GetComparedEquals(tuple.LeftOperand.Type))
@@ -6360,18 +6381,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     CudaFunctionsMetadata.IsCLongValueProperty(property.Property):
                 break;
             case IPropertyReferenceOperation property:
-                if (property.Property.GetMethod is { } getter)
-                {
-                    var resolvedGetter = InvokedAccessor(property, getter, function);
-                    if (HasSourceBody(resolvedGetter))
-                        yield return new CudaCallSite(resolvedGetter, property.Syntax);
-                }
-                if (property.Property.SetMethod is { } setter)
-                {
-                    var resolvedSetter = InvokedAccessor(property, setter, function);
-                    if (HasSourceBody(resolvedSetter))
-                        yield return new CudaCallSite(resolvedSetter, property.Syntax);
-                }
+                foreach (var site in GetPropertyAccessorCallSites(property, function))
+                    yield return site;
                 break;
             default:
                 foreach (var callSite in GetOperatorCallSites(operation, function))

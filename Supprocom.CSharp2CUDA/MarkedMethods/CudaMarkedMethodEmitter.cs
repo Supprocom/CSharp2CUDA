@@ -365,20 +365,25 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             EmitStatement(statement, state, indent);
     }
 
+    private void EmitBlock(BlockSyntax block, EmitState state, string indent)
+    {
+        var oomSlot = new BlockOomSlot();
+        state.BlockOomFrames.Push(oomSlot);
+        state.Body.Append(indent).Append('{').Append(nl);
+        EmitStatements(block.Statements, state, indent + "    ");
+        state.BlockOomFrames.Pop();
+        for (var k = 0; k < oomSlot.OpenElseBraces; k++)
+            state.Body.Append(indent).Append("    ").Append('}').Append(nl);
+        state.Body.Append(indent).Append('}').Append(nl);
+    }
+
     private void EmitStatement(StatementSyntax statement, EmitState state, string indent)
     {
         var pre = new List<string>();
         switch (statement)
         {
             case BlockSyntax block:
-                var oomSlot = new BlockOomSlot();
-                state.BlockOomFrames.Push(oomSlot);
-                state.Body.Append(indent).Append('{').Append(nl);
-                EmitStatements(block.Statements, state, indent + "    ");
-                state.BlockOomFrames.Pop();
-                for (var k = 0; k < oomSlot.OpenElseBraces; k++)
-                    state.Body.Append(indent).Append("    ").Append('}').Append(nl);
-                state.Body.Append(indent).Append('}').Append(nl);
+                EmitBlock(block, state, indent);
                 break;
             case LockStatementSyntax lockStmt:
                 state.Body.Append(indent).Append("/* lock elided: single-thread marked method */").Append(nl);

@@ -9,7 +9,7 @@ namespace Supprocom.CSharp2CUDA.Tests;
 // Phase 2 bonus bug fixes and exhaustive edge-case coverage for newly lowered language features.
 public sealed class CudaPhase2BonusLanguageTests
 {
-    private static CudaTranspilationResult Transpile(string body)
+    private static CudaTranspilationResult Transpile(string body, bool allowUnsafe = false)
     {
         var source = CudaLanguageTestHarness.WrapModule(body);
         var tree = CSharpSyntaxTree.ParseText(
@@ -29,7 +29,7 @@ public sealed class CudaPhase2BonusLanguageTests
                 OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: OptimizationLevel.Release,
                 checkOverflow: false,
-                allowUnsafe: false,
+                allowUnsafe: allowUnsafe,
                 nullableContextOptions: NullableContextOptions.Enable));
         return CudaTestCompiler.Transpile(compilation, new CudaTranspilationOptions { EmitLineDirectives = false });
     }
@@ -286,24 +286,24 @@ public sealed class CudaPhase2BonusLanguageTests
     public void UnsafeByteOffsetOnUserDefinedIndexerIsRefused()
     {
         var result = Transpile("""
-            struct TwoArrays
+            unsafe struct TwoArrays
             {
-                public int[] A;
-                public int[] B;
+                public int* A;
+                public int* B;
                 public ref int this[int i]
                 {
                     get
                     {
                         if (i == 0)
-                            return ref A[0];
-                        return ref B[0];
+                            return ref *A;
+                        return ref *B;
                     }
                 }
             }
             [CudaDevice]
             static long Bad(TwoArrays t) =>
                 (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref t[0], ref t[1]);
-            """);
+            """, allowUnsafe: true);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
         Assert.Contains(
             result.Diagnostics,

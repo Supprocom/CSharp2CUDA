@@ -733,12 +733,30 @@ internal sealed partial class CudaOperationLowerer(
             syntax.GetLocation());
     }
 
+    private static bool JumpsBackwardAcrossLocalStorage(ILabelSymbol label, GotoStatementSyntax syntax)
+    {
+        var labelSpan = label.Locations.FirstOrDefault(loc => loc.SourceTree == syntax.SyntaxTree)?.SourceSpan;
+        if (labelSpan is not { } target || target.Start >= syntax.SpanStart)
+            return false;
+        var root = syntax.Ancestors().FirstOrDefault(static n => n is BaseMethodDeclarationSyntax or LocalFunctionStatementSyntax);
+        if (root is null)
+            return false;
+        return root.DescendantNodes(static n => n is not (LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax))
+            .Any(node => node.SpanStart >= target.Start &&
+                node.SpanStart <= syntax.SpanStart &&
+                node is CollectionExpressionSyntax or
+                    ArrayCreationExpressionSyntax or
+                    ImplicitArrayCreationExpressionSyntax or
+                    StackAllocArrayCreationExpressionSyntax);
+    }
+
     private CudaStatementIr LowerGotoStatement(GotoStatementSyntax syntax)
     {
         if (syntax.IsKind(SyntaxKind.GotoStatement))
         {
             if (syntax.Expression is null ||
-                semanticModel.GetSymbolInfo(syntax.Expression).Symbol is not ILabelSymbol label)
+                semanticModel.GetSymbolInfo(syntax.Expression).Symbol is not ILabelSymbol label ||
+                JumpsBackwardAcrossLocalStorage(label, syntax))
             {
                 return UnsupportedStatement(syntax);
             }

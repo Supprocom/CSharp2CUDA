@@ -484,7 +484,7 @@ public sealed class CudaMarkedMethodSlice2BTests
         Assert.Contains("unsigned char c2c_old_", result.Source, StringComparison.Ordinal);
         Assert.Contains("unsigned char c2c_new_", result.Source, StringComparison.Ordinal);
         Assert.Contains("int c2c_val_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int y = c2c_val_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("int y = (c2c_val_", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -30,9 +30,11 @@ internal sealed partial class CudaMarkedMethodEmitter
         var replacements = new List<(string Placeholder, string Expr)>(context.PendingCatches.Count);
         foreach (ref readonly var pending in CollectionsMarshal.AsSpan(context.PendingCatches))
         {
+            var caughtFullName = pending.CaughtFullName;
+            var errorVar = pending.ErrorVar;
             var matching = context.Errors
-                .Where(e => IsExceptionAssignableTo(e.ExceptionName, pending.CaughtFullName))
-                .Select(e => $"{pending.ErrorVar} == {e.Code}")
+                .Where(e => IsExceptionAssignableTo(e.ExceptionName, caughtFullName))
+                .Select(e => $"{errorVar} == {e.Code}")
                 .ToList();
             replacements.Add((pending.Placeholder, matching.Count > 0 ? string.Join(" || ", matching) : "false"));
         }
