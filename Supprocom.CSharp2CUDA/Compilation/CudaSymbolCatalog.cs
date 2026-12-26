@@ -438,8 +438,8 @@ internal sealed class CudaSymbolCatalog
                     ? IsType(type, FieldOffsetAttributeType)
                     : string.Equals(metadataName, CudaEmissionPlan.InlineArrayStructAttributeName, StringComparison.Ordinal)
                         ? IsType(type, InlineArrayStructAttributeType)
-                        : string.Equals(metadataName, CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal)
-                            ? string.Equals(type?.ToDisplayString(), CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal)
+                        : metadataName is CudaFunctionQualifiers.ClusterDimsAttributeName or CudaFunctionQualifiers.CutileHintAttributeName
+                            ? string.Equals(type?.ToDisplayString(), metadataName, StringComparison.Ordinal)
                             : metadataName is "System.ObsoleteAttribute" or "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute" &&
                               string.Equals(type?.ToDisplayString(), metadataName, StringComparison.Ordinal);
     }

@@ -3046,6 +3046,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 LaunchBoundsAttributeName,
                 MaxRegistersAttributeName,
                 CudaFunctionQualifiers.ClusterDimsAttributeName,
+                CudaFunctionQualifiers.CutileHintAttributeName,
                 NvPureAttributeName,
                 NvAbiAttributeName,
                 MmaThroughputAttributeName,
@@ -6159,7 +6160,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
          GetAttribute(symbol, NvAbiAttributeName) is not null ||
          GetAttribute(symbol, MmaThroughputAttributeName) is not null ||
          GetAttribute(symbol, AsmAttributeName) is not null ||
-         CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, CudaFunctionQualifiers.ClusterDimsAttributeName) is not null);
+         CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, CudaFunctionQualifiers.ClusterDimsAttributeName) is not null ||
+         CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, CudaFunctionQualifiers.CutileHintAttributeName) is not null);
 
     private bool HasCudaConstantContract(
         SemanticModel model,
