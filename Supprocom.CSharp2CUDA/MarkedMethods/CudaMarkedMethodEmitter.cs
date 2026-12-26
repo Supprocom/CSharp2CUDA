@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
+using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
@@ -17,13 +18,25 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     public (string Source, ImmutableArray<CudaSourceMapEntry> SourceMap) Emit()
     {
         foreach (var method in context.Methods.Values)
-            RenderMethod(method);
+        {
+            if (!method.IsUnspecializedTemplate)
+                RenderMethod(method);
+        }
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            RenderMethod(context.EmittedSpecializations[i]);
         ResolveCatchPlaceholders();
+        var recordEqHelpers = BuildRecordEqualityHelpers();
+        var objectDefs = BuildObjectMemberDefinitions();
 
         EmitHelpers();
-        EmitStructs();
+        EmitAllUserTypes();
+        if (recordEqHelpers.Length > 0)
+            builder.Append(recordEqHelpers);
         EmitLiteralStatics();
+        EmitObjectMemberPrototypes();
         EmitPrototypes();
+        if (objectDefs.Length > 0)
+            builder.Append(objectDefs);
         EmitDefinitions();
         return (builder.ToString().TrimEnd('\r', '\n'), []);
     }
@@ -55,6 +68,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             builder.Append(NormalizeNewLines(MarkedHelpers.MemoryArenaHelpers)).Append(nl).Append(nl);
         if (context.UsesListHelper)
             builder.Append(NormalizeNewLines(MarkedHelpers.ListHelpers)).Append(nl).Append(nl);
+        if (context.UsesListSearchHelpers)
+            builder.Append(NormalizeNewLines(MarkedHelpers.ListSearchHelpers)).Append(nl).Append(nl);
         if (context.UsesNullable)
             builder.Append("template <typename T> struct csharp2cuda_nullable { bool has_value; T value; };").Append(nl).Append(nl);
         if (context.UsesNullableEqualsHelper)
@@ -83,24 +98,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string NormalizeNewLines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", nl, StringComparison.Ordinal);
 
-    private void EmitStructs()
-    {
-        foreach (ref readonly var structure in CollectionsMarshal.AsSpan(context.Structs))
-        {
-            builder.Append("struct ").Append(context.GetStructName(structure)).Append(nl).Append('{').Append(nl);
-            foreach (var field in structure.GetMembers().OfType<IFieldSymbol>().Where(static f => !f.IsStatic))
-                builder.Append("    ").Append(FormatType(field.Type)).Append(' ').Append(field.Name).Append(';').Append(nl);
-            foreach (var prop in structure.GetMembers().OfType<IPropertySymbol>().Where(static p => !p.IsStatic && p.GetMethod is not null))
-            {
-                var hasBacking = structure.GetMembers().OfType<IFieldSymbol>()
-                    .Any(f => SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, prop));
-                if (hasBacking)
-                    builder.Append("    ").Append(FormatType(prop.Type)).Append(' ').Append(prop.Name).Append(';').Append(nl);
-            }
-            builder.Append("};").Append(nl).Append(nl);
-        }
-    }
-
     private void EmitLiteralStatics()
     {
         foreach (var entry in context.Statics.Values.Where(static s => s.Kind == MarkedStaticKind.LiteralDeviceConst))
@@ -121,18 +118,29 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void EmitPrototypes()
     {
-        foreach (var method in context.Methods.Values.Where(static m => !m.IsEntryPoint))
+        foreach (var method in context.Methods.Values.Where(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate))
             builder.Append("__device__ ").Append(FormatReturnType(method)).Append(' ').Append(method.EmittedName).Append('(').Append(FormatParams(method)).Append(");").Append(nl);
-        if (context.Methods.Values.Any(static m => !m.IsEntryPoint))
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+        {
+            var spec = context.EmittedSpecializations[i];
+            builder.Append("__device__ ").Append(FormatReturnType(spec)).Append(' ').Append(spec.EmittedName).Append('(').Append(FormatParams(spec)).Append(");").Append(nl);
+        }
+        if (context.Methods.Values.Any(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate) || context.EmittedSpecializations.Count > 0)
             builder.Append(nl);
     }
 
     private void EmitDefinitions()
     {
-        foreach (var method in context.Methods.Values.Where(static m => !m.IsEntryPoint))
+        foreach (var method in context.Methods.Values.Where(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate))
         {
             builder.Append("__device__ ").Append(FormatReturnType(method)).Append(' ').Append(method.EmittedName).Append('(').Append(FormatParams(method)).Append(')').Append(nl);
             builder.Append('{').Append(nl).Append(method.RenderedBody).Append('}').Append(nl).Append(nl);
+        }
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+        {
+            var spec = context.EmittedSpecializations[i];
+            builder.Append("__device__ ").Append(FormatReturnType(spec)).Append(' ').Append(spec.EmittedName).Append('(').Append(FormatParams(spec)).Append(')').Append(nl);
+            builder.Append('{').Append(nl).Append(spec.RenderedBody).Append('}').Append(nl).Append(nl);
         }
         foreach (ref readonly var entry in CollectionsMarshal.AsSpan(context.EntryPoints))
         {
@@ -211,6 +219,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private List<(string Type, string Name)> BuildParameterList(MarkedMethodPlan method)
     {
         var list = new List<(string, string)>();
+        if (method.UsesThisPointer && method.OwnerClass is { } owner)
+            list.Add(($"{owner.CudaName}*", "c2c_this"));
         foreach (var param in method.Parameters)
             AddParamSignature(param, list);
         foreach (var s in context.GetUsedStatics(method))
@@ -288,6 +298,13 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case MarkedParamKind.RefOrOutScalar:
                 list.Add(($"{elem}*", param.Name));
                 break;
+            case MarkedParamKind.LocalListRef:
+                list.Add(($"csharp2cuda_list<{FormatType(((INamedTypeSymbol)param.Symbol.Type).TypeArguments[0])}>*", param.Name));
+                break;
+            case MarkedParamKind.HeapObject:
+            case MarkedParamKind.ValueObjectRef:
+                list.Add(($"{elem}*", param.Name));
+                break;
             default:
                 list.Add((elem, param.Name));
                 break;
@@ -310,6 +327,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (type is IArrayTypeSymbol { Rank: 1 } arrType)
             return $"{FormatType(arrType.ElementType)}*";
+        if (type is IArrayTypeSymbol { Rank: 2 } arr2DType)
+            return $"{FormatType(arr2DType.ElementType)}*";
+        if (type is INamedTypeSymbol clsNamed && context.ClassPlans.TryGetValue(clsNamed, out var clsPlan))
+            return clsPlan.NeedsHeap ? $"{clsPlan.CudaName}*" : clsPlan.CudaName;
         if (type is INamedTypeSymbol named && context.StructNames.TryGetValue(named, out var structName))
             return structName;
         return type.SpecialType switch
@@ -480,23 +501,23 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 continue;
             }
             if (CudaMarkedMethodTranspiler.IsListType(local.Type) &&
-                variable.Initializer?.Value is ObjectCreationExpressionSyntax)
+                variable.Initializer?.Value is BaseObjectCreationExpressionSyntax listCreate)
             {
-                var listName = state.RegisterLocal(local);
-                state.LocalLists.Add(local);
-                state.Method.UsesListHelper = true;
-                state.Method.UsesMemoryArena = true;
-                state.Method.UsesError = true;
-                context.UsesListHelper = true;
-                context.UsesMemoryArena = true;
-                state.Body.Append(indent).Append(FormatType(local.Type)).Append(' ').Append(listName).Append(" = {};").Append(nl);
+                EmitLocalListInit(localDecl, local, listCreate, state, indent, pre);
                 continue;
             }
             if (variable.Initializer?.Value is ArrayCreationExpressionSyntax { Type.RankSpecifiers.Count: 1 } dynArr &&
                 dynArr.Type.RankSpecifiers[0].Sizes.Count == 1 &&
-                local.Type is IArrayTypeSymbol dynArrType)
+                local.Type is IArrayTypeSymbol { Rank: 1 } dynArrType)
             {
                 EmitDynamicArrayLocal(localDecl, local, dynArr, dynArrType, state, indent, pre);
+                continue;
+            }
+            if (variable.Initializer?.Value is ArrayCreationExpressionSyntax { Type.RankSpecifiers.Count: 1 } dynArr2D &&
+                dynArr2D.Type.RankSpecifiers[0].Sizes.Count == 2 &&
+                local.Type is IArrayTypeSymbol { Rank: 2 } dynArr2DType)
+            {
+                EmitDynamicArray2DLocal(localDecl, local, dynArr2D, dynArr2DType, state, indent, pre);
                 continue;
             }
             var cudaName = state.RegisterLocal(local);
@@ -508,6 +529,13 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             }
             var value = LowerExpression(variable.Initializer.Value, state, pre);
             EmitPre(pre, state, indent);
+            if (variable.Initializer.Value is InvocationExpressionSyntax initInv &&
+                initInv.Expression is MemberAccessExpressionSyntax initMa &&
+                string.Equals(initMa.Name.Identifier.ValueText, "ToArray", StringComparison.Ordinal) &&
+                CudaMarkedMethodTranspiler.IsListType(state.Method.Model.GetTypeInfo(initMa.Expression).Type))
+            {
+                state.LengthNames[local] = $"{value}_length";
+            }
             state.Body.Append(indent).Append(typeName).Append(' ').Append(cudaName).Append(" = ").Append(value).Append(';').Append(nl);
         }
     }
@@ -538,9 +566,11 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         state.Method.UsesError = true;
         context.UsesMemoryArena = true;
         var oomCode = context.RegisterError("OutOfMemoryException", localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1, "Not enough memory for array allocation.");
+        var ovCode = context.RegisterError("OverflowException", localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1, "Arithmetic operation resulted in an overflow.");
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         var elemType = FormatType(dynArrType.ElementType);
         state.Body.Append(indent).Append("int ").Append(lenVar).Append(" = ").Append(len).Append(';').Append(nl);
+        state.Body.Append(indent).Append("if (").Append(lenVar).Append(" < 0) ").Append(BuildErrorActionStatement(state, ovCode)).Append(nl);
         state.Body.Append(indent).Append(elemType).Append("* ").Append(arrName).Append(" = csharp2cuda_new<").Append(elemType).Append(">(memory, memory_length, ").Append(memUsed).Append(", ").Append(lenVar).Append(", error, ").Append(oomCode).Append(");").Append(nl);
         if (state.Method.NeedsCooperativeKernel &&
             state.TryFrames.Count == 0 &&
@@ -749,15 +779,23 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private void EmitForEachStatement(ForEachStatementSyntax forEachStmt, EmitState state, string indent)
     {
         var pre = new List<string>();
+        var srcSym = state.Method.Model.GetSymbolInfo(forEachStmt.Expression).Symbol;
         var src = LowerExpression(forEachStmt.Expression, state, pre);
+        if (IsInterfaceSequenceParam(srcSym, state.Method))
+            EmitInterfaceNullGuard(src, forEachStmt.Expression.GetLocation(), state, pre);
         EmitPre(pre, state, indent);
+        var isLocalList = srcSym is not null && state.LocalLists.Contains(srcSym);
+        var isListRef = IsLocalListRefParam(srcSym, state.Method);
+        var isWritableList = IsWritableListParam(srcSym, state.Method);
+        var bound = isLocalList ? $"{src}.count" : isListRef ? $"{src}->count" : isWritableList ? $"(*{src}_count)" : $"{src}_length";
+        var elemAccess = isLocalList ? $"{src}.data" : isListRef ? $"{src}->data" : src;
         var indexName = state.NextTemp("c2c_i");
         var elemType = state.Method.Model.GetTypeInfo(forEachStmt.Type).Type!;
         var itemSym = state.Method.Model.GetDeclaredSymbol(forEachStmt);
         var itemName = itemSym is not null ? state.RegisterLocal(itemSym) : forEachStmt.Identifier.ValueText;
-        state.Body.Append(indent).Append("for (int ").Append(indexName).Append(" = 0; ").Append(indexName).Append(" < ").Append(src).Append("_length; ").Append(indexName).Append("++)").Append(nl);
+        state.Body.Append(indent).Append("for (int ").Append(indexName).Append(" = 0; ").Append(indexName).Append(" < ").Append(bound).Append("; ").Append(indexName).Append("++)").Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
-        state.Body.Append(indent).Append("    ").Append(FormatType(elemType)).Append(' ').Append(itemName).Append(" = ").Append(src).Append('[').Append(indexName).Append("];").Append(nl);
+        state.Body.Append(indent).Append("    ").Append(FormatType(elemType)).Append(' ').Append(itemName).Append(" = ").Append(elemAccess).Append('[').Append(indexName).Append("];").Append(nl);
         state.ControlDepth++;
         EmitStatement(forEachStmt.Statement, state, indent + "    ");
         state.ControlDepth--;
@@ -779,6 +817,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 EmitReturnJump(state, indent);
                 return;
             }
+            if (TryEmitEntryListReturn(returnStmt, state, indent, pre))
+                return;
             context.Diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.NoTranslation,
                 returnStmt.GetLocation(),
@@ -878,7 +918,15 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case IsPatternExpressionSyntax isPattern:
                 return LowerIsPattern(isPattern, state, pre);
             case ObjectCreationExpressionSyntax creation:
-                return LowerObjectCreation(creation, state, pre);
+                return LowerUserObjectCreation(creation, state, pre);
+            case ImplicitObjectCreationExpressionSyntax impCreation:
+                return LowerUserObjectCreation(impCreation, state, pre);
+            case WithExpressionSyntax withExpr:
+                return LowerWithExpression(withExpr, state, pre);
+            case ThisExpressionSyntax:
+                return state.Method.OwnerClass is { NeedsHeap: false } ? "(*c2c_this)" : "c2c_this";
+            case BaseExpressionSyntax:
+                return state.Method.OwnerClass?.BasePlan is { } basePlan ? $"(({basePlan.CudaName}*)c2c_this)" : "c2c_this";
             default:
                 context.Diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.UnsupportedSyntax,
@@ -932,12 +980,26 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                     : staticEntry.CudaName;
             }
         }
+        if (symbol is IFieldSymbol { IsStatic: false } instField && state.Method.IsInstanceMember)
+            return $"c2c_this->{instField.Name}";
+        if (symbol is IPropertySymbol { IsStatic: false } instProp && state.Method.IsInstanceMember)
+        {
+            if (context.PropertyPlans.TryGetValue(instProp, out var pp) && pp.GetterName is { } gn)
+            {
+                var pArgs = new List<string> { "c2c_this" };
+                AppendObjectExtraArgs(pArgs, pp.UsesMemoryArena, pp.UsesError, state);
+                return $"{gn}({string.Join(", ", pArgs)})";
+            }
+            return $"c2c_this->{instProp.Name}";
+        }
         return id.Identifier.ValueText;
     }
 
     private string LowerCast(CastExpressionSyntax cast, EmitState state, List<string> pre)
     {
         var target = state.Method.Model.GetTypeInfo(cast.Type).Type!;
+        if (target is INamedTypeSymbol targetNamed && context.ClassPlans.TryGetValue(targetNamed, out var tp) && tp.IsPolymorphic)
+            return LowerHierarchyAsOrCast(cast.Expression, target, throwOnFail: true, cast.GetLocation(), state, pre);
         var source = state.Method.Model.GetTypeInfo(cast.Expression).Type;
         var operand = LowerExpression(cast.Expression, state, pre);
         if (source?.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
@@ -992,6 +1054,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string LowerBinary(BinaryExpressionSyntax binary, EmitState state, List<string> pre)
     {
+        if (binary.IsKind(SyntaxKind.IsExpression) && state.Method.Model.GetTypeInfo(binary.Right).Type is { } isTarget)
+            return LowerHierarchyTypeCheck(binary.Left, isTarget, null, state, pre);
+        if (binary.IsKind(SyntaxKind.AsExpression) && state.Method.Model.GetTypeInfo(binary.Right).Type is { } asTarget)
+            return LowerHierarchyAsOrCast(binary.Left, asTarget, throwOnFail: false, binary.GetLocation(), state, pre);
         if (binary.IsKind(SyntaxKind.LogicalAndExpression) || binary.IsKind(SyntaxKind.LogicalOrExpression))
         {
             var lhs = LowerExpression(binary.Left, state, pre);
@@ -1010,6 +1076,15 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var resultType = state.Method.Model.GetTypeInfo(binary).Type;
         if (TryLowerNullableBinary(binary, leftType, rightType, state, pre, out var nullableResult))
             return nullableResult;
+        if ((binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression)) &&
+            leftType is INamedTypeSymbol recL && recL.IsRecord && context.ClassPlans.TryGetValue(recL, out var recPlan))
+        {
+            context.RecordEqualityTypes.Add(recL);
+            var lRec = LowerExpression(binary.Left, state, pre);
+            var rRec = LowerExpression(binary.Right, state, pre);
+            var eqCall = $"csharp2cuda_eq_{recPlan.CudaName}({lRec}, {rRec})";
+            return binary.IsKind(SyntaxKind.EqualsExpression) ? eqCall : $"(!{eqCall})";
+        }
 
         var left = LowerExpression(binary.Left, state, pre);
         var right = LowerExpression(binary.Right, state, pre);
@@ -1264,6 +1339,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
         {
+            if (TryLowerPropertySetter(assign, state, pre, out var propSet))
+                return propSet;
             var lhs = LowerExpression(assign.Left, state, pre);
             var rhs = LowerExpression(assign.Right, state, pre);
             if (state.SkipNonLocalWrites && IsNonLocalWriteTarget(assign.Left, state))
@@ -1468,6 +1545,15 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             pre.Add($"if ((unsigned int)({idx}) >= (unsigned int){baseExpr}.count) {BuildErrorActionStatement(state, code)}");
             return $"{baseExpr}.data[{idx}]";
         }
+        if (IsLocalListRefParam(exprSym, state.Method))
+        {
+            state.Method.UsesError = true;
+            var code = context.RegisterError("ArgumentOutOfRangeException", line, "Index was out of range.");
+            pre.Add($"if ((unsigned int)({idx}) >= (unsigned int){baseExpr}->count) {BuildErrorActionStatement(state, code)}");
+            return $"{baseExpr}->data[{idx}]";
+        }
+        if (IsInterfaceSequenceParam(exprSym, state.Method))
+            EmitInterfaceNullGuard(baseExpr, element.GetLocation(), state, pre);
         if (exprSym is IParameterSymbol paramSym &&
             state.Method.Parameters.Any(p => SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym) && p.Kind == MarkedParamKind.WritableList))
         {
@@ -1499,8 +1585,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         {
             return propEntry.CudaName;
         }
-        var target = LowerExpression(member.Expression, state, pre);
         var targetType = state.Method.Model.GetTypeInfo(member.Expression).Type;
+        if (IsUserObjectType(targetType))
+            return LowerInstanceMember(member, symbol, state, pre);
+        var target = LowerExpression(member.Expression, state, pre);
         if (CudaMarkedMethodTranspiler.IsNullableType(targetType))
             return LowerNullableMember(member, target, memberName, state, pre);
         if (string.Equals(memberName, "Length", StringComparison.Ordinal) && IsLengthOwner(targetType))
@@ -1517,6 +1605,13 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             var exprSym = state.Method.Model.GetSymbolInfo(member.Expression).Symbol;
             if (exprSym is not null && state.LocalLists.Contains(exprSym))
                 return $"{target}.count";
+            if (IsLocalListRefParam(exprSym, state.Method))
+                return $"{target}->count";
+            if (IsInterfaceSequenceParam(exprSym, state.Method))
+            {
+                EmitInterfaceNullGuard(target, member.GetLocation(), state, pre);
+                return $"{target}_length";
+            }
             if (exprSym is IParameterSymbol paramSym &&
                 state.Method.Parameters.Any(p => SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym) && p.Kind == MarkedParamKind.WritableList))
             {
@@ -1598,6 +1693,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (CudaMarkedMethodTranspiler.IsListType(method.ContainingType))
             return LowerListCall(method, invocation, state, pre);
+        if (context.CallTargets.TryGetValue(invocation, out var specializedPlan))
+            return LowerUserCall(specializedPlan, invocation, state, pre);
+        if (!method.IsStatic && IsUserObjectType(method.ContainingType))
+            return LowerInstanceCall(method, invocation, state, pre);
         if (context.Methods.TryGetValue(method, out var targetPlan))
             return LowerUserCall(targetPlan, invocation, state, pre);
 
@@ -1813,31 +1912,9 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var args = new List<string>();
         for (var i = 0; i < invocation.ArgumentList.Arguments.Count && i < target.Parameters.Length; i++)
         {
-            var lowered = LowerExpression(invocation.ArgumentList.Arguments[i].Expression, state, pre);
-            switch (target.Parameters[i].Kind)
-            {
-                case MarkedParamKind.ReadOnlySequence:
-                case MarkedParamKind.WritableSequence:
-                    args.Add(lowered);
-                    args.Add($"{lowered}_length");
-                    break;
-                case MarkedParamKind.WritableList:
-                    args.Add(lowered);
-                    args.Add($"{lowered}_length");
-                    args.Add($"{lowered}_count");
-                    break;
-                case MarkedParamKind.Array2D:
-                    args.Add(lowered);
-                    args.Add($"{lowered}_rows");
-                    args.Add($"{lowered}_columns");
-                    break;
-                case MarkedParamKind.RefOrOutScalar:
-                    args.Add($"&({lowered})");
-                    break;
-                default:
-                    args.Add(lowered);
-                    break;
-            }
+            var argExpr = invocation.ArgumentList.Arguments[i].Expression;
+            var lowered = LowerExpression(argExpr, state, pre);
+            AppendUserCallArg(target.Parameters[i].Kind, argExpr, lowered, state, args);
         }
         foreach (var s in context.GetUsedStatics(target).Where(static x => x.Kind != MarkedStaticKind.LiteralDeviceConst))
         {
@@ -1868,6 +1945,24 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string LowerIsPattern(IsPatternExpressionSyntax isPattern, EmitState state, List<string> pre)
     {
+        if (isPattern.Pattern is DeclarationPatternSyntax declPat &&
+            state.Method.Model.GetTypeInfo(declPat.Type).Type is { } declType &&
+            declType is INamedTypeSymbol dnt && context.ClassPlans.TryGetValue(dnt, out var dp) && dp.IsPolymorphic)
+        {
+            string? bound = null;
+            if (declPat.Designation is SingleVariableDesignationSyntax sv &&
+                state.Method.Model.GetDeclaredSymbol(sv) is ILocalSymbol local)
+            {
+                bound = state.RegisterLocal(local);
+            }
+            return LowerHierarchyTypeCheck(isPattern.Expression, declType, bound, state, pre);
+        }
+        if (isPattern.Pattern is TypePatternSyntax typePat &&
+            state.Method.Model.GetTypeInfo(typePat.Type).Type is { } patType &&
+            patType is INamedTypeSymbol pnt && context.ClassPlans.TryGetValue(pnt, out var pp) && pp.IsPolymorphic)
+        {
+            return LowerHierarchyTypeCheck(isPattern.Expression, patType, null, state, pre);
+        }
         var target = LowerExpression(isPattern.Expression, state, pre);
         var targetType = state.Method.Model.GetTypeInfo(isPattern.Expression).Type;
         return LowerPattern(isPattern.Pattern, target, targetType, state, pre);
@@ -1916,21 +2011,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                     pattern.Kind().ToString()));
                 return "false";
         }
-    }
-
-    private string LowerObjectCreation(ObjectCreationExpressionSyntax creation, EmitState state, List<string> pre)
-    {
-        var type = state.Method.Model.GetTypeInfo(creation).Type;
-        if (CudaMarkedMethodTranspiler.IsNullableType(type))
-        {
-            state.Method.UsesNullable = true;
-            context.UsesNullable = true;
-            if (creation.ArgumentList is { Arguments.Count: 1 })
-                return $"{FormatType(type!)}{{ true, {LowerExpression(creation.ArgumentList.Arguments[0].Expression, state, pre)} }}";
-            return $"{FormatType(type!)}{{}}";
-        }
-        var args = creation.ArgumentList?.Arguments.Select(a => LowerExpression(a.Expression, state, pre)) ?? [];
-        return $"{FormatType(type!)}{{ {string.Join(", ", args)} }}";
     }
 
     private sealed class EmitState(MarkedMethodPlan method, StringBuilder body, HashSet<string> reservedNames)

@@ -915,10 +915,13 @@ internal sealed partial class CudaMarkedMethodEmitter
         var receiverSym = state.Method.Model.GetSymbolInfo(ma.Expression).Symbol;
         var listExpr = LowerExpression(ma.Expression, state, pre);
         var isLocal = receiverSym is not null && state.LocalLists.Contains(receiverSym);
+        var isListRef = IsLocalListRefParam(receiverSym, state.Method);
         if (string.Equals(method.Name, "Clear", StringComparison.Ordinal))
         {
             if (isLocal)
                 return $"{listExpr}.count = 0";
+            if (isListRef)
+                return $"{listExpr}->count = 0";
             return state.SkipNonLocalWrites ? string.Empty : $"(*{listExpr}_count) = 0";
         }
         if (string.Equals(method.Name, "Add", StringComparison.Ordinal))
@@ -927,19 +930,20 @@ internal sealed partial class CudaMarkedMethodEmitter
             var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             state.Method.UsesError = true;
             var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for list growth.");
-            if (!isLocal && state.SkipNonLocalWrites)
+            if (!isLocal && !isListRef && state.SkipNonLocalWrites)
             {
                 pre.Add($"if ({listExpr} == nullptr || {listExpr}_count == nullptr || *{listExpr}_count < 0 || *{listExpr}_count >= {listExpr}_length) {BuildErrorActionStatement(state, oomCode)}");
                 return string.Empty;
             }
             state.Method.UsesListHelper = true;
             context.UsesListHelper = true;
-            if (isLocal)
+            if (isLocal || isListRef)
             {
                 state.Method.UsesMemoryArena = true;
                 context.UsesMemoryArena = true;
                 var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
-                pre.Add($"csharp2cuda_add(&{listExpr}, {value}, memory, memory_length, {memUsed}, error, {oomCode});");
+                var targetPtr = isListRef ? listExpr : $"&{listExpr}";
+                pre.Add($"csharp2cuda_add({targetPtr}, {value}, memory, memory_length, {memUsed}, error, {oomCode});");
             }
             else
             {
@@ -948,7 +952,6 @@ internal sealed partial class CudaMarkedMethodEmitter
             pre.Add($"if (error != nullptr && error->code != 0) {BuildErrorActionStatement(state, oomCode)}");
             return string.Empty;
         }
-        context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported List<T> member", "Use Add, Clear, Count, or indexer");
-        return "0";
+        return LowerListCallExtended(method, invocation, ma, state, pre);
     }
 }

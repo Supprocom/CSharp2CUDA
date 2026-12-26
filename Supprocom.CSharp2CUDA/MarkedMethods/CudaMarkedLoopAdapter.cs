@@ -55,45 +55,78 @@ internal static class CudaMarkedLoopAdapter
             changed = ForceDivergentCalleesSingleThread(context);
             foreach (var method in context.Methods.Values)
             {
-                foreach (var calleeSymbol in method.Callees)
-                {
-                    if (!context.Methods.TryGetValue(calleeSymbol, out var callee))
-                        continue;
-                    if (PropagateFlag(callee.UsesError, method.UsesError, v => method.UsesError = v))
-                        changed = true;
-                    if (PropagateFlag(callee.UsesMemoryArena, method.UsesMemoryArena, v => method.UsesMemoryArena = v))
-                        changed = true;
-                    if (PropagateFlag(callee.ForceSingleThread, method.ForceSingleThread, v => method.ForceSingleThread = v))
-                        changed = true;
-                    if (PropagateFlag(method.ForceSingleThread, callee.ForceSingleThread, v => callee.ForceSingleThread = v))
-                        changed = true;
-                    if (PropagateFlag(callee.UsesMinError, method.UsesMinError, v => method.UsesMinError = v))
-                        changed = true;
-                    if (PropagateFlag(callee.UsesWait, method.UsesWait, v => method.UsesWait = v))
-                        changed = true;
-                    if (PropagateFlag(callee.NeedsCooperativeKernel, method.NeedsCooperativeKernel, v => method.NeedsCooperativeKernel = v))
-                        changed = true;
-                }
+                if (PropagateMethodLoopFlags(method, context))
+                    changed = true;
+            }
+            for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            {
+                if (PropagateMethodLoopFlags(context.EmittedSpecializations[i], context))
+                    changed = true;
             }
         }
 
         foreach (var method in context.Methods.Values)
+            FinalizeLoopFlags(method, context);
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            FinalizeLoopFlags(context.EmittedSpecializations[i], context);
+    }
+
+    private static bool PropagateMethodLoopFlags(MarkedMethodPlan method, MarkedContext context)
+    {
+        var changed = false;
+        foreach (var calleeSymbol in method.Callees)
         {
-            if (method.ForceSingleThread)
-            {
-                method.HasParallelLoops = false;
-                method.NeedsCooperativeKernel = false;
-                method.UsesWait = false;
-                method.UsesMinError = false;
-                continue;
-            }
-            if (method.UsesWait)
-                context.UsesWait = true;
-            if (method.UsesMinError)
-                context.UsesMinError = true;
-            if (method.NeedsCooperativeKernel)
-                context.NeedsCooperativeKernel = true;
+            if (context.Methods.TryGetValue(calleeSymbol, out var callee) && PropagatePairLoopFlags(method, callee))
+                changed = true;
         }
+        var root = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
+        if (root is not null)
+        {
+            foreach (var inv in root.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
+            {
+                if (context.CallTargets.TryGetValue(inv, out var spec) && PropagatePairLoopFlags(method, spec))
+                    changed = true;
+            }
+        }
+        return changed;
+    }
+
+    private static bool PropagatePairLoopFlags(MarkedMethodPlan method, MarkedMethodPlan callee)
+    {
+        var changed = false;
+        if (PropagateFlag(callee.UsesError, method.UsesError, v => method.UsesError = v))
+            changed = true;
+        if (PropagateFlag(callee.UsesMemoryArena, method.UsesMemoryArena, v => method.UsesMemoryArena = v))
+            changed = true;
+        if (PropagateFlag(callee.ForceSingleThread, method.ForceSingleThread, v => method.ForceSingleThread = v))
+            changed = true;
+        if (PropagateFlag(method.ForceSingleThread, callee.ForceSingleThread, v => callee.ForceSingleThread = v))
+            changed = true;
+        if (PropagateFlag(callee.UsesMinError, method.UsesMinError, v => method.UsesMinError = v))
+            changed = true;
+        if (PropagateFlag(callee.UsesWait, method.UsesWait, v => method.UsesWait = v))
+            changed = true;
+        if (PropagateFlag(callee.NeedsCooperativeKernel, method.NeedsCooperativeKernel, v => method.NeedsCooperativeKernel = v))
+            changed = true;
+        return changed;
+    }
+
+    private static void FinalizeLoopFlags(MarkedMethodPlan method, MarkedContext context)
+    {
+        if (method.ForceSingleThread)
+        {
+            method.HasParallelLoops = false;
+            method.NeedsCooperativeKernel = false;
+            method.UsesWait = false;
+            method.UsesMinError = false;
+            return;
+        }
+        if (method.UsesWait)
+            context.UsesWait = true;
+        if (method.UsesMinError)
+            context.UsesMinError = true;
+        if (method.NeedsCooperativeKernel)
+            context.NeedsCooperativeKernel = true;
     }
 
     private static bool ForceDivergentCalleesSingleThread(MarkedContext context)
