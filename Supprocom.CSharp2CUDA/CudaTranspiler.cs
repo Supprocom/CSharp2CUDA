@@ -169,11 +169,10 @@ public static class CudaTranspiler
         ImmutableArray<MetadataReference> references,
         CSharpCompilationOptions roslynOptions)
     {
-        if (CudaTranspilationCacheKey.TryComputeReferencesKey(references, out var referencesKey))
+        if (CudaTranspilationCacheKey.TryComputeCompilationOptionsKey(assemblyName, roslynOptions, out var optionsKey) &&
+            CudaTranspilationCacheKey.TryComputeReferencesKey(references, out var referencesKey))
         {
-            var key = new BaseCompilationKey(
-                CudaTranspilationCacheKey.ComputeCompilationOptionsKey(assemblyName, roslynOptions),
-                referencesKey);
+            var key = new BaseCompilationKey(optionsKey, referencesKey);
             if (BaseCompilationCache.TryGet(key, out var cached))
                 return cached;
             var created = CSharpCompilation.Create(assemblyName, syntaxTrees: null, references, roslynOptions);
@@ -239,64 +238,38 @@ public static class CudaTranspiler
         options ??= new CudaTranspilationOptions();
         ValidateOptions(options);
 
-        var cacheOptions = options.Cache;
-        var cacheEnabled = cacheOptions is null ||
-            cacheOptions.SharedCache is not null ||
-            cacheOptions.EnableMemoryCache ||
-            cacheOptions.DiskCacheDirectory is not null;
+        var cache = options.Cache ?? CudaTranspilationCache.Default;
+        var cacheEnabled = cache.Options.MaxMemoryEntries > 0 || cache.Options.DiskCacheDirectory is not null;
         var cacheKey = string.Empty;
         var hasKey = cacheEnabled &&
             CudaTranspilationCacheKey.TryCompute(compilation, options, out cacheKey);
-        if (hasKey && TryGetCachedResult(cacheOptions, cacheKey, compilation.SyntaxTrees, out var cachedResult))
+        string? diskReadError = null;
+        if (hasKey && cache.TryGet(cacheKey, compilation.SyntaxTrees, out var cachedResult, out diskReadError))
             return cachedResult;
 
         var result = TranspileUncached(compilation, options);
+        string? diskWriteError = null;
         if (hasKey && result.Succeeded)
-            StoreCachedResult(cacheOptions, cacheKey, result, compilation.SyntaxTrees);
+            diskWriteError = cache.Store(cacheKey, result, compilation.SyntaxTrees);
+        var diskError = diskWriteError ?? diskReadError;
+        if (diskError is not null && cache.Options.DiskCacheDirectory is { } diskDirectory)
+            return AppendCacheWarning(result, diskDirectory, diskError);
         return result;
     }
 
-    private static bool TryGetCachedResult(
-        CudaTranspilationCacheOptions? cacheOptions,
-        string key,
-        ImmutableArray<SyntaxTree> trees,
-        out CudaTranspilationResult result)
-    {
-        if (cacheOptions is null)
-            return CudaTranspilationCache.Default.TryGet(key, trees, out result);
-        if (cacheOptions.SharedCache is { } shared)
-            return shared.TryGet(key, trees, out result);
-        return CudaTranspilationCache.Default.TryGet(
-            key,
-            trees,
-            cacheOptions.EnableMemoryCache,
-            cacheOptions.DiskCacheDirectory,
-            out result);
-    }
-
-    private static void StoreCachedResult(
-        CudaTranspilationCacheOptions? cacheOptions,
-        string key,
+    private static CudaTranspilationResult AppendCacheWarning(
         CudaTranspilationResult result,
-        ImmutableArray<SyntaxTree> trees)
+        string diskDirectory,
+        string diskError)
     {
-        if (cacheOptions is null)
-        {
-            CudaTranspilationCache.Default.Store(key, result, trees);
-            return;
-        }
-        if (cacheOptions.SharedCache is { } shared)
-        {
-            shared.Store(key, result, trees);
-            return;
-        }
-        CudaTranspilationCache.Default.Store(
-            key,
-            result,
-            trees,
-            cacheOptions.EnableMemoryCache,
-            cacheOptions.DiskCacheDirectory,
-            cacheOptions.ReadOnlyDiskCache);
+        var warning = Diagnostic.Create(CudaDiagnostics.CacheUnavailable, Location.None, diskDirectory, diskError);
+        return new CudaTranspilationResult(
+            result.Source,
+            result.Diagnostics.Add(warning),
+            result.RequestedOutputPath,
+            result.EntryPoints,
+            result.SourceMap,
+            result.Manifest);
     }
 
     private static CudaTranspilationResult TranspileUncached(
@@ -480,23 +453,6 @@ public static class CudaTranspiler
             throw new ArgumentException(
                 "MaxInlineArrayLength must be greater than zero.",
                 nameof(options));
-        }
-        if (options.Cache is { } cache)
-        {
-            if (cache.EnableMemoryCache && cache.MaxMemoryEntries <= 0)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(options),
-                    cache.MaxMemoryEntries,
-                    "MaxMemoryEntries must be greater than zero when EnableMemoryCache is true.");
-            }
-            if (cache.DiskCacheDirectory is not null &&
-                string.IsNullOrWhiteSpace(cache.DiskCacheDirectory))
-            {
-                throw new ArgumentException(
-                    "DiskCacheDirectory must not be empty or whitespace when specified.",
-                    nameof(options));
-            }
         }
     }
 
@@ -795,6 +751,7 @@ public static class CudaTranspiler
 
     private static MetadataReference GetCachedReference(string fullPath)
     {
+        fullPath = Path.GetFullPath(fullPath);
         var info = new FileInfo(fullPath);
         if (!info.Exists)
             throw new FileNotFoundException("The metadata reference does not exist.", fullPath);

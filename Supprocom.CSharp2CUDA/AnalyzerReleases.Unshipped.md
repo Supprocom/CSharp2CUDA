@@ -45,3 +45,4 @@ CS2CUDA070 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaAsm method o
 CS2CUDA071 | Supprocom.CSharp2CUDA | Error | Reports a non-constant string argument or string with embedded null character passed to a device function.
 CS2CUDA072 | Supprocom.CSharp2CUDA | Error | Reports a non-constant argument passed to a template argument parameter.
 CS2CUDA073 | Supprocom.CSharp2CUDA | Error | Reports a barrier init call with a completion delegate whose C++ type depends on the completion function's type.
+CS2CUDA074 | Supprocom.CSharp2CUDA | Warning | Reports that the configured disk cache could not be used and transpilation continued without updating it.

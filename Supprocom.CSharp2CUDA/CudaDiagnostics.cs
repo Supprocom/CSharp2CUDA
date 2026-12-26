@@ -599,6 +599,14 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor CacheUnavailable = new(
+        "CS2CUDA074",
+        "Cache directory cannot be used",
+        "The cache directory '{0}' cannot be used: {1}",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -673,6 +681,7 @@ internal static class CudaDiagnostics
         InvalidAsmMethod,
         InvalidStringArgument,
         InvalidTemplateArgument,
-        UnsupportedBarrierCompletion
+        UnsupportedBarrierCompletion,
+        CacheUnavailable
     ];
 }

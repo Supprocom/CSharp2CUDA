@@ -19,14 +19,19 @@ internal static class CudaDiskCacheStore
     public static ReadStatus TryRead(
         string directory,
         string key,
-        out CachedTranspilation entry)
+        out CachedTranspilation entry,
+        out string? errorReason)
     {
         entry = null!;
-        var path = GetEntryPath(directory, key);
+        errorReason = null;
         try
         {
+            var path = GetEntryPath(directory, key);
             if (File.Exists(directory))
+            {
+                errorReason = "The path refers to an existing file.";
                 return ReadStatus.Error;
+            }
             if (!File.Exists(path))
                 return ReadStatus.Miss;
 
@@ -54,12 +59,9 @@ internal static class CudaDiskCacheStore
         {
             return ReadStatus.Corrupt;
         }
-        catch (IOException)
+        catch (Exception ex) when (IsDiskAccessException(ex))
         {
-            return ReadStatus.Error;
-        }
-        catch (UnauthorizedAccessException)
-        {
+            errorReason = ex.Message;
             return ReadStatus.Error;
         }
     }
@@ -67,16 +69,19 @@ internal static class CudaDiskCacheStore
     public static bool TryWrite(
         string directory,
         string key,
-        CachedTranspilation entry)
+        CachedTranspilation entry,
+        out string? errorReason)
     {
-        var path = GetEntryPath(directory, key);
-        var tempPath = string.Concat(
-            path,
-            ".",
-            Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture),
-            ".tmp");
+        errorReason = null;
+        string? tempPath = null;
         try
         {
+            var path = GetEntryPath(directory, key);
+            tempPath = string.Concat(
+                path,
+                ".",
+                Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture),
+                ".tmp");
             _ = Directory.CreateDirectory(directory);
             var payloadBytes = JsonSerializer.SerializeToUtf8Bytes(ToDto(entry), JsonOptions);
             var buffer = new byte[checked(HeaderLength + payloadBytes.Length)];
@@ -97,19 +102,20 @@ internal static class CudaDiskCacheStore
             File.Move(tempPath, path, overwrite: true);
             return true;
         }
-        catch (IOException)
+        catch (Exception ex) when (IsDiskAccessException(ex))
         {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
+            errorReason = ex.Message;
             return false;
         }
         finally
         {
-            TryDeleteTempFile(tempPath);
+            if (tempPath is not null)
+                TryDeleteTempFile(tempPath);
         }
     }
+
+    private static bool IsDiskAccessException(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
 
     private static string GetEntryPath(string directory, string key) =>
         Path.Combine(directory, string.Concat(key, ".cu.cache"));

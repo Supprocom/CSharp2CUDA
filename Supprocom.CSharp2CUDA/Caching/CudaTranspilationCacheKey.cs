@@ -35,7 +35,8 @@ internal static class CudaTranspilationCacheKey
         if (!TryAppendTranspilationOptions(hash, options))
             return false;
 
-        AppendCompilationOptions(hash, compilation.AssemblyName, compilation.Options);
+        if (!TryAppendCompilationOptions(hash, compilation.AssemblyName, compilation.Options))
+            return false;
 
         if (!TryAppendReferences(hash, compilation.References))
             return false;
@@ -54,13 +55,19 @@ internal static class CudaTranspilationCacheKey
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    public static string ComputeCompilationOptionsKey(
+    public static bool TryComputeCompilationOptionsKey(
         string? assemblyName,
-        CSharpCompilationOptions options)
+        CSharpCompilationOptions options,
+        out string key)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        AppendCompilationOptions(hash, assemblyName, options);
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
+        if (!TryAppendCompilationOptions(hash, assemblyName, options))
+        {
+            key = string.Empty;
+            return false;
+        }
+        key = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return true;
     }
 
     public static bool TryComputeReferencesKey(
@@ -122,13 +129,40 @@ internal static class CudaTranspilationCacheKey
         AppendInt32(hash, entries.Count);
         foreach (ref readonly var entry in CollectionsMarshal.AsSpan(entries))
         {
-            if (entry.Value is null || !TryFormatSpecializationValue(entry.Value, out var formatted))
+            if (entry.Value is null)
                 return false;
-
             AppendString(hash, entry.Key);
-            var type = entry.Value.GetType();
-            AppendString(hash, type.AssemblyQualifiedName ?? type.FullName ?? type.Name);
-            AppendString(hash, formatted);
+            if (!TryAppendSpecializationValue(hash, entry.Value))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool TryAppendSpecializationValue(IncrementalHash hash, object value)
+    {
+        var type = value.GetType();
+        AppendString(hash, type.AssemblyQualifiedName ?? type.FullName ?? type.Name);
+        if (value is Array array)
+            return TryAppendSpecializationArray(hash, array);
+        if (!TryFormatSpecializationValue(value, out var formatted))
+            return false;
+        AppendString(hash, formatted);
+        return true;
+    }
+
+    private static bool TryAppendSpecializationArray(IncrementalHash hash, Array array)
+    {
+        AppendInt32(hash, array.Rank);
+        for (var dimension = 0; dimension < array.Rank; dimension++)
+        {
+            AppendInt32(hash, array.GetLength(dimension));
+            AppendInt32(hash, array.GetLowerBound(dimension));
+        }
+        foreach (var element in array)
+        {
+            AppendBoolean(hash, element is not null);
+            if (element is not null && !TryAppendSpecializationValue(hash, element))
+                return false;
         }
         return true;
     }
@@ -186,11 +220,14 @@ internal static class CudaTranspilationCacheKey
         return ((IFormattable)raw).ToString(null, CultureInfo.InvariantCulture);
     }
 
-    private static void AppendCompilationOptions(
+    private static bool TryAppendCompilationOptions(
         IncrementalHash hash,
         string? assemblyName,
         CSharpCompilationOptions options)
     {
+        if (options.SyntaxTreeOptionsProvider is not null)
+            return false;
+
         AppendNullableString(hash, assemblyName);
         AppendInt32(hash, (int)options.OutputKind);
         AppendInt32(hash, (int)options.OptimizationLevel);
@@ -202,10 +239,41 @@ internal static class CudaTranspilationCacheKey
         AppendBoolean(hash, options.Deterministic);
         AppendInt32(hash, options.WarningLevel);
         AppendInt32(hash, (int)options.GeneralDiagnosticOption);
+        AppendInt32(hash, (int)options.MetadataImportOptions);
+        AppendBoolean(hash, options.ReportSuppressedDiagnostics);
+        AppendNullableString(hash, options.ModuleName);
+        AppendSortedImmutableStrings(hash, options.Usings);
+#pragma warning disable CS0618 // CompilationOptions.Features still affects option equality if set by callers.
+        AppendSortedImmutableStrings(hash, options.Features);
+#pragma warning restore CS0618
+        AppendSpecificDiagnosticOptions(hash, options.SpecificDiagnosticOptions);
+        return true;
+    }
 
-        var diagnostics = new List<KeyValuePair<string, ReportDiagnostic>>(
-            options.SpecificDiagnosticOptions.Count);
-        foreach (var pair in options.SpecificDiagnosticOptions)
+    private static void AppendSortedImmutableStrings(
+        IncrementalHash hash,
+        ImmutableArray<string> values)
+    {
+        if (values.IsDefaultOrEmpty)
+        {
+            AppendInt32(hash, 0);
+            return;
+        }
+        var sorted = new List<string>(values.Length);
+        foreach (var value in values)
+            sorted.Add(value);
+        sorted.Sort(StringComparer.Ordinal);
+        AppendInt32(hash, sorted.Count);
+        foreach (ref readonly var value in CollectionsMarshal.AsSpan(sorted))
+            AppendString(hash, value);
+    }
+
+    private static void AppendSpecificDiagnosticOptions(
+        IncrementalHash hash,
+        ImmutableDictionary<string, ReportDiagnostic> options)
+    {
+        var diagnostics = new List<KeyValuePair<string, ReportDiagnostic>>(options.Count);
+        foreach (var pair in options)
             diagnostics.Add(pair);
 
         diagnostics.Sort(static (left, right) =>
@@ -305,6 +373,7 @@ internal static class CudaTranspilationCacheKey
         AppendInt32(hash, (int)parseOptions.Kind);
         AppendInt32(hash, (int)parseOptions.DocumentationMode);
         AppendSortedStrings(hash, parseOptions.PreprocessorSymbolNames);
+        AppendSortedStringDictionary(hash, parseOptions.Features);
     }
 
     private static void AppendSortedStrings(IncrementalHash hash, IEnumerable<string> values)

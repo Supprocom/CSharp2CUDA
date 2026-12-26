@@ -49,10 +49,10 @@ public sealed class CudaTranspilationOptions
         new Dictionary<string, string>(StringComparer.Ordinal);
 
     /// <summary>
-    /// Gets optional caching settings for successful transpilations. When <see langword="null"/>, an
-    /// internal bounded in-memory cache is used with no disk storage.
+    /// Gets the cache to use for successful transpilations. When <see langword="null"/>,
+    /// <see cref="CudaTranspilationCache.Default"/> is used (256 entries in memory, nothing on disk).
     /// </summary>
-    public CudaTranspilationCacheOptions? Cache { get; init; }
+    public CudaTranspilationCache? Cache { get; init; }
 
     internal bool TranspileAttributedClassesOnly { get; init; }
 }

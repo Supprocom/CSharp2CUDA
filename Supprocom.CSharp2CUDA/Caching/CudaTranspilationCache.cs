@@ -10,6 +10,16 @@ namespace Supprocom.CSharp2CUDA;
 /// Thread-safe bounded in-memory cache with optional integrity-checked disk storage for successful
 /// C#-to-CUDA transpilations.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Nothing in <see cref="CudaTranspilationCacheOptions.DiskCacheDirectory"/> is ever deleted by CSharp2CUDA,
+/// so the caller is responsible for emptying that directory when desired.
+/// </para>
+/// <para>
+/// The cache entry checksum detects accidental damage, not tampering: whoever can write into
+/// <see cref="CudaTranspilationCacheOptions.DiskCacheDirectory"/> decides which CUDA output is returned.
+/// </para>
+/// </remarks>
 public sealed class CudaTranspilationCache
 {
     private static readonly Dictionary<string, DiagnosticDescriptor> DescriptorsById = BuildDescriptorMap();
@@ -25,16 +35,17 @@ public sealed class CudaTranspilationCache
     private long diskReadErrors;
     private long diskWriteErrors;
     private long corruptEntriesRejected;
+    private string? lastDiskError;
 
     public CudaTranspilationCache(CudaTranspilationCacheOptions? options = null)
     {
         var resolved = options ?? new CudaTranspilationCacheOptions();
-        if (resolved.EnableMemoryCache && resolved.MaxMemoryEntries <= 0)
+        if (resolved.MaxMemoryEntries < 0)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(options),
                 resolved.MaxMemoryEntries,
-                "MaxMemoryEntries must be greater than zero when EnableMemoryCache is true.");
+                "MaxMemoryEntries must be non-negative.");
         }
         if (resolved.DiskCacheDirectory is not null &&
             string.IsNullOrWhiteSpace(resolved.DiskCacheDirectory))
@@ -43,12 +54,20 @@ public sealed class CudaTranspilationCache
                 "DiskCacheDirectory must not be empty or whitespace when specified.",
                 nameof(options));
         }
+        if (resolved.ReadOnlyDiskCache && string.IsNullOrWhiteSpace(resolved.DiskCacheDirectory))
+        {
+            throw new ArgumentException(
+                "ReadOnlyDiskCache requires DiskCacheDirectory to be specified.",
+                nameof(options));
+        }
         Options = resolved;
     }
 
-    internal static CudaTranspilationCache Default { get; } = new();
+    public static CudaTranspilationCache Default { get; } = new();
 
     public CudaTranspilationCacheOptions Options { get; }
+
+    internal string? LastDiskError => Volatile.Read(ref lastDiskError);
 
     public CudaTranspilationCacheStatistics GetStatistics() => new(
         Interlocked.Read(ref memoryHits),
@@ -58,7 +77,7 @@ public sealed class CudaTranspilationCache
         Interlocked.Read(ref diskWriteErrors),
         Interlocked.Read(ref corruptEntriesRejected));
 
-    public void Clear()
+    public void ClearMemory()
     {
         lock (gate)
         {
@@ -70,29 +89,19 @@ public sealed class CudaTranspilationCache
     internal bool TryGet(
         string key,
         ImmutableArray<SyntaxTree> trees,
-        out CudaTranspilationResult result) =>
-        TryGet(
-            key,
-            trees,
-            Options.EnableMemoryCache,
-            Options.DiskCacheDirectory,
-            out result);
-
-    internal bool TryGet(
-        string key,
-        ImmutableArray<SyntaxTree> trees,
-        bool enableMemory,
-        string? diskDirectory,
-        out CudaTranspilationResult result)
+        out CudaTranspilationResult result,
+        out string? diskError)
     {
+        diskError = null;
+        var enableMemory = Options.MaxMemoryEntries > 0;
         if (enableMemory && TryReadMemory(key, trees, out result))
         {
             _ = Interlocked.Increment(ref memoryHits);
             return true;
         }
 
-        if (diskDirectory is not null &&
-            TryReadDisk(key, diskDirectory, trees, enableMemory, out result))
+        if (Options.DiskCacheDirectory is { } diskDirectory &&
+            TryReadDisk(key, diskDirectory, trees, enableMemory, out result, out diskError))
         {
             _ = Interlocked.Increment(ref diskHits);
             return true;
@@ -103,40 +112,31 @@ public sealed class CudaTranspilationCache
         return false;
     }
 
-    internal void Store(
+    internal string? Store(
         string key,
         CudaTranspilationResult result,
-        ImmutableArray<SyntaxTree> trees) =>
-        Store(
-            key,
-            result,
-            trees,
-            Options.EnableMemoryCache,
-            Options.DiskCacheDirectory,
-            Options.ReadOnlyDiskCache);
-
-    internal void Store(
-        string key,
-        CudaTranspilationResult result,
-        ImmutableArray<SyntaxTree> trees,
-        bool enableMemory,
-        string? diskDirectory,
-        bool readOnlyDisk)
+        ImmutableArray<SyntaxTree> trees)
     {
+        var enableMemory = Options.MaxMemoryEntries > 0;
+        var diskDirectory = Options.DiskCacheDirectory;
+        var readOnlyDisk = Options.ReadOnlyDiskCache;
         if (!result.Succeeded || (!enableMemory && (diskDirectory is null || readOnlyDisk)))
-            return;
+            return null;
 
         if (!TryCaptureEntry(result, trees, out var entry))
-            return;
+            return null;
 
         if (enableMemory)
             StoreMemory(key, entry);
 
         if (diskDirectory is not null && !readOnlyDisk &&
-            !CudaDiskCacheStore.TryWrite(diskDirectory, key, entry))
+            !CudaDiskCacheStore.TryWrite(diskDirectory, key, entry, out var errorReason))
         {
+            Volatile.Write(ref lastDiskError, errorReason);
             _ = Interlocked.Increment(ref diskWriteErrors);
+            return errorReason;
         }
+        return null;
     }
 
     private bool TryReadMemory(
@@ -166,9 +166,11 @@ public sealed class CudaTranspilationCache
         string diskDirectory,
         ImmutableArray<SyntaxTree> trees,
         bool populateMemory,
-        out CudaTranspilationResult result)
+        out CudaTranspilationResult result,
+        out string? diskError)
     {
-        var status = CudaDiskCacheStore.TryRead(diskDirectory, key, out var entry);
+        diskError = null;
+        var status = CudaDiskCacheStore.TryRead(diskDirectory, key, out var entry, out var errorReason);
         switch (status)
         {
             case CudaDiskCacheStore.ReadStatus.Hit:
@@ -184,7 +186,9 @@ public sealed class CudaTranspilationCache
                 _ = Interlocked.Increment(ref corruptEntriesRejected);
                 break;
             case CudaDiskCacheStore.ReadStatus.Error:
+                Volatile.Write(ref lastDiskError, errorReason);
                 _ = Interlocked.Increment(ref diskReadErrors);
+                diskError = errorReason;
                 break;
         }
         result = null!;
@@ -195,7 +199,7 @@ public sealed class CudaTranspilationCache
     {
         lock (gate)
         {
-            if (!Options.EnableMemoryCache)
+            if (Options.MaxMemoryEntries <= 0)
                 return;
 
             if (entries.TryGetValue(key, out var existing))
