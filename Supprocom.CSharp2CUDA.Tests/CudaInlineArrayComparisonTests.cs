@@ -126,6 +126,8 @@ public sealed class CudaInlineArrayComparisonTests
         "result[0] = (int*)(sbyte)0 < result ? 1 : 0;",
         "result[0] = (int*)(nint)0 < result ? 1 : 0;",
         "result[0] = (int*)(void*)0 < result ? 1 : 0;",
+        "result[0] = (int*)(int)'\\0' < result ? 1 : 0;",
+        "result[0] = (int*)(ushort)default(char) <= result ? 1 : 0;",
     };
 
     [Fact]

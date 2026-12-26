@@ -2251,6 +2251,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         IParameterSymbol parameter,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
+        RejectScopedAtomicRefArgument(operation, parameter);
         if (parameter.RefKind == RefKind.None)
         {
             RejectReadOnlyArgument(operation, parameter);

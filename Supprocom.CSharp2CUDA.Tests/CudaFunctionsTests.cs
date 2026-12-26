@@ -566,6 +566,46 @@ public sealed class CudaFunctionsTests
     }
 
     [Fact]
+    public void ScopedAtomicRefRefusedWhenPassedToReducedExtension()
+    {
+        var extSource = ModuleSource("""
+            public static class AtomicRefExtensions
+            {
+                public static int ReadExt(this CudaAtomicRef<int> r) => 0;
+            }
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* data)
+                {
+                    var a = new CudaAtomicRef<int>(ref data[0], CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+                    data[1] = a.ReadExt();
+                }
+            }
+            """);
+        var indexerSource = ModuleSource("""
+            public struct Holder
+            {
+                public int this[CudaAtomicRef<int> r] => 0;
+            }
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* data)
+                {
+                    Holder h = default;
+                    var a = new CudaAtomicRef<int>(ref data[0], CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+                    data[1] = h[a];
+                }
+            }
+            """);
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(extSource), "CS2CUDA005");
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(indexerSource), "CS2CUDA005");
+    }
+
+    [Fact]
     public void OptionalParametersEmitDefaultValues()
     {
         var source = ModuleSource("""

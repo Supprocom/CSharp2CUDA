@@ -930,6 +930,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         operand.ConstantValue is { HasValue: true, Value: var value } && value switch
         {
             null => true,
+            char character => character == '\0',
             sbyte number => number == 0,
             byte number => number == 0,
             short number => number == 0,

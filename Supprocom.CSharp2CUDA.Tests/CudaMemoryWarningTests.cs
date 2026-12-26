@@ -104,7 +104,7 @@ public sealed class CudaMemoryWarningTests
                 [CudaGlobal]
                 public static void K(int* result)
                 {
-                    Span<int> lanes = CudaCalls.sharedArray<int>("lanes", 16);
+                    Span<int> lanes = CudaCalls.sharedArray<int>("lanes_buf", 16);
                     lanes[16] = 3;
                     result[CudaCalls.threadIdx.x] = lanes[0];
                 }
@@ -112,7 +112,7 @@ public sealed class CudaMemoryWarningTests
             """);
         var result = CudaTestCompiler.Transpile(source);
         var warning = AssertSingleWarning(result, "CS2CUDA055");
-        Assert.Contains("'lanes' has 16 elements, and this writes element 16.", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Contains("'lanes_buf' has 16 elements, and this writes element 16.", warning.GetMessage(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -220,7 +220,7 @@ public sealed class CudaMemoryWarningTests
                 [CudaGlobal]
                 public static void K(int* result)
                 {
-                    ref int slot = ref CudaCalls.shared<int>("slot");
+                    ref int slot = ref CudaCalls.shared<int>("slot_val");
                     Span<int> dyn = CudaCalls.sharedDynamic<int>("dyn");
                     result[CudaCalls.threadIdx.x] = slot + dyn[0];
                 }
