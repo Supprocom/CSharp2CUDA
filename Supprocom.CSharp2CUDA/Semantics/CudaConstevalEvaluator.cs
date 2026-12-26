@@ -983,9 +983,10 @@ internal sealed class CudaConstevalEvaluator(Microsoft.CodeAnalysis.Compilation 
             return false;
         if (target == SpecialType.System_UInt64)
         {
-            if (isChecked && (d < 0.0 || d >= 18446744073709551616.0))
+            var truncated = Math.Truncate(d);
+            if (isChecked && (truncated < 0.0 || truncated >= 18446744073709551616.0))
                 return false;
-            output = unchecked((ulong)d);
+            output = truncated == 0.0 ? 0UL : unchecked((ulong)truncated);
             return true;
         }
         if (target == SpecialType.System_Int64)
