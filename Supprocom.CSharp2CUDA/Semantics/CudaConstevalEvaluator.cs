@@ -62,23 +62,84 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         return ExecuteMethod(method, env, null);
     }
 
-    public Result EvaluateConstructor(IObjectCreationOperation creation, IMethodSymbol constructor)
+    public Result EvaluateConstructor(
+        IObjectCreationOperation creation,
+        IMethodSymbol constructor,
+        Dictionary<ISymbol, object>? callerEnv = null,
+        StructValue? callerThis = null)
     {
-        if (creation.Type is not INamedTypeSymbol { IsValueType: true } structType || creation.Initializer is not null)
+        if (creation.Type is not INamedTypeSymbol { IsValueType: true } structType ||
+            creation.Initializer is not null ||
+            HasInlineArrayAttribute(structType))
+        {
             return Result.Unsupported();
+        }
         var env = new Dictionary<ISymbol, object>(SymbolEqualityComparer.Default);
-        if (!BindArguments(creation.Arguments, constructor, new Dictionary<ISymbol, object>(SymbolEqualityComparer.Default), null, env))
+        var argEnv = callerEnv ?? new Dictionary<ISymbol, object>(SymbolEqualityComparer.Default);
+        if (!BindArguments(creation.Arguments, constructor, argEnv, callerThis, env))
             return Result.NonConstant();
         var instance = new StructValue(structType);
-        foreach (var member in structType.GetMembers().OfType<IFieldSymbol>())
-        {
-            if (!member.IsStatic && !member.IsConst && TryGetDefaultValue(member.Type, out var defaultValue))
-                instance.Fields[member] = defaultValue;
-        }
+        if (!InitializeStructInstance(structType, instance))
+            return Result.Unsupported();
         var executed = ExecuteMethod(constructor, env, instance);
         return executed.Status == Status.Ok
             ? Result.Ok(instance, structType)
             : executed;
+    }
+
+    internal static bool HasInlineArrayAttribute(INamedTypeSymbol type) =>
+        type.GetAttributes().Any(static attribute =>
+            string.Equals(
+                attribute.AttributeClass?.ToDisplayString(),
+                "System.Runtime.CompilerServices.InlineArrayAttribute",
+                StringComparison.Ordinal));
+
+    private bool InitializeStructInstance(INamedTypeSymbol structType, StructValue instance)
+    {
+        var members = structType.GetMembers().OfType<IFieldSymbol>()
+            .Where(static field => !field.IsStatic && !field.IsConst)
+            .ToArray();
+        foreach (var member in members)
+        {
+            if (!TryCreateDefaultValue(member.Type, out var defaultValue, 0))
+                return false;
+            instance.Fields[member] = defaultValue;
+        }
+        foreach (var member in members)
+        {
+            if (!TryGetMemberInitializer(member, out var initExpr))
+                continue;
+            var model = compilation.GetSemanticModel(initExpr.SyntaxTree);
+            var op = model.GetOperation(initExpr);
+            if (op is null ||
+                !TryEvalExpression(op, new Dictionary<ISymbol, object>(SymbolEqualityComparer.Default), instance, out var value) ||
+                value is null ||
+                !TryConvertValue(value, member.Type, out var converted))
+            {
+                return false;
+            }
+            instance.Fields[member] = converted;
+        }
+        return true;
+    }
+
+    private static bool TryGetMemberInitializer(IFieldSymbol field, out ExpressionSyntax initializer)
+    {
+        if (field.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax
+            { Initializer.Value: { } fieldInit })
+        {
+            initializer = fieldInit;
+            return true;
+        }
+        if (field.AssociatedSymbol is IPropertySymbol property &&
+            property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is PropertyDeclarationSyntax
+            { Initializer.Value: { } propInit })
+        {
+            initializer = propInit;
+            return true;
+        }
+        initializer = null!;
+        return false;
     }
 
     public bool TryEvaluateConstant(IOperation operation, out object? value)
@@ -140,14 +201,24 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         Dictionary<ISymbol, object> env,
         StructValue? thisValue)
     {
-        if (++depth > MaxDepth || !TryGetMethodSyntax(method, out var syntax))
+        if (++depth > MaxDepth)
         {
             depth--;
             return Result.Unsupported();
         }
         try
         {
+            if (method.MethodKind == MethodKind.Constructor && method.IsImplicitlyDeclared && method.Parameters.IsEmpty)
+                return Result.Ok(null, method.ReturnType);
+            if (!TryGetMethodSyntax(method, out var syntax))
+                return Result.Unsupported();
             var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+            if (syntax is ConstructorDeclarationSyntax { Initializer: { } chained })
+            {
+                var chainedResult = ExecuteChainedConstructor(chained, model, env, thisValue);
+                if (chainedResult.Status != Status.Ok)
+                    return chainedResult;
+            }
             if (syntax is BaseMethodDeclarationSyntax { Body: { } block })
             {
                 object? returnValue = null;
@@ -174,6 +245,63 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         {
             depth--;
         }
+    }
+
+    private Result ExecuteChainedConstructor(
+        ConstructorInitializerSyntax initializer,
+        SemanticModel model,
+        Dictionary<ISymbol, object> callerEnv,
+        StructValue? thisValue)
+    {
+        if (thisValue is null ||
+            !initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword) ||
+            model.GetSymbolInfo(initializer).Symbol is not IMethodSymbol targetCtor)
+        {
+            return Result.Unsupported();
+        }
+        var calleeEnv = new Dictionary<ISymbol, object>(SymbolEqualityComparer.Default);
+        if (!BindSyntaxArguments(initializer.ArgumentList.Arguments, targetCtor, model, callerEnv, thisValue, calleeEnv))
+            return Result.Unsupported();
+        return ExecuteMethod(targetCtor, calleeEnv, thisValue);
+    }
+
+    private bool BindSyntaxArguments(
+        SeparatedSyntaxList<ArgumentSyntax> arguments,
+        IMethodSymbol method,
+        SemanticModel model,
+        Dictionary<ISymbol, object> callerEnv,
+        StructValue? callerThis,
+        Dictionary<ISymbol, object> calleeEnv)
+    {
+        var seen = new HashSet<int>();
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var argSyntax = arguments[index];
+            var parameter = argSyntax.NameColon is { Name.Identifier.ValueText: { } name }
+                ? method.Parameters.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.Ordinal))
+                : index < method.Parameters.Length ? method.Parameters[index] : null;
+            if (parameter is null || parameter.RefKind != RefKind.None)
+                return false;
+            var op = model.GetOperation(argSyntax.Expression);
+            if (op is null ||
+                !TryEvalExpression(op, callerEnv, callerThis, out var value) ||
+                value is null ||
+                !TryConvertValue(value, parameter.Type, out var converted))
+            {
+                return false;
+            }
+            seen.Add(parameter.Ordinal);
+            calleeEnv[parameter] = converted;
+        }
+        foreach (var parameter in method.Parameters)
+        {
+            if (seen.Contains(parameter.Ordinal))
+                continue;
+            if (!parameter.HasExplicitDefaultValue || parameter.ExplicitDefaultValue is null)
+                return false;
+            calleeEnv[parameter] = parameter.ExplicitDefaultValue;
+        }
+        return true;
     }
 
     private bool Step() => ++steps <= MaxSteps;
@@ -455,14 +583,14 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             ICompoundAssignmentOperation compound => TryEvalCompoundAssign(compound, env, thisValue, out value),
             IIncrementOrDecrementOperation inc => TryEvalIncrement(inc, env, thisValue, out value),
             IInvocationOperation call => TryEvalNestedCall(call, env, thisValue, out value),
-            IObjectCreationOperation creation => TryEvalNestedCreation(creation, out value),
+            IObjectCreationOperation creation => TryEvalNestedCreation(creation, env, thisValue, out value),
             _ => false
         };
     }
 
     private static bool TryEvalDefault(ITypeSymbol type, out object? value)
     {
-        if (TryGetDefaultValue(type, out var def))
+        if (TryCreateDefaultValue(type, out var def, 0))
         {
             value = def;
             return true;
@@ -505,7 +633,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             return false;
         if (!TryEvalExpression(conv.Operand, env, thisValue, out var inner) || inner is null)
             return false;
-        if (!TryConvertValue(inner, conv.Type, out var converted))
+        if (!TryConvertValue(inner, conv.Type, out var converted, conv.IsChecked))
             return false;
         value = converted;
         return true;
@@ -525,17 +653,17 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         }
         return unary.OperatorKind switch
         {
-            UnaryOperatorKind.Plus => TryConvertValueOut(operand, unary.Type, out value),
+            UnaryOperatorKind.Plus => TryConvertValueOut(operand, unary.Type, out value, unary.IsChecked),
             UnaryOperatorKind.Not when operand is bool b => (value = !b) is not null,
-            UnaryOperatorKind.Minus => TryNegate(operand, unary.Type, out value),
+            UnaryOperatorKind.Minus => TryNegate(operand, unary.Type, unary.IsChecked, out value),
             UnaryOperatorKind.BitwiseNegation => TryBitwiseNot(operand, unary.Type, out value),
             _ => false
         };
     }
 
-    private static bool TryConvertValueOut(object input, ITypeSymbol targetType, out object? value)
+    private static bool TryConvertValueOut(object input, ITypeSymbol targetType, out object? value, bool isChecked = false)
     {
-        if (TryConvertValue(input, targetType, out var converted))
+        if (TryConvertValue(input, targetType, out var converted, isChecked))
         {
             value = converted;
             return true;
@@ -577,7 +705,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         {
             return false;
         }
-        return TryApplyBinary(binary.OperatorKind, left, right, binary.Type, out value);
+        return TryApplyBinary(binary.OperatorKind, left, right, binary.Type, binary.IsChecked, out value);
     }
 
     private bool TryEvalConditional(
@@ -620,9 +748,9 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             return false;
         }
         var calcType = compound.InConversion.TypeSymbol ?? compound.Target.Type;
-        if (!TryApplyBinary(compound.OperatorKind, current, rhs, calcType, out var computed) || computed is null)
+        if (!TryApplyBinary(compound.OperatorKind, current, rhs, calcType, compound.IsChecked, out var computed) || computed is null)
             return false;
-        return TryAssignTarget(compound.Target, computed, env, thisValue, out value);
+        return TryAssignTarget(compound.Target, computed, env, thisValue, out value, compound.IsChecked);
     }
 
     private bool TryEvalIncrement(
@@ -638,9 +766,9 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             return false;
         }
         var op = inc.Kind == OperationKind.Increment ? BinaryOperatorKind.Add : BinaryOperatorKind.Subtract;
-        if (!TryApplyBinary(op, current, 1, inc.Target.Type, out var next) || next is null)
+        if (!TryApplyBinary(op, current, 1, inc.Target.Type, inc.IsChecked, out var next) || next is null)
             return false;
-        if (!TryAssignTarget(inc.Target, next, env, thisValue, out var assigned))
+        if (!TryAssignTarget(inc.Target, next, env, thisValue, out var assigned, inc.IsChecked))
             return false;
         value = inc.IsPostfix ? current : assigned;
         return true;
@@ -651,10 +779,11 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         object raw,
         Dictionary<ISymbol, object> env,
         StructValue? thisValue,
-        out object? assigned)
+        out object? assigned,
+        bool isChecked = false)
     {
         assigned = null;
-        if (target.Type is null || !TryConvertValue(raw, target.Type, out var converted))
+        if (target.Type is null || !TryConvertValue(raw, target.Type, out var converted, isChecked))
             return false;
         switch (target)
         {
@@ -695,12 +824,16 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         return true;
     }
 
-    private bool TryEvalNestedCreation(IObjectCreationOperation creation, out object? value)
+    private bool TryEvalNestedCreation(
+        IObjectCreationOperation creation,
+        Dictionary<ISymbol, object> env,
+        StructValue? thisValue,
+        out object? value)
     {
         value = null;
         if (creation.Constructor is null || !CudaFunctionsMetadata.IsConstevalMethod(creation.Constructor))
             return false;
-        var executed = EvaluateConstructor(creation, creation.Constructor);
+        var executed = EvaluateConstructor(creation, creation.Constructor, env, thisValue);
         if (executed.Status != Status.Ok)
             return false;
         value = executed.Value;
@@ -717,6 +850,38 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         }
         syntax = source.GetSyntax();
         return syntax is BaseMethodDeclarationSyntax;
+    }
+
+    private static bool TryCreateDefaultValue(ITypeSymbol type, out object value, int nestingDepth)
+    {
+        if (nestingDepth > MaxDepth)
+        {
+            value = null!;
+            return false;
+        }
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } structType)
+        {
+            if (HasInlineArrayAttribute(structType))
+            {
+                value = null!;
+                return false;
+            }
+            var nested = new StructValue(structType);
+            foreach (var field in structType.GetMembers().OfType<IFieldSymbol>())
+            {
+                if (field.IsStatic || field.IsConst)
+                    continue;
+                if (!TryCreateDefaultValue(field.Type, out var fieldDefault, nestingDepth + 1))
+                {
+                    value = null!;
+                    return false;
+                }
+                nested.Fields[field] = fieldDefault;
+            }
+            value = nested;
+            return true;
+        }
+        return TryGetDefaultValue(type, out value);
     }
 
     private static bool TryGetDefaultValue(ITypeSymbol type, out object value)
@@ -745,7 +910,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
     private static object GetDefaultEnum(INamedTypeSymbol underlying) =>
         TryGetDefaultValue(underlying, out var value) ? value : 0;
 
-    private static bool TryConvertValue(object input, ITypeSymbol targetType, out object output)
+    private static bool TryConvertValue(object input, ITypeSymbol targetType, out object output, bool isChecked = false)
     {
         output = null!;
         if (input is StructValue structValue)
@@ -779,19 +944,105 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             output = ConvertToDouble(input);
             return true;
         }
-        return TryConvertInteger(input, effective, out output);
+        return TryConvertInteger(input, effective, out output, isChecked);
     }
 
-    private static bool TryConvertInteger(object input, SpecialType target, out object output)
+    private static bool TryConvertInteger(object input, SpecialType target, out object output, bool isChecked)
     {
         output = null!;
         if (input is float f)
-            return float.IsFinite(f) && TryBoxFromLong(unchecked((long)f), target, out output);
+            return TryConvertDoubleToInteger(f, target, out output, isChecked);
         if (input is double d)
-            return double.IsFinite(d) && TryBoxFromLong(unchecked((long)d), target, out output);
+            return TryConvertDoubleToInteger(d, target, out output, isChecked);
         if (input is ulong u)
-            return TryBoxFromULong(u, target, out output);
-        return TryBoxFromLong(Convert.ToInt64(input, CultureInfo.InvariantCulture), target, out output);
+            return isChecked ? TryBoxFromULongChecked(u, target, out output) : TryBoxFromULong(u, target, out output);
+        var l = Convert.ToInt64(input, CultureInfo.InvariantCulture);
+        return isChecked ? TryBoxFromLongChecked(l, target, out output) : TryBoxFromLong(l, target, out output);
+    }
+
+    private static bool TryConvertDoubleToInteger(double d, SpecialType target, out object output, bool isChecked)
+    {
+        output = null!;
+        if (!double.IsFinite(d))
+            return false;
+        if (target == SpecialType.System_UInt64)
+        {
+            if (isChecked && (d < 0.0 || d >= 18446744073709551616.0))
+                return false;
+            output = unchecked((ulong)d);
+            return true;
+        }
+        if (target == SpecialType.System_Int64)
+        {
+            if (isChecked && (d < -9223372036854775808.0 || d >= 9223372036854775808.0))
+                return false;
+            output = unchecked((long)d);
+            return true;
+        }
+        if (isChecked)
+        {
+            try
+            {
+                return TryBoxFromLongChecked(checked((long)d), target, out output);
+            }
+            catch (OverflowException)
+            {
+                return false;
+            }
+        }
+        return TryBoxFromLong(unchecked((long)d), target, out output);
+    }
+
+    private static bool TryBoxFromLongChecked(long v, SpecialType target, out object output)
+    {
+        output = null!;
+        try
+        {
+            output = target switch
+            {
+                SpecialType.System_SByte => checked((sbyte)v),
+                SpecialType.System_Byte => checked((byte)v),
+                SpecialType.System_Int16 => checked((short)v),
+                SpecialType.System_UInt16 => checked((ushort)v),
+                SpecialType.System_Char => checked((char)v),
+                SpecialType.System_Int32 => checked((int)v),
+                SpecialType.System_UInt32 => checked((uint)v),
+                SpecialType.System_Int64 => v,
+                SpecialType.System_UInt64 => checked((ulong)v),
+                _ => null!
+            };
+            return output is not null;
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryBoxFromULongChecked(ulong v, SpecialType target, out object output)
+    {
+        output = null!;
+        try
+        {
+            output = target switch
+            {
+                SpecialType.System_SByte => checked((sbyte)v),
+                SpecialType.System_Byte => checked((byte)v),
+                SpecialType.System_Int16 => checked((short)v),
+                SpecialType.System_UInt16 => checked((ushort)v),
+                SpecialType.System_Char => checked((char)v),
+                SpecialType.System_Int32 => checked((int)v),
+                SpecialType.System_UInt32 => checked((uint)v),
+                SpecialType.System_Int64 => checked((long)v),
+                SpecialType.System_UInt64 => v,
+                _ => null!
+            };
+            return output is not null;
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
     }
 
     private static bool TryBoxFromLong(long v, SpecialType target, out object output)
@@ -846,16 +1097,38 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         _ => Convert.ToInt64(input, CultureInfo.InvariantCulture)
     };
 
-    private static bool TryNegate(object operand, ITypeSymbol targetType, out object? value)
+    private static bool TryNegate(object operand, ITypeSymbol targetType, bool isChecked, out object? value)
     {
-        value = operand switch
+        if (isChecked)
         {
-            float f => -f,
-            double d => -d,
-            ulong => null,
-            _ => unchecked(-Convert.ToInt64(operand, CultureInfo.InvariantCulture))
-        };
-        if (value is null || !TryConvertValue(value, targetType, out var converted))
+            try
+            {
+                value = operand switch
+                {
+                    float f => -f,
+                    double d => -d,
+                    ulong => null,
+                    int i => checked(-i),
+                    _ => checked(-Convert.ToInt64(operand, CultureInfo.InvariantCulture))
+                };
+            }
+            catch (OverflowException)
+            {
+                value = null;
+                return false;
+            }
+        }
+        else
+        {
+            value = operand switch
+            {
+                float f => -f,
+                double d => -d,
+                ulong => null,
+                _ => unchecked(-Convert.ToInt64(operand, CultureInfo.InvariantCulture))
+            };
+        }
+        if (value is null || !TryConvertValue(value, targetType, out var converted, isChecked))
             return false;
         value = converted;
         return true;
@@ -880,6 +1153,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         object left,
         object right,
         ITypeSymbol resultType,
+        bool isChecked,
         out object? value)
     {
         value = null;
@@ -890,8 +1164,8 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         if (left is float || right is float)
             return TryApplyFloatBinary(kind, ConvertToFloat(left), ConvertToFloat(right), resultType, out value);
         if (left is ulong || right is ulong || (left is uint && right is uint))
-            return TryApplyUnsignedBinary(kind, ToULong(left), ToULong(right), resultType, out value);
-        return TryApplySignedBinary(kind, ToLong(left), ToLong(right), resultType, out value);
+            return TryApplyUnsignedBinary(kind, ToULong(left), ToULong(right), resultType, isChecked, out value);
+        return TryApplySignedBinary(kind, ToLong(left), ToLong(right), resultType, isChecked, out value);
     }
 
     private static bool TryApplyBoolBinary(BinaryOperatorKind kind, bool l, bool r, out object? value)
@@ -967,6 +1241,7 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         ulong l,
         ulong r,
         ITypeSymbol resultType,
+        bool isChecked,
         out object? value)
     {
         if (kind is BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder && r == 0)
@@ -974,30 +1249,67 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
             value = null;
             return false;
         }
-        var shiftMask = resultType.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64 ? 63UL : 31UL;
-        value = kind switch
+        var is64 = resultType.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
+        var shiftMask = is64 ? 63UL : 31UL;
+        if (isChecked && kind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply)
         {
-            BinaryOperatorKind.Add => unchecked(l + r),
-            BinaryOperatorKind.Subtract => unchecked(l - r),
-            BinaryOperatorKind.Multiply => unchecked(l * r),
-            BinaryOperatorKind.Divide => l / r,
-            BinaryOperatorKind.Remainder => l % r,
-            BinaryOperatorKind.And => l & r,
-            BinaryOperatorKind.Or => l | r,
-            BinaryOperatorKind.ExclusiveOr => l ^ r,
-            BinaryOperatorKind.LeftShift => l << (int)(r & shiftMask),
-            BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift => l >> (int)(r & shiftMask),
-            BinaryOperatorKind.Equals => l == r,
-            BinaryOperatorKind.NotEquals => l != r,
-            BinaryOperatorKind.LessThan => l < r,
-            BinaryOperatorKind.LessThanOrEqual => l <= r,
-            BinaryOperatorKind.GreaterThan => l > r,
-            BinaryOperatorKind.GreaterThanOrEqual => l >= r,
-            _ => null
-        };
+            if (!TryCheckedUnsignedArithmetic(kind, l, r, is64, out value))
+                return false;
+        }
+        else
+        {
+            value = kind switch
+            {
+                BinaryOperatorKind.Add => unchecked(l + r),
+                BinaryOperatorKind.Subtract => unchecked(l - r),
+                BinaryOperatorKind.Multiply => unchecked(l * r),
+                BinaryOperatorKind.Divide => l / r,
+                BinaryOperatorKind.Remainder => l % r,
+                BinaryOperatorKind.And => l & r,
+                BinaryOperatorKind.Or => l | r,
+                BinaryOperatorKind.ExclusiveOr => l ^ r,
+                BinaryOperatorKind.LeftShift => l << (int)(r & shiftMask),
+                BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift => l >> (int)(r & shiftMask),
+                BinaryOperatorKind.Equals => l == r,
+                BinaryOperatorKind.NotEquals => l != r,
+                BinaryOperatorKind.LessThan => l < r,
+                BinaryOperatorKind.LessThanOrEqual => l <= r,
+                BinaryOperatorKind.GreaterThan => l > r,
+                BinaryOperatorKind.GreaterThanOrEqual => l >= r,
+                _ => null
+            };
+        }
         if (value is null || value is bool)
             return value is not null;
-        return TryConvertValueOut(value, resultType, out value);
+        return TryConvertValueOut(value, resultType, out value, isChecked);
+    }
+
+    private static bool TryCheckedUnsignedArithmetic(
+        BinaryOperatorKind kind,
+        ulong l,
+        ulong r,
+        bool is64,
+        out object? value)
+    {
+        value = null;
+        try
+        {
+            value = (is64, kind) switch
+            {
+                (true, BinaryOperatorKind.Add) => checked(l + r),
+                (true, BinaryOperatorKind.Subtract) => checked(l - r),
+                (true, BinaryOperatorKind.Multiply) => checked(l * r),
+                (false, BinaryOperatorKind.Add) => checked((uint)l + (uint)r),
+                (false, BinaryOperatorKind.Subtract) => checked((uint)l - (uint)r),
+                (false, BinaryOperatorKind.Multiply) => checked((uint)l * (uint)r),
+                _ => null
+            };
+            return value is not null;
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
     }
 
     private static bool TryApplySignedBinary(
@@ -1005,40 +1317,79 @@ internal sealed class CudaConstevalEvaluator(Compilation compilation)
         long l,
         long r,
         ITypeSymbol resultType,
+        bool isChecked,
         out object? value)
     {
+        var is64 = resultType.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
         if (kind is BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder &&
-            (r == 0 || (l == long.MinValue && r == -1 && resultType.SpecialType == SpecialType.System_Int64)))
+            (r == 0 ||
+             (is64 && l == long.MinValue && r == -1) ||
+             (isChecked && !is64 && l == int.MinValue && r == -1)))
         {
             value = null;
             return false;
         }
-        var is64 = resultType.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
         var shift = (int)(r & (is64 ? 63 : 31));
-        value = kind switch
+        if (isChecked && kind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply)
         {
-            BinaryOperatorKind.Add => unchecked(l + r),
-            BinaryOperatorKind.Subtract => unchecked(l - r),
-            BinaryOperatorKind.Multiply => unchecked(l * r),
-            BinaryOperatorKind.Divide => l / r,
-            BinaryOperatorKind.Remainder => l % r,
-            BinaryOperatorKind.And => l & r,
-            BinaryOperatorKind.Or => l | r,
-            BinaryOperatorKind.ExclusiveOr => l ^ r,
-            BinaryOperatorKind.LeftShift => l << shift,
-            BinaryOperatorKind.RightShift => l >> shift,
-            BinaryOperatorKind.UnsignedRightShift => is64 ? unchecked((long)((ulong)l >> shift)) : (long)((uint)l >> shift),
-            BinaryOperatorKind.Equals => l == r,
-            BinaryOperatorKind.NotEquals => l != r,
-            BinaryOperatorKind.LessThan => l < r,
-            BinaryOperatorKind.LessThanOrEqual => l <= r,
-            BinaryOperatorKind.GreaterThan => l > r,
-            BinaryOperatorKind.GreaterThanOrEqual => l >= r,
-            _ => null
-        };
+            if (!TryCheckedSignedArithmetic(kind, l, r, is64, out value))
+                return false;
+        }
+        else
+        {
+            value = kind switch
+            {
+                BinaryOperatorKind.Add => unchecked(l + r),
+                BinaryOperatorKind.Subtract => unchecked(l - r),
+                BinaryOperatorKind.Multiply => unchecked(l * r),
+                BinaryOperatorKind.Divide => l / r,
+                BinaryOperatorKind.Remainder => l % r,
+                BinaryOperatorKind.And => l & r,
+                BinaryOperatorKind.Or => l | r,
+                BinaryOperatorKind.ExclusiveOr => l ^ r,
+                BinaryOperatorKind.LeftShift => l << shift,
+                BinaryOperatorKind.RightShift => l >> shift,
+                BinaryOperatorKind.UnsignedRightShift => is64 ? unchecked((long)((ulong)l >> shift)) : (long)((uint)l >> shift),
+                BinaryOperatorKind.Equals => l == r,
+                BinaryOperatorKind.NotEquals => l != r,
+                BinaryOperatorKind.LessThan => l < r,
+                BinaryOperatorKind.LessThanOrEqual => l <= r,
+                BinaryOperatorKind.GreaterThan => l > r,
+                BinaryOperatorKind.GreaterThanOrEqual => l >= r,
+                _ => null
+            };
+        }
         if (value is null || value is bool)
             return value is not null;
-        return TryConvertValueOut(value, resultType, out value);
+        return TryConvertValueOut(value, resultType, out value, isChecked);
+    }
+
+    private static bool TryCheckedSignedArithmetic(
+        BinaryOperatorKind kind,
+        long l,
+        long r,
+        bool is64,
+        out object? value)
+    {
+        value = null;
+        try
+        {
+            value = (is64, kind) switch
+            {
+                (true, BinaryOperatorKind.Add) => checked(l + r),
+                (true, BinaryOperatorKind.Subtract) => checked(l - r),
+                (true, BinaryOperatorKind.Multiply) => checked(l * r),
+                (false, BinaryOperatorKind.Add) => checked((int)l + (int)r),
+                (false, BinaryOperatorKind.Subtract) => checked((int)l - (int)r),
+                (false, BinaryOperatorKind.Multiply) => checked((int)l * (int)r),
+                _ => null
+            };
+            return value is not null;
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
     }
 
     private static long ToLong(object value) => value is ulong u

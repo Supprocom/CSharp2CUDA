@@ -241,4 +241,273 @@ public sealed class CudaConstevalTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("my_kernel_op<8>(", result.Source, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ConstevalConstructorRunsFieldInitializersAndChainedThis()
+    {
+        var source = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            public struct S
+            {
+                public int X = 5;
+                public int Y;
+
+                [CudaConsteval]
+                public S(int y)
+                {
+                    Y = y;
+                }
+
+                [CudaConsteval]
+                public S(int y, int extra) : this(y + extra)
+                {
+                }
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class ChainedCtorModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output)
+                {
+                    S a = new S(3);
+                    S b = new S(3, 4);
+                    output[0] = a.X + a.Y + b.X + b.Y;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("S{ 5, 3 }", result.Source, StringComparison.Ordinal);
+        Assert.Contains("S{ 5, 7 }", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConstevalMethodCallingConstevalConstructorPassesArguments()
+    {
+        var source = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            public struct Pair
+            {
+                public int First;
+                public int Second;
+
+                [CudaConsteval]
+                public Pair(int first, int second)
+                {
+                    First = first;
+                    Second = second;
+                }
+            }
+
+            internal static class ConstFactory
+            {
+                [CudaConsteval]
+                public static Pair Make(int a) => new Pair(a, 2);
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class NestedCtorModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output)
+                {
+                    Pair p = ConstFactory.Make(4);
+                    output[0] = p.First + p.Second;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("Pair{ 4, 2 }", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConstevalDoubleToUInt64AboveInt64MaxPreservesValue()
+    {
+        var source = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            internal static class ConstCast
+            {
+                [CudaConsteval]
+                public static ulong Convert(double value) => unchecked((ulong)value);
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class ULongCastModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(ulong* output)
+                {
+                    output[0] = ConstCast.Convert(1.0e19);
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("10000000000000000000ull", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConstevalCheckedOverflowIsRefusedWithCs2Cuda005()
+    {
+        var source = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            internal static class ConstChecked
+            {
+                [CudaConsteval]
+                public static int AddOne(int value) => checked(value + 1);
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class CheckedOverflowModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output)
+                {
+                    output[0] = ConstChecked.AddOne(int.MaxValue);
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Fact]
+    public void ConstevalConstructorDefaultsNestedStruct()
+    {
+        var source = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            public struct Inner
+            {
+                public int Value;
+            }
+
+            public struct Outer
+            {
+                public Inner Nested;
+                public int Tag;
+
+                [CudaConsteval]
+                public Outer(int tag)
+                {
+                    Tag = tag;
+                }
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class NestedDefaultModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output)
+                {
+                    Outer o = new Outer(9);
+                    output[0] = o.Tag;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("Outer{ Inner{ 0 }, 9 }", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConstevalTemplateArgumentFormatsFloatSuffixAndRejectsNegativeZero()
+    {
+        var okSource = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            namespace Supprocom.CSharp2CUDA.Functions
+            {
+                public static class CudaCalls
+                {
+                    [CudaName("my_float_op")]
+                    public static float Op([CudaTemplateArgument] float scale, float x) => x;
+                }
+            }
+
+            internal static class ConstFloat
+            {
+                [CudaConsteval]
+                public static float NegZero() => -0.0f;
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class FloatTemplateOkModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(float* output, float x)
+                {
+                    output[0] = CudaCalls.Op(1.5f, x);
+                }
+            }
+            """;
+        var ok = CudaTestCompiler.Transpile(okSource, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(ok.Succeeded, string.Join(Environment.NewLine, ok.Diagnostics));
+        Assert.Contains("my_float_op<1.5f>(", ok.Source, StringComparison.Ordinal);
+
+        var badSource = $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{AttributeStub}}
+
+            namespace Supprocom.CSharp2CUDA.Functions
+            {
+                public static class CudaCalls
+                {
+                    [CudaName("my_float_op")]
+                    public static float Op([CudaTemplateArgument] float scale, float x) => x;
+                }
+            }
+
+            internal static class ConstFloat
+            {
+                [CudaConsteval]
+                public static float NegZero() => -0.0f;
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class FloatTemplateBadModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(float* output, float x)
+                {
+                    output[0] = CudaCalls.Op(ConstFloat.NegZero(), x);
+                }
+            }
+            """;
+        var bad = CudaTestCompiler.Transpile(badSource);
+        CudaTestCompiler.AssertRefused(bad, "CS2CUDA072");
+    }
 }

@@ -205,8 +205,15 @@ internal static partial class CudaFunctionsMetadata
         type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
         IsInFunctionsNamespace(named) &&
         TryGetCudaName(named, out var name) &&
-        name is "__nv_bfloat16" or "__half2" or "__nv_bfloat162" or
-            "__half_raw" or "__half2_raw" or "__nv_bfloat16_raw" or "__nv_bfloat162_raw";
+        name is "__nv_bfloat16" or "__half2" or "__nv_bfloat162";
+
+    public static bool IsFunctionsRawHalfConversion(IMethodSymbol? method) =>
+        method is { MethodKind: MethodKind.Conversion } &&
+        IsInFunctionsNamespace(method.ContainingType) &&
+        TryGetCudaName(method.ContainingType, out var name) &&
+        string.Equals(name, "__half_raw", StringComparison.Ordinal) &&
+        (IsHalf(method.ReturnType) ||
+         (method.Parameters.Length == 1 && IsHalf(method.Parameters[0].Type)));
 
     public static bool IsFunctionsBuiltInOperator(IMethodSymbol? method) =>
         method is { MethodKind: MethodKind.UserDefinedOperator } &&

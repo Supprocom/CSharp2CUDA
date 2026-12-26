@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -134,11 +135,15 @@ internal sealed partial class CudaEmissionPlan
             } symbol ||
             symbol.Type is IArrayTypeSymbol ||
             !symbol.Type.IsUnmanagedType ||
+            symbol.ContainingType.StaticConstructors.Any(static ctor =>
+                !ctor.IsImplicitlyDeclared || !ctor.DeclaringSyntaxReferences.IsEmpty) ||
+            !IsFileScopeConstantValue(model.GetConstantValue(initializer)) ||
             !TryFormatScalarInitializer(initializer, model, symbol.Type, out var literal))
         {
             return false;
         }
-        var name = RegisterIdentifier(symbol, variable.Identifier.ValueText, variable.Identifier.GetLocation());
+        var qualifiedName = BuildQualifiedStaticReadOnlyName(symbol, variable.Identifier.ValueText);
+        var name = RegisterIdentifier(symbol, qualifiedName, variable.Identifier.GetLocation());
         var entry = new CudaDeviceVariablePlan(
             syntax,
             variable,
@@ -150,6 +155,28 @@ internal sealed partial class CudaEmissionPlan
         pendingDeviceVariables.Add(entry);
         deviceVariablePlans[symbol] = entry;
         return true;
+    }
+
+    private static bool IsFileScopeConstantValue(Optional<object?> constant) =>
+        constant.HasValue && constant.Value switch
+        {
+            float f => float.IsFinite(f) && BitConverter.SingleToUInt32Bits(f) != 0x80000000u,
+            double d => double.IsFinite(d) && BitConverter.DoubleToUInt64Bits(d) != 0x8000000000000000ul,
+            _ => true
+        };
+
+    private string BuildQualifiedStaticReadOnlyName(IFieldSymbol symbol, string fieldName)
+    {
+        var parts = new Stack<string>();
+        parts.Push(NormalizeIdentifierPart(fieldName));
+        for (var owner = symbol.ContainingType; owner is not null; owner = owner.ContainingType)
+            parts.Push(NormalizeIdentifierPart(owner.Name));
+        var baseName = string.Join("_", parts);
+        var taken = identifierNames.Values.ToHashSet(StringComparer.Ordinal);
+        var candidate = baseName;
+        for (var suffix = 2; taken.Contains(candidate); suffix++)
+            candidate = $"{baseName}_{suffix.ToString(CultureInfo.InvariantCulture)}";
+        return candidate;
     }
 
     private void RegisterDeviceScalarVariable(

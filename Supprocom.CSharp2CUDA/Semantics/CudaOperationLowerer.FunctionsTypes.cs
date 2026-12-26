@@ -62,21 +62,13 @@ internal sealed partial class CudaOperationLowerer
         }
         if (evaluated.Value is CudaConstevalEvaluator.StructValue structValue)
         {
-            var typeName = FormatType(structValue.Type, false, location);
-            var fields = GetOrderedInstanceFields(structValue.Type);
-            var values = new List<string>(fields.Length);
-            foreach (var field in fields)
-            {
-                values.Add(structValue.Fields.TryGetValue(field, out var fieldVal)
-                    ? FormatConstant(fieldVal, field.Type)
-                    : "0");
-            }
-            return ValueExpression(new CudaValueIr(
-                $"{typeName}{{ {string.Join(", ", values)} }}",
-                structValue.Type,
-                CudaEffectIr.None,
-                true,
-                location));
+            if (TryFormatConstevalStruct(structValue, location, out var formatted))
+                return ValueExpression(new CudaValueIr(formatted, structValue.Type, CudaEffectIr.None, true, location));
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedSyntax,
+                location,
+                targetMethod.Name));
+            return InvalidExpression(location);
         }
         var targetType = ResolveType(evaluated.Type) ?? evaluated.Type;
         plan.RecordFunctionsTypeHeaders(targetType);
@@ -86,6 +78,45 @@ internal sealed partial class CudaOperationLowerer
             CudaEffectIr.None,
             true,
             location));
+    }
+
+    private bool TryFormatConstevalStruct(
+        CudaConstevalEvaluator.StructValue structValue,
+        Location location,
+        out string formatted)
+    {
+        formatted = string.Empty;
+        if (CudaConstevalEvaluator.HasInlineArrayAttribute(structValue.Type))
+            return false;
+        var typeName = FormatType(structValue.Type, false, location);
+        var fields = GetOrderedInstanceFields(structValue.Type);
+        var values = new List<string>(fields.Length);
+        foreach (var field in fields)
+        {
+            if (structValue.Fields.TryGetValue(field, out var fieldVal))
+            {
+                if (fieldVal is CudaConstevalEvaluator.StructValue nested)
+                {
+                    if (!TryFormatConstevalStruct(nested, location, out var nestedFormatted))
+                        return false;
+                    values.Add(nestedFormatted);
+                }
+                else
+                {
+                    values.Add(FormatConstant(fieldVal, field.Type));
+                }
+            }
+            else if (field.Type.TypeKind == TypeKind.Struct && field.Type.SpecialType == SpecialType.None)
+            {
+                values.Add($"{FormatType(field.Type, false, location)}{{}}");
+            }
+            else
+            {
+                values.Add("0");
+            }
+        }
+        formatted = $"{typeName}{{ {string.Join(", ", values)} }}";
+        return true;
     }
 
     private IFieldSymbol[] GetOrderedInstanceFields(INamedTypeSymbol type)
@@ -167,7 +198,8 @@ internal sealed partial class CudaOperationLowerer
             explicitTarget = parsed;
         }
         if (explicitTarget is null &&
-            !CudaFunctionsMetadata.IsFunctionsBuiltInOperatorType(method.ContainingType))
+            !CudaFunctionsMetadata.IsFunctionsBuiltInOperatorType(method.ContainingType) &&
+            !CudaFunctionsMetadata.IsFunctionsRawHalfConversion(method))
         {
             return false;
         }
@@ -284,9 +316,9 @@ internal sealed partial class CudaOperationLowerer
         }
         else
         {
-            var intType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
+            var boolType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean);
             prefix.Add(new CudaIfStatementIr(
-                ValueExpression(new CudaValueIr($"({countCode} < 0)", intType, CudaEffectIr.None, false, location)),
+                ValueExpression(new CudaValueIr($"({countCode} < 0)", boolType, CudaEffectIr.None, false, location)),
                 new CudaTrapStatementIr(location),
                 null,
                 location));
@@ -412,8 +444,26 @@ internal sealed partial class CudaOperationLowerer
         {
             return false;
         }
+        if (IsInsideLoop(syntax))
+        {
+            ReportUnsupported(syntax);
+            result = new CudaStatementGroupIr([], syntax.GetLocation());
+            return true;
+        }
         result = BuildRuntimeStackAllocStatements(syntax, local, elementType, readOnly, stackElement, stackSize);
         return true;
+    }
+
+    private static bool IsInsideLoop(SyntaxNode node)
+    {
+        for (var current = node.Parent; current is not null; current = current.Parent)
+        {
+            if (current is LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax or BaseMethodDeclarationSyntax)
+                return false;
+            if (current is ForStatementSyntax or CommonForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax)
+                return true;
+        }
+        return false;
     }
 
     private CudaStatementGroupIr BuildRuntimeStackAllocStatements(
@@ -428,15 +478,16 @@ internal sealed partial class CudaOperationLowerer
         var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var loweredSize = LowerExpression(stackSize);
         statements.AddRange(loweredSize.Prefix);
-        var countType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
+        var boolType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean);
         var countName = DeclareTemporary("int", loweredSize.Value, statements);
         statements.Add(new CudaIfStatementIr(
-            ValueExpression(new CudaValueIr($"({countName} < 0)", countType, CudaEffectIr.None, false, location)),
+            ValueExpression(new CudaValueIr($"({countName} < 0)", boolType, CudaEffectIr.None, false, location)),
             new CudaTrapStatementIr(location),
             null,
             location));
         var resolvedElement = ResolveType(elementType) ?? elementType;
         plan.RecordFunctionsTypeHeaders(resolvedElement);
+        plan.RequireSystemHeader("<alloca.h>");
         var elemTypeName = FormatType(resolvedElement, false, stackElement.GetLocation());
         var ptrName = NewTemporaryName() + "_alloca";
         var bytesExpr = $"((size_t)({countName})) * sizeof({elemTypeName})";
@@ -449,7 +500,7 @@ internal sealed partial class CudaOperationLowerer
         if (!CudaEmissionPlan.IsSkipLocalsInit(local))
         {
             statements.Add(new CudaIfStatementIr(
-                ValueExpression(new CudaValueIr($"({countName} > 0)", countType, CudaEffectIr.None, false, location)),
+                ValueExpression(new CudaValueIr($"({countName} > 0)", boolType, CudaEffectIr.None, false, location)),
                 new CudaExpressionStatementIr(
                     ValueExpression(new CudaValueIr($"memset({ptrName}, 0, {bytesExpr})", null, CudaEffectIr.Call, false, location)),
                     location),

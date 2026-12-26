@@ -93,6 +93,7 @@ public sealed class CudaCLibraryLanguageTests
             """;
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("#include <alloca.h>", result.Source, StringComparison.Ordinal);
         Assert.Contains("< 0)", result.Source, StringComparison.Ordinal);
         Assert.Contains("asm volatile(\"trap;\");", result.Source, StringComparison.Ordinal);
         Assert.Contains("((int*)alloca(", result.Source, StringComparison.Ordinal);
@@ -121,10 +122,36 @@ public sealed class CudaCLibraryLanguageTests
             """;
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("#include <alloca.h>", result.Source, StringComparison.Ordinal);
         Assert.Contains("asm volatile(\"trap;\");", result.Source, StringComparison.Ordinal);
         Assert.Contains("((int*)alloca(", result.Source, StringComparison.Ordinal);
         Assert.Contains("sizeof(int)", result.Source, StringComparison.Ordinal);
         Assert.Contains("int* p = ", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RuntimeStackAllocInsideLoopIsRefusedWithCs2Cuda005()
+    {
+        const string source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class StackLoopModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output, int n)
+                {
+                    for (int i = 0; i < 2; i++)
+                    {
+                        Span<int> buf = stackalloc int[n];
+                        output[i] = buf[0];
+                    }
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     [Fact]
@@ -203,7 +230,60 @@ public sealed class CudaCLibraryLanguageTests
             """;
         var ok = CudaTestCompiler.Transpile(okSource, new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.True(ok.Succeeded, string.Join(Environment.NewLine, ok.Diagnostics));
-        Assert.Contains("__constant__ int Scale = 42;", ok.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__constant__ int Dynamic", ok.Source, StringComparison.Ordinal);
+        Assert.Contains("__constant__ int StaticReadOnlyModule_Scale = 42;", ok.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__constant__ int StaticReadOnlyModule_Dynamic", ok.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StaticReadOnlyScalarsQualifyNamesAndSkipStaticCtorAndNonConstantFloats()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class QualifiedReadOnlyModule
+            {
+                public struct FirstGroup
+                {
+                    public static readonly int Factor = 2;
+                    public int Dummy;
+                }
+
+                public struct SecondGroup
+                {
+                    public static readonly int Factor = 3;
+                    public int Dummy;
+                }
+
+                private static readonly double NegZero = -0.0;
+                private static readonly float NanValue = float.NaN;
+                private static readonly double InfValue = double.PositiveInfinity;
+
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output)
+                {
+                    output[0] = FirstGroup.Factor + SecondGroup.Factor;
+                }
+            }
+
+            [TranspileToCUDA]
+            public static class WithStaticCtor
+            {
+                public static readonly int Value = 5;
+
+                static WithStaticCtor()
+                {
+                    Value = 9;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("__constant__ int QualifiedReadOnlyModule_FirstGroup_Factor = 2;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__constant__ int QualifiedReadOnlyModule_SecondGroup_Factor = 3;", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("NegZero", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("NanValue", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("InfValue", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("WithStaticCtor_Value", result.Source, StringComparison.Ordinal);
     }
 }

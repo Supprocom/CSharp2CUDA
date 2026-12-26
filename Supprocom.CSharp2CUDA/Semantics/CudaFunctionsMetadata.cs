@@ -208,7 +208,7 @@ internal static partial class CudaFunctionsMetadata
             return false;
         if (IsCLongOrCULong(method.ContainingType))
             return true;
-        if (IsFunctionsBuiltInOperatorType(method.ContainingType))
+        if (IsFunctionsBuiltInOperatorType(method.ContainingType) || IsFunctionsRawHalfConversion(method))
             return true;
         return IsInFunctionsNamespace(method.ContainingType) &&
             TryGetCudaName(method, out var name) &&

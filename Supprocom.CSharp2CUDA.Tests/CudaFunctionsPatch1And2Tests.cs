@@ -409,7 +409,7 @@ public sealed class CudaFunctionsPatch1And2Tests
                     var h2 = CudaCalls.h2exp(CudaCalls.make_half2(h, h));
                     var bf = CudaCalls.__ldg(in bp[0]);
                     var bf2 = CudaCalls.make_bfloat162(bf, CudaCalls.CUDART_INF_BF16);
-                    bool same = a == b;
+                    bool same = a.x == b.x;
                     v.x = new System.Runtime.InteropServices.CLong(5);
                     if (same && sum.x > 0 && h2.x > (Half)0 && bf2.x == bf && v.x.Value == 5)
                         output[4] = 1;
@@ -450,14 +450,13 @@ public sealed class CudaFunctionsPatch1And2Tests
                 [CudaGlobal(Name = "k")]
                 public static void K(int* output, __half_raw a, __half_raw b)
                 {
-                    output[0] = a == b ? 1 : 0;
+                    output[0] = a.x == b.x ? 1 : 0;
                 }
             }
             """;
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("#include <cuda_fp16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((a) == (b))", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -477,13 +476,62 @@ public sealed class CudaFunctionsPatch1And2Tests
                 [CudaGlobal(Name = "k")]
                 public static void K(int* output, __nv_bfloat16_raw a, __nv_bfloat16_raw b)
                 {
-                    output[0] = a != b ? 1 : 0;
+                    output[0] = a.x != b.x ? 1 : 0;
                 }
             }
             """;
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("#include <cuda_bf16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((a) != (b))", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RawHalfEqualityOperatorIsRefused()
+    {
+        var source = $$"""
+            using System;
+            using System.Runtime.InteropServices;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{Stubs}}
+
+            [TranspileToCUDA]
+            public static unsafe class RawHalfOpRefusedModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output, __half_raw a, __half_raw b)
+                {
+                    output[0] = a == b ? 1 : 0;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.False(result.Succeeded);
+    }
+
+    [Fact]
+    public void RawBFloat16InequalityOperatorIsRefused()
+    {
+        var source = $$"""
+            using System;
+            using System.Runtime.InteropServices;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            {{Stubs}}
+
+            [TranspileToCUDA]
+            public static unsafe class RawBf16OpRefusedModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(int* output, __nv_bfloat16_raw a, __nv_bfloat16_raw b)
+                {
+                    output[0] = a != b ? 1 : 0;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.False(result.Succeeded);
     }
 }
