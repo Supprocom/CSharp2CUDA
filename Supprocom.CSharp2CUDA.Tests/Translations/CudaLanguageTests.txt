@@ -1,0 +1,1903 @@
+﻿Each entry holds the C# body passed to CudaLanguageTestHarness and the expected CUDA developer code (no #line directives, no pinned library helpers).
+
+=== case variadic
+--- C#
+[CudaDevice] static int Sum(params System.ReadOnlySpan<int> v) { int s = 0; foreach (var x in v) s = s * 10 + x; return s; }
+[CudaDevice] static long Run(int a, int b) => Sum(a, b, a);
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int Sum(csharp2cuda_readonly_array_view<int> v);
+
+__device__ long long Run(int a, int b)
+{
+    const int csharp2cuda_temp_0_params[3] = { a, b, a };
+    int csharp2cuda_temp_1 = Sum(csharp2cuda_readonly_array_view<int>(csharp2cuda_temp_0_params, 3, false));
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+__device__ int Sum(csharp2cuda_readonly_array_view<int> v)
+{
+    int s = 0;
+    {
+        csharp2cuda_readonly_array_view<int> csharp2cuda_temp_0 = v;
+        int csharp2cuda_temp_1 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_1 < csharp2cuda_temp_0.get_length())))
+                break;
+            int x = (csharp2cuda_temp_0)[csharp2cuda_temp_1];
+            int* csharp2cuda_temp_2 = &(s);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), x));
+            ++csharp2cuda_temp_1;
+        }
+    }
+    return s;
+}
+
+=== case fold_expression
+--- C#
+[CudaDevice] static int Digits(params System.ReadOnlySpan<int> v) { int s = 0; foreach (var x in v) s = s * 10 + x; return s; }
+[CudaDevice] static long Run(int a, int b) => Digits(a, b, a);
+--- CUDA
+__device__ int Digits(csharp2cuda_readonly_array_view<int> v);
+
+__device__ long long Run(int a, int b);
+
+__device__ int Digits(csharp2cuda_readonly_array_view<int> v)
+{
+    int s = 0;
+    {
+        csharp2cuda_readonly_array_view<int> csharp2cuda_temp_0 = v;
+        int csharp2cuda_temp_1 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_1 < csharp2cuda_temp_0.get_length())))
+                break;
+            int x = (csharp2cuda_temp_0)[csharp2cuda_temp_1];
+            int* csharp2cuda_temp_2 = &(s);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), x));
+            ++csharp2cuda_temp_1;
+        }
+    }
+    return s;
+}
+
+__device__ long long Run(int a, int b)
+{
+    const int csharp2cuda_temp_0_params[3] = { a, b, a };
+    int csharp2cuda_temp_1 = Digits(csharp2cuda_readonly_array_view<int>(csharp2cuda_temp_0_params, 3, false));
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+=== case constexpr
+--- C#
+const int K = 6 * 7;
+[CudaDevice] static int Sq(int x) => x * x;
+[CudaDevice] static long Run(int a, int b) => K + Sq(a);
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int Sq(int x);
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0 = Sq(a);
+    return ((long long)(csharp2cuda_i32_add(42, csharp2cuda_temp_0)));
+}
+
+__device__ int Sq(int x)
+{
+    return csharp2cuda_i32_mul(x, x);
+}
+
+=== case bitfield
+--- C#
+struct Bits
+{
+    uint v;
+    public int Lo { get => (int)(v << 29) >> 29; set => v = (v & ~7u) | ((uint)value & 7u); }
+    public uint Hi { get => (v >> 3) & 31u; set => v = (v & ~(31u << 3)) | ((value & 31u) << 3); }
+}
+[CudaDevice] static long Run(int a, int b) { var s = new Bits(); s.Lo = a; s.Hi = 33; return s.Lo * 100L + s.Hi; }
+--- CUDA
+struct Bits;
+
+struct Bits
+{
+    unsigned int v;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ unsigned int cs2cuda_global_namespace_Bits_get_Hi_c82c808783c84228(Bits* csharp2cuda_this);
+
+__device__ int cs2cuda_global_namespace_Bits_get_Lo_28e11c2219a435c2(Bits* csharp2cuda_this);
+
+__device__ void cs2cuda_global_namespace_Bits_set_Hi_601f948748d14674(Bits* csharp2cuda_this, unsigned int value);
+
+__device__ void cs2cuda_global_namespace_Bits_set_Lo_d60360227bacbdde(Bits* csharp2cuda_this, int value);
+
+__device__ long long Run(int a, int b)
+{
+    Bits s = Bits{};
+    Bits* csharp2cuda_temp_0 = &(s);
+    cs2cuda_global_namespace_Bits_set_Lo_d60360227bacbdde(csharp2cuda_temp_0, a);
+    a;
+    Bits* csharp2cuda_temp_1 = &(s);
+    cs2cuda_global_namespace_Bits_set_Hi_601f948748d14674(csharp2cuda_temp_1, ((unsigned int)(33)));
+    ((unsigned int)(33));
+    Bits* csharp2cuda_temp_2 = &(s);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_Bits_get_Lo_28e11c2219a435c2(csharp2cuda_temp_2);
+    long long csharp2cuda_temp_4 = csharp2cuda_i64_mul(((long long)(csharp2cuda_temp_3)), 100LL);
+    Bits* csharp2cuda_temp_5 = &(s);
+    unsigned int csharp2cuda_temp_6 = cs2cuda_global_namespace_Bits_get_Hi_c82c808783c84228(csharp2cuda_temp_5);
+    return csharp2cuda_i64_add(csharp2cuda_temp_4, ((long long)(csharp2cuda_temp_6)));
+}
+
+__device__ unsigned int cs2cuda_global_namespace_Bits_get_Hi_c82c808783c84228(Bits* csharp2cuda_this)
+{
+    unsigned int csharp2cuda_temp_0 = (*(csharp2cuda_this)).v;
+    return ((csharp2cuda_u32_shr(csharp2cuda_temp_0, 3)) & (31u));
+}
+
+__device__ int cs2cuda_global_namespace_Bits_get_Lo_28e11c2219a435c2(Bits* csharp2cuda_this)
+{
+    unsigned int csharp2cuda_temp_0 = (*(csharp2cuda_this)).v;
+    return csharp2cuda_i32_shr(csharp2cuda_i32_from_bits(csharp2cuda_u32_shl(csharp2cuda_temp_0, 29)), 29);
+}
+
+__device__ void cs2cuda_global_namespace_Bits_set_Hi_601f948748d14674(Bits* csharp2cuda_this, unsigned int value)
+{
+    unsigned int* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).v);
+    unsigned int csharp2cuda_temp_1 = (*(csharp2cuda_this)).v;
+    (*(csharp2cuda_temp_0) = ((((csharp2cuda_temp_1) & ((~(csharp2cuda_u32_shl(31u, 3)))))) | (csharp2cuda_u32_shl(((value) & (31u)), 3))));
+}
+
+__device__ void cs2cuda_global_namespace_Bits_set_Lo_d60360227bacbdde(Bits* csharp2cuda_this, int value)
+{
+    unsigned int* csharp2cuda_temp_0 = &((*(csharp2cuda_this)).v);
+    unsigned int csharp2cuda_temp_1 = (*(csharp2cuda_this)).v;
+    (*(csharp2cuda_temp_0) = ((((csharp2cuda_temp_1) & ((~(7u))))) | (((((unsigned int)(value))) & (7u)))));
+}
+
+=== case array_in_struct
+--- C#
+[System.Runtime.CompilerServices.InlineArray(4)] struct A4 { int e; }
+struct H { public A4 V; }
+[CudaDevice] static int Mod(H h) { h.V[0] = 99; return h.V[0]; }
+[CudaDevice] static long Run(int a, int b) { var h = new H(); h.V[0] = a; var g = h; g.V[0] = 7; int m = Mod(h); return h.V[0] * 10000 + g.V[0] * 100 + m; }
+--- CUDA
+struct A4;
+struct H;
+
+struct A4
+{
+    int e[4];
+};
+static_assert(sizeof(A4) == 16, "CUDA structure size mismatch");
+static_assert(alignof(A4) == 4, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(A4, e) == 0, "CUDA structure field offset mismatch");
+
+
+struct H
+{
+    A4 V;
+};
+static_assert(sizeof(H) == 16, "CUDA structure size mismatch");
+static_assert(alignof(H) == 4, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(H, V) == 0, "CUDA structure field offset mismatch");
+
+
+__device__ int Mod(H h);
+
+__device__ long long Run(int a, int b);
+
+__device__ int Mod(H h)
+{
+    int* csharp2cuda_temp_0 = &(((h).V).e[csharp2cuda_inline_index(0, 4)]);
+    (*(csharp2cuda_temp_0) = 99);
+    return ((h).V).e[csharp2cuda_inline_index(0, 4)];
+}
+
+__device__ long long Run(int a, int b)
+{
+    H h = H{};
+    int* csharp2cuda_temp_0 = &(((h).V).e[csharp2cuda_inline_index(0, 4)]);
+    (*(csharp2cuda_temp_0) = a);
+    H g = h;
+    int* csharp2cuda_temp_1 = &(((g).V).e[csharp2cuda_inline_index(0, 4)]);
+    (*(csharp2cuda_temp_1) = 7);
+    int m = Mod(h);
+    int csharp2cuda_temp_2 = ((h).V).e[csharp2cuda_inline_index(0, 4)];
+    int csharp2cuda_temp_3 = ((g).V).e[csharp2cuda_inline_index(0, 4)];
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 10000), csharp2cuda_i32_mul(csharp2cuda_temp_3, 100)), m)));
+}
+
+=== case placement_new
+--- C#
+struct P { public int X; public int Y; public P(int x, int y) { X = x; Y = y; } }
+[CudaDevice] static long Run(int a, int b) { System.Span<P> s = stackalloc P[2]; s[1] = new P(a, b); return s[0].X * 1000 + s[1].X * 10 + s[1].Y; }
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+    int Y;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ P cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int x, int y);
+
+__device__ long long Run(int a, int b)
+{
+    P csharp2cuda_temp_0_storage[2] = {};
+    csharp2cuda_array_view<P> s(csharp2cuda_temp_0_storage, 2, false);
+    P* csharp2cuda_temp_1 = &((s)[1]);
+    P csharp2cuda_temp_2 = cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(a, b);
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
+    int csharp2cuda_temp_3 = ((s)[0]).X;
+    int csharp2cuda_temp_4 = csharp2cuda_i32_mul(csharp2cuda_temp_3, 1000);
+    int csharp2cuda_temp_5 = ((s)[1]).X;
+    int csharp2cuda_temp_6 = csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_i32_mul(csharp2cuda_temp_5, 10));
+    int csharp2cuda_temp_7 = ((s)[1]).Y;
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_temp_6, csharp2cuda_temp_7)));
+}
+
+__device__ P cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int x, int y)
+{
+    P csharp2cuda_constructed = {};
+    int* csharp2cuda_temp_0 = &((csharp2cuda_constructed).X);
+    (*(csharp2cuda_temp_0) = x);
+    int* csharp2cuda_temp_1 = &((csharp2cuda_constructed).Y);
+    (*(csharp2cuda_temp_1) = y);
+    return csharp2cuda_constructed;
+}
+
+=== case designated_init
+--- C#
+struct P { public int X; public int Y; public int Z; }
+[CudaDevice] static long Run(int a, int b) { var p = new P { Z = a, X = 1 }; return p.X * 100 + p.Y * 10 + p.Z; }
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+    int Y;
+    int Z;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    P csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).Z);
+    (*(csharp2cuda_temp_1) = a);
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_2) = 1);
+    P p = csharp2cuda_temp_0;
+    int csharp2cuda_temp_3 = (p).X;
+    int csharp2cuda_temp_4 = (p).Y;
+    int csharp2cuda_temp_5 = (p).Z;
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 100), csharp2cuda_i32_mul(csharp2cuda_temp_4, 10)), csharp2cuda_temp_5)));
+}
+
+=== case initializer_list
+--- C#
+[CudaDevice] static long Run(int a, int b) { System.ReadOnlySpan<int> v = [a, b, 3]; int s = 0; foreach (var x in v) s = s * 10 + x; return s; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    const int csharp2cuda_temp_0_storage[3] = { a, b, 3 };
+    csharp2cuda_readonly_array_view<int> v(csharp2cuda_temp_0_storage, 3, false);
+    int s = 0;
+    {
+        csharp2cuda_readonly_array_view<int> csharp2cuda_temp_1 = v;
+        int csharp2cuda_temp_2 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_2 < csharp2cuda_temp_1.get_length())))
+                break;
+            int x = (csharp2cuda_temp_1)[csharp2cuda_temp_2];
+            int* csharp2cuda_temp_3 = &(s);
+            (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), x));
+            ++csharp2cuda_temp_2;
+        }
+    }
+    return ((long long)(s));
+}
+
+=== case structured_binding
+--- C#
+[CudaDevice] static (int Q, int R) Div(int a, int b) => (a / b, a % b);
+[CudaDevice] static long Run(int a, int b) { var (q, r) = Div(a, b); return q * 100 + r; }
+--- CUDA
+__device__ csharp2cuda_tuple2<int, int> Div(int a, int b);
+
+__device__ long long Run(int a, int b);
+
+__device__ csharp2cuda_tuple2<int, int> Div(int a, int b)
+{
+    int csharp2cuda_temp_0 = csharp2cuda_i32_div(a, b);
+    int csharp2cuda_temp_1 = csharp2cuda_i32_rem(a, b);
+    return csharp2cuda_tuple2<int, int>{csharp2cuda_temp_0, csharp2cuda_temp_1};
+}
+
+__device__ long long Run(int a, int b)
+{
+    csharp2cuda_tuple2<int, int> csharp2cuda_temp_0 = Div(a, b);
+    int q = (csharp2cuda_temp_0).item1;
+    int r = (csharp2cuda_temp_0).item2;
+    csharp2cuda_temp_0;
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(q, 100), r)));
+}
+
+=== case ctor_delegation
+--- C#
+struct P
+{
+    public int X;
+    public int Y;
+    public P(int x) : this(x, x * 2) { }
+    public P(int x, int y) { X = x; Y = y; }
+    public static explicit operator int(P p) => p.X * 10 + p.Y;
+}
+[CudaDevice] static long Run(int a, int b) => (int)new P(a);
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+    int Y;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ P cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int x);
+
+__device__ P cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int x, int y);
+
+__device__ int cs2cuda_global_namespace_P_op_Explicit_a4198b222a0eea52(P p);
+
+__device__ long long Run(int a, int b)
+{
+    P csharp2cuda_temp_0 = cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(((int)(a)));
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_P_op_Explicit_a4198b222a0eea52(csharp2cuda_temp_0);
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+__device__ P cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int x)
+{
+    P csharp2cuda_constructed = cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(((int)(x)), ((int)(csharp2cuda_i32_mul(x, 2))));
+    return csharp2cuda_constructed;
+}
+
+__device__ P cs2cuda_global_namespace_P_ctor_af640d4c86023fcf(int x, int y)
+{
+    P csharp2cuda_constructed = {};
+    int* csharp2cuda_temp_0 = &((csharp2cuda_constructed).X);
+    (*(csharp2cuda_temp_0) = x);
+    int* csharp2cuda_temp_1 = &((csharp2cuda_constructed).Y);
+    (*(csharp2cuda_temp_1) = y);
+    return csharp2cuda_constructed;
+}
+
+__device__ int cs2cuda_global_namespace_P_op_Explicit_a4198b222a0eea52(P p)
+{
+    int csharp2cuda_temp_0 = (p).X;
+    int csharp2cuda_temp_1 = (p).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), csharp2cuda_temp_1);
+}
+
+=== case operator_overload
+--- C#
+struct V
+{
+    public int X;
+    public V(int x) { X = x; }
+    public static V operator +(V a, V b) => new V(a.X + b.X);
+    public static bool operator <(V a, V b) => a.X < b.X;
+    public static bool operator >(V a, V b) => a.X > b.X;
+    public int this[int i] => X * i;
+}
+[CudaDevice] static long Run(int a, int b) { var v = new V(a) + new V(b); return v[10] + (new V(a) < new V(b) ? 1 : 0); }
+--- CUDA
+struct V;
+
+struct V
+{
+    int X;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ V cs2cuda_global_namespace_V_ctor_af640b4c86023c69(int x);
+
+__device__ int cs2cuda_global_namespace_V_get_Item_5fc1170101c87f1f(V* csharp2cuda_this, int i);
+
+__device__ V cs2cuda_global_namespace_V_op_Addition_e4072f5c7d098924(V a, V b);
+
+__device__ bool cs2cuda_global_namespace_V_op_LessThan_e4073e5c7d09a2a1(V a, V b);
+
+__device__ long long Run(int a, int b)
+{
+    V csharp2cuda_temp_0 = cs2cuda_global_namespace_V_ctor_af640b4c86023c69(a);
+    V csharp2cuda_temp_1 = cs2cuda_global_namespace_V_ctor_af640b4c86023c69(b);
+    V v = cs2cuda_global_namespace_V_op_Addition_e4072f5c7d098924(csharp2cuda_temp_0, csharp2cuda_temp_1);
+    V* csharp2cuda_temp_2 = &(v);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_V_get_Item_5fc1170101c87f1f(csharp2cuda_temp_2, 10);
+    V csharp2cuda_temp_4 = cs2cuda_global_namespace_V_ctor_af640b4c86023c69(a);
+    V csharp2cuda_temp_5 = cs2cuda_global_namespace_V_ctor_af640b4c86023c69(b);
+    bool csharp2cuda_temp_6 = cs2cuda_global_namespace_V_op_LessThan_e4073e5c7d09a2a1(csharp2cuda_temp_4, csharp2cuda_temp_5);
+    int csharp2cuda_temp_7;
+    if (csharp2cuda_temp_6)
+    {
+        csharp2cuda_temp_7 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_7 = 0;
+    }
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_temp_7)));
+}
+
+__device__ V cs2cuda_global_namespace_V_ctor_af640b4c86023c69(int x)
+{
+    V csharp2cuda_constructed = {};
+    int* csharp2cuda_temp_0 = &((csharp2cuda_constructed).X);
+    (*(csharp2cuda_temp_0) = x);
+    return csharp2cuda_constructed;
+}
+
+__device__ int cs2cuda_global_namespace_V_get_Item_5fc1170101c87f1f(V* csharp2cuda_this, int i)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).X;
+    return csharp2cuda_i32_mul(csharp2cuda_temp_0, i);
+}
+
+__device__ V cs2cuda_global_namespace_V_op_Addition_e4072f5c7d098924(V a, V b)
+{
+    int csharp2cuda_temp_0 = (a).X;
+    int csharp2cuda_temp_1 = (b).X;
+    return cs2cuda_global_namespace_V_ctor_af640b4c86023c69(csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1));
+}
+
+__device__ bool cs2cuda_global_namespace_V_op_LessThan_e4073e5c7d09a2a1(V a, V b)
+{
+    int csharp2cuda_temp_0 = (a).X;
+    int csharp2cuda_temp_1 = (b).X;
+    return ((csharp2cuda_temp_0) < (csharp2cuda_temp_1));
+}
+
+=== case references
+--- C#
+[CudaDevice] static void Swap(ref int x, ref int y) { int t = x; x = y; y = t; }
+[CudaDevice] static long Run(int a, int b) { Swap(ref a, ref b); ref int r = ref a; r += 10; return a * 100 + b; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ void Swap(int* x, int* y);
+
+__device__ long long Run(int a, int b)
+{
+    int* csharp2cuda_temp_0 = &(a);
+    int* csharp2cuda_temp_1 = &(b);
+    Swap(csharp2cuda_temp_0, csharp2cuda_temp_1);
+    int* r = &(a);
+    int* csharp2cuda_temp_2 = r;
+    int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, 10));
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(a, 100), b)));
+}
+
+__device__ void Swap(int* x, int* y)
+{
+    int t = *(x);
+    int* csharp2cuda_temp_0 = x;
+    (*(csharp2cuda_temp_0) = *(y));
+    int* csharp2cuda_temp_1 = y;
+    (*(csharp2cuda_temp_1) = t);
+}
+
+=== case ref_return
+--- C#
+struct P { public int X; public int Y; }
+[CudaDevice] static ref int Pick(ref P p, bool f) { if (f) return ref p.X; return ref p.Y; }
+[CudaDevice] static long Run(int a, int b) { var p = new P { X = a, Y = b }; Pick(ref p, false) = 9; return p.X * 100 + p.Y; }
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+    int Y;
+};
+
+__device__ int* Pick(P* p, bool f);
+
+__device__ long long Run(int a, int b);
+
+__device__ int* Pick(P* p, bool f)
+{
+    if (f)
+    {
+        return &((*(p)).X);
+    }
+    return &((*(p)).Y);
+}
+
+__device__ long long Run(int a, int b)
+{
+    P csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_1) = a);
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_0).Y);
+    (*(csharp2cuda_temp_2) = b);
+    P p = csharp2cuda_temp_0;
+    P* csharp2cuda_temp_3 = &(p);
+    int* csharp2cuda_temp_4 = Pick(csharp2cuda_temp_3, false);
+    int* csharp2cuda_temp_5 = csharp2cuda_temp_4;
+    (*(csharp2cuda_temp_5) = 9);
+    int csharp2cuda_temp_6 = (p).X;
+    int csharp2cuda_temp_7 = (p).Y;
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_6, 100), csharp2cuda_temp_7)));
+}
+
+=== case move_copy
+--- C#
+struct P { public int X; }
+[CudaDevice] static int Take(P p) { p.X += 50; return p.X; }
+[CudaDevice] static long Run(int a, int b) { var p = new P { X = a }; var q = p; q.X = b; int t = Take(p); return p.X * 10000 + q.X * 100 + t; }
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ int Take(P p);
+
+__device__ long long Run(int a, int b)
+{
+    P csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_1) = a);
+    P p = csharp2cuda_temp_0;
+    P q = p;
+    int* csharp2cuda_temp_2 = &((q).X);
+    (*(csharp2cuda_temp_2) = b);
+    int t = Take(p);
+    int csharp2cuda_temp_3 = (p).X;
+    int csharp2cuda_temp_4 = (q).X;
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 10000), csharp2cuda_i32_mul(csharp2cuda_temp_4, 100)), t)));
+}
+
+__device__ int Take(P p)
+{
+    int* csharp2cuda_temp_0 = &((p).X);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 50));
+    return (p).X;
+}
+
+=== case constant_table
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40];
+[CudaDevice] static long Run(int a, int b) => T[a];
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    if ((unsigned long long)(a) >= 4ULL)
+    {
+        asm volatile("trap;");
+    }
+    int csharp2cuda_temp_0 = (T)[a];
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+=== case default_args
+--- C#
+[CudaDevice] static int F(int x, int y = 40, int z = 2) => x + y * z;
+[CudaDevice] static long Run(int a, int b) => F(a) * 1000 + F(a, z: 3);
+--- CUDA
+__device__ int F(int x, int y, int z);
+
+__device__ long long Run(int a, int b);
+
+__device__ int F(int x, int y, int z)
+{
+    return csharp2cuda_i32_add(x, csharp2cuda_i32_mul(y, z));
+}
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0 = F(a, 40, 2);
+    int csharp2cuda_temp_1 = F(a, 40, 3);
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 1000), csharp2cuda_temp_1)));
+}
+
+=== case name_hiding
+--- C#
+struct B { public int F(int x) => 1000 + x; }
+struct D { public B Inner; public int F(long x) => 2000 + (int)x; }
+[CudaDevice] static long Run(int a, int b) { var d = new D(); return d.F(a) * 10000 + d.Inner.F(a); }
+--- CUDA
+struct B;
+struct D;
+
+struct B
+{
+};
+
+struct D
+{
+    B Inner;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_B_F_af63fb4c86022139(B* csharp2cuda_this, int x);
+
+__device__ int cs2cuda_global_namespace_D_F_af63fb4c86022139(D* csharp2cuda_this, long long x);
+
+__device__ long long Run(int a, int b)
+{
+    D d = D{};
+    D* csharp2cuda_temp_0 = &(d);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_D_F_af63fb4c86022139(csharp2cuda_temp_0, ((long long)(a)));
+    B* csharp2cuda_temp_2 = &((d).Inner);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_B_F_af63fb4c86022139(csharp2cuda_temp_2, a);
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_1, 10000), csharp2cuda_temp_3)));
+}
+
+__device__ int cs2cuda_global_namespace_B_F_af63fb4c86022139(B* csharp2cuda_this, int x)
+{
+    return csharp2cuda_i32_add(1000, x);
+}
+
+__device__ int cs2cuda_global_namespace_D_F_af63fb4c86022139(D* csharp2cuda_this, long long x)
+{
+    return csharp2cuda_i32_add(2000, csharp2cuda_i32_from_bits(x));
+}
+
+=== case lambda
+--- C#
+[CudaDevice] static long Run(int a, int b) { int c = b; int F(int x) => x * c; b = 100; return F(a); }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(int x, int csharp2cuda_capture_c_0);
+
+__device__ long long Run(int a, int b)
+{
+    int c = b;
+    ;
+    int* csharp2cuda_temp_0 = &(b);
+    (*(csharp2cuda_temp_0) = 100);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_M_F_af63fb4c86022139(a, c);
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(int x, int csharp2cuda_capture_c_0)
+{
+    return csharp2cuda_i32_mul(x, csharp2cuda_capture_c_0);
+}
+
+=== case local_function
+--- C#
+[CudaDevice] static long Run(int a, int b) { int F(int x) => x * b; b = 100; return F(a); }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(int x, int csharp2cuda_capture_b_0);
+
+__device__ long long Run(int a, int b)
+{
+    ;
+    int* csharp2cuda_temp_0 = &(b);
+    (*(csharp2cuda_temp_0) = 100);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_M_F_af63fb4c86022139(a, b);
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(int x, int csharp2cuda_capture_b_0)
+{
+    return csharp2cuda_i32_mul(x, csharp2cuda_capture_b_0);
+}
+
+=== case promotion
+--- C#
+[CudaDevice] static long Run(int a, int b) { ushort x = (ushort)a, y = (ushort)b; return x * y; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    unsigned short x = ((unsigned short)(a));
+    unsigned short y = ((unsigned short)(b));
+    return ((long long)(csharp2cuda_i32_mul(((int)(x)), ((int)(y)))));
+}
+
+=== case signed_unsigned_cpp
+--- C#
+[CudaDevice] static long Run(int a, int b) { uint u = (uint)b; return (uint)a < u ? 1 : 0; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    unsigned int u = ((unsigned int)(b));
+    int csharp2cuda_temp_0;
+    if (((((unsigned int)(a))) < (u)))
+    {
+        csharp2cuda_temp_0 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_0 = 0;
+    }
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+=== case shift_count
+--- C#
+[CudaDevice] static long Run(int a, int b) { long w = a; return (a << b) * 1000L + (w << (b + 32)); }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    long long w = ((long long)(a));
+    return csharp2cuda_i64_add(csharp2cuda_i64_mul(((long long)(csharp2cuda_i32_shl(a, b))), 1000LL), csharp2cuda_i64_shl(w, csharp2cuda_i32_add(b, 32)));
+}
+
+=== case signed_overflow
+--- C#
+[CudaDevice] static long Run(int a, int b) { int s = unchecked(a + b); return s < a ? s : 1; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int s = csharp2cuda_i32_add(a, b);
+    int csharp2cuda_temp_0;
+    if (((s) < (a)))
+    {
+        csharp2cuda_temp_0 = s;
+    }
+    else
+    {
+        csharp2cuda_temp_0 = 1;
+    }
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+=== case narrowing
+--- C#
+[CudaDevice] static long Run(int a, int b) { byte c = (byte)a; c += 250; return c; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    unsigned char c = ((unsigned char)(a));
+    unsigned char* csharp2cuda_temp_0 = &(c);
+    unsigned char csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = ((unsigned char)(csharp2cuda_i32_add(csharp2cuda_temp_1, 250))));
+    return ((long long)(c));
+}
+
+=== case float_literals
+--- C#
+[CudaDevice] static long Run(int a, int b) { float f = 0.1f * a; return (f == 0.1 ? 10 : 0) + (f == 0.1f ? 1 : 0) + (long)(16777217.0f) * 100; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    float f = __fmul_rn(0.1f, ((float)(a)));
+    int csharp2cuda_temp_0;
+    if (((((double)(f))) == (0.1)))
+    {
+        csharp2cuda_temp_0 = 10;
+    }
+    else
+    {
+        csharp2cuda_temp_0 = 0;
+    }
+    int csharp2cuda_temp_1;
+    if (((f) == (0.1f)))
+    {
+        csharp2cuda_temp_1 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_1 = 0;
+    }
+    return csharp2cuda_i64_add(((long long)(csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1))), csharp2cuda_i64_mul(csharp2cuda_f64_to_i64(16777216.0f), ((long long)(100))));
+}
+
+=== case compound_order_cpp
+--- C#
+[CudaDevice] static int Bump(ref int x) { x += 10; return 1; }
+[CudaDevice] static long Run(int a, int b) { int v = a; int r = Bump(ref v); v += r; return v; }
+--- CUDA
+__device__ int Bump(int* x);
+
+__device__ long long Run(int a, int b);
+
+__device__ int Bump(int* x)
+{
+    int* csharp2cuda_temp_0 = x;
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 10));
+    return 1;
+}
+
+__device__ long long Run(int a, int b)
+{
+    int v = a;
+    int* csharp2cuda_temp_0 = &(v);
+    int r = Bump(csharp2cuda_temp_0);
+    int* csharp2cuda_temp_1 = &(v);
+    int csharp2cuda_temp_2 = *(csharp2cuda_temp_1);
+    (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, r));
+    return ((long long)(v));
+}
+
+=== case compound_order
+--- C#
+[CudaDevice] static int Bump(ref int x) { x += 10; return 1; }
+[CudaDevice] static long Run(int a, int b) { int v = a; v += Bump(ref v); return v; }
+--- CUDA
+__device__ int Bump(int* x);
+
+__device__ long long Run(int a, int b);
+
+__device__ int Bump(int* x)
+{
+    int* csharp2cuda_temp_0 = x;
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, 10));
+    return 1;
+}
+
+__device__ long long Run(int a, int b)
+{
+    int v = a;
+    int* csharp2cuda_temp_0 = &(v);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    int* csharp2cuda_temp_2 = &(v);
+    int csharp2cuda_temp_3 = Bump(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_3));
+    return ((long long)(v));
+}
+
+=== case char_types
+--- C#
+[CudaDevice] static long Run(int a, int b) { sbyte s = unchecked((sbyte)a); byte u = (byte)a; char c = (char)a; return s * 1000000L + u * 1000 + c; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    signed char s = csharp2cuda_i8_from_bits(a);
+    unsigned char u = ((unsigned char)(a));
+    unsigned short c = ((unsigned short)(a));
+    return csharp2cuda_i64_add(csharp2cuda_i64_add(csharp2cuda_i64_mul(((long long)(s)), 1000000LL), ((long long)(csharp2cuda_i32_mul(((int)(u)), 1000)))), ((long long)(c)));
+}
+
+=== case plain_char
+--- C#
+[CudaDevice] static long Run(int a, int b) => unchecked((sbyte)a);
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    return csharp2cuda_i8_from_bits(a);
+}
+
+=== case long_width_cpp
+--- C#
+[CudaDevice] static long Run(int a, int b) { long l = 1; l <<= 40; int n = 65537; char c = unchecked((char)n); return l + c; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    long long l = ((long long)(1));
+    long long* csharp2cuda_temp_0 = &(l);
+    long long csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i64_shl(csharp2cuda_temp_1, 40));
+    int n = 65537;
+    unsigned short c = ((unsigned short)(n));
+    return csharp2cuda_i64_add(l, ((long long)(c)));
+}
+
+=== case enum_auto
+--- C#
+enum Color : byte { Red, Green, Blue = 255 }
+[CudaDevice] static long Run(int a, int b) { var c = (Color)a; c += 254; return (long)c * 1000 + (long)Color.Blue; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    unsigned char c = ((unsigned char)(a));
+    unsigned char* csharp2cuda_temp_0 = &(c);
+    unsigned char csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = ((unsigned char)(csharp2cuda_i32_add(csharp2cuda_temp_1, ((unsigned char)(254))))));
+    return csharp2cuda_i64_add(csharp2cuda_i64_mul(((long long)(c)), ((long long)(1000))), ((long long)(255)));
+}
+
+=== case comma
+--- C#
+[CudaDevice] static long Run(int a, int b) { int s = 0; for (int i = 0, j = 10; i < a; i++, j--) s += i * j; return s; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int s = 0;
+    {
+        int i = 0;
+        int j = 10;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            int* csharp2cuda_temp_2 = &(s);
+            int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_mul(i, j)));
+            int* csharp2cuda_temp_0 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+            int* csharp2cuda_temp_1 = &(j);
+            csharp2cuda_i32_post_decrement(*(csharp2cuda_temp_1));
+        }
+    }
+    return ((long long)(s));
+}
+
+=== case macros
+--- C#
+const int N = 3;
+[CudaDevice] static int Sqr(int x) => x * x;
+[CudaDevice] static long Run(int a, int b) { int i = a; int r = Sqr(i++); return r * 100 + i + N; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int Sqr(int x);
+
+__device__ long long Run(int a, int b)
+{
+    int i = a;
+    int* csharp2cuda_temp_0 = &(i);
+    int csharp2cuda_temp_1 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    int r = Sqr(csharp2cuda_temp_1);
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 100), i), 3)));
+}
+
+__device__ int Sqr(int x)
+{
+    return csharp2cuda_i32_mul(x, x);
+}
+
+=== case macro_expression
+--- C#
+[CudaDevice] static int Sqr(int x) => x * x;
+[CudaDevice] static long Run(int a, int b) { int k = a; return Sqr(k + 1); }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int Sqr(int x);
+
+__device__ long long Run(int a, int b)
+{
+    int k = a;
+    int csharp2cuda_temp_0 = Sqr(csharp2cuda_i32_add(k, 1));
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+__device__ int Sqr(int x)
+{
+    return csharp2cuda_i32_mul(x, x);
+}
+
+=== case range_for
+--- C#
+[CudaDevice] static long Run(int a, int b) { System.Span<int> s = stackalloc int[3] { 1, 2, 3 }; foreach (ref int x in s) x *= 5; int t = 0; foreach (var x in s) t = t * 100 + x; return t; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[3] = { 1, 2, 3 };
+    csharp2cuda_array_view<int> s(csharp2cuda_temp_0_storage, 3, false);
+    {
+        csharp2cuda_array_view<int> csharp2cuda_temp_1 = s;
+        int csharp2cuda_temp_2 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_2 < csharp2cuda_temp_1.get_length())))
+                break;
+            int* x = &((csharp2cuda_temp_1)[csharp2cuda_temp_2]);
+            int* csharp2cuda_temp_3 = x;
+            int csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+            (*(csharp2cuda_temp_3) = csharp2cuda_i32_mul(csharp2cuda_temp_4, 5));
+            ++csharp2cuda_temp_2;
+        }
+    }
+    int t = 0;
+    {
+        csharp2cuda_array_view<int> csharp2cuda_temp_5 = s;
+        int csharp2cuda_temp_6 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_6 < csharp2cuda_temp_5.get_length())))
+                break;
+            int x = (csharp2cuda_temp_5)[csharp2cuda_temp_6];
+            int* csharp2cuda_temp_7 = &(t);
+            (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(csharp2cuda_i32_mul(t, 100), x));
+            ++csharp2cuda_temp_6;
+        }
+    }
+    return ((long long)(t));
+}
+
+=== case span_slice
+--- C#
+[CudaDevice] static long Run(int a, int b) { System.Span<int> s = stackalloc int[4] { 10, 20, 30, 40 }; var t = s.Slice(a); return t[2] * 100 + t.Length; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[4] = { 10, 20, 30, 40 };
+    csharp2cuda_array_view<int> s(csharp2cuda_temp_0_storage, 4, false);
+    csharp2cuda_array_view<int> t = (s).slice(a);
+    int csharp2cuda_temp_1 = (t)[2];
+    int csharp2cuda_temp_2 = csharp2cuda_i32_mul(csharp2cuda_temp_1, 100);
+    int csharp2cuda_temp_3 = (t).get_length();
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3)));
+}
+
+=== case memcpy_memset
+--- C#
+[CudaDevice] static long Run(int a, int b) { System.Span<int> c = stackalloc int[3] { 1, 2, 3 }; System.Span<int> d = stackalloc int[3]; c.CopyTo(d); d.Slice(2).Fill(-1); return d[0] * 100 + d[1] * 10 + d[2]; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[3] = { 1, 2, 3 };
+    csharp2cuda_array_view<int> c(csharp2cuda_temp_0_storage, 3, false);
+    int csharp2cuda_temp_1_storage[3] = {};
+    csharp2cuda_array_view<int> d(csharp2cuda_temp_1_storage, 3, false);
+    (c).copy_to(d);
+    ((d).slice(2)).fill(csharp2cuda_i32_neg(1));
+    int csharp2cuda_temp_2 = (d)[0];
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_2, 100);
+    int csharp2cuda_temp_4 = (d)[1];
+    int csharp2cuda_temp_5 = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_mul(csharp2cuda_temp_4, 10));
+    int csharp2cuda_temp_6 = (d)[2];
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_temp_5, csharp2cuda_temp_6)));
+}
+
+=== case user_literal
+--- C#
+[CudaDevice] static int Kib(int x) => x * 1024;
+[CudaDevice] static long Run(int a, int b) => Kib(a);
+--- CUDA
+__device__ int Kib(int x);
+
+__device__ long long Run(int a, int b);
+
+__device__ int Kib(int x)
+{
+    return csharp2cuda_i32_mul(x, 1024);
+}
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0 = Kib(a);
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+=== case hex_float
+--- C#
+[CudaDevice] static long Run(int a, int b) => (long)(1.5f * 4 * a);
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    return csharp2cuda_f64_to_i64(__fmul_rn(__fmul_rn(1.5f, ((float)(4))), ((float)(a))));
+}
+
+=== case if_switch_init
+--- C#
+[CudaDevice] static long Run(int a, int b) { { int m = a % 4; if (m > 2) b = m; } { int n = a * 2; switch (n) { case 14: b += 100; break; default: break; } } return b; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    {
+        int m = csharp2cuda_i32_rem(a, 4);
+        if (((m) > (2)))
+        {
+            int* csharp2cuda_temp_0 = &(b);
+            (*(csharp2cuda_temp_0) = m);
+        }
+    }
+    {
+        int n = csharp2cuda_i32_mul(a, 2);
+        switch (n)
+        {
+            case 14:
+                {
+                    int* csharp2cuda_temp_1 = &(b);
+                    int csharp2cuda_temp_2 = *(csharp2cuda_temp_1);
+                    (*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, 100));
+                    break;
+                }
+            default:
+                break;
+        }
+    }
+    return ((long long)(b));
+}
+
+=== case this_copy
+--- C#
+struct S { public int V; }
+[CudaDevice] static long Run(int a, int b) { var s = new S { V = a }; var copy = s; int F() => copy.V; s.V = 100; return F(); }
+--- CUDA
+struct S;
+
+struct S
+{
+    int V;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(S csharp2cuda_capture_copy_0);
+
+__device__ long long Run(int a, int b)
+{
+    S csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).V);
+    (*(csharp2cuda_temp_1) = a);
+    S s = csharp2cuda_temp_0;
+    S copy = s;
+    ;
+    int* csharp2cuda_temp_2 = &((s).V);
+    (*(csharp2cuda_temp_2) = 100);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_M_F_af63fb4c86022139(copy);
+    return ((long long)(csharp2cuda_temp_3));
+}
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(S csharp2cuda_capture_copy_0)
+{
+    return (csharp2cuda_capture_copy_0).V;
+}
+
+=== case deduced_return
+--- C#
+[CudaDevice] static int Half(int a, int b) => a / b;
+[CudaDevice] static long Run(int a, int b) => Half(a, b) * 10;
+--- CUDA
+__device__ int Half(int a, int b);
+
+__device__ long long Run(int a, int b);
+
+__device__ int Half(int a, int b)
+{
+    return csharp2cuda_i32_div(a, b);
+}
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0 = Half(a, b);
+    return ((long long)(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10)));
+}
+
+=== case member_init
+--- C#
+struct S { public int X = 7; public int Y = 9; public S() { } }
+[CudaDevice] static long Run(int a, int b) { var s = new S(); return s.X * 10 + s.Y; }
+--- CUDA
+struct S;
+
+struct S
+{
+    int X;
+    int Y;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ S cs2cuda_global_namespace_S_ctor_af640e4c86024182();
+
+__device__ long long Run(int a, int b)
+{
+    S s = cs2cuda_global_namespace_S_ctor_af640e4c86024182();
+    int csharp2cuda_temp_0 = (s).X;
+    int csharp2cuda_temp_1 = (s).Y;
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), csharp2cuda_temp_1)));
+}
+
+__device__ S cs2cuda_global_namespace_S_ctor_af640e4c86024182()
+{
+    S csharp2cuda_constructed = {};
+    (csharp2cuda_constructed).X = 7;
+    (csharp2cuda_constructed).Y = 9;
+    return csharp2cuda_constructed;
+}
+
+=== case default_compare
+--- C#
+record struct P(int X, int Y);
+[CudaDevice] static long Run(int a, int b) => (new P(a, b) == new P(a, b) ? 10 : 0) + (new P(a, b) == new P(b, a) ? 1 : 0);
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+    int Y;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    P csharp2cuda_temp_0 = {};
+    (csharp2cuda_temp_0).X = a;
+    (csharp2cuda_temp_0).Y = b;
+    P csharp2cuda_temp_1 = csharp2cuda_temp_0;
+    P csharp2cuda_temp_2 = {};
+    (csharp2cuda_temp_2).X = a;
+    (csharp2cuda_temp_2).Y = b;
+    P csharp2cuda_temp_3 = csharp2cuda_temp_2;
+    int csharp2cuda_temp_4;
+    if (((((csharp2cuda_temp_1).X) == ((csharp2cuda_temp_3).X)) && (((csharp2cuda_temp_1).Y) == ((csharp2cuda_temp_3).Y))))
+    {
+        csharp2cuda_temp_4 = 10;
+    }
+    else
+    {
+        csharp2cuda_temp_4 = 0;
+    }
+    P csharp2cuda_temp_5 = {};
+    (csharp2cuda_temp_5).X = a;
+    (csharp2cuda_temp_5).Y = b;
+    P csharp2cuda_temp_6 = csharp2cuda_temp_5;
+    P csharp2cuda_temp_7 = {};
+    (csharp2cuda_temp_7).X = b;
+    (csharp2cuda_temp_7).Y = a;
+    P csharp2cuda_temp_8 = csharp2cuda_temp_7;
+    int csharp2cuda_temp_9;
+    if (((((csharp2cuda_temp_6).X) == ((csharp2cuda_temp_8).X)) && (((csharp2cuda_temp_6).Y) == ((csharp2cuda_temp_8).Y))))
+    {
+        csharp2cuda_temp_9 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_9 = 0;
+    }
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_9)));
+}
+
+=== case eval_order
+--- C#
+[CudaDevice] static long Run(int a, int b) { System.Span<int> x = stackalloc int[2]; int i = 0; int v = i++; x[i] = v; return x[0] * 10 + x[1] + i * 100; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0_storage[2] = {};
+    csharp2cuda_array_view<int> x(csharp2cuda_temp_0_storage, 2, false);
+    int i = 0;
+    int* csharp2cuda_temp_1 = &(i);
+    int v = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+    int* csharp2cuda_temp_2 = &((x)[i]);
+    (*(csharp2cuda_temp_2) = v);
+    int csharp2cuda_temp_3 = (x)[0];
+    int csharp2cuda_temp_4 = csharp2cuda_i32_mul(csharp2cuda_temp_3, 10);
+    int csharp2cuda_temp_5 = (x)[1];
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_5), csharp2cuda_i32_mul(i, 100))));
+}
+
+=== case if_consteval
+--- C#
+[CudaDevice] static long Run(int a, int b) => 12;
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    return ((long long)(12));
+}
+
+=== case lambda_no_parens
+--- C#
+[CudaDevice] static long Run(int a, int b) { int F() => 4; return F(); }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139();
+
+__device__ long long Run(int a, int b)
+{
+    ;
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_M_F_af63fb4c86022139();
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139()
+{
+    return 4;
+}
+
+=== case duplicate_attributes
+--- C#
+[CudaDevice] static long Run(int a, int b) { int u = 1; return u; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int u = 1;
+    return ((long long)(u));
+}
+
+=== case line_splice_space
+--- C#
+[CudaDevice] static long Run(int a, int b) { int v = 12; return v; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int v = 12;
+    return ((long long)(v));
+}
+
+=== case member_order
+--- C#
+struct L { public int A; private int B; public L() { A = 1; B = 2; } public int G() => A * 10 + B; }
+[CudaDevice] static long Run(int a, int b) { var l = new L(); return l.G(); }
+--- CUDA
+struct L;
+
+struct L
+{
+    int A;
+    int B;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_L_G_af63fa4c86021f86(L* csharp2cuda_this);
+
+__device__ L cs2cuda_global_namespace_L_ctor_af64014c86022b6b();
+
+__device__ long long Run(int a, int b)
+{
+    L l = cs2cuda_global_namespace_L_ctor_af64014c86022b6b();
+    L* csharp2cuda_temp_0 = &(l);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_L_G_af63fa4c86021f86(csharp2cuda_temp_0);
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+__device__ int cs2cuda_global_namespace_L_G_af63fa4c86021f86(L* csharp2cuda_this)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).A;
+    int csharp2cuda_temp_1 = (*(csharp2cuda_this)).B;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 10), csharp2cuda_temp_1);
+}
+
+__device__ L cs2cuda_global_namespace_L_ctor_af64014c86022b6b()
+{
+    L csharp2cuda_constructed = {};
+    int* csharp2cuda_temp_0 = &((csharp2cuda_constructed).A);
+    (*(csharp2cuda_temp_0) = 1);
+    int* csharp2cuda_temp_1 = &((csharp2cuda_constructed).B);
+    (*(csharp2cuda_temp_1) = 2);
+    return csharp2cuda_constructed;
+}
+
+=== case char_literal
+--- C#
+[CudaDevice] static long Run(int a, int b) => (int)'\u00e9';
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    return ((long long)(((int)(233))));
+}
+
+=== case escapes
+--- C#
+[CudaDevice] static long Run(int a, int b) => '\u0041' + '\u00e9';
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    return ((long long)(csharp2cuda_i32_add(((int)(65)), ((int)(233)))));
+}
+
+=== case elifdef
+--- C#
+[CudaDevice] static long Run(int a, int b)
+{
+#if false
+    return 0;
+#elif true
+    return 1;
+#endif
+}
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    return ((long long)(1));
+}
+
+=== case init_alias
+--- C#
+[CudaDevice] static long Run(int a, int b) { int x = 7; return x; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int x = 7;
+    return ((long long)(x));
+}
+
+=== case trailing_return_scope
+--- C#
+[CudaDevice] static long Run(int a, int b) { int x = 2; int F(int y) => x + y; return F(1); }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(int y, int csharp2cuda_capture_x_0);
+
+__device__ long long Run(int a, int b)
+{
+    int x = 2;
+    ;
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_M_F_af63fb4c86022139(1, x);
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139(int y, int csharp2cuda_capture_x_0)
+{
+    return csharp2cuda_i32_add(csharp2cuda_capture_x_0, y);
+}
+
+=== case lambda_attribute
+--- C#
+[CudaDevice] static long Run(int a, int b) { int F() => 8; return F(); }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139();
+
+__device__ long long Run(int a, int b)
+{
+    ;
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_M_F_af63fb4c86022139();
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+__device__ int cs2cuda_global_namespace_M_F_af63fb4c86022139()
+{
+    return 8;
+}
+
+=== case implicit_move
+--- C#
+[CudaDevice] static ref int Mv(ref int x) => ref x;
+[CudaDevice] static long Run(int a, int b) { int x = a; return Mv(ref x); }
+--- CUDA
+__device__ int* Mv(int* x);
+
+__device__ long long Run(int a, int b);
+
+__device__ int* Mv(int* x)
+{
+    return x;
+}
+
+__device__ long long Run(int a, int b)
+{
+    int x = a;
+    int* csharp2cuda_temp_0 = &(x);
+    int csharp2cuda_temp_1 = *(Mv(csharp2cuda_temp_0));
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+=== case static_subscript
+--- C#
+struct SIx { public static int At(int i) => i * 2; }
+[CudaDevice] static long Run(int a, int b) => SIx.At(a);
+--- CUDA
+struct SIx;
+
+struct SIx
+{
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_SIx_At_09084e07b5a0c848(int i);
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_SIx_At_09084e07b5a0c848(a);
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+__device__ int cs2cuda_global_namespace_SIx_At_09084e07b5a0c848(int i)
+{
+    return csharp2cuda_i32_mul(i, 2);
+}
+
+=== case assume
+--- C#
+[CudaDevice] static long Run(int a, int b) { int x = a; return x / 1; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int x = a;
+    int csharp2cuda_temp_0 = csharp2cuda_i32_div(x, 1);
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+=== case static_constexpr_local
+--- C#
+[CudaDevice] static int Scx() { const int k = 9; return k; }
+[CudaDevice] static long Run(int a, int b) => Scx();
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ int Scx();
+
+__device__ long long Run(int a, int b)
+{
+    return ((long long)(Scx()));
+}
+
+__device__ int Scx()
+{
+    const int k = 9;
+    return k;
+}
+
+=== case consteval_propagate
+--- C#
+[CudaDevice] static int F() => 2;
+[CudaDevice] static long Run(int a, int b) => F();
+--- CUDA
+__device__ int F();
+
+__device__ long long Run(int a, int b);
+
+__device__ int F()
+{
+    return 2;
+}
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0 = F();
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+=== case diagnostic_and_macros
+--- C#
+[CudaDevice] static long Run(int a, int b) => 1;
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    return ((long long)(1));
+}
+
+=== case multi_subscript
+--- C#
+struct G { public int K; public int this[int i, int j] => i * 10 + j + K; }
+[CudaDevice] static long Run(int a, int b) { var g = new G { K = 1 }; return g[a, b]; }
+--- CUDA
+struct G;
+
+struct G
+{
+    int K;
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_G_get_Item_5fc1170101c87f1f(G* csharp2cuda_this, int i, int j);
+
+__device__ long long Run(int a, int b)
+{
+    G csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).K);
+    (*(csharp2cuda_temp_1) = 1);
+    G g = csharp2cuda_temp_0;
+    G* csharp2cuda_temp_2 = &(g);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_G_get_Item_5fc1170101c87f1f(csharp2cuda_temp_2, a, b);
+    return ((long long)(csharp2cuda_temp_3));
+}
+
+__device__ int cs2cuda_global_namespace_G_get_Item_5fc1170101c87f1f(G* csharp2cuda_this, int i, int j)
+{
+    int csharp2cuda_temp_0 = (*(csharp2cuda_this)).K;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(i, 10), j), csharp2cuda_temp_0);
+}
+
+=== case static_call
+--- C#
+struct F { public static int Call(int x) => x * 3; }
+[CudaDevice] static long Run(int a, int b) => F.Call(a);
+--- CUDA
+struct F;
+
+struct F
+{
+};
+
+__device__ long long Run(int a, int b);
+
+__device__ int cs2cuda_global_namespace_F_Call_dfa47b9ce9ac1889(int x);
+
+__device__ long long Run(int a, int b)
+{
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_F_Call_dfa47b9ce9ac1889(a);
+    return ((long long)(csharp2cuda_temp_0));
+}
+
+__device__ int cs2cuda_global_namespace_F_Call_dfa47b9ce9ac1889(int x)
+{
+    return csharp2cuda_i32_mul(x, 3);
+}
+
+=== case deducing_this
+--- C#
+struct S { public int V; }
+[CudaDevice] static long Run(int a, int b) { var s = new S(); Ext.Add(ref s, a); return s.V; }
+static class Ext { [CudaDevice] public static void Add(ref S s, int x) => s.V += x; }
+--- CUDA
+struct S;
+
+struct S
+{
+    int V;
+};
+
+__device__ void Add(S* s, int x);
+
+__device__ long long Run(int a, int b);
+
+__device__ void Add(S* s, int x)
+{
+    int* csharp2cuda_temp_0 = &((*(s)).V);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_add(csharp2cuda_temp_1, x));
+}
+
+__device__ long long Run(int a, int b)
+{
+    S s = S{};
+    S* csharp2cuda_temp_0 = &(s);
+    Add(csharp2cuda_temp_0, a);
+    int csharp2cuda_temp_1 = (s).V;
+    return ((long long)(csharp2cuda_temp_1));
+}
+
+=== case auto_copy
+--- C#
+[CudaDevice] static long Run(int a, int b) { int y = a; y++; return a * 10 + y; }
+--- CUDA
+__device__ long long Run(int a, int b);
+
+__device__ long long Run(int a, int b)
+{
+    int y = a;
+    int* csharp2cuda_temp_0 = &(y);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return ((long long)(csharp2cuda_i32_add(csharp2cuda_i32_mul(a, 10), y)));
+}
+
+=== case table_b_overloads
+--- C#
+interface IDouble { int Val(); }
+struct S : IDouble { public int V; public int Val() => V; }
+[CudaDevice] static int F(int x) => x + 1;
+[CudaDevice] static int F(long x) => (int)x + 2;
+static int G<T>(T v) where T : struct, IDouble => v.Val();
+[CudaDevice] static int Run(int a) => F(a) + G(new S { V = 3 });
+--- CUDA
+struct S;
+
+struct S
+{
+    int V;
+};
+
+__device__ int F(int x);
+
+__device__ int F(long long x);
+
+__device__ int Run(int a);
+
+__device__ int cs2cuda_global_namespace_M_G_7e6a5fb1f4ced653(S v);
+
+__device__ int cs2cuda_global_namespace_S_Val_7ba74219e9a7519c(S* csharp2cuda_this);
+
+__device__ int F(int x)
+{
+    return csharp2cuda_i32_add(x, 1);
+}
+
+__device__ int F(long long x)
+{
+    return csharp2cuda_i32_add(csharp2cuda_i32_from_bits(x), 2);
+}
+
+__device__ int Run(int a)
+{
+    int csharp2cuda_temp_0 = F(((int)(a)));
+    S csharp2cuda_temp_1 = {};
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_1).V);
+    (*(csharp2cuda_temp_2) = 3);
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_M_G_7e6a5fb1f4ced653(csharp2cuda_temp_1);
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_3);
+}
+
+__device__ int cs2cuda_global_namespace_M_G_7e6a5fb1f4ced653(S v)
+{
+    S* csharp2cuda_temp_0 = &(v);
+    return cs2cuda_global_namespace_S_Val_7ba74219e9a7519c(csharp2cuda_temp_0);
+}
+
+__device__ int cs2cuda_global_namespace_S_Val_7ba74219e9a7519c(S* csharp2cuda_this)
+{
+    return (*(csharp2cuda_this)).V;
+}
+
+=== case table_b_overrides
+--- C#
+struct P { public int X; public static explicit operator int(P p) => p.X; }
+[CudaDevice] static int Run(int a) => (int)new P { X = a };
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+};
+
+__device__ int Run(int a);
+
+__device__ int cs2cuda_global_namespace_P_op_Explicit_a4198b222a0eea52(P p);
+
+__device__ int Run(int a)
+{
+    P csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_1) = a);
+    return cs2cuda_global_namespace_P_op_Explicit_a4198b222a0eea52(csharp2cuda_temp_0);
+}
+
+__device__ int cs2cuda_global_namespace_P_op_Explicit_a4198b222a0eea52(P p)
+{
+    return (p).X;
+}
+
+=== case table_b_removed_forms
+--- C#
+[CudaDevice] static int Run(int a) { int x = a; x++; return x; }
+--- CUDA
+__device__ int Run(int a);
+
+__device__ int Run(int a)
+{
+    int x = a;
+    int* csharp2cuda_temp_0 = &(x);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+    return x;
+}
+
+=== case table_b_constant_forms
+--- C#
+[CudaDevice] static int F(int x) => x * 2;
+[CudaDevice] static int Run(int a) { static int G(int y) => y + 1; return F(a) + G(a); }
+--- CUDA
+__device__ int F(int x);
+
+__device__ int Run(int a);
+
+__device__ int cs2cuda_global_namespace_M_G_af63fa4c86021f86(int y);
+
+__device__ int F(int x)
+{
+    return csharp2cuda_i32_mul(x, 2);
+}
+
+__device__ int Run(int a)
+{
+    ;
+    int csharp2cuda_temp_0 = F(a);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_M_G_af63fa4c86021f86(a);
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1);
+}
+
+__device__ int cs2cuda_global_namespace_M_G_af63fa4c86021f86(int y)
+{
+    return csharp2cuda_i32_add(y, 1);
+}
+
+=== case table_b_conversions
+--- C#
+struct P { public int X; public int Y; }
+[CudaDevice] static int Run(int[]? a) { P p = new P { X = 1, Y = 2 }; int q = p.X; return a != null ? q : 0; }
+--- CUDA
+struct P;
+
+struct P
+{
+    int X;
+    int Y;
+};
+
+__device__ int Run(csharp2cuda_readonly_array_view<int> a);
+
+__device__ int Run(csharp2cuda_readonly_array_view<int> a)
+{
+    P csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).X);
+    (*(csharp2cuda_temp_1) = 1);
+    int* csharp2cuda_temp_2 = &((csharp2cuda_temp_0).Y);
+    (*(csharp2cuda_temp_2) = 2);
+    P p = csharp2cuda_temp_0;
+    int q = (p).X;
+    bool csharp2cuda_temp_3 = !((a).is_null);
+    int csharp2cuda_temp_4;
+    if (csharp2cuda_temp_3)
+    {
+        csharp2cuda_temp_4 = q;
+    }
+    else
+    {
+        csharp2cuda_temp_4 = 0;
+    }
+    return csharp2cuda_temp_4;
+}
