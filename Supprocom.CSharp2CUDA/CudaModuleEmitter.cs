@@ -546,6 +546,7 @@ internal sealed class CudaModuleEmitter(
     {
         if (function.Kind == CudaFunctionKind.Device)
         {
+            EmitCutileHints(output, function);
             output.Write(function.IsTile ? "__tile__ " : "__device__ ");
             if (function.Inlining is { } inlining)
             {
@@ -561,8 +562,36 @@ internal sealed class CudaModuleEmitter(
             return;
         }
         if (function.ExternC)
-            output.Write("extern \"C\" ");
+        {
+            output.Write("extern \"C\"");
+            if (function.CutileHints.IsEmpty)
+                output.Write(' ');
+            else
+                output.WriteLine();
+        }
+        EmitCutileHints(output, function);
         output.Write(function.IsTile ? "__tile_global__ " : "__global__ ");
+    }
+
+    private static void EmitCutileHints(TextWriter output, CudaFunctionPlan function)
+    {
+        for (var index = 0; index < function.CutileHints.Length; index++)
+        {
+            var hint = function.CutileHints[index];
+            output.Write("[[cutile::hint(");
+            output.Write(hint.Arch.ToString(CultureInfo.InvariantCulture));
+            if (hint.NumCtaInCga != 0)
+                output.Write($", num_cta_in_cga={hint.NumCtaInCga.ToString(CultureInfo.InvariantCulture)}");
+            if (hint.Occupancy != 0)
+                output.Write($", occupancy={hint.Occupancy.ToString(CultureInfo.InvariantCulture)}");
+            if (hint.NumWorkerWarpsPerCta != 0)
+                output.Write($", num_worker_warps_per_cta={hint.NumWorkerWarpsPerCta.ToString(CultureInfo.InvariantCulture)}");
+            if (hint.Latency != 0)
+                output.Write($", latency={hint.Latency.ToString(CultureInfo.InvariantCulture)}");
+            if (hint.HasAllowTma)
+                output.Write(hint.AllowTma ? ", allow_tma=true" : ", allow_tma=false");
+            output.WriteLine(")]]");
+        }
     }
 
     private void EmitTemplateParameterList(TextWriter output, CudaFunctionPlan function)
