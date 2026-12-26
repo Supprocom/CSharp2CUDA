@@ -37,8 +37,7 @@ internal sealed partial class CudaEmissionPlan
         function.Kind == CudaFunctionKind.Global &&
         parameter.RefKind == RefKind.In &&
         !IsArrayViewType(parameter.Type) &&
-        parameter.Type is not IPointerTypeSymbol &&
-        parameter.Type.IsUnmanagedType;
+        (parameter.Type is IPointerTypeSymbol || parameter.Type.IsUnmanagedType);
 
     private bool HasDeviceVariableAttribute(SemanticModel model, FieldDeclarationSyntax syntax)
     {
