@@ -2961,6 +2961,58 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             });
     }
 
+    private CudaExpressionIr LowerStructObjectCreation(
+        IObjectCreationOperation creation,
+        INamedTypeSymbol structure,
+        IMethodSymbol constructor)
+    {
+        if (TryLowerConstevalObjectCreation(creation, structure, out var constevalCreation))
+            return constevalCreation;
+        if (TryLowerFunctionsObjectCreation(creation, structure, out var functionsCreation))
+            return functionsCreation;
+        if (TryLowerFunctionsValueCtor(creation, structure, out var functionsValueCtor))
+            return functionsValueCtor;
+        var isRecordConstructor = !constructor.IsImplicitlyDeclared &&
+            CudaEmissionPlan.IsGeneratedRecordMember(constructor);
+        if (isRecordConstructor &&
+            !CudaEmissionPlan.HasRecordInitializers(constructor) &&
+            plan.TryGetStruct(structure, out var recordPlan))
+        {
+            return LowerInitializedCreation(
+                creation,
+                structure,
+                LowerPositionalRecordCreation(
+                    creation.Arguments,
+                    creation.Syntax,
+                    structure,
+                    constructor,
+                    recordPlan));
+        }
+        if (constructor.IsImplicitlyDeclared && creation.Arguments.IsEmpty)
+        {
+            var typeName = FormatType(structure, false, creation.Syntax.GetLocation());
+            if (creation.Initializer is { Initializers.IsEmpty: false } initializer)
+                return LowerObjectInitializer(structure, typeName, initializer);
+            return ValueExpression(new CudaValueIr(
+                $"{typeName}{{}}",
+                structure,
+                CudaEffectIr.None,
+                false,
+                creation.Syntax.GetLocation()));
+        }
+
+        var target = plan.ResolveMethod(constructor, function);
+        if (plan.GetCallPlan(target) is not { Kind: CudaCallKind.PlannedFunction } call)
+            return UnsupportedExpression(creation);
+        if (creation.Initializer is not null && !structure.IsRecord)
+            return UnsupportedExpression(creation);
+
+        return LowerInitializedCreation(
+            creation,
+            structure,
+            LowerConstructorCall(creation.Arguments, creation.Syntax, structure, target, call));
+    }
+
     private CudaExpressionIr LowerObjectCreation(IObjectCreationOperation creation)
     {
         if (!plan.IsArrayViewType(creation.Type))
@@ -2976,54 +3028,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (creation.Type is INamedTypeSymbol structure &&
                 creation.Constructor is { } constructor)
             {
-                if (TryLowerConstevalObjectCreation(creation, structure, out var constevalCreation))
-                    return constevalCreation;
-                if (TryLowerFunctionsObjectCreation(creation, structure, out var functionsCreation))
-                    return functionsCreation;
-                if (TryLowerFunctionsValueCtor(creation, structure, out var functionsValueCtor))
-                    return functionsValueCtor;
-                var isRecordConstructor = !constructor.IsImplicitlyDeclared &&
-                    CudaEmissionPlan.IsGeneratedRecordMember(constructor);
-                if (isRecordConstructor &&
-                    !CudaEmissionPlan.HasRecordInitializers(constructor) &&
-                    plan.TryGetStruct(structure, out var recordPlan))
-                {
-                    return LowerInitializedCreation(
-                        creation,
-                        structure,
-                        LowerPositionalRecordCreation(
-                            creation.Arguments,
-                            creation.Syntax,
-                            structure,
-                            constructor,
-                            recordPlan));
-                }
-                if (constructor.IsImplicitlyDeclared && creation.Arguments.IsEmpty)
-                {
-                    var typeName = FormatType(
-                        structure,
-                        false,
-                        creation.Syntax.GetLocation());
-                    if (creation.Initializer is { Initializers.IsEmpty: false } initializer)
-                        return LowerObjectInitializer(structure, typeName, initializer);
-                    return ValueExpression(new CudaValueIr(
-                        $"{typeName}{{}}",
-                        structure,
-                        CudaEffectIr.None,
-                        false,
-                        creation.Syntax.GetLocation()));
-                }
-
-                var target = plan.ResolveMethod(constructor, function);
-                if (plan.GetCallPlan(target) is not { Kind: CudaCallKind.PlannedFunction } call)
-                    return UnsupportedExpression(creation);
-                if (creation.Initializer is not null && !structure.IsRecord)
-                    return UnsupportedExpression(creation);
-
-                return LowerInitializedCreation(
-                    creation,
-                    structure,
-                    LowerConstructorCall(creation.Arguments, creation.Syntax, structure, target, call));
+                return LowerStructObjectCreation(creation, structure, constructor);
             }
             return UnsupportedExpression(creation);
         }

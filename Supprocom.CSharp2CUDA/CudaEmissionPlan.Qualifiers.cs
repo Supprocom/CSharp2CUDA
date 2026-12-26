@@ -681,9 +681,9 @@ internal sealed partial class CudaEmissionPlan
             return;
         }
         var hints = ImmutableArray.CreateBuilder<CudaCutileHint>(attributes.Length);
-        for (var index = 0; index < attributes.Length; index++)
+        foreach (var attribute in attributes)
         {
-            if (!TryParseCutileHint(function, attributes[index], out var hint))
+            if (!TryParseCutileHint(function, attribute, out var hint))
                 return;
             hints.Add(hint);
         }

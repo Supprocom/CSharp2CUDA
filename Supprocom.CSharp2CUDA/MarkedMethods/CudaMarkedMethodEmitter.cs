@@ -76,6 +76,11 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             builder.Append(NormalizeNewLines(MarkedHelpers.NullableEqualsHelper)).Append(nl).Append(nl);
         if (context.UsesIntHelpers || context.UsesFloatToIntHelpers || context.UsesInt128Helper)
             builder.Append(NormalizeNewLines(MarkedHelpers.IntHelpers)).Append(nl).Append(nl);
+        EmitExactSumAndFloatHelpers();
+    }
+
+    private void EmitExactSumAndFloatHelpers()
+    {
         if (context.UsesInt128Helper)
             builder.Append(NormalizeNewLines(MarkedExactSumHelpers.Int128Helper)).Append(nl).Append(nl);
         if (context.UsesScratchAllocHelper)
@@ -219,7 +224,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private List<(string Type, string Name)> BuildParameterList(MarkedMethodPlan method)
     {
         var list = new List<(string, string)>();
-        if (method.UsesThisPointer && method.OwnerClass is { } owner)
+        if (method.IsInstanceMember && method.OwnerClass is { } owner)
             list.Add(($"{owner.CudaName}*", "c2c_this"));
         foreach (var param in method.Parameters)
             AddParamSignature(param, list);

@@ -55,12 +55,11 @@ internal sealed partial class CudaMarkedMethodEmitter
     private void EmitPlainStruct(INamedTypeSymbol structure)
     {
         builder.Append("struct ").Append(context.GetStructName(structure)).Append(nl).Append('{').Append(nl);
-        var members = structure.GetMembers();
-        for (var i = 0; i < members.Length; i++)
+        foreach (var member in structure.GetMembers())
         {
-            if (members[i] is IFieldSymbol { IsStatic: false } field && field.AssociatedSymbol is null)
+            if (member is IFieldSymbol { IsStatic: false } field && field.AssociatedSymbol is null)
                 builder.Append("    ").Append(FormatType(field.Type)).Append(' ').Append(field.Name).Append(';').Append(nl);
-            else if (members[i] is IPropertySymbol { IsStatic: false, GetMethod: not null } prop && HasAutoBackingField(structure, prop))
+            else if (member is IPropertySymbol { IsStatic: false, GetMethod: not null } prop && HasAutoBackingField(structure, prop))
                 builder.Append("    ").Append(FormatType(prop.Type)).Append(' ').Append(prop.Name).Append(';').Append(nl);
         }
         builder.Append("};").Append(nl).Append(nl);
@@ -68,10 +67,9 @@ internal sealed partial class CudaMarkedMethodEmitter
 
     private static bool HasAutoBackingField(INamedTypeSymbol owner, IPropertySymbol prop)
     {
-        var members = owner.GetMembers();
-        for (var i = 0; i < members.Length; i++)
+        foreach (var member in owner.GetMembers())
         {
-            if (members[i] is IFieldSymbol f && SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, prop))
+            if (member is IFieldSymbol f && SymbolEqualityComparer.Default.Equals(f.AssociatedSymbol, prop))
                 return true;
         }
         return false;
@@ -646,7 +644,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         return $"{plan.CudaName}{{}}";
     }
 
-    private string BindReceiverTemp(string expr, string cType, ExpressionSyntax? syntax, EmitState state, List<string> pre)
+    private static string BindReceiverTemp(string expr, string cType, ExpressionSyntax? syntax, EmitState state, List<string> pre)
     {
         if (syntax is IdentifierNameSyntax or ThisExpressionSyntax or BaseExpressionSyntax)
             return expr;
@@ -780,7 +778,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         pre.Add($"switch ({objExpr}->type)");
         pre.Add("{");
         var root = GetHierarchyRoot(basePlan.Owner);
-        foreach (var concrete in GetConcreteTypes(root))
+        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var over = FindPropertyOverrideOnType(concrete.Symbol, prop);
             if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan) || overPlan.GetterName is not { } gn)
@@ -831,7 +829,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         pre.Add($"switch ({objExpr}->type)");
         pre.Add("{");
         var root = GetHierarchyRoot(ownerPlan);
-        foreach (var concrete in GetConcreteTypes(root))
+        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var impl = FindOverrideOnType(concrete.Symbol, method);
             if (impl is null || !context.Methods.TryGetValue(impl, out var implPlan))
@@ -950,7 +948,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         pre.Add($"switch ({objExpr}->type)");
         pre.Add("{");
         var root = GetHierarchyRoot(basePlan.Owner);
-        foreach (var concrete in GetConcreteTypes(root))
+        foreach (var concrete in CollectionsMarshal.AsSpan(GetConcreteTypes(root)))
         {
             var over = FindPropertyOverrideOnType(concrete.Symbol, prop);
             if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan) || overPlan.SetterName is not { } sn)
