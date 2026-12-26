@@ -741,7 +741,7 @@ public sealed class CudaMarkedMethodPatch3Tests
 
     private static void AssertCooperativeNoSpinLock(string source)
     {
-        Assert.Contains("//   execution: cooperative kernel (uses csharp2cuda_wait)", source, StringComparison.Ordinal);
+        Assert.Contains("//   execution: runs on all threads; needs a cooperative launch", source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_wait();", source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_scratch_ptr(", source, StringComparison.Ordinal);
         Assert.DoesNotContain("while (atomicCAS", source, StringComparison.Ordinal);

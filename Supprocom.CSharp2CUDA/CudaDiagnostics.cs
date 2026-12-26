@@ -530,7 +530,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor InvalidRestrictParameter = new(
         "CS2CUDA065",
         "Restrict parameter is invalid",
-        "'{0}' can use CudaRestrict only on a pointer parameter",
+        "'{0}' is not a pointer, so it cannot use [CudaRestrict]",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -538,7 +538,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor InvalidUnroll = new(
         "CS2CUDA066",
         "Cuda.Unroll call is invalid",
-        "Cuda.Unroll must stand directly before a loop and take a constant",
+        "Cuda.Unroll must stand directly before a loop, once, and take no argument or a constant of 0 or more",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -554,7 +554,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor InvalidGridConstant = new(
         "CS2CUDA068",
         "Grid constant parameter is invalid",
-        "CudaGridConstant needs an 'in' parameter of a kernel",
+        "'{0}' cannot use [CudaGridConstant]: it needs an 'in' parameter of a [CudaGlobal] method",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);

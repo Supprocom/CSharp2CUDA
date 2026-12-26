@@ -509,8 +509,8 @@ internal static class MarkedLinqLowerer
                 method,
                 callerSymbol,
                 location,
-                "LINQ set/dictionary operator '" + method.Name + "' requires Patch 6 dictionary lowering",
-                "Rewrite with an explicit loop or wait for Patch 6 dictionary support");
+                "LINQ set/dictionary operator '" + method.Name + "' has no CUDA translation",
+                "Rewrite with an explicit loop");
             return true;
         }
         return false;

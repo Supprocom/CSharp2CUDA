@@ -12,6 +12,14 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 {
+    private const string FloatingPointConfigurationGuard = """
+        #if defined(__CUDACC_RTC__) || defined(__CUDACC__)
+        #if __USE_FAST_MATH__ || !__CUDA_PREC_DIV || !__CUDA_PREC_SQRT || __CUDA_FTZ
+        #error "CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false"
+        #endif
+        #endif
+        """;
+
     private readonly StringBuilder builder = new();
     private readonly string nl = context.Options.NewLine;
 
@@ -50,6 +58,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     {
         if (context.UsesWait)
             builder.Append("#include <cooperative_groups.h>").Append(nl).Append(nl);
+        if (context.Options.RequireExactMathOptions)
+            builder.Append(NormalizeNewLines(FloatingPointConfigurationGuard)).Append(nl).Append(nl);
         builder.Append("static __device__ __forceinline__ long long csharp2cuda_thread() { return (long long)blockIdx.x * blockDim.x + threadIdx.x; }").Append(nl);
         builder.Append("static __device__ __forceinline__ long long csharp2cuda_threads() { return (long long)gridDim.x * blockDim.x; }").Append(nl).Append(nl);
         if (context.UsesWait)
@@ -176,13 +186,13 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var line = span.StartLinePosition.Line + 1;
         sb.Append("// ").Append(method.Symbol.Name).Append(", ").Append(file).Append(" line ").Append(line).Append(nl);
         var execMode = method.NeedsCooperativeKernel
-            ? "cooperative kernel (uses csharp2cuda_wait)"
+            ? "runs on all threads; needs a cooperative launch"
             : method.HasParallelLoops
-                ? "parallel"
-                : "single-thread (Slice 2A); loop verdicts reported via CS2CUDA052-CS2CUDA054";
+                ? "runs on all threads"
+                : "runs on one thread";
         sb.Append("//   execution: ").Append(execMode).Append(nl);
         if (method.UsesMemoryArena)
-            sb.Append("//   memory: arena for dynamic arrays and lists (first 16 bytes reserved for shared atomic bump counter)").Append(nl);
+            sb.Append("//   memory: device memory for arrays, lists and sums; the first 16 bytes are used by the kernel").Append(nl);
         foreach (var s in context.GetUsedStatics(method).Where(static x => x.Kind != MarkedStaticKind.LiteralDeviceConst))
             sb.Append("//   ").Append(s.CudaName).Append(": contents of ").Append(s.SourceDisplay).Append(nl);
         var errorClause = method.UsesError ? ", valid if error stays zero" : string.Empty;
@@ -828,7 +838,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 CudaDiagnostics.NoTranslation,
                 returnStmt.GetLocation(),
                 state.Method.Symbol.Name,
-                "returning an array other than the local buffer allocated for 'result' is not supported in Slice 2A",
+                "only the array created for 'result' can be returned",
                 "Allocate the returned array with 'var output = new T[n];' and return 'output'"));
             return;
         }
@@ -1893,7 +1903,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 method,
                 state.Method.Symbol,
                 invocation.GetLocation(),
-                $"Interlocked on '{targetType?.ToDisplayString()}' is not supported in Slice 2A",
+                $"Interlocked on '{targetType?.ToDisplayString()}' has no CUDA translation",
                 "Use int or long with Interlocked");
             return "0";
         }
