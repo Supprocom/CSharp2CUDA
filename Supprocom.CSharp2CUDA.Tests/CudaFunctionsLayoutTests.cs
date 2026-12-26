@@ -161,6 +161,36 @@ public sealed class CudaFunctionsLayoutTests
     }
 
     [Fact]
+    public void CudaNoUniqueAddressTracksRegularNestedAndTrailingEmptySubobjects()
+    {
+        var result = Transpile("""
+            struct Empty { }
+            struct RegularThenEmpty { public Empty First; [CudaNoUniqueAddress] public Empty Second; }
+            struct Inner { [CudaNoUniqueAddress] public Empty A; public int X; }
+            struct Outer { public Inner First; [CudaNoUniqueAddress] public Empty Second; }
+            struct AfterInt { public int X; [CudaNoUniqueAddress] public Empty Tag; }
+
+            [CudaDevice]
+            static int Run() =>
+                CudaCalls.@sizeof<RegularThenEmpty>() +
+                CudaCalls.@sizeof<Outer>() +
+                CudaCalls.@sizeof<AfterInt>();
+            """);
+
+        AssertSucceeded(result);
+        var regular = FindStruct(result.Manifest.Structs, "RegularThenEmpty");
+        Assert.Equal(2, regular.Size);
+        Assert.Equal(0, FindField(regular, "First").Offset);
+        Assert.Equal(1, FindField(regular, "Second").Offset);
+
+        var outer = FindStruct(result.Manifest.Structs, "Outer");
+        Assert.Equal(4, FindField(outer, "Second").Offset);
+
+        var afterInt = FindStruct(result.Manifest.Structs, "AfterInt");
+        Assert.Equal(4, FindField(afterInt, "Tag").Offset);
+    }
+
+    [Fact]
     public void CudaWCharAndSizeOfEmitExpectedTypesAndLayouts()
     {
         var result = Transpile("""
@@ -398,6 +428,80 @@ public sealed class CudaFunctionsLayoutTests
     }
 
     [Fact]
+    public void TemplateArgumentRejectsNonFiniteFloatNegativeZeroAndExplicitStruct()
+    {
+        var nonFiniteFloat = Transpile("""
+            [CudaDevice]
+            static float Identity([CudaTemplateArgument] float F) => F;
+
+            [CudaDevice]
+            static float Run() => Identity(float.NaN) + Identity(-0.0f);
+            """);
+        AssertError(nonFiniteFloat, "CS2CUDA072");
+        Assert.Equal(2, nonFiniteFloat.Diagnostics.Count(static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal)));
+
+        var nonFiniteDouble = Transpile("""
+            [CudaDevice]
+            static double Identity([CudaTemplateArgument] double D) => D;
+
+            [CudaDevice]
+            static double Run() => Identity(double.PositiveInfinity) + Identity(-0.0);
+            """);
+        AssertError(nonFiniteDouble, "CS2CUDA072");
+        Assert.Equal(2, nonFiniteDouble.Diagnostics.Count(static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal)));
+
+        var explicitStruct = Transpile("""
+            [StructLayout(LayoutKind.Explicit)]
+            struct ExplicitS
+            {
+                [FieldOffset(0)] public int A;
+                [FieldOffset(0)] public float B;
+            }
+
+            [CudaDevice]
+            static int Read([CudaTemplateArgument] ExplicitS V) => V.A;
+
+            [CudaDevice]
+            static int Run() => Read(default);
+            """);
+        AssertError(explicitStruct, "CS2CUDA005");
+    }
+
+    [Fact]
+    public void TemplateArgumentMapsRecordComponentsAnd64BitEnumDefaults()
+    {
+        var result = Transpile("""
+            enum LongMode : long { Zero = 0 }
+            enum ULongMode : ulong { Zero = 0 }
+            record struct Weird(int A, int B)
+            {
+                public int A => 99;
+                public int Extra;
+            }
+
+            [CudaDevice]
+            static int ReadWeird([CudaTemplateArgument] Weird V) => V.B * 10 + V.Extra;
+
+            [CudaDevice]
+            static long ReadLong([CudaTemplateArgument] LongMode M) => (long)M;
+
+            [CudaDevice]
+            static ulong ReadULong([CudaTemplateArgument] ULongMode M) => (ulong)M;
+
+            [CudaDevice]
+            static int Run() =>
+                ReadWeird(new Weird(1, 2)) +
+                (int)ReadLong(default) +
+                (int)ReadULong(default);
+            """);
+
+        AssertSucceeded(result);
+        Assert.Contains("ReadWeird<Weird{2, 0}>()", result.Source, StringComparison.Ordinal);
+        Assert.Contains("ReadLong<0LL>()", result.Source, StringComparison.Ordinal);
+        Assert.Contains("ReadULong<0ull>()", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ExternalStructOnlyReferencedInSizeOfAndTraitIsDiscovered()
     {
         var source = Stubs + """
@@ -453,6 +557,10 @@ public sealed class CudaFunctionsLayoutTests
     private static void AssertError(CudaTranspilationResult result, string expectedId)
     {
         Assert.False(result.Succeeded);
+        Assert.DoesNotContain(
+            result.Diagnostics,
+            static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error &&
+                !diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal));
         Assert.Contains(
             result.Diagnostics,
             diagnostic => diagnostic.Severity == DiagnosticSeverity.Error &&

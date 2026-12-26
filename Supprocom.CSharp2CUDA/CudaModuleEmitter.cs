@@ -508,27 +508,7 @@ internal sealed class CudaModuleEmitter(
     {
         EmitFunctionPragmas(output, function);
         EmitTemplateParameterList(output, function);
-        if (function.Kind == CudaFunctionKind.Device)
-        {
-            output.Write(function.IsTile ? "__tile__ " : "__device__ ");
-            if (function.Inlining is { } inlining)
-            {
-                output.Write(inlining switch
-                {
-                    CudaInlining.Always => "__forceinline__ ",
-                    CudaInlining.Hint => "__inline_hint__ ",
-                    _ => "__noinline__ "
-                });
-            }
-            if (function.IsNvPure)
-                output.Write("__nv_pure__ ");
-        }
-        else
-        {
-            if (function.ExternC)
-                output.Write("extern \"C\" ");
-            output.Write(function.IsTile ? "__tile_global__ " : "__global__ ");
-        }
+        EmitFunctionKindQualifiers(output, function);
 
         var signature = GetSignature(function);
         output.Write(signature.ReturnType);
@@ -560,6 +540,29 @@ internal sealed class CudaModuleEmitter(
             output.Write(signature.Parameters[index].Name);
         }
         output.Write(')');
+    }
+
+    private static void EmitFunctionKindQualifiers(TextWriter output, CudaFunctionPlan function)
+    {
+        if (function.Kind == CudaFunctionKind.Device)
+        {
+            output.Write(function.IsTile ? "__tile__ " : "__device__ ");
+            if (function.Inlining is { } inlining)
+            {
+                output.Write(inlining switch
+                {
+                    CudaInlining.Always => "__forceinline__ ",
+                    CudaInlining.Hint => "__inline_hint__ ",
+                    _ => "__noinline__ "
+                });
+            }
+            if (function.IsNvPure)
+                output.Write("__nv_pure__ ");
+            return;
+        }
+        if (function.ExternC)
+            output.Write("extern \"C\" ");
+        output.Write(function.IsTile ? "__tile_global__ " : "__global__ ");
     }
 
     private void EmitTemplateParameterList(TextWriter output, CudaFunctionPlan function)

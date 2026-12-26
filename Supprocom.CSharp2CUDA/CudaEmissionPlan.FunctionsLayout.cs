@@ -1,7 +1,9 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.Emission;
 using Supprocom.CSharp2CUDA.Semantics;
 
 namespace Supprocom.CSharp2CUDA;
@@ -142,6 +144,12 @@ internal sealed partial class CudaEmissionPlan
             named.IsUnmanagedType &&
             TryGetStruct(named, out var structure))
         {
+            if (IsUnionStruct(structure) ||
+                structure.Layout is { IsExplicit: true } ||
+                CudaLayoutEngine.GetLayoutKind(symbols.GetStructLayoutAttribute(named)) == LayoutKind.Explicit)
+            {
+                return false;
+            }
             return structure.StorageMembers.All(member =>
                 member.InlineArrayLength == 0 && IsSupportedTemplateParameterType(member.ElementType));
         }

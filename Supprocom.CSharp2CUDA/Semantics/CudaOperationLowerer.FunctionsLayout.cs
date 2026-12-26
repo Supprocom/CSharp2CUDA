@@ -206,6 +206,11 @@ internal sealed partial class CudaOperationLowerer
         if (expectedType.SpecialType != SpecialType.None &&
             operation.ConstantValue is { HasValue: true, Value: not null } primitiveConstant)
         {
+            if (IsUnsupportedFloatingTemplateConstant(primitiveConstant.Value))
+            {
+                formatted = string.Empty;
+                return false;
+            }
             formatted = FormatConstant(primitiveConstant.Value, expectedType);
             return true;
         }
@@ -217,6 +222,13 @@ internal sealed partial class CudaOperationLowerer
         return false;
     }
 
+    private static bool IsUnsupportedFloatingTemplateConstant(object value) => value switch
+    {
+        float singleValue => !float.IsFinite(singleValue) || BitConverter.SingleToUInt32Bits(singleValue) == 0x80000000u,
+        double doubleValue => !double.IsFinite(doubleValue) || BitConverter.DoubleToUInt64Bits(doubleValue) == 0x8000000000000000ul,
+        _ => false
+    };
+
     private bool TryFormatConstantStructTemplateArgument(
         IOperation operation,
         INamedTypeSymbol structType,
@@ -225,19 +237,23 @@ internal sealed partial class CudaOperationLowerer
     {
         formatted = string.Empty;
         if (operation is not IObjectCreationOperation { Constructor: { } constructor } creation ||
-            !plan.TryGetStruct(structType, out var structPlan))
+            !plan.TryGetStruct(structType, out var structPlan) ||
+            CudaEmissionPlan.IsUnionStruct(structPlan) ||
+            structPlan.Layout is { IsExplicit: true })
         {
             return false;
         }
 
         var isDefaultCtor = constructor.IsImplicitlyDeclared && creation.Arguments.IsEmpty;
-        var isRecordCtor = !constructor.IsImplicitlyDeclared && CudaEmissionPlan.IsGeneratedRecordMember(constructor);
+        var isRecordCtor = !constructor.IsImplicitlyDeclared &&
+            CudaEmissionPlan.IsGeneratedRecordMember(constructor) &&
+            !CudaEmissionPlan.HasRecordInitializers(constructor);
         if (!isDefaultCtor && !isRecordCtor)
             return false;
 
         var members = structPlan.StorageMembers;
         var values = new string?[members.Length];
-        if (isRecordCtor && !TryPopulateRecordTemplateMembers(creation, members, location, values))
+        if (isRecordCtor && !TryPopulateRecordTemplateMembers(creation, structType, members, location, values))
             return false;
         if (creation.Initializer is { } initializer &&
             !TryPopulateInitializerTemplateMembers(initializer, members, location, values))
@@ -254,23 +270,35 @@ internal sealed partial class CudaOperationLowerer
 
     private bool TryPopulateRecordTemplateMembers(
         IObjectCreationOperation creation,
+        INamedTypeSymbol structType,
         ImmutableArray<CudaStorageMember> members,
         Location location,
         string?[] values)
     {
+        var components = CudaEmissionPlan.GetRecordComponents(structType);
+        if (components.Length < creation.Arguments.Length)
+            return false;
         foreach (var argument in creation.Arguments)
         {
-            if (argument.Parameter is not { } parameter || parameter.Ordinal >= members.Length)
+            if (argument.Parameter is not { } parameter || parameter.Ordinal >= components.Length)
                 return false;
+            var component = components[parameter.Ordinal];
+            var memberIndex = FindStorageMemberIndex(members, component);
+            if (memberIndex < 0)
+            {
+                if (component is IPropertySymbol { SetMethod: not null })
+                    return false;
+                continue;
+            }
             if (!TryFormatTemplateArgumentConstant(
                     argument.Value,
-                    members[parameter.Ordinal].ElementType,
+                    members[memberIndex].ElementType,
                     location,
                     out var formatted))
             {
                 return false;
             }
-            values[parameter.Ordinal] = formatted;
+            values[memberIndex] = formatted;
         }
         return true;
     }
@@ -333,7 +361,8 @@ internal sealed partial class CudaOperationLowerer
             SpecialType.System_UInt16 or
             SpecialType.System_Char or
             SpecialType.System_Int32 => "0",
-        _ when type.TypeKind == TypeKind.Enum => "0",
+        _ when type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying } =>
+            FormatDefaultTemplateValue(underlying, location),
         _ => $"{FormatType(type, false, location)}{{}}"
     };
 }

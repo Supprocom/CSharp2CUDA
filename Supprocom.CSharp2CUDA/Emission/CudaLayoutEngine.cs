@@ -146,15 +146,13 @@ internal sealed class CudaLayoutEngine(
             if (IsNoUniqueEmpty(member))
             {
                 if (!explicitLayout)
-                {
-                    var place = ReserveEmptyOffset(member.ElementType, fieldLayout.Alignment, emptyOffsets);
-                    fieldLayout = fieldLayout with { Offset = place, Size = 0 };
-                    maximumEnd = Math.Max(maximumEnd, place + 1);
-                }
+                    fieldLayout = PlaceNoUniqueEmptyField(fieldLayout, offset, emptyOffsets, ref maximumEnd);
                 builder.Add(fieldLayout);
                 continue;
             }
             builder.Add(fieldLayout);
+            if (!explicitLayout)
+                CollectEmptySubobjects(member.ElementType, fieldLayout.Offset, emptyOffsets);
             var fieldEnd = checked(fieldLayout.Offset + fieldLayout.Size);
             maximumEnd = Math.Max(maximumEnd, fieldEnd);
             if (!explicitLayout)
@@ -369,20 +367,86 @@ internal sealed class CudaLayoutEngine(
         return true;
     }
 
-    private static int ReserveEmptyOffset(
-        ITypeSymbol fieldType,
-        int fieldAlign,
+    private CudaFieldLayout PlaceNoUniqueEmptyField(
+        CudaFieldLayout fieldLayout,
+        int offset,
+        Dictionary<ITypeSymbol, HashSet<int>> emptyOffsets,
+        ref int maximumEnd)
+    {
+        var candidateSubobjects = new List<(ITypeSymbol Type, int RelativeOffset)>();
+        CollectEmptySubobjectList(fieldLayout.Member.ElementType, 0, candidateSubobjects);
+        var place = Align(offset, fieldLayout.Alignment);
+        while (HasEmptyOffsetConflict(candidateSubobjects, place, emptyOffsets))
+            place = checked(place + fieldLayout.Alignment);
+        foreach (var (subType, relOffset) in candidateSubobjects)
+            AddEmptyOffset(subType, checked(place + relOffset), emptyOffsets);
+        maximumEnd = Math.Max(maximumEnd, checked(place + 1));
+        return fieldLayout with { Offset = place, Size = 0 };
+    }
+
+    private void CollectEmptySubobjects(
+        ITypeSymbol type,
+        int baseOffset,
         Dictionary<ITypeSymbol, HashSet<int>> emptyOffsets)
     {
-        if (!emptyOffsets.TryGetValue(fieldType, out var used))
+        var items = new List<(ITypeSymbol Type, int RelativeOffset)>();
+        CollectEmptySubobjectList(type, baseOffset, items);
+        foreach (var (subType, offset) in items)
+            AddEmptyOffset(subType, offset, emptyOffsets);
+    }
+
+    private void CollectEmptySubobjectList(
+        ITypeSymbol type,
+        int baseOffset,
+        List<(ITypeSymbol Type, int RelativeOffset)> items)
+    {
+        if (IsEmptyStruct(type, new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default)))
+            items.Add((type, baseOffset));
+        if (type is not INamedTypeSymbol named ||
+            !structures.TryGetValue(named, out var nested) ||
+            !TryGetLayout(nested, out var nestedLayout, out _))
+        {
+            return;
+        }
+        foreach (var field in nestedLayout.Fields)
+        {
+            if (field.Member.InlineArrayLength > 0)
+            {
+                var stride = field.Size / field.Member.InlineArrayLength;
+                for (var index = 0; index < field.Member.InlineArrayLength; index++)
+                    CollectEmptySubobjectList(field.Member.ElementType, checked(baseOffset + field.Offset + (index * stride)), items);
+            }
+            else
+            {
+                CollectEmptySubobjectList(field.Member.ElementType, checked(baseOffset + field.Offset), items);
+            }
+        }
+    }
+
+    private static bool HasEmptyOffsetConflict(
+        List<(ITypeSymbol Type, int RelativeOffset)> candidateSubobjects,
+        int place,
+        Dictionary<ITypeSymbol, HashSet<int>> emptyOffsets)
+    {
+        foreach (var (subType, relOffset) in candidateSubobjects)
+        {
+            if (emptyOffsets.TryGetValue(subType, out var used) && used.Contains(checked(place + relOffset)))
+                return true;
+        }
+        return false;
+    }
+
+    private static void AddEmptyOffset(
+        ITypeSymbol subType,
+        int offset,
+        Dictionary<ITypeSymbol, HashSet<int>> emptyOffsets)
+    {
+        if (!emptyOffsets.TryGetValue(subType, out var used))
         {
             used = [];
-            emptyOffsets.Add(fieldType, used);
+            emptyOffsets.Add(subType, used);
         }
-        var place = 0;
-        while (!used.Add(place))
-            place += fieldAlign;
-        return place;
+        used.Add(offset);
     }
 
     private static int GetNamedInt(AttributeData? attribute, string name)
