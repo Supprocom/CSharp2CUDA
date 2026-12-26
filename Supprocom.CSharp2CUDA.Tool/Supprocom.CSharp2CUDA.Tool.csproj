@@ -22,15 +22,15 @@
 - New command csharp2cuda transpile writes a project's CUDA file and leaves it untouched when nothing changed.
 
 Translator:
-- [TranspileToCUDA] on a static method makes a CUDA kernel of it. Loops whose steps don't depend on each other run on many threads; [CudaLoop] sets a loop's order.
+- [TranspileToCUDA] on a static method makes a CUDA kernel of it. Loops whose steps don't depend on each other run on many threads; Cuda.AnyOrder() before a loop says that its steps don't conflict.
 - New warnings for memory faults and data races: CS2CUDA055 to CS2CUDA060. With TreatWarningsAsErrors, each one stops the build.
 - Changed: the generated file refuses to compile with -use_fast_math, -ftz=true, -prec-div=false or -prec-sqrt=false, because its results would differ from C#. CudaTranspilationOptions.RequireExactMathOptions = false turns this off.
 - More of CUDA: restrict pointers, loop unrolling, launch bounds, grid constants, device, managed, constant and tile memory, and inline PTX.
 - More of Supprocom.CSharp2CUDA.Functions: textures, surfaces, FP8, FP6, FP4, __float128, complex numbers, cooperative groups, barriers, pipelines, semaphores, WMMA and tile kernels.
-- More of C#: BitConverter, Unsafe, Volatile, CompareTo, System.Numerics interfaces, static abstract members, goto, stackalloc with a size known at run time, UTF-8 literals and static readonly values.
-- CudaTranspiler.TranspileSources translates source text without files. CudaTranspilationResult.Manifest lists what was generated. [CudaParameter] fields take their value at translation or at run time.
+- More of C#: [MethodImpl], BitConverter, Unsafe, Volatile, CompareTo, System.Numerics interfaces, static abstract members, goto, stackalloc with a size known at run time, UTF-8 literals and static readonly values.
+- [CudaParameter] fields take their value from CudaTranspilationOptions.Specializations at translation.
 - Repeated translations of the same C# with the same options are cached in memory, up to 256 results. CudaTranspilationOptions.Cache changes or disables this.
-- An optional disk cache keeps results between runs: CudaTranspilationCacheOptions.DiskCacheDirectory, or the MSBuild property SupprocomCSharp2CUDACacheDirectory.
+- An optional disk cache keeps results between runs: CudaTranspilationCache, or the MSBuild property SupprocomCSharp2CUDACacheDirectory.
 
 This version comes with version 4.1 of the Supprocom Commercial License.
 Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.

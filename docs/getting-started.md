@@ -126,10 +126,10 @@ using Supprocom.CSharp2CUDA;
 internal static class NumericalWork
 {
     [TranspileToCUDA]
-    [CudaLoop("i", CudaLoopOrder.Any)]
     public static double Sum(double[] values)
     {
         double total = 0.0;
+        Cuda.AnyOrder();
         for (int i = 0; i < values.Length; i++)
             total += values[i];
         return total;
@@ -144,12 +144,12 @@ CSharp2CUDA makes a kernel of the method. The comment above the kernel says how 
 
 A kernel that needs a cooperative launch is started with `cudaLaunchCooperativeKernel` or `cuLaunchCooperativeKernel`.
 
-Use `[CudaLoop("variable", CudaLoopOrder.AsWritten)]` or
-`[CudaLoop("variable", CudaLoopOrder.Any)]` to control loop ordering:
+Place `Cuda.AnyOrder();` directly before a loop when its steps do not conflict.
+Use `#pragma warning disable CS2CUDA052` to silence the sequential-loop notice:
 - `CS2CUDA052` (Info): loop is not proven independent and runs in order.
 - `CS2CUDA053` (Info): loop step depends on an earlier step and runs in order.
-- `CS2CUDA054` (Error): `CudaLoopOrder.Any` placed on a loop with a proven dependency.
-- `CS2CUDA062` (Info): floating-point sum loop keeps C#'s exact addition order because no `[CudaLoop]` order is set.
+- `CS2CUDA054` (Error): `Cuda.AnyOrder()` placed on a loop with a proven dependency.
+- `CS2CUDA062` (Info): floating-point sum loop keeps C#'s exact addition order because `Cuda.AnyOrder()` is not set.
 
 Use `[TranspileToCUDA]` or `[TranspileToCUDA("")]` to select
 `<AssemblyName>.cu`.
@@ -190,46 +190,35 @@ Manual APIs return source and never write an output file.
 
 Set `OutputKind` and `MainTypeName` when executable source needs those Roslyn compilation settings.
 
-Use `CudaTranspiler.TranspileSources` to transpile in-memory `CudaSourceText`
-entries without writing files to disk. Use `CudaTranspiler.Transpile(CSharpCompilation)`
-when another Roslyn-based tool already owns the selected syntax trees,
-references, and compilation options. This overload includes source-generator
-trees that the compilation owner added. `TranspileFile` and `TranspileFiles`
-do not run project source generators.
-
-`result.SourceSha256` provides the SHA-256 hex digest of the emitted CUDA text,
-and `result.Manifest` (`CudaModuleManifest`) lists the emitted kernels, device
-functions, constant arrays, structs, and `[CudaParameter]` specializations.
+Use `CudaTranspiler.Transpile(CSharpCompilation)` when another Roslyn-based tool
+already owns the selected syntax trees, references, and compilation options.
+This overload includes source-generator trees that the compilation owner added.
+`TranspileFile` and `TranspileFiles` do not run project source generators.
 
 ## Caching
 
 Repeated translations of the same C# with the same options are cached in
-memory, up to 256 results. A cache hit returns the same CUDA source, manifest,
-and diagnostics.
+memory, up to 256 results. A cache hit returns the same CUDA source and
+diagnostics.
 
 Pass a `CudaTranspilationCache` via `CudaTranspilationOptions.Cache` to change
-the limit, disable memory caching (`MaxMemoryEntries = 0`), inspect
-statistics, or opt into an on-disk cache:
+the limit, disable memory caching (`maxMemoryEntries: 0`), or opt into an
+on-disk cache:
 
 ```csharp
-var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
-{
-    MaxMemoryEntries = 256,
-    DiskCacheDirectory = "obj/cuda-cache",
-    ReadOnlyDiskCache = false
-});
+var cache = new CudaTranspilationCache(
+    maxMemoryEntries: 256,
+    diskCacheDirectory: "obj/cuda-cache");
 
 var result = CudaTranspiler.TranspileFile(
     "HelloCuda.cs",
     options: new CudaTranspilationOptions { Cache = cache });
 
-var stats = cache.GetStatistics();
 cache.ClearMemory();
 ```
 
 `ClearMemory()` clears only in-memory entries and never deletes disk files.
-`CudaTranspilationCache` throws if `MaxMemoryEntries` is negative or if
-`ReadOnlyDiskCache` is `true` without a `DiskCacheDirectory`.
+`CudaTranspilationCache` throws if `maxMemoryEntries` is negative.
 
 To enable on-disk caching during `dotnet build`, set the MSBuild property:
 
