@@ -2041,6 +2041,15 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             {
                 if (operation.Type is not null)
                     queue.Enqueue(SubstituteType(operation.Type, function));
+                if (operation is IInvocationOperation invocation &&
+                    invocation.TargetMethod.IsGenericMethod &&
+                    CudaFunctionsMetadata.IsInFunctionsNamespace(invocation.TargetMethod.ContainingType) &&
+                    CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionsCall) &&
+                    functionsCall.Name is "sizeof" or "std::is_standard_layout_v" or "std::is_layout_compatible_v")
+                {
+                    foreach (var argument in invocation.TargetMethod.TypeArguments)
+                        queue.Enqueue(SubstituteType(argument, function));
+                }
             }
         }
 
@@ -2434,10 +2443,13 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 syntax.AttributeLists,
                 ExternalAttributeName,
                 StructLayoutAttributeName,
-                InlineArrayStructAttributeName))
+                InlineArrayStructAttributeName,
+                FunctionsAlignAttributeName))
         {
             ReportUnsupportedSyntax(syntax);
         }
+
+        ValidateFunctionsStructAlign(structure);
 
         if (structure.Symbol.IsGenericType &&
             structure.Symbol.TypeArguments.Any(static type =>
@@ -2592,7 +2604,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             !HasOnlyAttributes(
                 field.AttributeLists,
                 InlineArrayAttributeName,
-                FieldOffsetAttributeName))
+                FieldOffsetAttributeName,
+                FunctionsNoUniqueAddressAttributeName))
         {
             ReportUnsupportedSyntax(field);
         }
@@ -2677,6 +2690,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         structure.Fields.Add(fieldPlan);
         fieldPlans[symbol] = fieldPlan;
         fieldPlans[definitionField] = fieldPlan;
+        if (HasAttribute(symbol, FunctionsNoUniqueAddressAttributeName))
+            RegisterNoUniqueAddressField(symbol, definitionField);
 
         // The initializers of a record run in its constructors.
         if (symbol.IsStatic || symbol.IsConst || symbol.IsVolatile ||
@@ -2946,6 +2961,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     private bool DeclaresLayout(CudaStructPlan structure)
     {
+        if (HasFunctionsLayoutAttribute(structure))
+            return true;
         var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
         return attribute is not null &&
             (CudaLayoutEngine.GetLayoutKind(attribute) == LayoutKind.Explicit ||
@@ -4154,7 +4171,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 ReadOnlyAttributeName,
                 RestrictAttributeName,
                 GridConstantAttributeName,
-                AsmOperandAttributeName) ||
+                AsmOperandAttributeName,
+                FunctionsTemplateArgumentAttributeName) ||
             syntax.Type is null && !function.IsAnonymousFunction ||
             parameter.IsThis && !function.IsInferred ||
             syntax.Modifiers.Any(modifier =>
@@ -4229,6 +4247,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             ReportUnsupportedSyntax(syntax);
         }
+
+        if (HasAttribute(parameter, FunctionsTemplateArgumentAttributeName))
+            ValidateTemplateArgumentParameter(function, parameter, syntax);
 
         FormatType(parameter.Type, readOnly, syntax.Type?.GetLocation() ?? syntax.GetLocation());
     }

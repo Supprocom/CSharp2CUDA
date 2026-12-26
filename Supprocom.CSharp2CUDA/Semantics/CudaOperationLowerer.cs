@@ -2177,7 +2177,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (call.Kind is CudaCallKind.Atomic or CudaCallKind.SignedInt64Atomic)
             return LowerAtomic(invocation, call);
         if (CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
+        {
+            if (TryLowerFunctionsLayoutInvocation(invocation, targetMethod, call, out var layoutResult))
+                return layoutResult;
             return LowerFunctionsInvocation(invocation, targetMethod, call, preserveReference);
+        }
         if (call.Kind == CudaCallKind.DynamicSharedView)
             return LowerDynamicSharedView(invocation);
         if (call.Kind is CudaCallKind.ArrayView or CudaCallKind.ReadOnlyArrayView)
@@ -2240,6 +2244,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var hasTargetFunction = plan.TryGetFunction(targetMethod, out var targetFunction);
+        ImmutableArray<int> templateOrdinals = hasTargetFunction
+            ? plan.GetTemplateParameterOrdinals(targetFunction)
+            : [];
+        var templateSuffix = !templateOrdinals.IsEmpty
+            ? BuildUserTemplateCallSuffix(invocation, targetMethod, isReducedExtension, templateOrdinals)
+            : string.Empty;
         var hasInstance = hasTargetFunction
             ? targetFunction.HasInstance
             : !targetMethod.IsStatic;
@@ -2272,7 +2282,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             argumentOffset,
             arguments,
             prefix,
-            explicitArguments);
+            explicitArguments,
+            templateOrdinals);
         if (hasTargetFunction)
         {
             for (var index = 0; index < targetFunction.Captures.Length; index++)
@@ -2281,12 +2292,17 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     LowerCaptureArgument(targetFunction.Captures[index], prefix);
             }
         }
-        foreach (ref var argument in arguments.AsSpan())
+        var finalArguments = templateOrdinals.IsEmpty
+            ? arguments
+            : arguments.Where((_, index) => !templateOrdinals.Contains(index - argumentOffset)).ToArray();
+        foreach (ref var argument in finalArguments.AsSpan())
             argument ??= "csharp2cuda_invalid";
         var effects = plan.IsPureCall(targetMethod)
             ? CudaEffectIr.None
             : CudaEffectIr.Call;
-        var callCode = call.Format(arguments);
+        var callCode = templateSuffix.Length > 0
+            ? $"{call.Name}{templateSuffix}({string.Join(", ", finalArguments)})"
+            : call.Format(finalArguments);
         var resultType = ResolveType(invocation.Type);
         if (targetMethod.ReturnsByRef || targetMethod.ReturnsByRefReadonly)
         {
@@ -2329,7 +2345,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         int argumentOffset,
         string?[] arguments,
         ImmutableArray<CudaStatementIr>.Builder prefix,
-        IOrderedEnumerable<IArgumentOperation> explicitArguments)
+        IOrderedEnumerable<IArgumentOperation> explicitArguments,
+        ImmutableArray<int> templateOrdinals = default)
     {
         var slots = new List<(OperandSlot Slot, int Index)>();
         var slotOperands = new List<OperandSlot>();
@@ -2344,6 +2361,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             var ordinal = argument.Parameter.Ordinal;
             if (isReducedExtension)
                 ordinal++;
+            if (!templateOrdinals.IsDefaultOrEmpty && templateOrdinals.Contains(ordinal))
+                continue;
             var targetParameter = targetMethod.Parameters[ordinal];
             if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
             {
@@ -2395,6 +2414,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (argument.Parameter is null)
                 continue;
             var ordinal = argument.Parameter.Ordinal + (isReducedExtension ? 1 : 0);
+            if (!templateOrdinals.IsDefaultOrEmpty && templateOrdinals.Contains(ordinal))
+                continue;
             var targetParameter = targetMethod.Parameters[ordinal];
             arguments[argumentOffset + ordinal] = targetParameter.RefKind == RefKind.None
                 ? Materialize(LowerOperation(argument.Value), prefix).Code
