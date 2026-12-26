@@ -81,7 +81,8 @@ internal sealed partial class CudaMarkedMethodEmitter
     {
         if (context.RecordEqualityTypes.Count == 0)
             return string.Empty;
-        var sb = new StringBuilder();
+        var protos = new StringBuilder();
+        var bodies = new StringBuilder();
         var emitted = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         var pending = new Queue<INamedTypeSymbol>(context.RecordEqualityTypes.OrderBy(static t => t.ToDisplayString(), StringComparer.Ordinal));
         while (pending.Count > 0)
@@ -90,21 +91,61 @@ internal sealed partial class CudaMarkedMethodEmitter
             if (!emitted.Add(type) || !context.ClassPlans.TryGetValue(type, out var plan))
                 continue;
             var pType = plan.NeedsHeap ? $"{plan.CudaName}*" : plan.CudaName;
-            var op = plan.NeedsHeap ? "->" : ".";
-            sb.Append("static __device__ __forceinline__ bool csharp2cuda_eq_").Append(plan.CudaName)
-                .Append('(').Append(pType).Append(" a, ").Append(pType).Append(" b)").Append(nl)
-                .Append('{').Append(nl);
-            if (plan.NeedsHeap)
-            {
-                sb.Append("    if (a == b) return true;").Append(nl);
-                sb.Append("    if (a == nullptr || b == nullptr) return false;").Append(nl);
-            }
+            protos.Append("static __device__ __forceinline__ bool csharp2cuda_eq_").Append(plan.CudaName)
+                .Append('(').Append(pType).Append(" a, ").Append(pType).Append(" b);").Append(nl);
+            EmitSingleRecordEqualityHelper(bodies, plan, pending);
+        }
+        return protos.Append(nl).Append(bodies).ToString();
+    }
+
+    private void EmitSingleRecordEqualityHelper(StringBuilder sb, MarkedClassPlan plan, Queue<INamedTypeSymbol> pending)
+    {
+        var pType = plan.NeedsHeap ? $"{plan.CudaName}*" : plan.CudaName;
+        var op = plan.NeedsHeap ? "->" : ".";
+        sb.Append("static __device__ __forceinline__ bool csharp2cuda_eq_").Append(plan.CudaName)
+            .Append('(').Append(pType).Append(" a, ").Append(pType).Append(" b)").Append(nl)
+            .Append('{').Append(nl);
+        if (plan.NeedsHeap)
+        {
+            sb.Append("    if (a == b) return true;").Append(nl);
+            sb.Append("    if (a == nullptr || b == nullptr) return false;").Append(nl);
+        }
+        if (plan.IsPolymorphic && (plan.IsAbstract || plan.DerivedPlans.Count > 0))
+            EmitPolymorphicRecordEqSwitch(sb, plan, op, pending);
+        else
+        {
             if (plan.IsPolymorphic)
                 sb.Append("    if (a->type != b->type) return false;").Append(nl);
             EmitFieldEqualityChecks(sb, plan, op, pending);
-            sb.Append("    return true;").Append(nl).Append('}').Append(nl).Append(nl);
+            sb.Append("    return true;").Append(nl);
         }
-        return sb.ToString();
+        sb.Append('}').Append(nl).Append(nl);
+    }
+
+    private void EmitPolymorphicRecordEqSwitch(StringBuilder sb, MarkedClassPlan plan, string op, Queue<INamedTypeSymbol> pending)
+    {
+        sb.Append("    if (a->type != b->type) return false;").Append(nl);
+        sb.Append("    switch (a->type)").Append(nl).Append("    {").Append(nl);
+        var concretes = GetConcreteTypes(plan);
+        for (var i = 0; i < concretes.Count; i++)
+        {
+            var c = concretes[i];
+            if (c == plan)
+            {
+                sb.Append("        case ").Append(c.TypeTag).Append(':').Append(nl);
+                EmitFieldEqualityChecks(sb, c, op, pending);
+                sb.Append("            return true;").Append(nl);
+            }
+            else
+            {
+                context.RecordEqualityTypes.Add(c.Symbol);
+                pending.Enqueue(c.Symbol);
+                sb.Append("        case ").Append(c.TypeTag).Append(": return csharp2cuda_eq_")
+                    .Append(c.CudaName).Append("((").Append(c.CudaName).Append("*)a, (")
+                    .Append(c.CudaName).Append("*)b);").Append(nl);
+            }
+        }
+        sb.Append("    }").Append(nl).Append("    return false;").Append(nl);
     }
 
     private void EmitFieldEqualityChecks(StringBuilder sb, MarkedClassPlan plan, string op, Queue<INamedTypeSymbol> pending)
@@ -209,7 +250,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         if (ctor.Syntax.Initializer is { } init)
             EmitConstructorChaining(ctor, init, state);
         else
-            EmitDefaultFieldInitializers(ctor.Owner, ctor.Model, state);
+            EmitImplicitBaseChainAndFields(ctor.Owner, ctor.Model, state);
 
         if (ctor.Syntax.Body is { } body)
             EmitStatements(body.Statements, state, "    ");
@@ -243,6 +284,35 @@ internal sealed partial class CudaMarkedMethodEmitter
         state.Body.Append("    ").Append(targetPlan.CudaName).Append('(').Append(string.Join(", ", args)).Append(");").Append(nl);
         if (init.IsKind(SyntaxKind.BaseConstructorInitializer))
             EmitDefaultFieldInitializers(ctor.Owner, ctor.Model, state);
+    }
+
+    private void EmitImplicitBaseChainAndFields(MarkedClassPlan owner, SemanticModel model, EmitState state)
+    {
+        if (owner.BasePlan is { } bp)
+        {
+            var baseCtor = FindParameterlessCtor(bp);
+            if (baseCtor is not null)
+            {
+                var args = new List<string> { $"({bp.CudaName}*)c2c_this" };
+                AppendObjectExtraArgs(args, baseCtor.UsesMemoryArena, baseCtor.UsesError, state);
+                state.Body.Append("    ").Append(baseCtor.CudaName).Append('(').Append(string.Join(", ", args)).Append(");").Append(nl);
+            }
+            else
+            {
+                EmitImplicitBaseChainAndFields(bp, model, state);
+            }
+        }
+        EmitDefaultFieldInitializers(owner, model, state);
+    }
+
+    private MarkedConstructorPlan? FindParameterlessCtor(MarkedClassPlan plan)
+    {
+        foreach (var c in context.ConstructorPlans.Values)
+        {
+            if (c.Owner == plan && c.Symbol.Parameters.Length == 0)
+                return c;
+        }
+        return null;
     }
 
     private void EmitDefaultFieldInitializers(MarkedClassPlan owner, SemanticModel fallbackModel, EmitState state)
@@ -392,7 +462,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         state.Body.Append(indent).Append("if (").Append(arrName).Append("_rows < 0 || ").Append(arrName).Append("_columns < 0 || (").Append(arrName).Append("_rows > 0 && ").Append(arrName).Append("_columns > 9223372036854775807LL / ").Append(arrName).Append("_rows)) ").Append(BuildErrorActionStatement(state, ovCode)).Append(nl);
         state.Body.Append(indent).Append("long long ").Append(totalVar).Append(" = (long long)").Append(arrName).Append("_rows * (long long)").Append(arrName).Append("_columns;").Append(nl);
         state.Body.Append(indent).Append(elemType).Append("* ").Append(arrName).Append(" = csharp2cuda_new<").Append(elemType).Append(">(memory, memory_length, ").Append(memUsed).Append(", ").Append(totalVar).Append(", error, ").Append(oomCode).Append(");").Append(nl);
-        state.Body.Append(indent).Append("if (").Append(arrName).Append(" == nullptr) ").Append(BuildErrorActionStatement(state, oomCode)).Append(nl);
+        state.Body.Append(indent).Append("if (").Append(totalVar).Append(" > 0 && ").Append(arrName).Append(" == nullptr) ").Append(BuildErrorActionStatement(state, oomCode)).Append(nl);
     }
 
     private void EmitLocalListInit(
@@ -576,6 +646,15 @@ internal sealed partial class CudaMarkedMethodEmitter
         return $"{plan.CudaName}{{}}";
     }
 
+    private string BindReceiverTemp(string expr, string cType, ExpressionSyntax? syntax, EmitState state, List<string> pre)
+    {
+        if (syntax is IdentifierNameSyntax or ThisExpressionSyntax or BaseExpressionSyntax)
+            return expr;
+        var tmp = state.NextTemp("c2c_obj");
+        pre.Add($"{cType} {tmp} = {expr};");
+        return tmp;
+    }
+
     private void EmitObjectCtorAndInit(string ptrExpr, MarkedClassPlan plan, IMethodSymbol? ctorSym, List<string> args, InitializerExpressionSyntax? init, EmitState state, List<string> pre)
     {
         var arrow = ptrExpr.StartsWith("(&", StringComparison.Ordinal) ? $"{ptrExpr[2..^1]}." : $"{ptrExpr}->";
@@ -588,11 +667,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         }
         else
         {
-            for (var i = 0; i < plan.DeclaredFields.Count; i++)
-            {
-                if (plan.DeclaredFields[i].Initializer is { } fInit)
-                    pre.Add($"{arrow}{plan.DeclaredFields[i].Name} = {LowerExpression(fInit, state, pre)};");
-            }
+            EmitAllChainFieldInitializers(plan, arrow, state, pre);
             for (var i = 0; i < args.Count && i < plan.AllFields.Count; i++)
                 pre.Add($"{arrow}{plan.AllFields[i].Name} = {args[i]};");
         }
@@ -601,20 +676,53 @@ internal sealed partial class CudaMarkedMethodEmitter
         for (var i = 0; i < init.Expressions.Count; i++)
         {
             if (init.Expressions[i] is AssignmentExpressionSyntax assign && assign.Left is IdentifierNameSyntax id)
-                pre.Add($"{arrow}{id.Identifier.ValueText} = {LowerExpression(assign.Right, state, pre)};");
+                EmitInitializerMemberAssign(ptrExpr, arrow, id, assign.Right, state, pre);
         }
+    }
+
+    private void EmitAllChainFieldInitializers(MarkedClassPlan plan, string arrow, EmitState state, List<string> pre)
+    {
+        var chain = new List<MarkedClassPlan>();
+        for (var cur = plan; cur is not null; cur = cur.BasePlan)
+            chain.Add(cur);
+        for (var c = chain.Count - 1; c >= 0; c--)
+        {
+            var fields = chain[c].DeclaredFields;
+            for (var i = 0; i < fields.Count; i++)
+            {
+                if (fields[i].Initializer is { } fInit)
+                    pre.Add($"{arrow}{fields[i].Name} = {LowerExpression(fInit, state, pre)};");
+            }
+        }
+    }
+
+    private void EmitInitializerMemberAssign(string ptrExpr, string arrow, IdentifierNameSyntax memberId, ExpressionSyntax valueExpr, EmitState state, List<string> pre)
+    {
+        var val = LowerExpression(valueExpr, state, pre);
+        if (state.Method.Model.GetSymbolInfo(memberId).Symbol is IPropertySymbol prop &&
+            context.PropertyPlans.TryGetValue(prop, out var propPlan) &&
+            propPlan.SetterName is { } sn)
+        {
+            var args = new List<string> { ptrExpr, val };
+            AppendObjectExtraArgs(args, propPlan.UsesMemoryArena, propPlan.UsesError, state);
+            pre.Add($"{sn}({string.Join(", ", args)});");
+            return;
+        }
+        pre.Add($"{arrow}{memberId.Identifier.ValueText} = {val};");
     }
 
     private string LowerWithExpression(WithExpressionSyntax withExpr, EmitState state, List<string> pre)
     {
         var type = state.Method.Model.GetTypeInfo(withExpr).Type;
-        var src = LowerExpression(withExpr.Expression, state, pre);
+        var rawSrc = LowerExpression(withExpr.Expression, state, pre);
         if (type is not INamedTypeSymbol named || !context.ClassPlans.TryGetValue(named, out var plan))
-            return src;
+            return rawSrc;
         var tmp = state.NextTemp("c2c_with");
+        string ptrExpr;
         string acc;
         if (plan.NeedsHeap)
         {
+            var src = BindReceiverTemp(rawSrc, $"{plan.CudaName}*", withExpr.Expression, state, pre);
             EmitInterfaceNullGuard(src, withExpr.GetLocation(), state, pre);
             state.Method.UsesMemoryArena = true;
             context.UsesMemoryArena = true;
@@ -624,17 +732,19 @@ internal sealed partial class CudaMarkedMethodEmitter
             pre.Add($"{plan.CudaName}* {tmp} = csharp2cuda_new<{plan.CudaName}>(memory, memory_length, {memUsed}, 1, error, {oomCode});");
             pre.Add($"if ({tmp} == nullptr) {BuildErrorActionStatement(state, oomCode)}");
             pre.Add($"*{tmp} = *{src};");
+            ptrExpr = tmp;
             acc = $"{tmp}->";
         }
         else
         {
-            pre.Add($"{plan.CudaName} {tmp} = {src};");
+            pre.Add($"{plan.CudaName} {tmp} = {rawSrc};");
+            ptrExpr = $"(&{tmp})";
             acc = $"{tmp}.";
         }
         for (var i = 0; i < withExpr.Initializer.Expressions.Count; i++)
         {
             if (withExpr.Initializer.Expressions[i] is AssignmentExpressionSyntax assign && assign.Left is IdentifierNameSyntax id)
-                pre.Add($"{acc}{id.Identifier.ValueText} = {LowerExpression(assign.Right, state, pre)};");
+                EmitInitializerMemberAssign(ptrExpr, acc, id, assign.Right, state, pre);
         }
         return tmp;
     }
@@ -642,17 +752,20 @@ internal sealed partial class CudaMarkedMethodEmitter
     private string LowerInstanceMember(MemberAccessExpressionSyntax member, ISymbol? symbol, EmitState state, List<string> pre)
     {
         var targetType = state.Method.Model.GetTypeInfo(member.Expression).Type;
-        var target = LowerExpression(member.Expression, state, pre);
+        var rawTarget = LowerExpression(member.Expression, state, pre);
         var isHeap = IsHeapClass(targetType, context);
         var op = isHeap ? "->" : ".";
         var isSelf = member.Expression is ThisExpressionSyntax || member.Expression is BaseExpressionSyntax;
+        var target = isHeap && !isSelf
+            ? BindReceiverTemp(rawTarget, FormatType(targetType!), member.Expression, state, pre)
+            : rawTarget;
         if (isHeap && !isSelf)
             EmitInterfaceNullGuard(target, member.GetLocation(), state, pre);
         if (symbol is IPropertySymbol prop && context.PropertyPlans.TryGetValue(prop, out var propPlan) && propPlan.GetterName is { } gn)
         {
             var ptr = isHeap || isSelf ? target : $"&({target})";
             if (propPlan.Owner.IsPolymorphic && member.Expression is not BaseExpressionSyntax && (prop.IsVirtual || prop.IsAbstract || prop.IsOverride))
-                return LowerVirtualPropertyGet(prop, propPlan, ptr, member.GetLocation(), state, pre);
+                return LowerVirtualPropertyGet(prop, propPlan, ptr, state, pre);
             var args = new List<string> { ptr };
             AppendObjectExtraArgs(args, propPlan.UsesMemoryArena, propPlan.UsesError, state);
             return $"{gn}({string.Join(", ", args)})";
@@ -660,7 +773,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         return $"{target}{op}{member.Name.Identifier.ValueText}";
     }
 
-    private string LowerVirtualPropertyGet(IPropertySymbol prop, MarkedPropertyPlan basePlan, string objExpr, Location loc, EmitState state, List<string> pre)
+    private string LowerVirtualPropertyGet(IPropertySymbol prop, MarkedPropertyPlan basePlan, string objExpr, EmitState state, List<string> pre)
     {
         var tmp = state.NextTemp("c2c_vprop");
         pre.Add($"{FormatType(prop.Type)} {tmp} = {{}};");
@@ -669,7 +782,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var root = GetHierarchyRoot(basePlan.Owner);
         foreach (var concrete in GetConcreteTypes(root))
         {
-            var over = FindPropertyOverride(concrete.Symbol, prop);
+            var over = FindPropertyOverrideOnType(concrete.Symbol, prop);
             if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan) || overPlan.GetterName is not { } gn)
                 continue;
             var args = new List<string> { $"({concrete.CudaName}*)({objExpr})" };
@@ -677,22 +790,7 @@ internal sealed partial class CudaMarkedMethodEmitter
             pre.Add($"    case {concrete.TypeTag}: {tmp} = {gn}({string.Join(", ", args)}); break;");
         }
         pre.Add("}");
-        _ = loc;
         return tmp;
-    }
-
-    private static IPropertySymbol? FindPropertyOverride(INamedTypeSymbol type, IPropertySymbol baseProp)
-    {
-        for (var cur = type; cur is not null && IsUserClassOrRecord(cur); cur = cur.BaseType)
-        {
-            var members = cur.GetMembers(baseProp.Name);
-            for (var i = 0; i < members.Length; i++)
-            {
-                if (members[i] is IPropertySymbol p && !p.IsAbstract)
-                    return p;
-            }
-        }
-        return null;
     }
 
     private string LowerInstanceCall(IMethodSymbol method, InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
@@ -702,9 +800,13 @@ internal sealed partial class CudaMarkedMethodEmitter
         var isBase = receiverExpr is BaseExpressionSyntax;
         var targetType = receiverExpr is null ? state.Method.OwnerClass?.Symbol : state.Method.Model.GetTypeInfo(receiverExpr).Type;
         var isHeap = IsHeapClass(targetType, context);
-        var receiver = receiverExpr is null ? "c2c_this" : LowerExpression(receiverExpr, state, pre);
-        var ptr = receiverExpr is null || isHeap || receiverExpr is ThisExpressionSyntax || isBase ? receiver : $"&({receiver})";
-        if (isHeap && receiverExpr is not null && receiverExpr is not ThisExpressionSyntax && !isBase)
+        var rawReceiver = receiverExpr is null ? "c2c_this" : LowerExpression(receiverExpr, state, pre);
+        var isSelf = receiverExpr is null || receiverExpr is ThisExpressionSyntax || isBase;
+        var receiver = isHeap && !isSelf
+            ? BindReceiverTemp(rawReceiver, FormatType(targetType!), receiverExpr, state, pre)
+            : rawReceiver;
+        var ptr = isSelf || isHeap ? receiver : $"&({receiver})";
+        if (isHeap && !isSelf)
             EmitInterfaceNullGuard(receiver, invocation.GetLocation(), state, pre);
         var rawArgs = invocation.ArgumentList.Arguments.Select(a => LowerExpression(a.Expression, state, pre)).ToList();
         if (!isBase && (method.IsVirtual || method.IsAbstract || method.IsOverride) &&
@@ -746,9 +848,11 @@ internal sealed partial class CudaMarkedMethodEmitter
 
     private string LowerHierarchyTypeCheck(ExpressionSyntax expr, ITypeSymbol targetType, string? boundName, EmitState state, List<string> pre)
     {
-        var obj = LowerExpression(expr, state, pre);
+        var rawObj = LowerExpression(expr, state, pre);
         if (targetType is not INamedTypeSymbol nt || !context.ClassPlans.TryGetValue(nt, out var targetPlan) || !targetPlan.IsPolymorphic)
             return "false";
+        var root = GetHierarchyRoot(targetPlan);
+        var obj = BindReceiverTemp(rawObj, $"{root.CudaName}*", expr, state, pre);
         var tags = GetConcreteTypes(targetPlan).Select(static c => c.TypeTag).ToList();
         var check = tags.Count == 0
             ? "false"
@@ -773,16 +877,85 @@ internal sealed partial class CudaMarkedMethodEmitter
         {
             return false;
         }
-        var recv = assign.Left is MemberAccessExpressionSyntax ma
-            ? (IsHeapClass(state.Method.Model.GetTypeInfo(ma.Expression).Type, context) || ma.Expression is ThisExpressionSyntax
-                ? LowerExpression(ma.Expression, state, pre)
-                : $"&({LowerExpression(ma.Expression, state, pre)})")
-            : "c2c_this";
+        var ma = assign.Left as MemberAccessExpressionSyntax;
+        var recvType = ma is null ? state.Method.OwnerClass?.Symbol : state.Method.Model.GetTypeInfo(ma.Expression).Type;
+        var isHeap = IsHeapClass(recvType, context);
+        var isSelf = ma is null || ma.Expression is ThisExpressionSyntax || ma.Expression is BaseExpressionSyntax;
+        var rawRecv = ma is null ? "c2c_this" : LowerExpression(ma.Expression, state, pre);
+        var recv = isHeap && !isSelf
+            ? BindReceiverTemp(rawRecv, FormatType(recvType!), ma!.Expression, state, pre)
+            : (isSelf || isHeap ? rawRecv : $"&({rawRecv})");
+        if (isHeap && !isSelf)
+            EmitInterfaceNullGuard(recv, assign.GetLocation(), state, pre);
         var setVal = LowerExpression(assign.Right, state, pre);
+        if (setPlan.Owner.IsPolymorphic && ma?.Expression is not BaseExpressionSyntax && (setProp.IsVirtual || setProp.IsAbstract || setProp.IsOverride))
+        {
+            EmitVirtualPropertySet(setProp, setPlan, recv, setVal, state, pre);
+            return true;
+        }
         var setArgs = new List<string> { recv, setVal };
         AppendObjectExtraArgs(setArgs, setPlan.UsesMemoryArena, setPlan.UsesError, state);
         rendered = $"{sn}({string.Join(", ", setArgs)})";
         return true;
+    }
+
+    private bool TryLowerPropertyCompoundAssign(AssignmentExpressionSyntax assign, EmitState state, List<string> pre, out string rendered)
+    {
+        rendered = string.Empty;
+        if (state.Method.Model.GetSymbolInfo(assign.Left).Symbol is not IPropertySymbol prop ||
+            prop.IsStatic ||
+            !context.PropertyPlans.TryGetValue(prop, out var propPlan) ||
+            propPlan.GetterName is not { } gn ||
+            propPlan.SetterName is not { } sn)
+        {
+            return false;
+        }
+        var ma = assign.Left as MemberAccessExpressionSyntax;
+        var recvType = ma is null ? state.Method.OwnerClass?.Symbol : state.Method.Model.GetTypeInfo(ma.Expression).Type;
+        var isHeap = IsHeapClass(recvType, context);
+        var isSelf = ma is null || ma.Expression is ThisExpressionSyntax || ma.Expression is BaseExpressionSyntax;
+        var rawRecv = ma is null ? "c2c_this" : LowerExpression(ma.Expression, state, pre);
+        var recv = isHeap && !isSelf
+            ? BindReceiverTemp(rawRecv, FormatType(recvType!), ma!.Expression, state, pre)
+            : (isSelf || isHeap ? rawRecv : $"&({rawRecv})");
+        if (isHeap && !isSelf)
+            EmitInterfaceNullGuard(recv, assign.GetLocation(), state, pre);
+        var getArgs = new List<string> { recv };
+        AppendObjectExtraArgs(getArgs, propPlan.UsesMemoryArena, propPlan.UsesError, state);
+        var curExpr = propPlan.Owner.IsPolymorphic && ma?.Expression is not BaseExpressionSyntax && (prop.IsVirtual || prop.IsAbstract || prop.IsOverride)
+            ? LowerVirtualPropertyGet(prop, propPlan, recv, state, pre)
+            : $"{gn}({string.Join(", ", getArgs)})";
+        var rightType = state.Method.Model.GetTypeInfo(assign.Right).Type!;
+        var rawRight = LowerExpression(assign.Right, state, pre);
+        var opType = ResolveCompoundOperationType(assign.Kind(), prop.Type, rightType, state.Method.Model.Compilation);
+        var computed = ComputeCompoundValue(assign.GetLocation(), assign.Kind(), opType, ConvertValueToType(curExpr, prop.Type, opType), ConvertValueToType(rawRight, rightType, opType), state, pre);
+        var converted = ConvertValueToType(computed, opType, prop.Type);
+        if (propPlan.Owner.IsPolymorphic && ma?.Expression is not BaseExpressionSyntax && (prop.IsVirtual || prop.IsAbstract || prop.IsOverride))
+        {
+            EmitVirtualPropertySet(prop, propPlan, recv, converted, state, pre);
+            return true;
+        }
+        var setArgs = new List<string> { recv, converted };
+        AppendObjectExtraArgs(setArgs, propPlan.UsesMemoryArena, propPlan.UsesError, state);
+        rendered = $"{sn}({string.Join(", ", setArgs)})";
+        return true;
+    }
+
+    private void EmitVirtualPropertySet(IPropertySymbol prop, MarkedPropertyPlan basePlan, string objExpr, string valExpr, EmitState state, List<string> pre)
+    {
+        pre.Add($"switch ({objExpr}->type)");
+        pre.Add("{");
+        var root = GetHierarchyRoot(basePlan.Owner);
+        foreach (var concrete in GetConcreteTypes(root))
+        {
+            var over = FindPropertyOverrideOnType(concrete.Symbol, prop);
+            if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan) || overPlan.SetterName is not { } sn)
+                continue;
+            var args = new List<string> { $"({concrete.CudaName}*)({objExpr})", valExpr };
+            AppendObjectExtraArgs(args, overPlan.UsesMemoryArena, overPlan.UsesError, state);
+            pre.Add($"    case {concrete.TypeTag}: {sn}({string.Join(", ", args)}); break;");
+        }
+        pre.Add("}");
     }
 
     private static void AppendUserCallArg(MarkedParamKind kind, ExpressionSyntax argExpr, string lowered, EmitState state, List<string> args)
@@ -820,9 +993,11 @@ internal sealed partial class CudaMarkedMethodEmitter
 
     private string LowerHierarchyAsOrCast(ExpressionSyntax expr, ITypeSymbol targetType, bool throwOnFail, Location loc, EmitState state, List<string> pre)
     {
-        var obj = LowerExpression(expr, state, pre);
+        var rawObj = LowerExpression(expr, state, pre);
         if (targetType is not INamedTypeSymbol nt || !context.ClassPlans.TryGetValue(nt, out var targetPlan) || !targetPlan.IsPolymorphic)
-            return $"(({FormatType(targetType)})({obj}))";
+            return $"(({FormatType(targetType)})({rawObj}))";
+        var root = GetHierarchyRoot(targetPlan);
+        var obj = BindReceiverTemp(rawObj, $"{root.CudaName}*", expr, state, pre);
         var tags = GetConcreteTypes(targetPlan).Select(static c => c.TypeTag).ToList();
         var cond = tags.Count == 0 ? "false" : string.Join(" || ", tags.Select(t => $"{obj}->type == {t}"));
         if (!throwOnFail)

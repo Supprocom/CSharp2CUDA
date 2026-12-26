@@ -303,7 +303,18 @@ internal static class MarkedObjectLayout
             if (plan.IsPolymorphic || IsSelfReferential(plan, context))
                 plan.NeedsHeap = true;
             foreach (var field in plan.DeclaredFields)
+            {
+                MarkTypeHeap(field.Type, context);
                 MarkContainerElementHeap(field.Type, context);
+            }
+        }
+        foreach (ref readonly var st in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(context.Structs))
+        {
+            foreach (var field in st.GetMembers().OfType<IFieldSymbol>().Where(static f => !f.IsStatic))
+            {
+                MarkTypeHeap(field.Type, context);
+                MarkContainerElementHeap(field.Type, context);
+            }
         }
         foreach (var method in context.Methods.Values)
             MarkMethodHeapEscapes(method.Symbol, (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression, method.Model, context);
@@ -317,32 +328,54 @@ internal static class MarkedObjectLayout
     {
         if (symbol is not null)
         {
-            if (symbol.ReturnType is INamedTypeSymbol retNamed && context.ClassPlans.TryGetValue(retNamed, out var rp) && !rp.IsValueType)
-                rp.NeedsHeap = true;
+            MarkTypeHeap(symbol.ReturnType, context);
             for (var i = 0; i < symbol.Parameters.Length; i++)
+            {
+                MarkTypeHeap(symbol.Parameters[i].Type, context);
                 MarkContainerElementHeap(symbol.Parameters[i].Type, context);
+            }
         }
         if (root is null)
             return;
         foreach (var node in root.DescendantNodesAndSelf())
+            MarkNodeHeapEscape(node, model, context);
+    }
+
+    private static void MarkNodeHeapEscape(SyntaxNode node, SemanticModel model, MarkedContext context)
+    {
+        switch (node)
         {
-            if (node is AssignmentExpressionSyntax assign && assign.Right.IsKind(SyntaxKind.NullLiteralExpression))
-                MarkTypeHeap(model.GetTypeInfo(assign.Left).Type, context);
-            else if (node is VariableDeclaratorSyntax v)
-            {
+            case AssignmentExpressionSyntax assign:
+                if (assign.Right.IsKind(SyntaxKind.NullLiteralExpression) ||
+                    assign.Right is not BaseObjectCreationExpressionSyntax)
+                {
+                    MarkTypeHeap(model.GetTypeInfo(assign.Left).Type, context);
+                    MarkTypeHeap(model.GetTypeInfo(assign.Right).Type, context);
+                }
+                else if (assign.Left is MemberAccessExpressionSyntax or ElementAccessExpressionSyntax)
+                {
+                    MarkTypeHeap(model.GetTypeInfo(assign.Right).Type, context);
+                }
+                break;
+            case VariableDeclaratorSyntax v:
                 var vt = model.GetDeclaredSymbol(v) is ILocalSymbol l ? l.Type : null;
                 MarkContainerElementHeap(vt, context);
-                if (v.Initializer?.Value.IsKind(SyntaxKind.NullLiteralExpression) == true)
+                if (v.Initializer?.Value is { } initVal && initVal is not BaseObjectCreationExpressionSyntax)
                     MarkTypeHeap(vt, context);
-            }
-            else if (node is BinaryExpressionSyntax bin && (bin.Left.IsKind(SyntaxKind.NullLiteralExpression) || bin.Right.IsKind(SyntaxKind.NullLiteralExpression)))
-            {
+                break;
+            case ArgumentSyntax arg:
+                MarkTypeHeap(model.GetTypeInfo(arg.Expression).Type, context);
+                break;
+            case BinaryExpressionSyntax bin
+                when bin.Left.IsKind(SyntaxKind.NullLiteralExpression) || bin.Right.IsKind(SyntaxKind.NullLiteralExpression):
                 MarkTypeHeap(model.GetTypeInfo(bin.Left.IsKind(SyntaxKind.NullLiteralExpression) ? bin.Right : bin.Left).Type, context);
-            }
-            else if (node is WithExpressionSyntax we)
-            {
+                break;
+            case IsPatternExpressionSyntax ip:
+                MarkTypeHeap(model.GetTypeInfo(ip.Expression).Type, context);
+                break;
+            case WithExpressionSyntax we:
                 MarkTypeHeap(model.GetTypeInfo(we).Type, context);
-            }
+                break;
         }
     }
 
@@ -407,24 +440,75 @@ internal static class MarkedObjectLayout
     {
         var methods = context.Methods.Values.Where(static m => m.IsInstanceMember && (m.Symbol.IsVirtual || m.Symbol.IsAbstract || m.Symbol.IsOverride)).ToList();
         foreach (var method in methods)
+            DiscoverMethodOverrides(method, context, queue);
+        var props = context.PropertyPlans.Values.Where(static p => p.Symbol.IsVirtual || p.Symbol.IsAbstract || p.Symbol.IsOverride).ToList();
+        foreach (var prop in props)
+            DiscoverPropertyOverrides(prop, context);
+    }
+
+    private static void DiscoverMethodOverrides(MarkedMethodPlan method, MarkedContext context, Queue<MarkedMethodPlan> queue)
+    {
+        var root = GetHierarchyRoot(method.OwnerClass!);
+        foreach (var concrete in GetConcreteTypes(root))
         {
-            var root = GetHierarchyRoot(method.OwnerClass!);
-            foreach (var concrete in GetConcreteTypes(root))
+            var impl = FindOverrideOnType(concrete.Symbol, method.Symbol);
+            if (impl is null || context.Methods.ContainsKey(impl))
+                continue;
+            if (impl.DeclaringSyntaxReferences.Length > 0 &&
+                impl.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax syntax &&
+                context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
             {
-                var impl = FindOverrideOnType(concrete.Symbol, method.Symbol);
-                if (impl is null || context.Methods.ContainsKey(impl))
-                    continue;
-                if (impl.DeclaringSyntaxReferences.Length > 0 &&
-                    impl.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax syntax &&
-                    context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
+                var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+                var plan = CudaMarkedMethodTranspiler.CreateInstanceMethodPlan(impl, syntax, model, concrete, context);
+                context.Methods[impl] = plan;
+                queue.Enqueue(plan);
+            }
+        }
+    }
+
+    private static void DiscoverPropertyOverrides(MarkedPropertyPlan prop, MarkedContext context)
+    {
+        var root = GetHierarchyRoot(prop.Owner);
+        foreach (var concrete in GetConcreteTypes(root))
+        {
+            var over = FindPropertyOverrideOnType(concrete.Symbol, prop.Symbol);
+            if (over is null || context.PropertyPlans.ContainsKey(over))
+                continue;
+            if (over.DeclaringSyntaxReferences.Length > 0 &&
+                over.DeclaringSyntaxReferences[0].GetSyntax() is PropertyDeclarationSyntax syntax &&
+                context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
+            {
+                var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+                context.PropertyPlans[over] = new MarkedPropertyPlan(over, syntax, model, concrete);
+            }
+        }
+    }
+
+    public static IPropertySymbol? FindPropertyOverrideOnType(INamedTypeSymbol type, IPropertySymbol baseProp)
+    {
+        var target = GetVirtualRootProperty(baseProp);
+        for (var cur = type; cur is not null && IsUserClassOrRecord(cur); cur = cur.BaseType)
+        {
+            var members = cur.GetMembers(target.Name);
+            for (var i = 0; i < members.Length; i++)
+            {
+                if (members[i] is IPropertySymbol p && !p.IsAbstract &&
+                    (SymbolEqualityComparer.Default.Equals(p, target) ||
+                     SymbolEqualityComparer.Default.Equals(GetVirtualRootProperty(p), target)))
                 {
-                    var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
-                    var plan = CudaMarkedMethodTranspiler.CreateInstanceMethodPlan(impl, syntax, model, concrete, context);
-                    context.Methods[impl] = plan;
-                    queue.Enqueue(plan);
+                    return p;
                 }
             }
         }
+        return null;
+    }
+
+    public static IPropertySymbol GetVirtualRootProperty(IPropertySymbol prop)
+    {
+        var cur = prop;
+        while (cur.OverriddenProperty is not null)
+            cur = cur.OverriddenProperty;
+        return cur;
     }
 
     public static MarkedClassPlan GetHierarchyRoot(MarkedClassPlan plan)
@@ -499,14 +583,65 @@ internal static class MarkedObjectLayout
 
         var usedNames = new HashSet<string>(
             context.Methods.Values.Select(static m => m.EmittedName), StringComparer.Ordinal);
-        foreach (var caller in context.Methods.Values.ToList())
+        var hasUnspecializedCaller = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var hasSpecializedClone = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var scannedSpecializations = 0;
+        var changed = true;
+        while (changed)
         {
-            var body = (SyntaxNode?)caller.Syntax.Body ?? caller.Syntax.ExpressionBody?.Expression;
+            changed = false;
+            foreach (var caller in context.Methods.Values.ToList())
+            {
+                if (caller.IsUnspecializedTemplate)
+                    continue;
+                var body = (SyntaxNode?)caller.Syntax.Body ?? caller.Syntax.ExpressionBody?.Expression;
+                if (body is not null && SpecializeCallsInBody(caller, body, caller.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context))
+                    changed = true;
+            }
+            while (scannedSpecializations < context.EmittedSpecializations.Count)
+            {
+                var spec = context.EmittedSpecializations[scannedSpecializations++];
+                var body = (SyntaxNode?)spec.Syntax.Body ?? spec.Syntax.ExpressionBody?.Expression;
+                if (body is not null && SpecializeCallsInBody(spec, body, spec.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context))
+                    changed = true;
+            }
+            ScanCtorAndPropSpecializations(templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
+        }
+        foreach (var template in templates)
+            template.IsUnspecializedTemplate = hasSpecializedClone.Contains(template.Symbol) && !hasUnspecializedCaller.Contains(template.Symbol);
+    }
+
+    private static void ScanCtorAndPropSpecializations(
+        List<MarkedMethodPlan> templates,
+        HashSet<string> usedNames,
+        HashSet<IMethodSymbol> hasUnspecializedCaller,
+        HashSet<IMethodSymbol> hasSpecializedClone,
+        MarkedContext context)
+    {
+        foreach (var ctor in context.ConstructorPlans.Values)
+        {
+            var body = (SyntaxNode?)ctor.Syntax.Body ?? ctor.Syntax.ExpressionBody?.Expression;
             if (body is null)
                 continue;
-            SpecializeCallsInBody(caller, body, templates, usedNames, context);
+            var synthetic = CreateOwnerDummy(ctor.Symbol, ctor.Model, ctor.Owner);
+            SpecializeCallsInBody(synthetic, body, ctor.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
+        }
+        foreach (var prop in context.PropertyPlans.Values)
+        {
+            var sym = prop.Symbol.GetMethod ?? prop.Symbol.SetMethod;
+            if (sym is null)
+                continue;
+            var synthetic = CreateOwnerDummy(sym, prop.Model, prop.Owner);
+            SpecializeCallsInBody(synthetic, prop.Syntax, prop.Model, templates, usedNames, hasUnspecializedCaller, hasSpecializedClone, context);
         }
     }
+
+    private static MarkedMethodPlan CreateOwnerDummy(IMethodSymbol sym, SemanticModel model, MarkedClassPlan owner) =>
+        new(sym, SyntaxFactory.MethodDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)), sym.Name), model, sym.Name, false, [], MarkedReturnKind.Void, null, [], ImmutableDictionary<string, CudaLoopOrder>.Empty)
+        {
+            IsInstanceMember = true,
+            OwnerClass = owner
+        };
 
     private static bool HasSpecializableSequenceParam(IMethodSymbol method)
     {
@@ -519,33 +654,42 @@ internal static class MarkedObjectLayout
         return false;
     }
 
-    private static void SpecializeCallsInBody(
+    private static bool SpecializeCallsInBody(
         MarkedMethodPlan caller,
         SyntaxNode body,
+        SemanticModel model,
         List<MarkedMethodPlan> templates,
         HashSet<string> usedNames,
+        HashSet<IMethodSymbol> hasUnspecializedCaller,
+        HashSet<IMethodSymbol> hasSpecializedClone,
         MarkedContext context)
     {
+        var added = false;
         foreach (var inv in body.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
         {
-            if (caller.Model.GetSymbolInfo(inv).Symbol is not IMethodSymbol targetSym)
+            if (model.GetSymbolInfo(inv).Symbol is not IMethodSymbol targetSym)
                 continue;
             var template = templates.Find(t => SymbolEqualityComparer.Default.Equals(t.Symbol, targetSym));
             if (template is null)
                 continue;
-            var (key, kinds, hasLocalListArg) = BuildSpecializationKey(inv, caller, template);
-            if (!hasLocalListArg && !HasCollectionInterfaceOnly(template.Symbol))
+            var (key, kinds, needsSpecialize) = BuildSpecializationKey(inv, caller, model, template);
+            if (!needsSpecialize && !HasCollectionInterfaceOnly(template.Symbol))
+            {
+                hasUnspecializedCaller.Add(template.Symbol);
                 continue;
+            }
             var mapKey = (template.Symbol, key);
             if (!context.SpecializedMethods.TryGetValue(mapKey, out var specialized))
             {
                 specialized = CloneSpecializedMethod(template, key, kinds, usedNames);
                 context.SpecializedMethods[mapKey] = specialized;
                 context.EmittedSpecializations.Add(specialized);
-                template.IsUnspecializedTemplate = true;
+                added = true;
             }
-            context.CallTargets[inv] = specialized;
+            hasSpecializedClone.Add(template.Symbol);
+            context.CallTargets[(caller.Symbol, caller.SpecializationKey, inv)] = specialized;
         }
+        return added;
     }
 
     private static bool HasCollectionInterfaceOnly(IMethodSymbol method)
@@ -558,14 +702,15 @@ internal static class MarkedObjectLayout
         return false;
     }
 
-    private static (string Key, MarkedParamKind[] Kinds, bool HasLocalListArg) BuildSpecializationKey(
+    private static (string Key, MarkedParamKind[] Kinds, bool NeedsSpecialize) BuildSpecializationKey(
         InvocationExpressionSyntax inv,
         MarkedMethodPlan caller,
+        SemanticModel model,
         MarkedMethodPlan template)
     {
         var kinds = new MarkedParamKind[template.Parameters.Length];
         var tags = new string[template.Parameters.Length];
-        var hasLocalListArg = false;
+        var needsSpecialize = false;
         for (var i = 0; i < template.Parameters.Length; i++)
         {
             var p = template.Parameters[i];
@@ -576,17 +721,19 @@ internal static class MarkedObjectLayout
                 continue;
             }
             var argExpr = i < inv.ArgumentList.Arguments.Count ? inv.ArgumentList.Arguments[i].Expression : null;
-            var argSym = argExpr is null ? null : caller.Model.GetSymbolInfo(argExpr).Symbol;
-            if (argSym is ILocalSymbol local && CudaMarkedMethodTranspiler.IsListType(local.Type))
+            var argSym = argExpr is null ? null : model.GetSymbolInfo(argExpr).Symbol;
+            if ((argSym is ILocalSymbol local && CudaMarkedMethodTranspiler.IsListType(local.Type)) ||
+                (argSym is IParameterSymbol ps && IsCallerParamKind(caller, ps, MarkedParamKind.LocalListRef)))
             {
                 kinds[i] = MarkedParamKind.LocalListRef;
                 tags[i] = "list";
-                hasLocalListArg = true;
+                needsSpecialize = true;
             }
-            else if (argSym is IParameterSymbol ps && IsCallerWritableList(caller, ps))
+            else if (argSym is IParameterSymbol ps2 && IsCallerParamKind(caller, ps2, MarkedParamKind.WritableList))
             {
                 kinds[i] = MarkedParamKind.WritableList;
                 tags[i] = "wlist";
+                needsSpecialize = HasCollectionInterfaceOnly(template.Symbol);
             }
             else
             {
@@ -594,15 +741,15 @@ internal static class MarkedObjectLayout
                 tags[i] = "ro";
             }
         }
-        return (string.Join("_", tags), kinds, hasLocalListArg);
+        return (string.Join("_", tags), kinds, needsSpecialize);
     }
 
-    private static bool IsCallerWritableList(MarkedMethodPlan caller, IParameterSymbol ps)
+    private static bool IsCallerParamKind(MarkedMethodPlan caller, IParameterSymbol ps, MarkedParamKind kind)
     {
         for (var i = 0; i < caller.Parameters.Length; i++)
         {
             if (SymbolEqualityComparer.Default.Equals(caller.Parameters[i].Symbol, ps))
-                return caller.Parameters[i].Kind == MarkedParamKind.WritableList;
+                return caller.Parameters[i].Kind == kind;
         }
         return false;
     }

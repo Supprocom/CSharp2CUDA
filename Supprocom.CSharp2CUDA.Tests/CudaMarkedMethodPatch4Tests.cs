@@ -389,6 +389,149 @@ public sealed class CudaMarkedMethodPatch4Tests
         CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(source), "CS2CUDA061");
     }
 
+    [Fact]
+    public void AliasedMutatedAndNullCheckedClassesUseHeapPointer()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public class Box { public int Value; }
+            public static class HeapAliasSample
+            {
+                private static void Bump(Box b) { b.Value += 10; }
+                [TranspileToCUDA]
+                public static int Run(int x)
+                {
+                    var a = new Box { Value = x };
+                    var alias = a;
+                    Bump(alias);
+                    return a is null ? -1 : alias.Value;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("csharp2cuda_new<Box>(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("void HeapAliasSample_Bump(Box* b", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WritableIListMixedListCallsAndForwardedLocalListSpecializeCleanly()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using Supprocom.CSharp2CUDA;
+            public static class MixedListSpecSample
+            {
+                private static int Inner(List<int> xs) => xs[0];
+                private static int Outer(List<int> xs) => Inner(xs);
+                private static void SetFirst(IList<double> target, double v) { target[0] = v; }
+                [TranspileToCUDA]
+                public static int Run(List<int> entryList, IList<double> writable, int v)
+                {
+                    var local = new List<int>();
+                    local.Add(v);
+                    SetFirst(writable, 5.0);
+                    return Outer(local) + Outer(entryList);
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("double* writable, int writable_length", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Outer_list(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("Inner_list(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("MixedListSpecSample_Outer(", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DerivedCtorInitializesBaseFieldsVirtualPropertyAndCompoundSetter()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public class BaseVal
+            {
+                public int BaseField = 42;
+                public virtual int Score => BaseField;
+            }
+            public class DerivedVal : BaseVal
+            {
+                private int bonus;
+                public DerivedVal(int b) { bonus = b; }
+                public int Bonus { get => bonus; set => bonus = value; }
+                public override int Score => BaseField + bonus;
+            }
+            public static class InheritanceSample
+            {
+                [TranspileToCUDA]
+                public static int Run(int x)
+                {
+                    var d = new DerivedVal(x);
+                    d.Bonus += 5;
+                    BaseVal b = d;
+                    return b.Score;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("c2c_this->BaseField = 42;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("DerivedVal_get_Score(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("DerivedVal_set_Bonus(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("switch (", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PolymorphicRecordEqualityDispatchesToConcreteDerivedTypes()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public abstract record class BaseRec(int Id);
+            public record class RecA(int Id, int Left) : BaseRec(Id);
+            public record class RecB(int Id, double Right) : BaseRec(Id);
+            public static class PolyRecEqSample
+            {
+                [TranspileToCUDA]
+                public static bool Same(int id, int l1, int l2, double r)
+                {
+                    BaseRec a = new RecA(id, l1);
+                    BaseRec b = new RecA(id, l2);
+                    BaseRec c = new RecB(id, r);
+                    return (a == b) && (a != c);
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("static __device__ __forceinline__ bool csharp2cuda_eq_RecA(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("return csharp2cuda_eq_RecA((RecA*)a, (RecA*)b);", result.Source, StringComparison.Ordinal);
+        Assert.Contains("return csharp2cuda_eq_RecB((RecB*)a, (RecB*)b);", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SideEffectingReceiverIsEvaluatedOnceBeforeNullCheckAndDispatch()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public abstract class Metric { public abstract int Value(); }
+            public class FixedMetric : Metric { public int V; public override int Value() => V; }
+            public static class SingleEvalSample
+            {
+                private static Metric Make(int v) => new FixedMetric { V = v };
+                [TranspileToCUDA]
+                public static int Run(int v) => Make(v).Value();
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        var count = result.Source.Split("SingleEvalSample_Make(", StringSplitOptions.None).Length - 1;
+        Assert.Equal(3, count);
+    }
+
     private static string Format(CudaTranspilationResult result) =>
         string.Join(
             Environment.NewLine,

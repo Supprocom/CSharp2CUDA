@@ -158,7 +158,7 @@ internal sealed class MarkedContext(
     public Dictionary<IPropertySymbol, MarkedPropertyPlan> PropertyPlans { get; } = new(SymbolEqualityComparer.Default);
     public Dictionary<(IMethodSymbol Method, string Key), MarkedMethodPlan> SpecializedMethods { get; } = [];
     public List<MarkedMethodPlan> EmittedSpecializations { get; } = [];
-    public Dictionary<InvocationExpressionSyntax, MarkedMethodPlan> CallTargets { get; } = [];
+    public Dictionary<(IMethodSymbol Caller, string? SpecKey, InvocationExpressionSyntax Invocation), MarkedMethodPlan> CallTargets { get; } = [];
     public HashSet<INamedTypeSymbol> RecordEqualityTypes { get; } = new(SymbolEqualityComparer.Default);
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
     public List<PendingCatch> PendingCatches { get; } = [];

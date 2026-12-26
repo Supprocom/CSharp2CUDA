@@ -37,6 +37,9 @@ internal static class CudaMarkedLoopAdapter
         if (method.Syntax.Body is { } body)
             MapLoopsToSyntax(body, result, method);
 
+        if (HasHeapMutationInAnyLoop(method, context))
+            method.ForceSingleThread = true;
+
         foreach (var loop in result.AllLoops)
         {
             EmitLoopDiagnostic(loop, method, context);
@@ -84,7 +87,7 @@ internal static class CudaMarkedLoopAdapter
         {
             foreach (var inv in root.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
             {
-                if (context.CallTargets.TryGetValue(inv, out var spec) && PropagatePairLoopFlags(method, spec))
+                if (context.CallTargets.TryGetValue((method.Symbol, method.SpecializationKey, inv), out var spec) && PropagatePairLoopFlags(method, spec))
                     changed = true;
             }
         }
@@ -565,6 +568,43 @@ internal static class CudaMarkedLoopAdapter
         return method.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
                method.Name is "IsNaN" or "IsInfinity" or "IsFinite" or "IsPositiveInfinity" or
                    "IsNegativeInfinity" or "IsNegative" or "IsNormal" or "IsSubnormal";
+    }
+
+    private static bool HasHeapMutationInAnyLoop(MarkedMethodPlan method, MarkedContext context)
+    {
+        foreach (var syntax in method.LoopsBySyntax.Keys)
+        {
+            var loopBody = syntax switch
+            {
+                ForStatementSyntax f => f.Statement,
+                ForEachStatementSyntax fe => fe.Statement,
+                WhileStatementSyntax w => w.Statement,
+                _ => null
+            };
+            if (loopBody is not null && BodyMutatesHeapOrList(loopBody, method.Model, context))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool BodyMutatesHeapOrList(StatementSyntax body, SemanticModel model, MarkedContext context)
+    {
+        foreach (var node in body.DescendantNodes())
+        {
+            if (node is AssignmentExpressionSyntax assign && assign.Left is MemberAccessExpressionSyntax ma &&
+                MarkedObjectLayout.IsHeapClass(model.GetTypeInfo(ma.Expression).Type, context))
+            {
+                return true;
+            }
+            if (node is InvocationExpressionSyntax inv &&
+                model.GetSymbolInfo(inv).Symbol is IMethodSymbol sym &&
+                (MarkedObjectLayout.IsHeapClass(sym.ContainingType, context) ||
+                 (CudaMarkedMethodTranspiler.IsListType(sym.ContainingType) && sym.Name is "Add" or "Clear")))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static bool PropagateFlag(bool source, bool target, Action<bool> setTarget)

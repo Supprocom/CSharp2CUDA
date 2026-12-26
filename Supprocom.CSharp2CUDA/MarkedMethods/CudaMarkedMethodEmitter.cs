@@ -1331,28 +1331,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string LowerAssignment(AssignmentExpressionSyntax assign, EmitState state, List<string> pre)
     {
-        if (assign.IsKind(SyntaxKind.SimpleAssignmentExpression) &&
-            assign.Left is TupleExpressionSyntax lhsTuple &&
-            assign.Right is TupleExpressionSyntax rhsTuple)
-        {
-            return LowerTupleSwap(lhsTuple, rhsTuple, state, pre);
-        }
         if (assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
-        {
-            if (TryLowerPropertySetter(assign, state, pre, out var propSet))
-                return propSet;
-            var lhs = LowerExpression(assign.Left, state, pre);
-            var rhs = LowerExpression(assign.Right, state, pre);
-            if (state.SkipNonLocalWrites && IsNonLocalWriteTarget(assign.Left, state))
-            {
-                var valType = state.Method.Model.GetTypeInfo(assign).Type ?? state.Method.Model.GetTypeInfo(assign.Right).Type;
-                var valTemp = state.NextTemp("c2c_val");
-                pre.Add($"{(valType is not null ? FormatType(valType) : "int")} {valTemp} = {rhs};");
-                return valTemp;
-            }
-            return $"{lhs} = {rhs}";
-        }
-
+            return LowerSimpleAssignment(assign, state, pre);
+        if (TryLowerPropertyCompoundAssign(assign, state, pre, out var propCompound))
+            return propCompound;
         var leftType = state.Method.Model.GetTypeInfo(assign.Left).Type!;
         var rightType = state.Method.Model.GetTypeInfo(assign.Right).Type!;
         var rawLeft = LowerExpression(assign.Left, state, pre);
@@ -1388,6 +1370,24 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return valTemp;
         }
         return $"{lhsTarget} = {convertedBack}";
+    }
+
+    private string LowerSimpleAssignment(AssignmentExpressionSyntax assign, EmitState state, List<string> pre)
+    {
+        if (assign.Left is TupleExpressionSyntax lhsTuple && assign.Right is TupleExpressionSyntax rhsTuple)
+            return LowerTupleSwap(lhsTuple, rhsTuple, state, pre);
+        if (TryLowerPropertySetter(assign, state, pre, out var propSet))
+            return propSet;
+        var lhs = LowerExpression(assign.Left, state, pre);
+        var rhs = LowerExpression(assign.Right, state, pre);
+        if (state.SkipNonLocalWrites && IsNonLocalWriteTarget(assign.Left, state))
+        {
+            var valType = state.Method.Model.GetTypeInfo(assign).Type ?? state.Method.Model.GetTypeInfo(assign.Right).Type;
+            var valTemp = state.NextTemp("c2c_val");
+            pre.Add($"{(valType is not null ? FormatType(valType) : "int")} {valTemp} = {rhs};");
+            return valTemp;
+        }
+        return $"{lhs} = {rhs}";
     }
 
     private static ITypeSymbol ResolveCompoundOperationType(SyntaxKind kind, ITypeSymbol leftType, ITypeSymbol rightType, Microsoft.CodeAnalysis.Compilation compilation)
@@ -1693,7 +1693,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (CudaMarkedMethodTranspiler.IsListType(method.ContainingType))
             return LowerListCall(method, invocation, state, pre);
-        if (context.CallTargets.TryGetValue(invocation, out var specializedPlan))
+        if (context.CallTargets.TryGetValue((state.Method.Symbol, state.Method.SpecializationKey, invocation), out var specializedPlan))
             return LowerUserCall(specializedPlan, invocation, state, pre);
         if (!method.IsStatic && IsUserObjectType(method.ContainingType))
             return LowerInstanceCall(method, invocation, state, pre);
