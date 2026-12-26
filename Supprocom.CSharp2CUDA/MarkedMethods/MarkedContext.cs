@@ -135,6 +135,13 @@ internal sealed class MarkedContext(
     public bool UsesFloatToIntHelpers { get; set; }
     public bool UsesFloatCompareHelpers { get; set; }
     public bool UsesNullableEqualsHelper { get; set; }
+    public bool UsesScratchAllocHelper { get; set; }
+    public bool UsesExactDoubleSum { get; set; }
+    public bool UsesExactFloatSum { get; set; }
+    public bool UsesCheckedInt32Sum { get; set; }
+    public bool UsesCheckedInt64Sum { get; set; }
+    public bool UsesInt128Helper { get; set; }
+    public bool UsesFloatMinMaxHelpers { get; set; }
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
     public List<PendingCatch> PendingCatches { get; } = [];
 
@@ -177,6 +184,22 @@ internal sealed class MarkedContext(
         if (typeName is not ("System.Math" or "System.MathF"))
             return false;
         return method.Name is "Sqrt" or "Floor" or "Ceiling" or "FusedMultiplyAdd";
+    }
+
+    public static bool IsExactMinMaxMethod(IMethodSymbol method)
+    {
+        var typeName = method.ContainingType?.ToDisplayString();
+        if (typeName is not ("System.Math" or "System.MathF"))
+            return false;
+        if (method.Name is not ("Min" or "Max") || method.Parameters.Length != 2)
+            return false;
+        var p0 = method.Parameters[0].Type.SpecialType;
+        var p1 = method.Parameters[1].Type.SpecialType;
+        if (p0 != p1)
+            return false;
+        return string.Equals(typeName, "System.MathF", StringComparison.Ordinal)
+            ? p0 == SpecialType.System_Single
+            : p0 is SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_Int32 or SpecialType.System_Int64;
     }
 
     public void RefuseMethod(IMethodSymbol method, IMethodSymbol caller, Location location, string reason, string suggestion)

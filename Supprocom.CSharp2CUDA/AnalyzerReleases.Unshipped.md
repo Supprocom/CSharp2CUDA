@@ -33,6 +33,7 @@ CS2CUDA058 | Supprocom.CSharp2CUDA | Warning | Reports a non-atomic, unguarded w
 CS2CUDA059 | Supprocom.CSharp2CUDA | Warning | Reports a pointer cast with a known unaligned byte offset to a stricter-alignment pointer type.
 CS2CUDA060 | Supprocom.CSharp2CUDA | Warning | Reports per-thread local or stack allocations exceeding the safe byte or element limit.
 CS2CUDA061 | Supprocom.CSharp2CUDA | Error | Reports a method that has no CUDA translation.
+CS2CUDA062 | Supprocom.CSharp2CUDA | Info | Reports a floating-point sum loop that keeps C#'s order because no [CudaLoop] order is specified.
 CS2CUDA063 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDAOutputPath that is not used.
 CS2CUDA064 | Supprocom.CSharp2CUDA | Error | Reports an address of a member that is not aligned for CUDA.
 CS2CUDA065 | Supprocom.CSharp2CUDA | Error | Reports CudaRestrict used on a parameter that is not a pointer.

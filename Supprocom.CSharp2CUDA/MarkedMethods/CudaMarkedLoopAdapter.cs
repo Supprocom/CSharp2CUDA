@@ -61,6 +61,8 @@ internal static class CudaMarkedLoopAdapter
                         continue;
                     if (PropagateFlag(callee.UsesError, method.UsesError, v => method.UsesError = v))
                         changed = true;
+                    if (PropagateFlag(callee.UsesMemoryArena, method.UsesMemoryArena, v => method.UsesMemoryArena = v))
+                        changed = true;
                     if (PropagateFlag(callee.ForceSingleThread, method.ForceSingleThread, v => method.ForceSingleThread = v))
                         changed = true;
                     if (PropagateFlag(method.ForceSingleThread, callee.ForceSingleThread, v => callee.ForceSingleThread = v))
@@ -256,6 +258,11 @@ internal static class CudaMarkedLoopAdapter
 
     private static void PredictSingleLoopFlags(ForStatementSyntax forStmt, CudaLoopInfo loopInfo, MarkedMethodPlan method, MarkedContext context)
     {
+        if (CudaMarkedMethodEmitter.CanLowerLoopPattern(forStmt, loopInfo, method, out var patternSpec))
+        {
+            CudaMarkedMethodEmitter.ApplyPatternFlags(patternSpec, method, context);
+            return;
+        }
         if (!IsParallelMode(loopInfo.ExecutionMode))
         {
             if (method.HasParallelLoops && !loopInfo.Nesting.IsInsideParallelOuterLoop && !loopInfo.Nesting.RequiresCooperativeWait)
@@ -479,7 +486,7 @@ internal static class CudaMarkedLoopAdapter
 
     private static bool IsNonThrowingPureIntrinsic(IMethodSymbol method)
     {
-        if (MarkedContext.IsExactMathMethod(method))
+        if (MarkedContext.IsExactMathMethod(method) || MarkedContext.IsExactMinMaxMethod(method))
             return true;
         return method.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
                method.Name is "IsNaN" or "IsInfinity" or "IsFinite" or "IsPositiveInfinity" or
@@ -556,6 +563,17 @@ internal static class CudaMarkedLoopAdapter
                     symbolName,
                     depLine,
                     varName));
+                break;
+
+            case CudaLoopDiagnosticKind.Cs2Cuda062FloatingPointSumOrder:
+                var sumTarget = loop.KnownPatterns
+                    .FirstOrDefault(static p => p.ShouldEmitCs2Cuda062 && p.TargetName is not null)
+                    ?.TargetName ?? symbolName;
+                context.Diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.ExactOrderSumLoop,
+                    location,
+                    varName,
+                    sumTarget));
                 break;
 
             case CudaLoopDiagnosticKind.DuplicateLoopVariableConflict:

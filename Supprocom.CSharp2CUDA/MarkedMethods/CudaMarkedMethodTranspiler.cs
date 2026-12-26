@@ -488,7 +488,7 @@ internal static class CudaMarkedMethodTranspiler
             var body = (SyntaxNode?)current.Syntax.Body ?? current.Syntax.ExpressionBody?.Expression;
             if (body is null)
                 continue;
-            CheckUnsupportedCheckedSyntax(body, context);
+            CheckUnsupportedCheckedSyntax(body, current.Model, context);
             var root = current.Model.GetOperation(body);
             if (root is null)
                 continue;
@@ -499,14 +499,20 @@ internal static class CudaMarkedMethodTranspiler
         }
     }
 
-    private static void CheckUnsupportedCheckedSyntax(SyntaxNode body, MarkedContext context)
+    private static void CheckUnsupportedCheckedSyntax(SyntaxNode body, SemanticModel model, MarkedContext context)
     {
         foreach (var node in body.DescendantNodesAndSelf())
         {
-            if (node is CheckedExpressionSyntax ce && ce.IsKind(SyntaxKind.CheckedExpression))
+            if (node is CheckedExpressionSyntax ce && ce.IsKind(SyntaxKind.CheckedExpression) &&
+                !CudaMarkedMethodEmitter.IsAllowedCheckedSumExpression(ce, model))
+            {
                 context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.CheckedOverflowCompilation, ce.GetLocation()));
-            else if (node is CheckedStatementSyntax cs && cs.IsKind(SyntaxKind.CheckedStatement))
+            }
+            else if (node is CheckedStatementSyntax cs && cs.IsKind(SyntaxKind.CheckedStatement) &&
+                !CudaMarkedMethodEmitter.IsAllowedCheckedSumStatement(cs, model))
+            {
                 context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.CheckedOverflowCompilation, cs.GetLocation()));
+            }
         }
     }
 
@@ -1126,7 +1132,7 @@ internal static class CudaMarkedMethodTranspiler
 
     internal static bool IsSupportedIntrinsic(IMethodSymbol method)
     {
-        if (MarkedContext.IsExactMathMethod(method))
+        if (MarkedContext.IsExactMathMethod(method) || MarkedContext.IsExactMinMaxMethod(method))
             return true;
         if (method.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
         {

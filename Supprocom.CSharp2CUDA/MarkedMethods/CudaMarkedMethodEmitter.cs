@@ -59,8 +59,22 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             builder.Append("template <typename T> struct csharp2cuda_nullable { bool has_value; T value; };").Append(nl).Append(nl);
         if (context.UsesNullableEqualsHelper)
             builder.Append(NormalizeNewLines(MarkedHelpers.NullableEqualsHelper)).Append(nl).Append(nl);
-        if (context.UsesIntHelpers || context.UsesFloatToIntHelpers)
+        if (context.UsesIntHelpers || context.UsesFloatToIntHelpers || context.UsesInt128Helper)
             builder.Append(NormalizeNewLines(MarkedHelpers.IntHelpers)).Append(nl).Append(nl);
+        if (context.UsesInt128Helper)
+            builder.Append(NormalizeNewLines(MarkedExactSumHelpers.Int128Helper)).Append(nl).Append(nl);
+        if (context.UsesScratchAllocHelper)
+            builder.Append(NormalizeNewLines(MarkedExactSumHelpers.ScratchAllocHelper)).Append(nl).Append(nl);
+        if (context.UsesExactDoubleSum)
+            builder.Append(NormalizeNewLines(MarkedExactSumHelpers.ExactDoubleSumHelper)).Append(nl).Append(nl);
+        if (context.UsesExactFloatSum)
+            builder.Append(NormalizeNewLines(MarkedExactSumHelpers.ExactFloatSumHelper)).Append(nl).Append(nl);
+        if (context.UsesCheckedInt32Sum)
+            builder.Append(NormalizeNewLines(MarkedExactSumHelpers.CheckedInt32SumHelper)).Append(nl).Append(nl);
+        if (context.UsesCheckedInt64Sum)
+            builder.Append(NormalizeNewLines(MarkedExactSumHelpers.CheckedInt64SumHelper)).Append(nl).Append(nl);
+        if (context.UsesFloatMinMaxHelpers)
+            builder.Append(NormalizeNewLines(MarkedExactSumHelpers.FloatMinMaxHelpers)).Append(nl).Append(nl);
         if (context.UsesFloatToIntHelpers)
             builder.Append(NormalizeNewLines(MarkedHelpers.FloatToIntHelpers)).Append(nl).Append(nl);
         if (context.UsesFloatCompareHelpers)
@@ -389,7 +403,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 state.Body.Append(indent).Append("/* lock elided: single-thread marked method */").Append(nl);
                 EmitStatement(lockStmt.Statement, state, indent);
                 break;
-            case CheckedStatementSyntax checkedStmt when checkedStmt.IsKind(SyntaxKind.UncheckedStatement):
+            case CheckedStatementSyntax checkedStmt when checkedStmt.IsKind(SyntaxKind.UncheckedStatement) || IsAllowedCheckedSumStatement(checkedStmt, state.Method.Model):
                 EmitStatement(checkedStmt.Block, state, indent);
                 break;
             case LocalDeclarationStatementSyntax localDecl:
@@ -598,6 +612,20 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void EmitExpressionStatement(ExpressionSyntax expr, EmitState state, string indent, List<string> pre)
     {
+        if (expr is AssignmentExpressionSyntax assign &&
+            TryMatchConditionalWriteRewrite(assign, state.Method.Model, out var condExpr, out var valExpr, out var negate))
+        {
+            var cond = LowerExpression(condExpr, state, pre);
+            var lhs = LowerExpression(assign.Left, state, pre);
+            var val = LowerExpression(valExpr, state, pre);
+            EmitPre(pre, state, indent);
+            if (!state.SkipNonLocalWrites || !IsNonLocalWriteTarget(assign.Left, state))
+            {
+                var test = negate ? $"!({cond})" : cond;
+                state.Body.Append(indent).Append("if (").Append(test).Append(") ").Append(lhs).Append(" = ").Append(val).Append(';').Append(nl);
+            }
+            return;
+        }
         var text = LowerExpression(expr, state, pre);
         EmitPre(pre, state, indent);
         if (!string.IsNullOrEmpty(text))
@@ -1587,6 +1615,15 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case "Floor": return $"{(isDouble ? "floor" : "floorf")}({args[0]})";
             case "Ceiling": return $"{(isDouble ? "ceil" : "ceilf")}({args[0]})";
             case "FusedMultiplyAdd": return $"{(isDouble ? "fma" : "fmaf")}({args[0]}, {args[1]}, {args[2]})";
+            case "Min":
+            case "Max":
+                if (MarkedContext.IsExactMinMaxMethod(method))
+                {
+                    context.UsesFloatMinMaxHelpers = true;
+                    return $"{BuildMinMaxHelperName(method.Parameters[0].Type.SpecialType, string.Equals(method.Name, "Min", StringComparison.Ordinal))}({args[0]}, {args[1]})";
+                }
+                context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Cuda.<Function> if CUDA rounding is intended");
+                return "0";
             default:
                 context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Cuda.<Function> if CUDA rounding is intended");
                 return "0";
