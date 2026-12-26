@@ -101,6 +101,20 @@ public sealed class CudaLoopArrayTests
     }
 
     [Fact]
+    public void ReusedCollectionExpressionMatchesCSharpElementWriteOrder()
+    {
+        var body = "int s = 0; Span<int> kept = [9, 8]; for (int i = 0; i < a; i++) { Span<int> c = [i + 1, kept[0]]; s = s * 10 + kept[1]; kept = c; } return s;";
+
+        var result = CudaTestCompiler.Transpile(ModuleSource(body));
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(8234, Run(ModuleSource(body)));
+        var writeZero = result.Source.IndexOf("csharp2cuda_temp_2_storage[0] =", StringComparison.Ordinal);
+        var readKept = result.Source.IndexOf("(kept)[0]", StringComparison.Ordinal);
+        Assert.True(writeZero >= 0 && readKept >= 0 && writeZero < readKept, result.Source);
+    }
+
+    [Fact]
     public void SwitchSectionScopeMatchesSymbolNotIdentifierText()
     {
         var source = ModuleSource(

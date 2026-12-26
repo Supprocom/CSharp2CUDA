@@ -190,7 +190,7 @@ internal sealed partial class CudaAddressAnalysis
     // A write of a whole struct through a pointer or inline array can put other pointers into any struct in memory.
     private void WroteStruct(ImmutableHashSet<Entry> address, ITypeSymbol? type)
     {
-        if (!HoldsInlineArray(type) ||
+        if ((!HoldsInlineArray(type) && type is not IPointerTypeSymbol) ||
             (ArrayMarks(address).IsEmpty &&
                 address.All(item => item.To.Object == ReadOnlyMemory || keys[item.To.Object].Kind is ObjectKind.Variable)))
         {

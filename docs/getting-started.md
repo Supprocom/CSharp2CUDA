@@ -266,7 +266,7 @@ public struct EvolutionNode
 
 The generated CUDA field is `int operands[3]`. Primitive and user-structure element types
 support indexed reads, indexed writes, and pointer access. Pointer ordering
-operators (`<`, `<=`, `>`, `>=`) are supported. Comparing, subtracting, or
+operators (`<`, `<=`, `>`, `>=`) are supported for pointers into the same array. Comparing, subtracting, or
 ordering inline-array addresses is allowed only when both operands surely come
 from the same unchanged struct value; otherwise translation fails with
 `CS2CUDA005`.

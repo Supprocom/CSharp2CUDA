@@ -107,11 +107,14 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             state = state.Without(index => !seen.Contains(index));
         var since = replaced.Count;
         var result = Follow(function);
-        // What the call replaced (including against caller marks added since the cached call) is also replaced in caller.
+        // What the call replaced (including against caller marks added since the cached call) is also replaced in
+        // caller, result.State, and result.Returned.
         for (var index = since; index < replaced.Count; index++)
             caller = caller.Replace(replaced[index], UnknownArray);
         state = seen is null ? result.State : caller.Without(seen.Contains).Join(result.State);
-        return result.Returned;
+        for (var index = since; index < replaced.Count; index++)
+            state = state.Replace(replaced[index], UnknownArray);
+        return Current(result.Returned, since);
     }
 
     private (State State, ImmutableHashSet<Entry> Returned, int[] Replaced, (int Variable, string Path)[] Written, bool WroteMemory) Follow(CudaFunctionPlan function)

@@ -44,9 +44,10 @@ internal static class CudaLoopArrays
         // A foreach keeps the collection it started with.
         var collections = creation.Ancestors()
             .OfType<ForEachStatementSyntax>()
-            .Where(loop => SymbolEqualityComparer.Default.Equals(
-                elementTypeOf(model.GetTypeInfo(loop.Expression).Type),
-                use.ElementType));
+            .Where(loop => use.ElementType is not null &&
+                SymbolEqualityComparer.Default.Equals(
+                    elementTypeOf(model.GetTypeInfo(loop.Expression).Type),
+                    use.ElementType));
         return
         [
             .. holders.Select(static holder => new CudaArrayHolder(holder, null)),

@@ -52,6 +52,7 @@ public sealed class CudaInlineArrayComparisonTests
         "P* cells = (P*)result; int i = a; int* p = cells[i].V; i++; result[0] = p == cells[i].V ? 1 : 0;",
         "result[0] = Start(&x) == Start(&y) ? 1 : 0; static int* Start(P* s) => s->V;",
         "int* p = x.V; P* hack = (P*)x.V; *hack = y; int* q = x.V; result[0] = p == q ? 1 : 0;",
+        "P* cells = (P*)result; int* p = cells[0].V; *((int**)&cells[0]) = y.V; int* q = cells[0].V; result[0] = p == q ? 1 : 0;",
         "int* p = x.V; new Span<P>(&x, 1).Clear(); int* q = x.V; result[0] = p == q ? 1 : 0;",
         "Span<P> s = new Span<P>(&x, 1); int* p = x.V; s.Clear(); int* q = x.V; result[0] = p == q ? 1 : 0;",
         "result[0] = (x.V + (long)x.V) - (long)y.V == x.V ? 1 : 0;",
@@ -152,6 +153,7 @@ public sealed class CudaInlineArrayComparisonTests
     [Theory]
     [InlineData("private static void SwapIn(ref P v, P other) => v = other;", "SwapIn(ref x, y); int* p = x.V; SwapIn(ref x, y); int* q = x.V; result[0] = p == q ? 1 : 0;")]
     [InlineData("private static void Overwrite(P* c, P v) => c[0] = v;", "P* cells = (P*)result; Overwrite(cells, y); int* p = cells[0].V; Overwrite(cells, y); int* q = cells[0].V; result[0] = p == q ? 1 : 0;")]
+    [InlineData("private static int WriteAndKeep(P* s, int m, P other) { *s = other; return m; }", "P z = y; ref P r = ref x; int m1 = (int)(long)r.V; _ = WriteAndKeep(&z, m1, y); r = ref z; int m2 = (int)(long)r.V; int q = WriteAndKeep(&z, m2, y); result[0] = q == (int)(long)r.V ? 1 : 0;")]
     [InlineData("", "N n = default; int* p = n.Inner[0].V; n.Inner[0] = y; int* q = n.Inner[0].V; result[0] = p == q ? 1 : 0;")]
     public void TranspileRefusesCachedMethodWritesAndNestedStructInlineArrayWrites(string helper, string body)
     {
