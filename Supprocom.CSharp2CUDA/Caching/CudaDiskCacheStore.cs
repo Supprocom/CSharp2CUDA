@@ -8,7 +8,7 @@ namespace Supprocom.CSharp2CUDA;
 
 internal static class CudaDiskCacheStore
 {
-    private const int PayloadSchemaVersion = 2;
+    private const int PayloadSchemaVersion = 3;
 
     private static ReadOnlySpan<byte> Magic => "C2CCACHE\x01"u8;
 
@@ -151,7 +151,6 @@ internal static class CudaDiskCacheStore
         WriteNullableString(writer, entry.RequestedOutputPath);
         WriteEntryPoints(writer, entry.EntryPoints);
         WriteSourceMap(writer, entry.SourceMap);
-        WriteManifest(writer, entry.Manifest);
         WriteDiagnostics(writer, entry.Diagnostics);
     }
 
@@ -173,101 +172,6 @@ internal static class CudaDiskCacheStore
             WriteString(writer, item.SourcePath);
             writer.Write(item.SourceLine);
             writer.Write(item.GeneratedLine);
-        }
-    }
-
-    private static void WriteManifest(BinaryWriter writer, CudaModuleManifest manifest)
-    {
-        WriteKernels(writer, manifest.Kernels);
-        WriteFunctions(writer, manifest.DeviceFunctions);
-        WriteConstantArrays(writer, manifest.ConstantArrays);
-        WriteStructs(writer, manifest.Structs);
-        WriteSpecializations(writer, manifest.Parameters);
-    }
-
-    private static void WriteKernels(BinaryWriter writer, ImmutableArray<CudaManifestKernel> items)
-    {
-        writer.Write(items.Length);
-        foreach (var kernel in items)
-        {
-            WriteString(writer, kernel.CudaName);
-            WriteString(writer, kernel.ManagedName);
-            WriteParameters(writer, kernel.Parameters);
-        }
-    }
-
-    private static void WriteFunctions(BinaryWriter writer, ImmutableArray<CudaManifestFunction> items)
-    {
-        writer.Write(items.Length);
-        foreach (var function in items)
-        {
-            WriteString(writer, function.CudaName);
-            WriteString(writer, function.ManagedName);
-            WriteNullableString(writer, function.ReturnType);
-            WriteParameters(writer, function.Parameters);
-            writer.Write((int)function.Kind);
-        }
-    }
-
-    private static void WriteConstantArrays(BinaryWriter writer, ImmutableArray<CudaManifestConstantArray> items)
-    {
-        writer.Write(items.Length);
-        foreach (var array in items)
-        {
-            WriteString(writer, array.CudaName);
-            WriteString(writer, array.ElementType);
-            writer.Write(array.Length);
-            writer.Write((int)array.Memory);
-        }
-    }
-
-    private static void WriteStructs(BinaryWriter writer, ImmutableArray<CudaManifestStruct> items)
-    {
-        writer.Write(items.Length);
-        foreach (var structure in items)
-        {
-            WriteString(writer, structure.CudaName);
-            WriteString(writer, structure.ManagedName);
-            WriteNullableInt32(writer, structure.Size);
-            WriteNullableInt32(writer, structure.Alignment);
-            WriteFields(writer, structure.Fields);
-        }
-    }
-
-    private static void WriteFields(BinaryWriter writer, ImmutableArray<CudaManifestField> items)
-    {
-        writer.Write(items.Length);
-        foreach (var field in items)
-        {
-            WriteString(writer, field.Name);
-            WriteString(writer, field.CudaType);
-            WriteNullableInt32(writer, field.Offset);
-            writer.Write(field.ArrayLength);
-        }
-    }
-
-    private static void WriteSpecializations(BinaryWriter writer, ImmutableArray<CudaManifestSpecialization> items)
-    {
-        writer.Write(items.Length);
-        foreach (var parameter in items)
-        {
-            WriteString(writer, parameter.ManagedName);
-            WriteString(writer, parameter.CudaName);
-            WriteString(writer, parameter.CudaType);
-            writer.Write((int)parameter.Mode);
-            WriteNullableString(writer, parameter.BakedValue);
-            WriteNullableInt32(writer, parameter.Length);
-            writer.Write((int)parameter.Memory);
-        }
-    }
-
-    private static void WriteParameters(BinaryWriter writer, ImmutableArray<CudaManifestParameter> parameters)
-    {
-        writer.Write(parameters.Length);
-        foreach (var parameter in parameters)
-        {
-            WriteString(writer, parameter.CudaType);
-            WriteString(writer, parameter.Name);
         }
     }
 
@@ -313,13 +217,6 @@ internal static class CudaDiskCacheStore
             WriteString(writer, value);
     }
 
-    private static void WriteNullableInt32(BinaryWriter writer, int? value)
-    {
-        writer.Write(value.HasValue);
-        if (value.HasValue)
-            writer.Write(value.Value);
-    }
-
     private static bool TryReadPayload(byte[] bytes, out CachedTranspilation entry)
     {
         entry = null!;
@@ -338,7 +235,6 @@ internal static class CudaDiskCacheStore
         var requestedOutputPath = ReadNullableString(reader);
         var entryPoints = ReadEntryPoints(reader);
         var sourceMap = ReadSourceMap(reader);
-        var manifest = ReadManifest(reader);
         var diagnostics = ReadDiagnostics(reader);
         if (memory.Position != memory.Length)
             return false;
@@ -348,7 +244,6 @@ internal static class CudaDiskCacheStore
             requestedOutputPath,
             entryPoints,
             sourceMap,
-            manifest,
             diagnostics);
         return true;
     }
@@ -379,146 +274,6 @@ internal static class CudaDiskCacheStore
                 throw new InvalidDataException("Invalid source map line in binary cache entry.");
             builder.Add(new CudaSourceMapEntry(sourcePath, sourceLine, generatedLine));
         }
-        return builder.MoveToImmutable();
-    }
-
-    private static CudaModuleManifest ReadManifest(BinaryReader reader)
-    {
-        var kernels = ReadKernels(reader);
-        var functions = ReadFunctions(reader);
-        var constantArrays = ReadConstantArrays(reader);
-        var structs = ReadStructs(reader);
-        var parameters = ReadSpecializations(reader);
-        return new CudaModuleManifest(kernels, functions, constantArrays, structs, parameters);
-    }
-
-    private static ImmutableArray<CudaManifestKernel> ReadKernels(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 12);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaManifestKernel>(count);
-        for (var index = 0; index < count; index++)
-        {
-            var cudaName = ReadString(reader);
-            var managedName = ReadString(reader);
-            var parameters = ReadParameters(reader);
-            builder.Add(new CudaManifestKernel(cudaName, managedName, parameters));
-        }
-        return builder.MoveToImmutable();
-    }
-
-    private static ImmutableArray<CudaManifestFunction> ReadFunctions(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 17);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaManifestFunction>(count);
-        for (var index = 0; index < count; index++)
-        {
-            var cudaName = ReadString(reader);
-            var managedName = ReadString(reader);
-            var returnType = ReadNullableString(reader);
-            var parameters = ReadParameters(reader);
-            var kind = (CudaManifestFunctionKind)reader.ReadInt32();
-            if (!Enum.IsDefined(kind))
-                throw new InvalidDataException("Invalid manifest function kind in binary cache entry.");
-            builder.Add(new CudaManifestFunction(cudaName, managedName, returnType, parameters, kind));
-        }
-        return builder.MoveToImmutable();
-    }
-
-    private static ImmutableArray<CudaManifestConstantArray> ReadConstantArrays(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 16);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaManifestConstantArray>(count);
-        for (var index = 0; index < count; index++)
-        {
-            var cudaName = ReadString(reader);
-            var elementType = ReadString(reader);
-            var length = reader.ReadInt32();
-            var memory = (CudaMemory)reader.ReadInt32();
-            if (!Enum.IsDefined(memory))
-                throw new InvalidDataException("Invalid manifest memory kind in binary cache entry.");
-            builder.Add(new CudaManifestConstantArray(cudaName, elementType, length, memory));
-        }
-        return builder.MoveToImmutable();
-    }
-
-    private static ImmutableArray<CudaManifestStruct> ReadStructs(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 14);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaManifestStruct>(count);
-        for (var index = 0; index < count; index++)
-        {
-            var cudaName = ReadString(reader);
-            var managedName = ReadString(reader);
-            var size = ReadNullableInt32(reader);
-            var alignment = ReadNullableInt32(reader);
-            var fields = ReadFields(reader);
-            builder.Add(new CudaManifestStruct(cudaName, managedName, size, alignment, fields));
-        }
-        return builder.MoveToImmutable();
-    }
-
-    private static ImmutableArray<CudaManifestField> ReadFields(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 13);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaManifestField>(count);
-        for (var index = 0; index < count; index++)
-        {
-            var name = ReadString(reader);
-            var cudaType = ReadString(reader);
-            var offset = ReadNullableInt32(reader);
-            var arrayLength = reader.ReadInt32();
-            builder.Add(new CudaManifestField(name, cudaType, offset, arrayLength));
-        }
-        return builder.MoveToImmutable();
-    }
-
-    private static ImmutableArray<CudaManifestSpecialization> ReadSpecializations(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 22);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaManifestSpecialization>(count);
-        for (var index = 0; index < count; index++)
-        {
-            var managedName = ReadString(reader);
-            var cudaName = ReadString(reader);
-            var cudaType = ReadString(reader);
-            var mode = (CudaParameterMode)reader.ReadInt32();
-            var bakedValue = ReadNullableString(reader);
-            var length = ReadNullableInt32(reader);
-            var memory = (CudaMemory)reader.ReadInt32();
-            if (!Enum.IsDefined(mode) || !Enum.IsDefined(memory))
-                throw new InvalidDataException("Invalid manifest specialization enum in binary cache entry.");
-            builder.Add(new CudaManifestSpecialization(
-                managedName,
-                cudaName,
-                cudaType,
-                mode,
-                bakedValue,
-                length,
-                memory));
-        }
-        return builder.MoveToImmutable();
-    }
-
-    private static ImmutableArray<CudaManifestParameter> ReadParameters(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 8);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaManifestParameter>(count);
-        for (var index = 0; index < count; index++)
-            builder.Add(new CudaManifestParameter(ReadString(reader), ReadString(reader)));
         return builder.MoveToImmutable();
     }
 
@@ -580,9 +335,6 @@ internal static class CudaDiskCacheStore
     private static string? ReadNullableString(BinaryReader reader) =>
         ReadStrictBool(reader) ? ReadString(reader) : null;
 
-    private static int? ReadNullableInt32(BinaryReader reader) =>
-        ReadStrictBool(reader) ? reader.ReadInt32() : null;
-
     internal enum ReadStatus
     {
         Miss,
@@ -604,6 +356,5 @@ internal static class CudaDiskCacheStore
         string? RequestedOutputPath,
         ImmutableArray<CudaEntryPoint> EntryPoints,
         ImmutableArray<CudaSourceMapEntry> SourceMap,
-        CudaModuleManifest Manifest,
         ImmutableArray<CachedDiagnostic> Diagnostics);
 }

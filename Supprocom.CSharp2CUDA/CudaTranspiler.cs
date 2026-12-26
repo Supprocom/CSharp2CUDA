@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -18,6 +17,13 @@ public static class CudaTranspiler
     private static readonly ConcurrentDictionary<ReferenceFileKey, MetadataReference> ReferenceCache = new();
     private static readonly BoundedCache<SyntaxTreeKey, SyntaxTree> SyntaxTreeCache = new(MaxCachedSyntaxTrees);
     private static readonly BoundedCache<BaseCompilationKey, CSharpCompilation> BaseCompilationCache = new(MaxCachedBaseCompilations);
+
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+    private static readonly StringComparison PathComparison = OperatingSystem.IsWindows()
+        ? StringComparison.OrdinalIgnoreCase
+        : StringComparison.Ordinal;
 
     private static readonly Lazy<ImmutableArray<string>> DefaultReferencePaths =
         new(ComputeDefaultReferencePaths, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -58,58 +64,6 @@ public static class CudaTranspiler
         return TranspileSourceInputs(sources, compilationOptions, options);
     }
 
-    public static CudaTranspilationResult TranspileSources(
-        IEnumerable<CudaSourceText> sources,
-        CudaFileCompilationOptions? compilationOptions = null,
-        CudaTranspilationOptions? options = null)
-    {
-        ArgumentNullException.ThrowIfNull(sources);
-        compilationOptions ??= new CudaFileCompilationOptions();
-        ValidateFileCompilationOptions(compilationOptions);
-
-        var validated = ValidateSourceTexts(sources);
-        var inputs = new List<CudaTranspilationCacheKey.SourceInput>(validated.Count);
-        foreach (ref readonly var source in CollectionsMarshal.AsSpan(validated))
-        {
-            var text = SourceText.From(source.Text, Encoding.UTF8, SourceHashAlgorithm.Sha256);
-            inputs.Add(new CudaTranspilationCacheKey.SourceInput(source.Path, text));
-        }
-
-        return TranspileSourceInputs(inputs, compilationOptions, options);
-    }
-
-    private static List<CudaSourceText> ValidateSourceTexts(IEnumerable<CudaSourceText> sources)
-    {
-        var pathComparer = OperatingSystem.IsWindows()
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal;
-        var uniquePaths = new HashSet<string>(pathComparer);
-        var validated = new List<CudaSourceText>();
-        foreach (var source in sources)
-        {
-            ArgumentNullException.ThrowIfNull(source, nameof(sources));
-            ArgumentNullException.ThrowIfNull(source.Text, nameof(sources));
-            ArgumentException.ThrowIfNullOrWhiteSpace(source.Path, nameof(sources));
-            if (!string.Equals(Path.GetExtension(source.Path), ".cs", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new ArgumentException(
-                    $"Source path '{source.Path}' must identify a .cs file.",
-                    nameof(sources));
-            }
-            if (!uniquePaths.Add(source.Path))
-            {
-                throw new ArgumentException(
-                    $"Source path '{source.Path}' is specified more than once.",
-                    nameof(sources));
-            }
-            validated.Add(source);
-        }
-
-        if (validated.Count == 0)
-            throw new ArgumentException("At least one C# source is required.", nameof(sources));
-        return validated;
-    }
-
     private static CudaTranspilationResult TranspileSourceInputs(
         List<CudaTranspilationCacheKey.SourceInput> sources,
         CudaFileCompilationOptions compilationOptions,
@@ -122,7 +76,7 @@ public static class CudaTranspiler
         var roslynOptions = CreateRoslynOptions(compilationOptions);
         var referencePaths = ResolveReferencePaths(compilationOptions);
         var cache = options.Cache ?? CudaTranspilationCache.Default;
-        var cacheEnabled = cache.Options.MaxMemoryEntries > 0 || cache.Options.DiskCacheDirectory is not null;
+        var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
         if (cacheEnabled &&
             CudaTranspilationCacheKey.TryComputeForSources(
                 sources,
@@ -147,7 +101,7 @@ public static class CudaTranspiler
                     return (TranspileUncached(compilation, options), trees);
                 },
                 out var diskError);
-            if (diskError is not null && cache.Options.DiskCacheDirectory is { } diskDirectory)
+            if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
                 return AppendCacheWarning(result, diskDirectory, diskError);
             return result;
         }
@@ -236,11 +190,8 @@ public static class CudaTranspiler
 
     private static List<string> ResolveSourcePaths(IEnumerable<string> sourcePaths)
     {
-        var pathComparer = OperatingSystem.IsWindows()
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal;
         var paths = new List<string>();
-        var uniquePaths = new HashSet<string>(pathComparer);
+        var uniquePaths = new HashSet<string>(PathComparer);
         foreach (var sourcePath in sourcePaths)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath, nameof(sourcePaths));
@@ -291,7 +242,7 @@ public static class CudaTranspiler
         ValidateOptions(options);
 
         var cache = options.Cache ?? CudaTranspilationCache.Default;
-        var cacheEnabled = cache.Options.MaxMemoryEntries > 0 || cache.Options.DiskCacheDirectory is not null;
+        var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
         if (cacheEnabled &&
             CudaTranspilationCacheKey.TryCompute(compilation, options, out var cacheKey))
         {
@@ -300,7 +251,7 @@ public static class CudaTranspiler
                 () => compilation.SyntaxTrees,
                 () => (TranspileUncached(compilation, options), compilation.SyntaxTrees),
                 out var diskError);
-            if (diskError is not null && cache.Options.DiskCacheDirectory is { } diskDirectory)
+            if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
                 return AppendCacheWarning(result, diskDirectory, diskError);
             return result;
         }
@@ -318,8 +269,7 @@ public static class CudaTranspiler
             result.Diagnostics.Add(warning),
             result.RequestedOutputPath,
             result.EntryPoints,
-            result.SourceMap,
-            result.Manifest);
+            result.SourceMap);
     }
 
     private static CudaTranspilationResult TranspileUncached(
@@ -387,8 +337,7 @@ public static class CudaTranspiler
             completedDiagnostics,
             selection.RequestedOutputPath,
             failed ? [] : emission.EntryPoints,
-            failed ? [] : emission.SourceMap,
-            failed ? CudaModuleManifest.Empty : emission.Manifest);
+            failed ? [] : emission.SourceMap);
     }
 
     private static CudaTranspilationResult? TryHandleMarkedMethods(
@@ -489,20 +438,6 @@ public static class CudaTranspiler
         if (options.Specializations is null)
         {
             throw new ArgumentException("Specializations must not be null.", nameof(options));
-        }
-        if (options.RuntimeParameters is null)
-        {
-            throw new ArgumentException("RuntimeParameters must not be null.", nameof(options));
-        }
-        if (options.EntryPointNames is null)
-        {
-            throw new ArgumentException("EntryPointNames must not be null.", nameof(options));
-        }
-        if (options.MaxInlineArrayLength <= 0)
-        {
-            throw new ArgumentException(
-                "MaxInlineArrayLength must be greater than zero.",
-                nameof(options));
         }
     }
 
@@ -738,10 +673,7 @@ public static class CudaTranspiler
 
     private static List<string> ResolveReferencePaths(CudaFileCompilationOptions options)
     {
-        var comparer = OperatingSystem.IsWindows()
-            ? StringComparer.OrdinalIgnoreCase
-            : StringComparer.Ordinal;
-        var paths = new Dictionary<string, string>(comparer);
+        var paths = new Dictionary<string, string>(PathComparer);
         if (options.UseDefaultReferences)
         {
             foreach (var path in DefaultReferencePaths.Value)
@@ -772,16 +704,13 @@ public static class CudaTranspiler
 
     private static ImmutableArray<string> ComputeDefaultReferencePaths()
     {
-        var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var paths = new Dictionary<string, string>(PathComparer);
         var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
-        var directoryComparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedAssemblies)
         {
             foreach (var path in trustedAssemblies.Split(Path.PathSeparator))
             {
-                if (string.Equals(Path.GetDirectoryName(path), runtimeDirectory, directoryComparison))
+                if (string.Equals(Path.GetDirectoryName(path), runtimeDirectory, PathComparison))
                     paths[path] = Path.GetFullPath(path);
             }
         }

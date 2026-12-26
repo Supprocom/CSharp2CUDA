@@ -12,12 +12,12 @@ namespace Supprocom.CSharp2CUDA;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Nothing in <see cref="CudaTranspilationCacheOptions.DiskCacheDirectory"/> is ever deleted by CSharp2CUDA,
+/// Nothing in the configured disk cache directory is ever deleted by CSharp2CUDA,
 /// so the caller is responsible for emptying that directory when desired.
 /// </para>
 /// <para>
 /// The cache entry checksum detects accidental damage, not tampering: whoever can write into
-/// <see cref="CudaTranspilationCacheOptions.DiskCacheDirectory"/> decides which CUDA output is returned.
+/// the configured disk cache directory decides which CUDA output is returned.
 /// </para>
 /// </remarks>
 public sealed class CudaTranspilationCache
@@ -38,35 +38,44 @@ public sealed class CudaTranspilationCache
     private long corruptEntriesRejected;
     private string? lastDiskError;
 
-    public CudaTranspilationCache(CudaTranspilationCacheOptions? options = null)
+    public CudaTranspilationCache(int maxMemoryEntries = 256, string? diskCacheDirectory = null)
+        : this(maxMemoryEntries, diskCacheDirectory, readOnlyDiskCache: false)
     {
-        var resolved = options ?? new CudaTranspilationCacheOptions();
-        if (resolved.MaxMemoryEntries < 0)
+    }
+
+    internal CudaTranspilationCache(int maxMemoryEntries, string? diskCacheDirectory, bool readOnlyDiskCache)
+    {
+        if (maxMemoryEntries < 0)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(options),
-                resolved.MaxMemoryEntries,
+                nameof(maxMemoryEntries),
+                maxMemoryEntries,
                 "MaxMemoryEntries must be non-negative.");
         }
-        if (resolved.DiskCacheDirectory is not null &&
-            string.IsNullOrWhiteSpace(resolved.DiskCacheDirectory))
+        if (diskCacheDirectory is not null && string.IsNullOrWhiteSpace(diskCacheDirectory))
         {
             throw new ArgumentException(
                 "DiskCacheDirectory must not be empty or whitespace when specified.",
-                nameof(options));
+                nameof(diskCacheDirectory));
         }
-        if (resolved.ReadOnlyDiskCache && string.IsNullOrWhiteSpace(resolved.DiskCacheDirectory))
+        if (readOnlyDiskCache && string.IsNullOrWhiteSpace(diskCacheDirectory))
         {
             throw new ArgumentException(
                 "ReadOnlyDiskCache requires DiskCacheDirectory to be specified.",
-                nameof(options));
+                nameof(diskCacheDirectory));
         }
-        Options = resolved;
+        MaxMemoryEntries = maxMemoryEntries;
+        DiskCacheDirectory = diskCacheDirectory;
+        ReadOnlyDiskCache = readOnlyDiskCache;
     }
 
     public static CudaTranspilationCache Default { get; } = new();
 
-    public CudaTranspilationCacheOptions Options { get; }
+    internal int MaxMemoryEntries { get; }
+
+    internal string? DiskCacheDirectory { get; }
+
+    internal bool ReadOnlyDiskCache { get; }
 
     internal string? LastDiskError => Volatile.Read(ref lastDiskError);
 
@@ -150,9 +159,9 @@ public sealed class CudaTranspilationCache
         CudaTranspilationResult result,
         ImmutableArray<SyntaxTree> trees)
     {
-        var enableMemory = Options.MaxMemoryEntries > 0;
-        var diskDirectory = Options.DiskCacheDirectory;
-        var readOnlyDisk = Options.ReadOnlyDiskCache;
+        var enableMemory = MaxMemoryEntries > 0;
+        var diskDirectory = DiskCacheDirectory;
+        var readOnlyDisk = ReadOnlyDiskCache;
         if (!result.Succeeded || (!enableMemory && (diskDirectory is null || readOnlyDisk)))
             return null;
 
@@ -169,14 +178,14 @@ public sealed class CudaTranspilationCache
         out string? diskError)
     {
         diskError = null;
-        var enableMemory = Options.MaxMemoryEntries > 0;
+        var enableMemory = MaxMemoryEntries > 0;
         if (enableMemory && TryReadMemory(key, treesProvider, out result))
         {
             _ = Interlocked.Increment(ref memoryHits);
             return true;
         }
 
-        if (Options.DiskCacheDirectory is { } diskDirectory &&
+        if (DiskCacheDirectory is { } diskDirectory &&
             TryReadDisk(key, diskDirectory, treesProvider, enableMemory, out result, out diskError))
         {
             _ = Interlocked.Increment(ref diskHits);
@@ -209,8 +218,10 @@ public sealed class CudaTranspilationCache
     {
         if (outcome.CapturedEntry is { } entry && TryMaterialize(entry, treesProvider, out var waiterResult))
         {
-            if (Options.MaxMemoryEntries > 0)
+            if (MaxMemoryEntries > 0)
                 _ = Interlocked.Increment(ref memoryHits);
+            else if (DiskCacheDirectory is not null)
+                _ = Interlocked.Increment(ref diskHits);
             diskError = outcome.DiskWriteError ?? diskReadError;
             return waiterResult;
         }
@@ -223,11 +234,11 @@ public sealed class CudaTranspilationCache
 
     private string? StoreEntry(string key, CudaDiskCacheStore.CachedTranspilation entry)
     {
-        if (Options.MaxMemoryEntries > 0)
+        if (MaxMemoryEntries > 0)
             StoreMemory(key, entry);
 
-        if (Options.DiskCacheDirectory is { } diskDirectory &&
-            !Options.ReadOnlyDiskCache &&
+        if (DiskCacheDirectory is { } diskDirectory &&
+            !ReadOnlyDiskCache &&
             !CudaDiskCacheStore.TryWrite(diskDirectory, key, entry, out var errorReason))
         {
             Volatile.Write(ref lastDiskError, errorReason);
@@ -297,7 +308,7 @@ public sealed class CudaTranspilationCache
     {
         lock (gate)
         {
-            if (Options.MaxMemoryEntries <= 0)
+            if (MaxMemoryEntries <= 0)
                 return;
 
             if (entries.TryGetValue(key, out var existing))
@@ -308,7 +319,7 @@ public sealed class CudaTranspilationCache
                 return;
             }
 
-            while (entries.Count >= Options.MaxMemoryEntries && lruOrder.Last is { } oldest)
+            while (entries.Count >= MaxMemoryEntries && lruOrder.Last is { } oldest)
             {
                 lruOrder.RemoveLast();
                 _ = entries.Remove(oldest.Value.Key);
@@ -364,7 +375,6 @@ public sealed class CudaTranspilationCache
             result.RequestedOutputPath,
             result.EntryPoints,
             result.SourceMap,
-            result.Manifest,
             capturedDiagnostics.MoveToImmutable());
         return true;
     }
@@ -391,8 +401,7 @@ public sealed class CudaTranspilationCache
             diagnostics.MoveToImmutable(),
             entry.RequestedOutputPath,
             entry.EntryPoints,
-            entry.SourceMap,
-            entry.Manifest);
+            entry.SourceMap);
         return true;
     }
 
