@@ -29,7 +29,7 @@ internal sealed class CudaModuleEmitter(
                 EmitConstantArray(constant),
                 constant.Declaration.GetLocation()));
         }
-        AddRuntimeParameterSections(sections);
+        AddBakedParameterArraySections(sections);
         if (structures.Length > 0)
         {
             sections.Add(CudaModuleSection.Raw(
@@ -62,8 +62,7 @@ internal sealed class CudaModuleEmitter(
                 GetManagedName(function),
                 function.EmittedName))
             .ToImmutableArray();
-        var manifest = CreateManifest(structures, prototypes);
-        return new CudaModuleEmission(source, entryPoints, sourceMap, manifest);
+        return new CudaModuleEmission(source, entryPoints, sourceMap);
     }
 
     private void AddHelpersAndHeaders(
@@ -129,166 +128,22 @@ internal sealed class CudaModuleEmitter(
         }
     }
 
-    private void AddRuntimeParameterSections(List<CudaModuleSection> sections)
+    private void AddBakedParameterArraySections(List<CudaModuleSection> sections)
     {
         foreach (var parameter in plan.Parameters)
         {
             if (parameter.IsArray)
             {
                 sections.Add(CreateMappedSection(
-                    parameter.Mode == CudaParameterMode.Baked
-                        ? EmitConstantArrayText(
-                            parameter.ElementCType!,
-                            parameter.CudaName,
-                            parameter.ArrayLength,
-                            parameter.BakedLiteral!,
-                            parameter.Memory)
-                        : $"__device__ __constant__ const {parameter.ElementCType}* {parameter.CudaName};" +
-                          options.NewLine +
-                          $"__device__ __constant__ int {parameter.LengthName};",
-                    parameter.Declaration.GetLocation()));
-            }
-            else if (parameter.Mode == CudaParameterMode.Runtime)
-            {
-                sections.Add(CreateMappedSection(
-                    $"__device__ __constant__ {parameter.CudaType} {parameter.CudaName};",
+                    EmitConstantArrayText(
+                        parameter.ElementCType!,
+                        parameter.CudaName,
+                        parameter.ArrayLength,
+                        parameter.BakedLiteral!,
+                        isDeviceMemory: false),
                     parameter.Declaration.GetLocation()));
             }
         }
-    }
-
-    private (ImmutableArray<CudaManifestKernel> Kernels,
-        ImmutableArray<CudaManifestFunction> DeviceFunctions) CreateFunctionManifest(
-        CudaFunctionPlan[] prototypes)
-    {
-        var kernels = plan.Functions
-            .Where(static function => function.Kind == CudaFunctionKind.Global)
-            .Select(function => new CudaManifestKernel(
-                function.EmittedName,
-                GetManagedName(function),
-                GetSignature(function).Parameters))
-            .ToImmutableArray();
-
-        // Every non-kernel function in the plan. Those in the prototype list were emitted as
-        // text; the remaining externals emit nothing but are dependencies of the module.
-        var emittedPrototypes = new HashSet<CudaFunctionPlan>(
-            prototypes,
-            ReferenceEqualityComparer.Instance);
-        var deviceFunctions = plan.Functions
-            .Where(static function => function.Kind != CudaFunctionKind.Global)
-            .Select(function =>
-            {
-                if (function.IsExternal && !emittedPrototypes.Contains(function))
-                {
-                    return new CudaManifestFunction(
-                        function.EmittedName,
-                        GetManagedName(function),
-                        null,
-                        [],
-                        CudaManifestFunctionKind.External);
-                }
-
-                var signature = GetSignature(function);
-                return new CudaManifestFunction(
-                    function.EmittedName,
-                    GetManagedName(function),
-                    signature.ReturnType,
-                    signature.Parameters,
-                    function.IsExternal
-                        ? CudaManifestFunctionKind.ExternalDeclaration
-                        : CudaManifestFunctionKind.Defined);
-            })
-            .ToImmutableArray();
-
-        return (kernels, deviceFunctions);
-    }
-
-    private ImmutableArray<CudaManifestStruct> CreateStructManifest(
-        CudaStructPlan[] structures)
-    {
-        var manifestStructs = ImmutableArray.CreateBuilder<CudaManifestStruct>();
-        foreach (var structure in structures)
-        {
-            if (structure.Layout is { } layout)
-            {
-                manifestStructs.Add(new CudaManifestStruct(
-                    structure.EmittedName,
-                    GetManagedName(structure),
-                    layout.Size,
-                    layout.Alignment,
-                    layout.Fields
-                        .Select(field => new CudaManifestField(
-                            plan.GetIdentifier(field.Member.Symbol),
-                            plan.FormatType(field.Member.ElementType, false, field.Member.TypeLocation),
-                            field.Offset,
-                            field.Member.InlineArrayLength))
-                        .ToImmutableArray()));
-                continue;
-            }
-
-            // No layout was computed for this structure, so no size, alignment or offsets exist.
-            var members = ImmutableArray.CreateBuilder<CudaManifestField>();
-            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
-            {
-                members.Add(new CudaManifestField(
-                    plan.GetIdentifier(field.Symbol),
-                    FormatFieldType(field),
-                    null,
-                    field.InlineArrayLength));
-            }
-            foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
-            {
-                members.Add(new CudaManifestField(
-                    plan.GetIdentifier(property.Symbol),
-                    FormatPropertyType(property),
-                    null,
-                    0));
-            }
-            manifestStructs.Add(new CudaManifestStruct(
-                structure.EmittedName,
-                GetManagedName(structure),
-                null,
-                null,
-                members.ToImmutable()));
-        }
-
-        return manifestStructs.ToImmutable();
-    }
-
-    private CudaModuleManifest CreateManifest(
-        CudaStructPlan[] structures,
-        CudaFunctionPlan[] prototypes)
-    {
-        var (kernels, deviceFunctions) = CreateFunctionManifest(prototypes);
-        var constantArrays = plan.ConstantArrays
-            .Select(static constant => new CudaManifestConstantArray(
-                constant.EmittedName,
-                constant.ElementCType,
-                constant.Values.Length,
-                constant.Memory))
-            .ToImmutableArray();
-
-        var manifestStructs = CreateStructManifest(structures);
-
-        var parameters = plan.Parameters
-            .Select(static parameter => new CudaManifestSpecialization(
-                parameter.ManagedName,
-                parameter.CudaName,
-                parameter.CudaType,
-                parameter.Mode,
-                parameter.BakedLiteral,
-                parameter.IsArray && parameter.Mode == CudaParameterMode.Baked
-                    ? parameter.ArrayLength
-                    : null,
-                parameter.Memory))
-            .ToImmutableArray();
-
-        return new CudaModuleManifest(
-            kernels,
-            deviceFunctions,
-            constantArrays,
-            manifestStructs,
-            parameters);
     }
 
     private static string GetManagedName(CudaFunctionPlan function) =>
@@ -300,12 +155,12 @@ internal sealed class CudaModuleEmitter(
             constant.EmittedName,
             constant.Values.Length,
             CudaEmissionPlan.FormatConstantList(constant.Values, constant.ElementType),
-            constant.Memory);
+            constant.IsDeviceMemory);
 
-    private string EmitConstantArrayText(string elementType, string name, int length, string list, CudaMemory memory)
+    private string EmitConstantArrayText(string elementType, string name, int length, string list, bool isDeviceMemory)
     {
         using var output = CreateWriter();
-        output.Write(memory == CudaMemory.Global ? "__device__ const " : "__device__ __constant__ ");
+        output.Write(isDeviceMemory ? "__device__ " : "__device__ __constant__ ");
         output.Write(elementType);
         output.Write(' ');
         output.Write(name);
@@ -372,21 +227,6 @@ internal sealed class CudaModuleEmitter(
         }
         return output.ToString();
     }
-
-    private string FormatPropertyType(CudaPropertyPlan property) =>
-        plan.FormatType(
-            property.Symbol.Type,
-            false,
-            property.TypeSyntax.GetLocation());
-
-    private static string GetManagedName(CudaStructPlan structure) =>
-        structure.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
-
-    private string FormatFieldType(CudaFieldPlan field) =>
-        plan.FormatType(
-            field.ElementType,
-            false,
-            field.Declaration.Declaration.Type.GetLocation());
 
     private void EmitStructMembers(TextWriter output, CudaStructPlan structure)
     {
@@ -542,7 +382,7 @@ internal sealed class CudaModuleEmitter(
             CudaDeviceVariableKind.Device => "__device__",
             CudaDeviceVariableKind.Managed => "__device__ __managed__",
             CudaDeviceVariableKind.TileMemory => "__tile__",
-            _ => "__constant__"
+            _ => "__device__ __constant__"
         };
         var suffix = variable.IsArray
             ? $"[{variable.ArrayLength.ToString(CultureInfo.InvariantCulture)}]"
@@ -575,11 +415,9 @@ internal sealed class CudaModuleEmitter(
                 : null;
             var isGridConstant = parameter is not null && plan.IsGridConstantParameter(function, parameter);
             var isPointer = parameter?.Type is IPointerTypeSymbol;
-            if (isGridConstant && !isPointer)
+            if (isGridConstant)
                 output.Write("const __grid_constant__ ");
             output.Write(signature.Parameters[index].CudaType);
-            if (isGridConstant && isPointer)
-                output.Write(" const __grid_constant__");
             if (isPointer &&
                 plan.HasAttribute(parameter!, CudaEmissionPlan.RestrictAttributeName))
             {
@@ -597,14 +435,19 @@ internal sealed class CudaModuleEmitter(
         {
             EmitCutileHints(output, function);
             output.Write(function.IsTile ? "__tile__ " : "__device__ ");
-            if (function.Inlining is { } inlining)
+            switch (function.Inlining)
             {
-                output.Write(inlining switch
-                {
-                    CudaInlining.Always => "__forceinline__ ",
-                    CudaInlining.Hint => "__inline_hint__ ",
-                    _ => "__noinline__ "
-                });
+                case CudaDeviceInlining.ForceInline:
+                    output.Write("__forceinline__ ");
+                    break;
+                case CudaDeviceInlining.InlineHint:
+                    output.Write("__inline_hint__ ");
+                    break;
+                case CudaDeviceInlining.NoInline:
+                    output.Write("__noinline__ ");
+                    break;
+                case CudaDeviceInlining.None:
+                    break;
             }
             if (function.IsNvPure)
                 output.Write("__nv_pure__ ");
@@ -728,7 +571,7 @@ internal sealed class CudaModuleEmitter(
         var multiline = parameterText.Contains('\n', StringComparison.Ordinal) ||
             parameterText.Contains('\r', StringComparison.Ordinal);
 
-        var parameters = ImmutableArray.CreateBuilder<CudaManifestParameter>();
+        var parameters = ImmutableArray.CreateBuilder<(string CudaType, string Name)>();
         AddSignatureParameters(function, syntaxParameters, parameters);
         var signature = new CudaFunctionSignature(returnType, parameters.ToImmutable(), multiline);
         signatures.Add(function, signature);
@@ -738,7 +581,7 @@ internal sealed class CudaModuleEmitter(
     private void AddSignatureParameters(
         CudaFunctionPlan function,
         Microsoft.CodeAnalysis.CSharp.Syntax.ParameterListSyntax syntaxParameters,
-        ImmutableArray<CudaManifestParameter>.Builder parameters)
+        ImmutableArray<(string CudaType, string Name)>.Builder parameters)
     {
         if (function.HasInstance)
         {
@@ -747,14 +590,14 @@ internal sealed class CudaModuleEmitter(
                     function.Symbol.ContainingType,
                     false,
                     function.Syntax.Identifier.GetLocation()) + "*";
-            parameters.Add(new CudaManifestParameter(instanceType, "csharp2cuda_this"));
+            parameters.Add((instanceType, "csharp2cuda_this"));
         }
         var templateOrdinals = plan.GetTemplateParameterOrdinals(function);
         for (var index = 0; index < syntaxParameters.Parameters.Count; index++)
         {
             if (templateOrdinals.Contains(index))
                 continue;
-            parameters.Add(new CudaManifestParameter(
+            parameters.Add((
                 plan.FormatParameterType(function, index),
                 plan.GetIdentifier(function.Symbol.Parameters[index])));
         }
@@ -766,7 +609,7 @@ internal sealed class CudaModuleEmitter(
                     plan.IsArrayViewType(capture.Type) && !capture.IsWritableView,
                     capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation()) +
                 (capture.ByReference ? "*" : string.Empty);
-            parameters.Add(new CudaManifestParameter(captureType, capture.EmittedName));
+            parameters.Add((captureType, capture.EmittedName));
         }
     }
 

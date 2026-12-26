@@ -9,16 +9,12 @@ internal sealed record CudaParameterPlan(
     IFieldSymbol Symbol,
     string CudaName,
     string ManagedName,
-    CudaParameterMode Mode,
     string CudaType,
     object? BakedValue,
     string? BakedLiteral,
     ITypeSymbol? ElementType = null,
     string? ElementCType = null,
-    int ArrayLength = 0,
-    CudaMemory Memory = CudaMemory.Constant)
+    int ArrayLength = 0)
 {
     public bool IsArray => ElementType is not null;
-
-    public string LengthName => CudaName + "_length";
 }
