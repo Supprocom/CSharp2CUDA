@@ -1,0 +1,67 @@
+=== case DeviceFunctions
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class Module
+{
+    [CudaDevice]
+    private static float sin(float value) => value;
+
+    [CudaDevice]
+    private static double atan2(double y, double x) => y + x;
+
+    [CudaDevice]
+    private static float expf(float value) => value + 1f;
+
+    [CudaDevice]
+    private static int max(int left, int right) => left;
+
+    [CudaGlobal]
+    private static void Run(float* output) =>
+        output[0] = sin(output[1]) + (float)atan2(1.0, 2.0) + expf(output[2]) + max(1, 2);
+}
+--- CUDA
+__device__ double Module_atan2(double y, double x);
+
+__device__ float Module_expf(float value);
+
+__device__ int Module_max(int left, int right);
+
+__device__ float Module_sin(float value);
+
+extern "C" __global__ void Run(float* output);
+
+__device__ double Module_atan2(double y, double x)
+{
+    return __dadd_rn(y, x);
+}
+
+__device__ float Module_expf(float value)
+{
+    return __fadd_rn(value, 1.0f);
+}
+
+__device__ int Module_max(int left, int right)
+{
+    return left;
+}
+
+__device__ float Module_sin(float value)
+{
+    return value;
+}
+
+extern "C" __global__ void Run(float* output)
+{
+    float* csharp2cuda_temp_0 = &((output)[0]);
+    float csharp2cuda_temp_1 = (output)[1];
+    float csharp2cuda_temp_2 = Module_sin(csharp2cuda_temp_1);
+    double csharp2cuda_temp_3 = Module_atan2(1.0, 2.0);
+    float csharp2cuda_temp_4 = __fadd_rn(csharp2cuda_temp_2, ((float)(csharp2cuda_temp_3)));
+    float csharp2cuda_temp_5 = (output)[2];
+    float csharp2cuda_temp_6 = Module_expf(csharp2cuda_temp_5);
+    float csharp2cuda_temp_7 = __fadd_rn(csharp2cuda_temp_4, csharp2cuda_temp_6);
+    int csharp2cuda_temp_8 = Module_max(1, 2);
+    (*(csharp2cuda_temp_0) = __fadd_rn(csharp2cuda_temp_7, ((float)(csharp2cuda_temp_8))));
+}

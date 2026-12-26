@@ -8,9 +8,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $PackageVersion,
 
-    [string] $ExpectedCommit,
-
-    [string] $ExpectedBranch
+    [string] $ExpectedCommit
 )
 
 $ErrorActionPreference = 'Stop'
@@ -27,12 +25,6 @@ if ([string]::IsNullOrWhiteSpace($ExpectedCommit)) {
 }
 if ($ExpectedCommit -notmatch '^[0-9a-fA-F]{40}$') {
     throw 'The expected repository commit is invalid.'
-}
-if ([string]::IsNullOrWhiteSpace($ExpectedBranch)) {
-    $ExpectedBranch = (& git -C $repositoryRoot branch --show-current).Trim()
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ExpectedBranch)) {
-        throw 'Cannot read the repository branch.'
-    }
 }
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $package.FullName).Hash
 $runBase = [System.IO.Path]::GetFullPath($RunDirectory)
@@ -284,7 +276,6 @@ function Test-AuditChain {
         $packageRoot,
         $repositoryRoot,
         $ExpectedCommit,
-        $ExpectedBranch,
         $PackageVersion
     )) | Out-Null
 }
@@ -680,6 +671,44 @@ function Test-StaleOutputChain {
     if (-not (Test-Path -LiteralPath $staleCuda)) {
         throw 'The stale-output probe did not create its initial CUDA source.'
     }
+    # An output of an earlier build outside the new output directory stays, and the build says so.
+    $movedDirectory = (Join-Path $staleOutput.Root 'moved') + [System.IO.Path]::DirectorySeparatorChar
+    $movedOutput = Invoke-DotNet -Name 'StaleOutput-moved-build' -ExpectedExitCode 0 -Arguments (@(
+        'build',
+        $staleOutput.Project,
+        '--configuration',
+        'Release',
+        '--no-restore',
+        ('-p:OutDir=' + $movedDirectory)
+    ) + $staleOutput.Common)
+    if (($movedOutput | Out-String) -notmatch 'was left in place') {
+        throw 'The build did not report the CUDA output it left in the earlier output directory.'
+    }
+    if (-not (Test-Path -LiteralPath $staleCuda)) {
+        throw 'The build deleted a file outside its output directory.'
+    }
+    $rebuildArguments = @(
+        'build',
+        $staleOutput.Project,
+        '--configuration',
+        'Release',
+        '--no-restore'
+    ) + $staleOutput.Common
+    Invoke-DotNet -Name 'StaleOutput-repeat-build' -ExpectedExitCode 0 -Arguments $rebuildArguments | Out-Null
+
+    # A tracked output that cannot be removed safely fails every build until it is gone.
+    $linkTarget = $staleCuda + '.target'
+    Move-Item -LiteralPath $staleCuda -Destination $linkTarget -Force
+    New-Item -ItemType SymbolicLink -Path $staleCuda -Target $linkTarget | Out-Null
+    foreach ($step in 'StaleOutput-linked-build', 'StaleOutput-linked-repeat-build') {
+        $linkedOutput = Invoke-DotNet -Name $step -ExpectedExitCode 1 -Arguments $rebuildArguments
+        if (($linkedOutput | Out-String) -notmatch 'was not removed') {
+            throw 'The build did not report the stale CUDA output behind a link.'
+        }
+    }
+    Remove-Item -LiteralPath $staleCuda
+    Move-Item -LiteralPath $linkTarget -Destination $staleCuda
+
     Invoke-DotNet -Name 'StaleOutput-failed-build' -ExpectedExitCode 1 -Arguments (@(
         'build',
         $staleOutput.Project,
@@ -728,7 +757,7 @@ foreach ($function in Get-ChildItem -Path 'function:' | Where-Object {
 }
 $variables = @{}
 foreach ($name in @(
-        'ExpectedBranch', 'ExpectedCommit', 'PackageVersion', 'evidenceRoot',
+        'ExpectedCommit', 'PackageVersion', 'evidenceRoot',
         'generatorAssembly', 'generatorOutput', 'hash', 'lookalikeAssembly', 'lookalikeOutput',
         'nugetPath', 'packageRoot', 'packagesRoot', 'repositoryRoot', 'runRoot', 'testsRoot')) {
     $variables[$name] = Get-Variable -Name $name -ValueOnly

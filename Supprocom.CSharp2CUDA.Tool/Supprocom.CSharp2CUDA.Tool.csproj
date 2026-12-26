@@ -111,7 +111,13 @@ Security support until December 2031</PackageReleaseNotes>
 
   <Target Name="ValidatePackageProvenance" BeforeTargets="_IntermediatePack">
     <Error Condition="'$(RepositoryCommit)' == ''" Text="RepositoryCommit is required for package creation." />
-    <Error Condition="'$(RepositoryBranch)' == ''" Text="RepositoryBranch is required for package creation." />
+  </Target>
+
+  <!-- The package names its commit and no branch, also when the SDK or the caller sets one. -->
+  <Target Name="RemoveRepositoryBranch" BeforeTargets="GenerateNuspec" DependsOnTargets="_InitializeNuspecRepositoryInformationProperties">
+    <PropertyGroup>
+      <RepositoryBranch></RepositoryBranch>
+    </PropertyGroup>
   </Target>
   <!-- The package license file is generated from the repository's COMMERCIAL-LICENSE and LICENSE files. -->
   <PropertyGroup>

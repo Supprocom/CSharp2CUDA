@@ -10,9 +10,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string] $PackageVersion,
 
-    [string] $ExpectedCommit,
-
-    [string] $ExpectedBranch
+    [string] $ExpectedCommit
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,8 +21,7 @@ $common = @(
 )
 $checks = [ordered]@{
     'Verify.ps1' = @(
-        '-ExpectedCommit', $ExpectedCommit,
-        '-ExpectedBranch', $ExpectedBranch
+        '-ExpectedCommit', $ExpectedCommit
     )
     'VerifyTool.ps1' = @()
     'VerifySourceSuite.ps1' = @(

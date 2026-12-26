@@ -316,7 +316,6 @@ public sealed class CudaSameMeaningTests
     [InlineData("Moved m = default; Moved* q = &m; q->In.P = 3; return 0;")]
     [InlineData("Tight t = default; Cuda.AtomicAdd(ref t.B, 1L); return 0;")]
     [InlineData("Framed f = default; int y; default(Bumping).Deconstruct(out f.In.A, out y); return y;")]
-    [InlineData("PackedBuffered h = default; return Use(&h); static int Use(PackedBuffered* p) { var s = new Span<int>(p->V, 2); return s[0]; }")]
     [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; ref int r = ref p->V[0]; r = 1; return 0;")]
     [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; int* q = &p->V[0]; return *q;")]
     [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; Set(ref p->V[a & 1]); return 0; static void Set(ref int v) => v = 1;")]
@@ -331,8 +330,14 @@ public sealed class CudaSameMeaningTests
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
 
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA064");
     }
+
+    // The array is taken whole, so no member can be copied to a local.
+    [Theory]
+    [InlineData("PackedBuffered h = default; return Use(&h); static int Use(PackedBuffered* p) { var s = new Span<int>(p->V, 2); return s[0]; }")]
+    public void TranspileRefusesAWholeMisalignedInlineArray(string body) =>
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(ModuleSource(body)), "CS2CUDA005");
 
     // The row "m.In.Slot()" above is refused for the address, not for [UnscopedRef] or the ref return: aligned, it is accepted.
     [Fact]

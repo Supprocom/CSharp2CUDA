@@ -5,23 +5,19 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 
-if (args.Length != 5)
+if (args.Length != 4)
 {
     throw new ArgumentException(
-        "Specify the package directory, repository directory, commit, branch, and version.", nameof(args));
+        "Specify the package directory, repository directory, commit, and version.", nameof(args));
 }
 
 var packageDirectory = Path.GetFullPath(args[0]);
 var repositoryDirectory = Path.GetFullPath(args[1]);
 var expectedCommit = args[2];
-var expectedBranch = args[3];
-var expectedVersion = args[4];
+var expectedVersion = args[3];
 Require(
     expectedCommit.Length == 40 && expectedCommit.All(Uri.IsHexDigit),
     "The expected repository commit is invalid.");
-Require(
-    !string.IsNullOrWhiteSpace(expectedBranch),
-    "The expected repository branch is invalid.");
 Require(
     Version.TryParse(expectedVersion, out var parsedVersion) &&
 string.Equals(parsedVersion.ToString(3), expectedVersion, StringComparison.Ordinal),
@@ -96,9 +92,7 @@ var repository = metadata["repository"];
 Require(
 string.Equals(repository.Attribute("url")?.Value, "https://github.com/Supprocom/CSharp2CUDA", StringComparison.Ordinal),
     "The repository URL is incorrect.");
-Require(
-string.Equals(repository.Attribute("branch")?.Value, expectedBranch, StringComparison.Ordinal),
-    "The repository branch is incorrect.");
+Require(repository.Attribute("branch") is null, "The package names a repository branch.");
 Require(
 string.Equals(repository.Attribute("commit")?.Value, expectedCommit, StringComparison.Ordinal),
     "The repository commit is incorrect.");
@@ -247,9 +241,9 @@ string.Equals(toolMetadata["license"].Value, "PACKAGE-LICENSE.txt", StringCompar
 string.Equals(toolMetadata["license"].Attribute("type")?.Value, "file", StringComparison.Ordinal),
     "The tool package license is incorrect.");
 var toolRepository = toolMetadata["repository"];
+Require(toolRepository.Attribute("branch") is null, "The tool package names a repository branch.");
 Require(
 string.Equals(toolRepository.Attribute("url")?.Value, "https://github.com/Supprocom/CSharp2CUDA", StringComparison.Ordinal) &&
-string.Equals(toolRepository.Attribute("branch")?.Value, expectedBranch, StringComparison.Ordinal) &&
 string.Equals(toolRepository.Attribute("commit")?.Value, expectedCommit, StringComparison.Ordinal),
     "The tool repository provenance is incorrect.");
 #pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.

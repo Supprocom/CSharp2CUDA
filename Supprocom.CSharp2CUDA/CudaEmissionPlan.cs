@@ -199,6 +199,25 @@ internal sealed class CudaEmissionPlan
         return method.OriginalDefinition.Construct(arguments);
     }
 
+    // A call through a constraint, x.Bump() with x of a type parameter, is a call of the struct's own method.
+    public IMethodSymbol InvokedMethod(IInvocationOperation invocation, CudaFunctionPlan caller)
+    {
+        var member = invocation.TargetMethod;
+        if (member is not { IsStatic: false, ContainingType.TypeKind: TypeKind.Interface })
+            return member;
+        var receiver = invocation.Instance;
+        while (receiver is IConversionOperation conversion)
+            receiver = conversion.Operand;
+        return receiver?.Type is ITypeParameterSymbol parameter &&
+            SubstituteType(parameter, caller) is INamedTypeSymbol { TypeKind: TypeKind.Struct } structure &&
+            structure.FindImplementationForInterfaceMember(member) is IMethodSymbol
+            {
+                ContainingType.TypeKind: TypeKind.Struct
+            } implementation
+                ? implementation
+                : member;
+    }
+
     public ITypeSymbol SubstituteType(ITypeSymbol type, CudaFunctionPlan function)
     {
         if (type is ITypeParameterSymbol parameter)
@@ -787,6 +806,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             ValidateUnit(unit);
             foreach (var member in unit.Syntax.Members)
             {
+                RegisterUncalledKernels(unit.Model, member, functions);
                 switch (member)
                 {
                     case StructDeclarationSyntax structure:
@@ -1058,6 +1078,34 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
     }
 
+    // Device code finds the other methods of a nested type by their calls. Nothing calls a kernel.
+    private void RegisterUncalledKernels(
+        SemanticModel model,
+        MemberDeclarationSyntax member,
+        List<CudaFunctionPlan> functions)
+    {
+        if (member is TypeDeclarationSyntax type)
+        {
+            foreach (var method in type.DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                if (model.GetDeclaredSymbol(method) is { } symbol && HasAttribute(symbol, GlobalAttributeName))
+                    RegisterFunction(model, CudaFunctionSource.Create(method), functions, isInferred: false);
+            }
+        }
+
+        // A local function is no kernel of its own: CUDA has no kernel inside a function.
+        foreach (var local in member.DescendantNodes().OfType<LocalFunctionStatementSyntax>())
+        {
+            if (model.GetDeclaredSymbol(local) is IMethodSymbol symbol && HasAttribute(symbol, GlobalAttributeName))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.UnsupportedMember,
+                    local.Identifier.GetLocation(),
+                    symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
+            }
+        }
+    }
+
     private void RegisterStruct(
         SemanticModel model,
         TypeDeclarationSyntax syntax,
@@ -1202,11 +1250,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 ? CudaFunctionKind.Global
                 : CudaFunctionKind.External;
         var namingAttribute = device ?? global ?? externalDevice;
-        var name = isInferred
-            ? CreateInferredFunctionName(symbol)
-            : namingAttribute is null
-            ? symbol.Name
-            : GetNamedString(namingAttribute, nameof(CudaDeviceAttribute.Name)) ?? symbol.Name;
+        var name = isInferred ? CreateInferredFunctionName(symbol) : DeclaredFunctionName(symbol, namingAttribute, external);
         var location = namingAttribute is null
             ? syntax.Identifier.GetLocation()
             : GetNameLocation(symbol, namingAttribute);
@@ -1449,7 +1493,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 "the structure contains managed storage"));
         }
         if (syntax.Modifiers.Any(modifier => !StructModifiers.Contains(modifier.Kind())) ||
-            syntax.BaseList is not null ||
             invalidDeclarationShape ||
             !HasOnlyAttributes(
                 syntax.AttributeLists,
@@ -1576,11 +1619,17 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         // The initializers of a record run in its constructors.
         if (symbol.IsStatic || symbol.IsConst || symbol.IsVolatile ||
-            variable.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax)
+            variable.Initializer is not null && !RunsInitializers(structure))
         {
             ReportUnsupportedSyntax(field);
         }
     }
+
+    // The constructors of a record and the declared constructors of a struct run the initializers. A struct with a
+    // parameter list or in several parts has initializers that they do not reach.
+    private static bool RunsInitializers(CudaStructPlan structure) =>
+        structure.IsRecord ||
+        structure.Syntax.ParameterList is null && structure.Symbol.DeclaringSyntaxReferences.Length == 1;
 
     private bool IsPlannedFunctionDefinition(IMethodSymbol method)
     {
@@ -1599,7 +1648,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             property.AccessorList.Accessors.Any(static accessor =>
                 accessor.Body is not null || accessor.ExpressionBody is not null) ||
             property.Modifiers.Any(static modifier => modifier.IsKind(SyntaxKind.StaticKeyword)) ||
-            property.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax ||
+            property.Initializer is not null && !RunsInitializers(structure) ||
             property.AttributeLists.SelectMany(static list => list.Attributes).Any())
         {
             return false;
@@ -1779,12 +1828,20 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     {
         var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
         return attribute is not null &&
-            (attribute.ConstructorArguments is [{ Value: 2 }] ||
+            (CudaLayoutEngine.GetLayoutKind(attribute) == LayoutKind.Explicit ||
              attribute.NamedArguments.Any(static argument => argument.Key is "Pack" or "Size"));
     }
 
     private void ValidateFunction(CudaFunctionPlan function)
     {
+        if (function.Symbol.IsVararg)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedSyntax,
+                function.Syntax.Identifier.GetLocation(),
+                "__arglist"));
+            return;
+        }
         ValidateFunctionDeclaration(function);
         ValidateFunctionSignatureAndBody(function);
     }
@@ -1812,13 +1869,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 GlobalAttributeName)))
         {
             ReportUnsupportedSyntax(syntax.Node);
-        }
-
-        if (function.IsConstructor &&
-            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null } &&
-            !function.Symbol.ContainingType.IsRecord)
-        {
-            ReportUnsupportedSyntax(function.Syntax.Node);
         }
 
         if (function.Syntax.Node is OperatorDeclarationSyntax { CheckedKeyword.RawKind: not 0 } or
@@ -4247,10 +4297,27 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return values.Length > 0;
     }
 
+    // A device function whose C# name is one of CUDA's gets a name of its own. A name the source asks for and the name
+    // of a kernel, which the host looks up, are not changed: RegisterIdentifier refuses them.
+    private string DeclaredFunctionName(IMethodSymbol symbol, AttributeData? namingAttribute, bool external)
+    {
+        if (namingAttribute is not null &&
+            GetNamedString(namingAttribute, nameof(CudaDeviceAttribute.Name)) is { } chosen)
+        {
+            return chosen;
+        }
+
+        return !external && CudaIdentifier.IsCudaMathName(symbol.Name) && GetAttribute(symbol, GlobalAttributeName) is null
+            ? $"{NormalizeIdentifierPart(symbol.ContainingType.Name)}_{symbol.Name}"
+            : symbol.Name;
+    }
+
     private string RegisterIdentifier(ISymbol symbol, string name, Location location)
     {
         if (!CudaIdentifier.IsValid(name) ||
-            (CudaIdentifier.IsForExternalDeclarationsOnly(name) && !IsExternalDeclaration(symbol)))
+            ((CudaIdentifier.IsForExternalDeclarationsOnly(name) ||
+              (symbol is IMethodSymbol && CudaIdentifier.IsCudaMathName(name))) &&
+             !IsExternalDeclaration(symbol)))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidIdentifier,
@@ -4600,7 +4667,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     yield return new CudaCallSite(equals, tuple.Syntax);
                 break;
             case IInvocationOperation invocation:
-                yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax, invocation.ConstrainedToType);
+                yield return new CudaCallSite(InvokedMethod(invocation, function), invocation.Syntax, invocation.ConstrainedToType);
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
                 when !HasConstructorFunction(constructor):
