@@ -33,6 +33,7 @@ internal enum CudaCallKind
     FillView,
     CopyView,
     TryCopyView,
+    Unroll,
     FunctionsCall,
     FunctionsLaunch,
     FunctionsShared,

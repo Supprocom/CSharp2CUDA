@@ -227,3 +227,52 @@ Supprocom.CSharp2CUDA.CudaSourceComparisonResult
 Supprocom.CSharp2CUDA.CudaSourceComparisonResult.AreEqual.get -> bool
 Supprocom.CSharp2CUDA.CudaSourceComparisonResult.FirstDifferentLine.get -> int?
 Supprocom.CSharp2CUDA.CudaSourceComparisonResult.UnifiedDiff.get -> string!
+Supprocom.CSharp2CUDA.CudaRestrictAttribute
+Supprocom.CSharp2CUDA.CudaRestrictAttribute.CudaRestrictAttribute() -> void
+static Supprocom.CSharp2CUDA.Cuda.Unroll() -> void
+static Supprocom.CSharp2CUDA.Cuda.Unroll(int count) -> void
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.CudaLaunchBoundsAttribute(int maxThreadsPerBlock) -> void
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.CudaLaunchBoundsAttribute(int maxThreadsPerBlock, int minBlocksPerMultiprocessor) -> void
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.CudaLaunchBoundsAttribute(int maxThreadsPerBlock, int minBlocksPerMultiprocessor, int maxBlocksPerCluster) -> void
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.MaxThreadsPerBlock.get -> int
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.MinBlocksPerMultiprocessor.get -> int?
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.MaxBlocksPerCluster.get -> int?
+Supprocom.CSharp2CUDA.CudaMaxRegistersAttribute
+Supprocom.CSharp2CUDA.CudaMaxRegistersAttribute.CudaMaxRegistersAttribute(int registers) -> void
+Supprocom.CSharp2CUDA.CudaMaxRegistersAttribute.Registers.get -> int
+Supprocom.CSharp2CUDA.CudaGridConstantAttribute
+Supprocom.CSharp2CUDA.CudaGridConstantAttribute.CudaGridConstantAttribute() -> void
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute.CudaDeviceMemoryAttribute() -> void
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute.Length.set -> void
+Supprocom.CSharp2CUDA.CudaManagedAttribute
+Supprocom.CSharp2CUDA.CudaManagedAttribute.CudaManagedAttribute() -> void
+Supprocom.CSharp2CUDA.CudaManagedAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaManagedAttribute.Length.set -> void
+Supprocom.CSharp2CUDA.CudaConstantMemoryAttribute
+Supprocom.CSharp2CUDA.CudaConstantMemoryAttribute.CudaConstantMemoryAttribute() -> void
+Supprocom.CSharp2CUDA.CudaConstantMemoryAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaConstantMemoryAttribute.Length.set -> void
+Supprocom.CSharp2CUDA.CudaInlining.Hint = 2 -> Supprocom.CSharp2CUDA.CudaInlining
+Supprocom.CSharp2CUDA.CudaNvPureAttribute
+Supprocom.CSharp2CUDA.CudaNvPureAttribute.CudaNvPureAttribute() -> void
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.CudaNvAbiAttribute() -> void
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveData.get -> int
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveData.set -> void
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveControl.get -> int
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveControl.set -> void
+Supprocom.CSharp2CUDA.CudaMmaThroughputAttribute
+Supprocom.CSharp2CUDA.CudaMmaThroughputAttribute.CudaMmaThroughputAttribute() -> void
+Supprocom.CSharp2CUDA.CudaAsmAttribute
+Supprocom.CSharp2CUDA.CudaAsmAttribute.CudaAsmAttribute(string! template) -> void
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Template.get -> string!
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Volatile.get -> bool
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Volatile.set -> void
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Clobbers.get -> string![]?
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Clobbers.set -> void
+Supprocom.CSharp2CUDA.CudaAsmOperandAttribute
+Supprocom.CSharp2CUDA.CudaAsmOperandAttribute.CudaAsmOperandAttribute(string! constraint) -> void
+Supprocom.CSharp2CUDA.CudaAsmOperandAttribute.Constraint.get -> string!

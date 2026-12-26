@@ -495,6 +495,54 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor InvalidRestrictParameter = new(
+        "CS2CUDA065",
+        "Restrict parameter is invalid",
+        "'{0}' can use CudaRestrict only on a pointer parameter",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidUnroll = new(
+        "CS2CUDA066",
+        "Cuda.Unroll call is invalid",
+        "Cuda.Unroll must stand directly before a loop and take a constant",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidQualifierOrLaunch = new(
+        "CS2CUDA067",
+        "Qualifier or launch is invalid",
+        "Qualifier or launch on '{0}' is invalid: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidGridConstant = new(
+        "CS2CUDA068",
+        "Grid constant parameter is invalid",
+        "CudaGridConstant needs an 'in' parameter of a kernel",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidDeviceVariable = new(
+        "CS2CUDA069",
+        "Device variable is invalid",
+        "Device variable '{0}' is invalid: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidAsmMethod = new(
+        "CS2CUDA070",
+        "asm method is invalid",
+        "asm method '{0}' is invalid: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
     [
         MissingTranslationUnit,
@@ -556,6 +604,12 @@ internal static class CudaDiagnostics
         ExcessiveLocalStorage,
         NoTranslation,
         UnusedProjectOutputPath,
-        MisalignedAddress
+        MisalignedAddress,
+        InvalidRestrictParameter,
+        InvalidUnroll,
+        InvalidQualifierOrLaunch,
+        InvalidGridConstant,
+        InvalidDeviceVariable,
+        InvalidAsmMethod
     ];
 }

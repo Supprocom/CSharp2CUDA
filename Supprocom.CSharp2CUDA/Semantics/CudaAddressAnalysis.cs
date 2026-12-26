@@ -66,7 +66,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     public void Analyze()
     {
         var functions = plan.Functions
-            .Where(static function => !function.IsExternal)
+            .Where(static function => !function.IsExternal && !function.HasAsmAttribute)
             .OrderBy(static function => function.Kind == CudaFunctionKind.Global ? 0 : 1);
         foreach (var function in functions)
         {
@@ -669,7 +669,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     }
 
     private bool TryGetBody(IMethodSymbol method, out CudaFunctionPlan target) =>
-        plan.TryGetFunction(plan.ResolveMethod(method, frame), out target!) && !target.IsExternal;
+        plan.TryGetFunction(plan.ResolveMethod(method, frame), out target!) && !target.IsExternal && !target.HasAsmAttribute;
 
     // A span and its enumerator are passed by what they hold, any other struct by its address.
     private Operand InstanceOperand(IOperation instance) =>

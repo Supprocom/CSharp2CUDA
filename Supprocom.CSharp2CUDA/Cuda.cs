@@ -191,6 +191,13 @@ public static unsafe class Cuda
 
     public static double NaN() => double.NaN;
 
+    /// <summary>Requests default unrolling for the loop directly following this call. Does nothing on the CPU.</summary>
+    public static void Unroll() { }
+
+    /// <summary>Requests unrolling the loop directly following this call by <paramref name="count"/>. Does nothing on the CPU.</summary>
+    /// <param name="count">The compile-time non-negative unroll factor.</param>
+    public static void Unroll(int count) => _ = count;
+
     private static InvalidOperationException ManagedExecutionException() =>
         new("CUDA intrinsics are available only during C# to CUDA transpilation.");
 }

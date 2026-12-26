@@ -37,15 +37,7 @@ internal sealed class CudaSymbolCatalog
             nameof(Cuda.Log),
             SpecialType.System_Double);
 
-        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalDeviceAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.InlineArrayAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ConstantAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ParameterAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.InlineAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.DeviceAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.GlobalAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ReadOnlyAttributeName);
+        RegisterPackageAttributes(compilation);
 
         RegisterSystemMathAbsThroughSystemMathFusedMultiplyAdd(compilation);
         RegisterDoubleMathExtended(compilation);
@@ -57,6 +49,31 @@ internal sealed class CudaSymbolCatalog
         RegisterSystemDoublenameThroughSystemSinglename(compilation);
         RegistertypeNameMinValueThroughtypeNameMaxValue(compilation);
         RegisterRefusedMath(compilation);
+    }
+
+    private void RegisterPackageAttributes(CSharpCompilation compilation)
+    {
+        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalDeviceAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.InlineArrayAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ConstantAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ParameterAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.InlineAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.DeviceAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.GlobalAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ReadOnlyAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.RestrictAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.LaunchBoundsAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.MaxRegistersAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.GridConstantAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.DeviceMemoryAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ManagedAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ConstantMemoryAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.NvPureAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.NvAbiAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.MmaThroughputAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.AsmAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.AsmOperandAttributeName);
     }
 
     // .NET has no C# source for these, and CUDA's functions of the same names can differ in the last digits.
@@ -401,8 +418,10 @@ internal sealed class CudaSymbolCatalog
 , StringComparison.Ordinal) ? IsType(type, StructLayoutAttributeType)
                 : string.Equals(metadataName, "System.Runtime.InteropServices.FieldOffsetAttribute", StringComparison.Ordinal)
                     ? IsType(type, FieldOffsetAttributeType)
-                    : string.Equals(metadataName, CudaEmissionPlan.InlineArrayStructAttributeName, StringComparison.Ordinal) &&
-                        IsType(type, InlineArrayStructAttributeType);
+                    : string.Equals(metadataName, CudaEmissionPlan.InlineArrayStructAttributeName, StringComparison.Ordinal)
+                        ? IsType(type, InlineArrayStructAttributeType)
+                        : string.Equals(metadataName, CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal) &&
+                          string.Equals(type?.ToDisplayString(), CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal);
 
     public AttributeData? GetStructLayoutAttribute(INamedTypeSymbol type) =>
         GetExactAttribute(type, StructLayoutAttributeType);
