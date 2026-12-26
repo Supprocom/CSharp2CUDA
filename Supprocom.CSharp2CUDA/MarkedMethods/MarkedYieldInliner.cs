@@ -41,6 +41,14 @@ internal static class MarkedYieldInliner
         int LocalLoopDepth,
         int LocalSwitchDepth);
 
+    private sealed record ConsumerLoopContext(
+        LabelSlot BreakSlot,
+        LabelSlot ContinueSlot,
+        bool UseGotoForBreak,
+        bool UseGotoForContinue,
+        int LoopDepth,
+        int SwitchDepth);
+
     private sealed class InlineState(
         IMethodSymbol callerSymbol,
         MarkedContext context,
@@ -239,8 +247,8 @@ internal static class MarkedYieldInliner
     {
         var state = new InlineState(callerSymbol, context, options ?? new InlineOptions());
         var contSlot = stepContSlot ?? new LabelSlot(state.NextTemp("c2c_cont"));
-        var useGotoForCont = stepContSlot is not null;
-        EmitConsumerStatement(body, model, bindings, state, contSlot, exitSlot, useGotoForCont, loopDepth: 0, switchDepth: 0, output, indent);
+        var ctx = new ConsumerLoopContext(exitSlot, contSlot, UseGotoForBreak: true, UseGotoForContinue: stepContSlot is not null, LoopDepth: 0, SwitchDepth: 0);
+        EmitConsumerStatement(body, model, bindings, state, ctx, output, indent);
     }
 
     private static void EmitForEachConsumerBlock(
@@ -263,18 +271,8 @@ internal static class MarkedYieldInliner
         var innerIndent = bodyIndent + "    ";
         sb.Append(innerIndent).Append(state.FormatType(elemType)).Append(' ').Append(itemName)
             .Append(" = ").Append(yieldedExpr).Append(';').Append(state.NewLine);
-        EmitConsumerStatement(
-            forEachStmt.Statement,
-            callerModel,
-            itemBindings,
-            state,
-            stepContSlot,
-            innerExitSlot,
-            useGotoForContinue: true,
-            loopDepth: 0,
-            switchDepth: 0,
-            sb,
-            innerIndent);
+        var ctx = new ConsumerLoopContext(innerExitSlot, stepContSlot, UseGotoForBreak: true, UseGotoForContinue: true, LoopDepth: 0, SwitchDepth: 0);
+        EmitConsumerStatement(forEachStmt.Statement, callerModel, itemBindings, state, ctx, sb, innerIndent);
         sb.Append(bodyIndent).Append('}').Append(state.NewLine);
     }
 
@@ -374,7 +372,7 @@ internal static class MarkedYieldInliner
     private static ExpressionSyntax?[] MapArgumentsToParameters(InvocationExpressionSyntax call, IMethodSymbol method)
     {
         var mapped = new ExpressionSyntax?[method.Parameters.Length];
-        var pos = 0;
+        var argIdx = 0;
         foreach (var arg in call.ArgumentList.Arguments)
         {
             if (arg.NameColon is { } named)
@@ -383,10 +381,11 @@ internal static class MarkedYieldInliner
                 if (foundIdx >= 0)
                     mapped[foundIdx] = arg.Expression;
             }
-            else if (pos < mapped.Length)
+            else if (argIdx < mapped.Length)
             {
-                mapped[pos++] = arg.Expression;
+                mapped[argIdx] = arg.Expression;
             }
+            argIdx++;
         }
         return mapped;
     }
@@ -588,15 +587,63 @@ internal static class MarkedYieldInliner
         StringBuilder output,
         string indent)
     {
-        var pre = new List<string>();
-        var init = BuildForInitializer(forStmt, iterInfo.Model, iterBindings, state, pre);
-        var cond = forStmt.Condition is null ? string.Empty : LowerExpr(forStmt.Condition, iterInfo.Model, iterBindings, state, pre);
-        var inc = BuildForIncrementors(forStmt, iterInfo.Model, iterBindings, state, pre);
-        EmitPreLines(pre, output, indent, state.NewLine);
-        output.Append(indent).Append("for (").Append(init).Append("; ").Append(cond).Append("; ").Append(inc).Append(')').Append(state.NewLine);
-        var bodyIndent = forStmt.Statement is BlockSyntax ? indent : indent + "    ";
+        var initPre = new List<string>();
+        var condPre = new List<string>();
+        var incPre = new List<string>();
+        var init = BuildForInitializer(forStmt, iterInfo.Model, iterBindings, state, initPre);
+        var cond = forStmt.Condition is null ? string.Empty : LowerExpr(forStmt.Condition, iterInfo.Model, iterBindings, state, condPre);
+        var inc = BuildForIncrementors(forStmt, iterInfo.Model, iterBindings, state, incPre);
         var nestedCtx = loopCtx with { LocalLoopDepth = loopCtx.LocalLoopDepth + 1 };
-        EmitIteratorStatement(forStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, output, bodyIndent);
+        if (condPre.Count == 0 && incPre.Count == 0)
+        {
+            EmitPreLines(initPre, output, indent, state.NewLine);
+            output.Append(indent).Append("for (").Append(init).Append("; ").Append(cond).Append("; ").Append(inc).Append(')').Append(state.NewLine);
+            var bodyIndent = forStmt.Statement is BlockSyntax ? indent : indent + "    ";
+            EmitIteratorStatement(forStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, output, bodyIndent);
+            return;
+        }
+        EmitGuardedForShell(initPre, init, condPre, cond, incPre, inc, state, output, indent, (sb, loopIndent) =>
+            EmitIteratorStatement(forStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, sb, loopIndent));
+    }
+
+    private static void EmitGuardedForShell(
+        List<string> initPre,
+        string init,
+        List<string> condPre,
+        string cond,
+        List<string> incPre,
+        string inc,
+        InlineState state,
+        StringBuilder output,
+        string indent,
+        Action<StringBuilder, string> emitBody)
+    {
+        output.Append(indent).Append('{').Append(state.NewLine);
+        var scopeIndent = indent + "    ";
+        EmitPreLines(initPre, output, scopeIndent, state.NewLine);
+        if (!string.IsNullOrEmpty(init))
+            output.Append(scopeIndent).Append(init).Append(';').Append(state.NewLine);
+        var firstVar = state.NextTemp("c2c_first");
+        output.Append(scopeIndent).Append("bool ").Append(firstVar).Append(" = true;").Append(state.NewLine);
+        output.Append(scopeIndent).Append("while (true)").Append(state.NewLine);
+        output.Append(scopeIndent).Append('{').Append(state.NewLine);
+        var bodyIndent = scopeIndent + "    ";
+        if (incPre.Count > 0 || !string.IsNullOrEmpty(inc))
+        {
+            output.Append(bodyIndent).Append("if (!").Append(firstVar).Append(')').Append(state.NewLine);
+            output.Append(bodyIndent).Append('{').Append(state.NewLine);
+            EmitPreLines(incPre, output, bodyIndent + "    ", state.NewLine);
+            if (!string.IsNullOrEmpty(inc))
+                output.Append(bodyIndent).Append("    ").Append(inc).Append(';').Append(state.NewLine);
+            output.Append(bodyIndent).Append('}').Append(state.NewLine);
+        }
+        output.Append(bodyIndent).Append(firstVar).Append(" = false;").Append(state.NewLine);
+        EmitPreLines(condPre, output, bodyIndent, state.NewLine);
+        if (!string.IsNullOrEmpty(cond))
+            output.Append(bodyIndent).Append("if (!(").Append(cond).Append(")) break;").Append(state.NewLine);
+        emitBody(output, bodyIndent);
+        output.Append(scopeIndent).Append('}').Append(state.NewLine);
+        output.Append(indent).Append('}').Append(state.NewLine);
     }
 
     private static void EmitIteratorWhile(
@@ -609,13 +656,23 @@ internal static class MarkedYieldInliner
         StringBuilder output,
         string indent)
     {
-        var pre = new List<string>();
-        var cond = LowerExpr(whileStmt.Condition, iterInfo.Model, iterBindings, state, pre);
-        EmitPreLines(pre, output, indent, state.NewLine);
-        output.Append(indent).Append("while (").Append(cond).Append(')').Append(state.NewLine);
-        var bodyIndent = whileStmt.Statement is BlockSyntax ? indent : indent + "    ";
+        var condPre = new List<string>();
+        var cond = LowerExpr(whileStmt.Condition, iterInfo.Model, iterBindings, state, condPre);
         var nestedCtx = loopCtx with { LocalLoopDepth = loopCtx.LocalLoopDepth + 1 };
-        EmitIteratorStatement(whileStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, output, bodyIndent);
+        if (condPre.Count == 0)
+        {
+            output.Append(indent).Append("while (").Append(cond).Append(')').Append(state.NewLine);
+            var bodyIndent = whileStmt.Statement is BlockSyntax ? indent : indent + "    ";
+            EmitIteratorStatement(whileStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, output, bodyIndent);
+            return;
+        }
+        output.Append(indent).Append("while (true)").Append(state.NewLine);
+        output.Append(indent).Append('{').Append(state.NewLine);
+        var innerIndent = indent + "    ";
+        EmitPreLines(condPre, output, innerIndent, state.NewLine);
+        output.Append(innerIndent).Append("if (!(").Append(cond).Append(")) break;").Append(state.NewLine);
+        EmitIteratorStatement(whileStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, output, innerIndent);
+        output.Append(indent).Append('}').Append(state.NewLine);
     }
 
     private static void EmitIteratorDo(
@@ -628,14 +685,28 @@ internal static class MarkedYieldInliner
         StringBuilder output,
         string indent)
     {
-        output.Append(indent).Append("do").Append(state.NewLine);
-        var bodyIndent = doStmt.Statement is BlockSyntax ? indent : indent + "    ";
-        var nestedCtx = loopCtx with { LocalLoopDepth = loopCtx.LocalLoopDepth + 1 };
-        EmitIteratorStatement(doStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, output, bodyIndent);
-        var pre = new List<string>();
-        var cond = LowerExpr(doStmt.Condition, iterInfo.Model, iterBindings, state, pre);
-        EmitPreLines(pre, output, indent, state.NewLine);
-        output.Append(indent).Append("while (").Append(cond).Append(");").Append(state.NewLine);
+        var condPre = new List<string>();
+        var cond = LowerExpr(doStmt.Condition, iterInfo.Model, iterBindings, state, condPre);
+        if (condPre.Count == 0)
+        {
+            output.Append(indent).Append("do").Append(state.NewLine);
+            var bodyIndent = doStmt.Statement is BlockSyntax ? indent : indent + "    ";
+            var nestedCtx = loopCtx with { LocalLoopDepth = loopCtx.LocalLoopDepth + 1 };
+            EmitIteratorStatement(doStmt.Statement, iterInfo, iterBindings, state, nestedCtx, emitConsumer, output, bodyIndent);
+            output.Append(indent).Append("while (").Append(cond).Append(");").Append(state.NewLine);
+            return;
+        }
+        var doCondSlot = new LabelSlot(state.NextTemp("c2c_do_cond"));
+        var doCtx = new IteratorLoopContext(loopCtx.YieldExitSlot, null, doCondSlot, 0, 0);
+        output.Append(indent).Append("while (true)").Append(state.NewLine);
+        output.Append(indent).Append('{').Append(state.NewLine);
+        var innerIndent = indent + "    ";
+        EmitIteratorStatement(doStmt.Statement, iterInfo, iterBindings, state, doCtx, emitConsumer, output, innerIndent);
+        if (doCondSlot.Used)
+            output.Append(innerIndent).Append(doCondSlot.Name).Append(":;").Append(state.NewLine);
+        EmitPreLines(condPre, output, innerIndent, state.NewLine);
+        output.Append(innerIndent).Append("if (!(").Append(cond).Append(")) break;").Append(state.NewLine);
+        output.Append(indent).Append('}').Append(state.NewLine);
     }
 
     private static void EmitIteratorForEach(
@@ -736,11 +807,7 @@ internal static class MarkedYieldInliner
         SemanticModel model,
         Dictionary<ISymbol, string> bindings,
         InlineState state,
-        LabelSlot stepContSlot,
-        LabelSlot exitSlot,
-        bool useGotoForContinue,
-        int loopDepth,
-        int switchDepth,
+        ConsumerLoopContext ctx,
         StringBuilder output,
         string indent)
     {
@@ -749,14 +816,14 @@ internal static class MarkedYieldInliner
             case BlockSyntax block:
                 output.Append(indent).Append('{').Append(state.NewLine);
                 foreach (var s in block.Statements)
-                    EmitConsumerStatement(s, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, indent + "    ");
+                    EmitConsumerStatement(s, model, bindings, state, ctx, output, indent + "    ");
                 output.Append(indent).Append('}').Append(state.NewLine);
                 break;
             case BreakStatementSyntax:
-                EmitConsumerBreak(exitSlot, loopDepth, switchDepth, state.NewLine, output, indent);
+                EmitConsumerBreak(ctx, state.NewLine, output, indent);
                 break;
             case ContinueStatementSyntax:
-                EmitConsumerContinue(stepContSlot, useGotoForContinue, loopDepth, state.NewLine, output, indent);
+                EmitConsumerContinue(ctx, state.NewLine, output, indent);
                 break;
             case LocalDeclarationStatementSyntax localDecl:
                 EmitLocalDeclaration(localDecl, model, bindings, state, output, indent);
@@ -765,31 +832,31 @@ internal static class MarkedYieldInliner
                 EmitExpressionStatement(exprStmt, model, bindings, state, output, indent);
                 break;
             case IfStatementSyntax ifStmt:
-                EmitConsumerIf(ifStmt, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, indent);
+                EmitConsumerIf(ifStmt, model, bindings, state, ctx, output, indent);
                 break;
             default:
-                EmitConsumerLoopOrReturn(stmt, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, indent);
+                EmitConsumerLoopOrReturn(stmt, model, bindings, state, ctx, output, indent);
                 break;
         }
     }
 
-    private static void EmitConsumerBreak(LabelSlot exitSlot, int loopDepth, int switchDepth, string nl, StringBuilder output, string indent)
+    private static void EmitConsumerBreak(ConsumerLoopContext ctx, string nl, StringBuilder output, string indent)
     {
-        if (loopDepth == 0 && switchDepth == 0)
+        if (ctx.LoopDepth == 0 && ctx.SwitchDepth == 0 && ctx.UseGotoForBreak)
         {
-            exitSlot.Used = true;
-            output.Append(indent).Append("goto ").Append(exitSlot.Name).Append(';').Append(nl);
+            ctx.BreakSlot.Used = true;
+            output.Append(indent).Append("goto ").Append(ctx.BreakSlot.Name).Append(';').Append(nl);
             return;
         }
         output.Append(indent).Append("break;").Append(nl);
     }
 
-    private static void EmitConsumerContinue(LabelSlot stepContSlot, bool useGotoForContinue, int loopDepth, string nl, StringBuilder output, string indent)
+    private static void EmitConsumerContinue(ConsumerLoopContext ctx, string nl, StringBuilder output, string indent)
     {
-        if (loopDepth == 0 && useGotoForContinue)
+        if (ctx.LoopDepth == 0 && ctx.UseGotoForContinue)
         {
-            stepContSlot.Used = true;
-            output.Append(indent).Append("goto ").Append(stepContSlot.Name).Append(';').Append(nl);
+            ctx.ContinueSlot.Used = true;
+            output.Append(indent).Append("goto ").Append(ctx.ContinueSlot.Name).Append(';').Append(nl);
             return;
         }
         output.Append(indent).Append("continue;").Append(nl);
@@ -800,11 +867,7 @@ internal static class MarkedYieldInliner
         SemanticModel model,
         Dictionary<ISymbol, string> bindings,
         InlineState state,
-        LabelSlot stepContSlot,
-        LabelSlot exitSlot,
-        bool useGotoForContinue,
-        int loopDepth,
-        int switchDepth,
+        ConsumerLoopContext ctx,
         StringBuilder output,
         string indent)
     {
@@ -813,12 +876,12 @@ internal static class MarkedYieldInliner
         EmitPreLines(pre, output, indent, state.NewLine);
         output.Append(indent).Append("if (").Append(cond).Append(')').Append(state.NewLine);
         var thenIndent = ifStmt.Statement is BlockSyntax ? indent : indent + "    ";
-        EmitConsumerStatement(ifStmt.Statement, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, thenIndent);
+        EmitConsumerStatement(ifStmt.Statement, model, bindings, state, ctx, output, thenIndent);
         if (ifStmt.Else is not null)
         {
             output.Append(indent).Append("else").Append(state.NewLine);
             var elseIndent = ifStmt.Else.Statement is BlockSyntax ? indent : indent + "    ";
-            EmitConsumerStatement(ifStmt.Else.Statement, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, elseIndent);
+            EmitConsumerStatement(ifStmt.Else.Statement, model, bindings, state, ctx, output, elseIndent);
         }
     }
 
@@ -827,27 +890,23 @@ internal static class MarkedYieldInliner
         SemanticModel model,
         Dictionary<ISymbol, string> bindings,
         InlineState state,
-        LabelSlot stepContSlot,
-        LabelSlot exitSlot,
-        bool useGotoForContinue,
-        int loopDepth,
-        int switchDepth,
+        ConsumerLoopContext ctx,
         StringBuilder output,
         string indent)
     {
         switch (stmt)
         {
             case ForStatementSyntax forStmt:
-                EmitConsumerFor(forStmt, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, indent);
+                EmitConsumerFor(forStmt, model, bindings, state, ctx, output, indent);
                 break;
             case WhileStatementSyntax whileStmt:
-                EmitConsumerWhile(whileStmt, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, indent);
+                EmitConsumerWhile(whileStmt, model, bindings, state, ctx, output, indent);
                 break;
             case DoStatementSyntax doStmt:
-                EmitConsumerDo(doStmt, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, indent);
+                EmitConsumerDo(doStmt, model, bindings, state, ctx, output, indent);
                 break;
             case SwitchStatementSyntax switchStmt:
-                EmitConsumerSwitch(switchStmt, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth, output, indent);
+                EmitConsumerSwitch(switchStmt, model, bindings, state, ctx, output, indent);
                 break;
             case ReturnStatementSyntax retStmt:
                 EmitConsumerReturn(retStmt, model, bindings, state, output, indent);
@@ -868,22 +927,27 @@ internal static class MarkedYieldInliner
         SemanticModel model,
         Dictionary<ISymbol, string> bindings,
         InlineState state,
-        LabelSlot stepContSlot,
-        LabelSlot exitSlot,
-        bool useGotoForContinue,
-        int loopDepth,
-        int switchDepth,
+        ConsumerLoopContext ctx,
         StringBuilder output,
         string indent)
     {
-        var pre = new List<string>();
-        var init = BuildForInitializer(forStmt, model, bindings, state, pre);
-        var cond = forStmt.Condition is null ? string.Empty : LowerExpr(forStmt.Condition, model, bindings, state, pre);
-        var inc = BuildForIncrementors(forStmt, model, bindings, state, pre);
-        EmitPreLines(pre, output, indent, state.NewLine);
-        output.Append(indent).Append("for (").Append(init).Append("; ").Append(cond).Append("; ").Append(inc).Append(')').Append(state.NewLine);
-        var bodyIndent = forStmt.Statement is BlockSyntax ? indent : indent + "    ";
-        EmitConsumerStatement(forStmt.Statement, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth + 1, switchDepth, output, bodyIndent);
+        var initPre = new List<string>();
+        var condPre = new List<string>();
+        var incPre = new List<string>();
+        var init = BuildForInitializer(forStmt, model, bindings, state, initPre);
+        var cond = forStmt.Condition is null ? string.Empty : LowerExpr(forStmt.Condition, model, bindings, state, condPre);
+        var inc = BuildForIncrementors(forStmt, model, bindings, state, incPre);
+        var nestedCtx = ctx with { LoopDepth = ctx.LoopDepth + 1 };
+        if (condPre.Count == 0 && incPre.Count == 0)
+        {
+            EmitPreLines(initPre, output, indent, state.NewLine);
+            output.Append(indent).Append("for (").Append(init).Append("; ").Append(cond).Append("; ").Append(inc).Append(')').Append(state.NewLine);
+            var bodyIndent = forStmt.Statement is BlockSyntax ? indent : indent + "    ";
+            EmitConsumerStatement(forStmt.Statement, model, bindings, state, nestedCtx, output, bodyIndent);
+            return;
+        }
+        EmitGuardedForShell(initPre, init, condPre, cond, incPre, inc, state, output, indent, (sb, loopIndent) =>
+            EmitConsumerStatement(forStmt.Statement, model, bindings, state, nestedCtx, sb, loopIndent));
     }
 
     private static void EmitConsumerWhile(
@@ -891,20 +955,27 @@ internal static class MarkedYieldInliner
         SemanticModel model,
         Dictionary<ISymbol, string> bindings,
         InlineState state,
-        LabelSlot stepContSlot,
-        LabelSlot exitSlot,
-        bool useGotoForContinue,
-        int loopDepth,
-        int switchDepth,
+        ConsumerLoopContext ctx,
         StringBuilder output,
         string indent)
     {
-        var pre = new List<string>();
-        var cond = LowerExpr(whileStmt.Condition, model, bindings, state, pre);
-        EmitPreLines(pre, output, indent, state.NewLine);
-        output.Append(indent).Append("while (").Append(cond).Append(')').Append(state.NewLine);
-        var bodyIndent = whileStmt.Statement is BlockSyntax ? indent : indent + "    ";
-        EmitConsumerStatement(whileStmt.Statement, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth + 1, switchDepth, output, bodyIndent);
+        var condPre = new List<string>();
+        var cond = LowerExpr(whileStmt.Condition, model, bindings, state, condPre);
+        var nestedCtx = ctx with { LoopDepth = ctx.LoopDepth + 1 };
+        if (condPre.Count == 0)
+        {
+            output.Append(indent).Append("while (").Append(cond).Append(')').Append(state.NewLine);
+            var bodyIndent = whileStmt.Statement is BlockSyntax ? indent : indent + "    ";
+            EmitConsumerStatement(whileStmt.Statement, model, bindings, state, nestedCtx, output, bodyIndent);
+            return;
+        }
+        output.Append(indent).Append("while (true)").Append(state.NewLine);
+        output.Append(indent).Append('{').Append(state.NewLine);
+        var innerIndent = indent + "    ";
+        EmitPreLines(condPre, output, innerIndent, state.NewLine);
+        output.Append(innerIndent).Append("if (!(").Append(cond).Append(")) break;").Append(state.NewLine);
+        EmitConsumerStatement(whileStmt.Statement, model, bindings, state, nestedCtx, output, innerIndent);
+        output.Append(indent).Append('}').Append(state.NewLine);
     }
 
     private static void EmitConsumerDo(
@@ -912,21 +983,31 @@ internal static class MarkedYieldInliner
         SemanticModel model,
         Dictionary<ISymbol, string> bindings,
         InlineState state,
-        LabelSlot stepContSlot,
-        LabelSlot exitSlot,
-        bool useGotoForContinue,
-        int loopDepth,
-        int switchDepth,
+        ConsumerLoopContext ctx,
         StringBuilder output,
         string indent)
     {
-        output.Append(indent).Append("do").Append(state.NewLine);
-        var bodyIndent = doStmt.Statement is BlockSyntax ? indent : indent + "    ";
-        EmitConsumerStatement(doStmt.Statement, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth + 1, switchDepth, output, bodyIndent);
-        var pre = new List<string>();
-        var cond = LowerExpr(doStmt.Condition, model, bindings, state, pre);
-        EmitPreLines(pre, output, indent, state.NewLine);
-        output.Append(indent).Append("while (").Append(cond).Append(");").Append(state.NewLine);
+        var condPre = new List<string>();
+        var cond = LowerExpr(doStmt.Condition, model, bindings, state, condPre);
+        if (condPre.Count == 0)
+        {
+            output.Append(indent).Append("do").Append(state.NewLine);
+            var bodyIndent = doStmt.Statement is BlockSyntax ? indent : indent + "    ";
+            EmitConsumerStatement(doStmt.Statement, model, bindings, state, ctx with { LoopDepth = ctx.LoopDepth + 1 }, output, bodyIndent);
+            output.Append(indent).Append("while (").Append(cond).Append(");").Append(state.NewLine);
+            return;
+        }
+        var doCondSlot = new LabelSlot(state.NextTemp("c2c_do_cond"));
+        var doCtx = new ConsumerLoopContext(ctx.BreakSlot, doCondSlot, UseGotoForBreak: false, UseGotoForContinue: true, LoopDepth: 0, SwitchDepth: 0);
+        output.Append(indent).Append("while (true)").Append(state.NewLine);
+        output.Append(indent).Append('{').Append(state.NewLine);
+        var innerIndent = indent + "    ";
+        EmitConsumerStatement(doStmt.Statement, model, bindings, state, doCtx, output, innerIndent);
+        if (doCondSlot.Used)
+            output.Append(innerIndent).Append(doCondSlot.Name).Append(":;").Append(state.NewLine);
+        EmitPreLines(condPre, output, innerIndent, state.NewLine);
+        output.Append(innerIndent).Append("if (!(").Append(cond).Append(")) break;").Append(state.NewLine);
+        output.Append(indent).Append('}').Append(state.NewLine);
     }
 
     private static void EmitConsumerSwitch(
@@ -934,11 +1015,7 @@ internal static class MarkedYieldInliner
         SemanticModel model,
         Dictionary<ISymbol, string> bindings,
         InlineState state,
-        LabelSlot stepContSlot,
-        LabelSlot exitSlot,
-        bool useGotoForContinue,
-        int loopDepth,
-        int switchDepth,
+        ConsumerLoopContext ctx,
         StringBuilder output,
         string indent)
     {
@@ -947,12 +1024,13 @@ internal static class MarkedYieldInliner
         EmitPreLines(pre, output, indent, state.NewLine);
         output.Append(indent).Append("switch (").Append(expr).Append(')').Append(state.NewLine);
         output.Append(indent).Append('{').Append(state.NewLine);
+        var nestedCtx = ctx with { SwitchDepth = ctx.SwitchDepth + 1 };
         foreach (var section in switchStmt.Sections)
         {
             foreach (var label in section.Labels)
                 EmitSwitchLabel(label, model, bindings, state, output, indent + "    ");
             foreach (var s in section.Statements)
-                EmitConsumerStatement(s, model, bindings, state, stepContSlot, exitSlot, useGotoForContinue, loopDepth, switchDepth + 1, output, indent + "        ");
+                EmitConsumerStatement(s, model, bindings, state, nestedCtx, output, indent + "        ");
         }
         output.Append(indent).Append('}').Append(state.NewLine);
     }
@@ -992,15 +1070,24 @@ internal static class MarkedYieldInliner
         StringBuilder output,
         string indent)
     {
-        if (label is CaseSwitchLabelSyntax caseLabel)
+        switch (label)
         {
-            var pre = new List<string>();
-            var val = LowerExpr(caseLabel.Value, model, bindings, state, pre);
-            output.Append(indent).Append("case ").Append(val).Append(':').Append(state.NewLine);
-        }
-        else
-        {
-            output.Append(indent).Append("default:").Append(state.NewLine);
+            case CaseSwitchLabelSyntax caseLabel:
+                var pre = new List<string>();
+                var val = LowerExpr(caseLabel.Value, model, bindings, state, pre);
+                output.Append(indent).Append("case ").Append(val).Append(':').Append(state.NewLine);
+                break;
+            case DefaultSwitchLabelSyntax:
+                output.Append(indent).Append("default:").Append(state.NewLine);
+                break;
+            default:
+                state.Context.Diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.NoTranslation,
+                    label.GetLocation(),
+                    label.ToString(),
+                    "switch label '" + label.Kind().ToString() + "' inside yield/LINQ lowering is not supported",
+                    "Use constant case labels or rewrite the switch as if/else statements"));
+                break;
         }
     }
 
@@ -1012,6 +1099,16 @@ internal static class MarkedYieldInliner
         StringBuilder output,
         string indent)
     {
+        if (localDecl.UsingKeyword.IsKind(SyntaxKind.UsingKeyword))
+        {
+            state.Context.Diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.NoTranslation,
+                localDecl.GetLocation(),
+                localDecl.ToString(),
+                "using declarations inside yield/LINQ lowering are not supported",
+                "Remove the using declaration or handle resource disposal outside the marked method"));
+            return;
+        }
         foreach (var variable in localDecl.Declaration.Variables)
         {
             var local = model.GetDeclaredSymbol(variable) as ILocalSymbol;
@@ -1370,7 +1467,14 @@ internal static class MarkedYieldInliner
             return MarkedLiteralFormatter.Format(field.ConstantValue, field.Type);
         var target = LowerExprDefault(ma.Expression, model, bindings, state, pre);
         var name = ma.Name.Identifier.ValueText;
-        if (string.Equals(name, "Length", StringComparison.Ordinal) || string.Equals(name, "Count", StringComparison.Ordinal))
+        if (string.Equals(name, "Count", StringComparison.Ordinal))
+        {
+            var targetSym = model.GetSymbolInfo(ma.Expression).Symbol;
+            if (targetSym is ILocalSymbol localSym && CudaMarkedMethodTranspiler.IsListType(localSym.Type))
+                return target + ".count";
+            return target + "_length";
+        }
+        if (string.Equals(name, "Length", StringComparison.Ordinal))
             return target + "_length";
         return target + "." + name;
     }

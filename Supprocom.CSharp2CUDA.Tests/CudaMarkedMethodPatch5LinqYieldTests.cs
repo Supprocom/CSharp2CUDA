@@ -504,6 +504,149 @@ public sealed class CudaMarkedMethodPatch5LinqYieldTests
         AssertEscapingRefused(compilation, tree, model, "CallRecursive", isEntryPoint: true);
     }
 
+    [Fact]
+    public void SelectManyInnerYieldBreakUsesDedicatedInnerExitSeparateFromOuterTakeExit()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using System.Linq;
+            public static class Sample
+            {
+                private static IEnumerable<int> UpToThree(int x)
+                {
+                    for (int i = 0; i < x; i++)
+                    {
+                        if (i >= 3) yield break;
+                        yield return i;
+                    }
+                }
+
+                public static int Compute(int[] values) =>
+                    values.SelectMany(x => UpToThree(x)).Take(5).Sum();
+            }
+            """;
+
+        var cuda = LowerSingleCall(source, "Compute", out _);
+        Assert.Contains("goto c2c_sm_inner_end_", cuda, StringComparison.Ordinal);
+        Assert.Contains("c2c_sm_inner_end_", cuda, StringComparison.Ordinal);
+        Assert.Contains("goto c2c_linq_end_", cuda, StringComparison.Ordinal);
+        Assert.Contains("c2c_linq_end_", cuda, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void YieldInlinerLowersForLoopConditionGuardsInsideWhileTrueAfterLoopVarDeclaration()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            public static class Sample
+            {
+                private static IEnumerable<int> DivRange(int n, int d)
+                {
+                    for (int i = 0; i / d < n; i++)
+                        yield return i;
+                }
+
+                public static int Run(int n, int d)
+                {
+                    int sum = 0;
+                    foreach (var x in DivRange(n, d))
+                        sum += x;
+                    return sum;
+                }
+            }
+            """;
+
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(source, "Run");
+        var sb = new StringBuilder();
+        Assert.True(MarkedYieldInliner.TryInlineForEach(feStmt, methodSym, model, ctx, sb, "    "));
+        Assert.Empty(ctx.Diagnostics);
+        var cuda = sb.ToString();
+        var declPos = cuda.IndexOf("int c2c_it_i_", StringComparison.Ordinal);
+        var whilePos = cuda.IndexOf("while (true)", StringComparison.Ordinal);
+        var guardPos = cuda.IndexOf("== 0)", StringComparison.Ordinal);
+        Assert.True(declPos >= 0 && whilePos > declPos && guardPos > whilePos);
+        Assert.Contains(ctx.Errors, static e => string.Equals(e.ExceptionName, "DivideByZeroException", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LinqSumAndAverageRefuseDecimalAndNullableElementsWithCS2CUDA061()
+    {
+        const string source = """
+            using System.Linq;
+            public static class Sample
+            {
+                public static decimal SumDec(decimal[] values) => values.Sum();
+                public static int? SumNullable(int?[] values) => values.Sum();
+                public static decimal AvgDec(decimal[] values) => values.Average();
+            }
+            """;
+
+        AssertLinqRefused(source, "SumDec");
+        AssertLinqRefused(source, "SumNullable");
+        AssertLinqRefused(source, "AvgDec");
+    }
+
+    [Fact]
+    public void LinqSelectManyAndZipRefuseNestedEnumerableQueriesWithCS2CUDA061()
+    {
+        const string source = """
+            using System.Linq;
+            public static class Sample
+            {
+                public static int NestedSelectMany(int[] a, int[] b) =>
+                    a.SelectMany(x => b.Where(y => y > x)).Sum();
+                public static int NestedZip(int[] a, int[] b) =>
+                    a.Zip(b.Where(y => y > 0), (x, y) => x + y).Sum();
+            }
+            """;
+
+        AssertLinqRefused(source, "NestedSelectMany");
+        AssertLinqRefused(source, "NestedZip");
+    }
+
+    [Fact]
+    public void YieldInlinerRefusesPatternSwitchLabelWithCS2CUDA061InsteadOfDefault()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            public static class Sample
+            {
+                private static IEnumerable<int> Classify(int x)
+                {
+                    switch (x)
+                    {
+                        case > 0:
+                            yield return 1;
+                            break;
+                        default:
+                            yield return 0;
+                            break;
+                    }
+                }
+
+                public static int Run(int x)
+                {
+                    int s = 0;
+                    foreach (var v in Classify(x)) s += v;
+                    return s;
+                }
+            }
+            """;
+
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(source, "Run");
+        var sb = new StringBuilder();
+        Assert.True(MarkedYieldInliner.TryInlineForEach(feStmt, methodSym, model, ctx, sb, "    "));
+        Assert.Contains(ctx.Diagnostics, static d => string.Equals(d.Id, CudaDiagnostics.NoTranslation.Id, StringComparison.Ordinal));
+    }
+
+    private static void AssertLinqRefused(string source, string methodName)
+    {
+        var (ctx, model, methodSym, inv) = PrepareSingleLinqCall(source, methodName);
+        var sb = new StringBuilder();
+        Assert.True(MarkedLinqLowerer.TryLowerLinqInvocation(inv, methodSym, model, ctx, sb, "    ", out _));
+        Assert.Contains(ctx.Diagnostics, static d => string.Equals(d.Id, CudaDiagnostics.NoTranslation.Id, StringComparison.Ordinal));
+    }
+
     private static void AssertEscapingRefused(
         CSharpCompilation compilation,
         SyntaxTree tree,

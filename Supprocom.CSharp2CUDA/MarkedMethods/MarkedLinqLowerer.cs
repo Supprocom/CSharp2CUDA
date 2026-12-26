@@ -271,6 +271,11 @@ internal static class MarkedLinqLowerer
         refused = false;
         if (TryClassifyTerminal(outerMethod, invocation, outerArgs, model, out terminal, out var foldedStage))
         {
+            if (!ValidateTerminalElementType(outerMethod, invocation, terminal, callerSymbol, context))
+            {
+                refused = true;
+                return false;
+            }
             if (foldedStage is not null)
                 reversedStages.Add(foldedStage);
             return true;
@@ -286,6 +291,49 @@ internal static class MarkedLinqLowerer
         refused = true;
         return false;
     }
+
+    private static bool ValidateTerminalElementType(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        LinqTerminal terminal,
+        IMethodSymbol callerSymbol,
+        MarkedContext context)
+    {
+        var elem = terminal.InputElementType;
+        if (terminal.Kind is LinqTerminalKind.Sum or LinqTerminalKind.Average)
+        {
+            if (elem.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64 or
+                SpecialType.System_Single or SpecialType.System_Double)
+            {
+                return true;
+            }
+            context.RefuseMethod(
+                method,
+                callerSymbol,
+                invocation.GetLocation(),
+                "LINQ " + method.Name + " on element type '" + elem.ToDisplayString() + "' is not supported yet",
+                "Use int, long, float, or double elements, or write an explicit loop");
+            return false;
+        }
+        if (terminal.Kind is LinqTerminalKind.Min or LinqTerminalKind.Max && !IsSupportedComparablePrimitive(elem))
+        {
+            context.RefuseMethod(
+                method,
+                callerSymbol,
+                invocation.GetLocation(),
+                "LINQ " + method.Name + " on element type '" + elem.ToDisplayString() + "' is not supported yet",
+                "Use primitive numeric elements or write an explicit comparison loop");
+            return false;
+        }
+        return true;
+    }
+
+    private static bool IsSupportedComparablePrimitive(ITypeSymbol type) =>
+        type.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
+            SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char or
+            SpecialType.System_Int32 or SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or SpecialType.System_UInt64 or
+            SpecialType.System_Single or SpecialType.System_Double;
 
     private static void RefuseUnsupportedStage(
         IMethodSymbol method,
@@ -430,7 +478,7 @@ internal static class MarkedLinqLowerer
         }
 
         var exprType = model.GetTypeInfo(expr).Type;
-        if (TryGetSequenceElementType(exprType, out var elemType))
+        if (IsDirectSequenceExpression(expr) && TryGetSequenceElementType(exprType, out var elemType))
         {
             source = new LinqSource(LinqSourceKind.Sequence, expr, elemType, null, null, null);
             return true;
@@ -440,11 +488,14 @@ internal static class MarkedLinqLowerer
             CudaDiagnostics.NoTranslation,
             expr.GetLocation(),
             expr.ToString(),
-            "LINQ source type '" + (exprType?.ToDisplayString() ?? "unknown") + "' is not a supported sequence",
+            "LINQ source '" + expr + "' of type '" + (exprType?.ToDisplayString() ?? "unknown") + "' is not a directly lowerable sequence",
             "Use an array, span, List<T>, IReadOnlyList<T>, IEnumerable<T>, Enumerable.Range, or a yield iterator"));
         refused = true;
         return false;
     }
+
+    private static bool IsDirectSequenceExpression(ExpressionSyntax expr) =>
+        UnwrapParens(expr) is IdentifierNameSyntax or MemberAccessExpressionSyntax or ElementAccessExpressionSyntax;
 
     private static bool TryRefuseUnsupportedOperator(
         IMethodSymbol method,
@@ -498,10 +549,9 @@ internal static class MarkedLinqLowerer
                 stage = new LinqStage(LinqStageKind.Reverse, inv, inElem, inElem, null, null);
                 return true;
             case "Zip":
-                return TryClassifyZipStage(method, inv, args, inElem, outElem, callerSymbol, context, out stage, out refused);
+                return TryClassifyZipStage(method, inv, args, inElem, outElem, model, callerSymbol, context, out stage, out refused);
             case "SelectMany" when args.Length is 1 or 2:
-                stage = new LinqStage(LinqStageKind.SelectMany, inv, inElem, outElem, args[0], args.Length == 2 ? args[1] : null);
-                return true;
+                return TryClassifySelectManyStage(method, inv, args, inElem, outElem, model, callerSymbol, context, out stage, out refused);
             default:
                 return false;
         }
@@ -513,6 +563,7 @@ internal static class MarkedLinqLowerer
         ImmutableArray<ExpressionSyntax> args,
         ITypeSymbol inElem,
         ITypeSymbol outElem,
+        SemanticModel model,
         IMethodSymbol callerSymbol,
         MarkedContext context,
         [NotNullWhen(true)] out LinqStage? stage,
@@ -520,19 +571,80 @@ internal static class MarkedLinqLowerer
     {
         stage = null;
         refused = false;
-        if (args.Length == 2)
+        if (args.Length != 2)
         {
-            stage = new LinqStage(LinqStageKind.Zip, inv, inElem, outElem, args[0], args[1]);
+            context.RefuseMethod(
+                method,
+                callerSymbol,
+                inv.GetLocation(),
+                "Zip without a result selector returns a ValueTuple",
+                "Pass a result selector lambda: a.Zip(b, (x, y) => ...)");
+            refused = true;
+            return false;
+        }
+        if (!IsSupportedSecondarySequence(args[0], model))
+        {
+            context.RefuseMethod(
+                method,
+                callerSymbol,
+                args[0].GetLocation(),
+                "nested LINQ query or non-direct sequence as Zip second argument is not supported",
+                "Materialize or bind the second sequence before calling Zip, or use Enumerable.Range");
+            refused = true;
+            return false;
+        }
+        stage = new LinqStage(LinqStageKind.Zip, inv, inElem, outElem, args[0], args[1]);
+        return true;
+    }
+
+    private static bool TryClassifySelectManyStage(
+        IMethodSymbol method,
+        InvocationExpressionSyntax inv,
+        ImmutableArray<ExpressionSyntax> args,
+        ITypeSymbol inElem,
+        ITypeSymbol outElem,
+        SemanticModel model,
+        IMethodSymbol callerSymbol,
+        MarkedContext context,
+        [NotNullWhen(true)] out LinqStage? stage,
+        out bool refused)
+    {
+        stage = null;
+        refused = false;
+        var innerExpr = ExtractLambdaExpression(args[0]);
+        if (innerExpr is null || !IsSupportedSelectManyInner(innerExpr, model, context))
+        {
+            context.RefuseMethod(
+                method,
+                callerSymbol,
+                args[0].GetLocation(),
+                "nested LINQ query or non-direct inner sequence in SelectMany is not supported",
+                "Use a direct array/list/span, Enumerable.Range, or a non-recursive yield iterator inside SelectMany");
+            refused = true;
+            return false;
+        }
+        stage = new LinqStage(LinqStageKind.SelectMany, inv, inElem, outElem, args[0], args.Length == 2 ? args[1] : null);
+        return true;
+    }
+
+    private static bool IsSupportedSecondarySequence(ExpressionSyntax expr, SemanticModel model)
+    {
+        if (UnwrapParens(expr) is InvocationExpressionSyntax secInv &&
+            TryExtractLinqCall(secInv, model, out var secMethod, out _, out var secArgs) &&
+            string.Equals(secMethod.Name, "Range", StringComparison.Ordinal) &&
+            secArgs.Length == 2)
+        {
             return true;
         }
-        context.RefuseMethod(
-            method,
-            callerSymbol,
-            inv.GetLocation(),
-            "Zip without a result selector returns a ValueTuple",
-            "Pass a result selector lambda: a.Zip(b, (x, y) => ...)");
-        refused = true;
-        return false;
+        return IsDirectSequenceExpression(expr) && TryGetSequenceElementType(model.GetTypeInfo(expr).Type, out _);
+    }
+
+    private static bool IsSupportedSelectManyInner(ExpressionSyntax innerExpr, SemanticModel model, MarkedContext context)
+    {
+        if (IsSupportedSecondarySequence(innerExpr, model))
+            return true;
+        return MarkedYieldInliner.TryResolveYieldIteratorCall(innerExpr, model, context, out var yieldInfo) &&
+               !MarkedYieldInliner.IsRecursiveIterator(yieldInfo, context);
     }
 
     private static bool TryClassifyTerminal(
@@ -1144,6 +1256,18 @@ internal static class MarkedLinqLowerer
             InitZipRangeStage(secInv, secArgs, sv, outerBindings, state, output, indent);
             return;
         }
+        if (!IsDirectSequenceExpression(secondExpr) || !TryGetSequenceElementType(state.Model.GetTypeInfo(secondExpr).Type, out _))
+        {
+            state.Context.Diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.NoTranslation,
+                secondExpr.GetLocation(),
+                secondExpr.ToString(),
+                "nested LINQ query or non-direct sequence as Zip second argument is not supported",
+                "Bind or materialize the second sequence before calling Zip, or use Enumerable.Range"));
+            sv.ZipPtrExpr = "nullptr";
+            sv.ZipLenExpr = "0";
+            return;
+        }
         var (dataExpr, lenExpr, needsNull) = ResolveSequenceAccess(secondExpr, outerBindings, state, output, indent);
         if (needsNull)
         {
@@ -1335,14 +1459,15 @@ internal static class MarkedLinqLowerer
         if (innerExpr is null)
             return;
 
-        var innerSource = ClassifyInnerCollection(innerExpr, state);
-        var innerCtrl = new LoopControl(UseGotoForExit: true, UseGotoForContinue: false, outerCtrl.ExitLabel, null);
+        if (!TryClassifyInnerCollection(innerExpr, state, out var innerSource))
+            return;
+        var innerExitSlot = new MarkedYieldInliner.LabelSlot(state.NextTemp("c2c_sm_inner_end"));
         EmitSourceDriver(
             innerSource,
             reverse: false,
             innerBindings,
             state,
-            outerCtrl.ExitLabel,
+            innerExitSlot,
             output,
             indent,
             (innerVar, innerType, _, nestedCtrl, sb, bodyIndent) =>
@@ -1357,26 +1482,51 @@ internal static class MarkedLinqLowerer
                     sb.Append(bodyIndent).Append(state.FormatType(nextType)).Append(' ').Append(nextVar)
                         .Append(" = ").Append(projected).Append(';').Append(state.NewLine);
                 }
-                var mergedCtrl = new LoopControl(UseGotoForExit: true, nestedCtrl.UseGotoForContinue, innerCtrl.ExitLabel, nestedCtrl.ContinueLabel);
+                var mergedCtrl = new LoopControl(UseGotoForExit: true, nestedCtrl.UseGotoForContinue, outerCtrl.ExitLabel, nestedCtrl.ContinueLabel);
                 EmitPipelineStages(stages, index + 1, stageVars, nextVar, nextType, bindings, state, mergedCtrl, sb, bodyIndent, emitTerminal);
             });
+        if (innerExitSlot.Used)
+            output.Append(indent).Append(innerExitSlot.Name).Append(":;").Append(state.NewLine);
     }
 
-    private static LinqSource ClassifyInnerCollection(ExpressionSyntax innerExpr, LowerState state)
+    private static bool TryClassifyInnerCollection(
+        ExpressionSyntax innerExpr,
+        LowerState state,
+        [NotNullWhen(true)] out LinqSource? innerSource)
     {
+        innerSource = null;
         if (UnwrapParens(innerExpr) is InvocationExpressionSyntax inv &&
             TryExtractLinqCall(inv, state.Model, out var method, out _, out var args) &&
-            string.Equals(method.Name, "Range", StringComparison.Ordinal))
+            string.Equals(method.Name, "Range", StringComparison.Ordinal) &&
+            args.Length == 2)
         {
             var intType = state.Context.Compilation.GetSpecialType(SpecialType.System_Int32);
-            return new LinqSource(LinqSourceKind.Range, inv, intType, args[0], args[1], null);
+            innerSource = new LinqSource(LinqSourceKind.Range, inv, intType, args[0], args[1], null);
+            return true;
         }
-        if (MarkedYieldInliner.TryResolveYieldIteratorCall(innerExpr, state.Model, state.Context, out var yieldInfo) && yieldInfo is not null)
-            return new LinqSource(LinqSourceKind.YieldIterator, innerExpr, yieldInfo.ElementType, null, null, yieldInfo);
+        if (MarkedYieldInliner.TryResolveYieldIteratorCall(innerExpr, state.Model, state.Context, out var yieldInfo))
+        {
+            if (MarkedYieldInliner.IsRecursiveIterator(yieldInfo, state.Context))
+            {
+                state.Context.RefuseMethod(yieldInfo.Symbol, state.CallerSymbol, innerExpr.GetLocation(), "recursive yield iterator cannot be fused inside SelectMany", "Rewrite without recursion");
+                return false;
+            }
+            innerSource = new LinqSource(LinqSourceKind.YieldIterator, innerExpr, yieldInfo.ElementType, null, null, yieldInfo);
+            return true;
+        }
         var t = state.Model.GetTypeInfo(innerExpr).Type;
-        TryGetSequenceElementType(t, out var elemType);
-        elemType ??= state.Context.Compilation.GetSpecialType(SpecialType.System_Int32);
-        return new LinqSource(LinqSourceKind.Sequence, innerExpr, elemType, null, null, null);
+        if (IsDirectSequenceExpression(innerExpr) && TryGetSequenceElementType(t, out var elemType))
+        {
+            innerSource = new LinqSource(LinqSourceKind.Sequence, innerExpr, elemType, null, null, null);
+            return true;
+        }
+        state.Context.Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.NoTranslation,
+            innerExpr.GetLocation(),
+            innerExpr.ToString(),
+            "nested LINQ query or non-direct inner sequence in SelectMany is not supported",
+            "Use a direct array/list/span, Enumerable.Range, or a non-recursive yield iterator inside SelectMany"));
+        return false;
     }
 
     private static TerminalVars EmitTerminalInit(
@@ -1439,10 +1589,14 @@ internal static class MarkedLinqLowerer
             tv.OverflowCode = state.Context.RegisterError("OverflowException", line, "Arithmetic operation resulted in an overflow.");
             output.Append(indent).Append("long long ").Append(tv.ResultVar).Append(" = 0LL;").Append(state.NewLine);
         }
-        else
+        else if (elem is SpecialType.System_Single or SpecialType.System_Double)
         {
             state.UsesExactFloatOrder = true;
             output.Append(indent).Append("double ").Append(tv.ResultVar).Append(" = 0.0;").Append(state.NewLine);
+        }
+        else
+        {
+            ReportUnsupportedElementType(terminal, "Sum", state);
         }
     }
 
@@ -1454,6 +1608,12 @@ internal static class MarkedLinqLowerer
         StringBuilder output,
         string indent)
     {
+        var elem = terminal.InputElementType.SpecialType;
+        if (elem is not (SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_Single or SpecialType.System_Double))
+        {
+            ReportUnsupportedElementType(terminal, "Average", state);
+            return;
+        }
         tv.ResultVar = state.NextTemp("c2c_avg_sum");
         tv.CountVar = state.NextTemp("c2c_avg_cnt");
         state.UsesCheckedIntHelpers = true;
@@ -1461,8 +1621,7 @@ internal static class MarkedLinqLowerer
         state.Context.UsesIntHelpers = true;
         tv.OverflowCode = state.Context.RegisterError("OverflowException", line, "Arithmetic operation resulted in an overflow.");
         tv.EmptyCode = state.Context.RegisterError("InvalidOperationException", line, "Sequence contains no elements.");
-        var isFloat = terminal.InputElementType.SpecialType is SpecialType.System_Double or SpecialType.System_Single;
-        if (isFloat)
+        if (elem is SpecialType.System_Double or SpecialType.System_Single)
         {
             state.UsesExactFloatOrder = true;
             output.Append(indent).Append("double ").Append(tv.ResultVar).Append(" = 0.0;").Append(state.NewLine);
@@ -1472,6 +1631,17 @@ internal static class MarkedLinqLowerer
             output.Append(indent).Append("long long ").Append(tv.ResultVar).Append(" = 0LL;").Append(state.NewLine);
         }
         output.Append(indent).Append("long long ").Append(tv.CountVar).Append(" = 0LL;").Append(state.NewLine);
+    }
+
+    private static void ReportUnsupportedElementType(LinqTerminal terminal, string opName, LowerState state)
+    {
+        var loc = terminal.Invocation?.GetLocation() ?? Location.None;
+        state.Context.Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.NoTranslation,
+            loc,
+            "Enumerable." + opName,
+            "LINQ " + opName + " on element type '" + terminal.InputElementType.ToDisplayString() + "' is not supported yet",
+            "Use int, long, float, or double elements, or write an explicit loop"));
     }
 
     private static void InitCountTerminal(
@@ -2245,8 +2415,23 @@ internal static class MarkedLinqLowerer
             return MarkedLiteralFormatter.Format(field.ConstantValue, field.Type);
         var target = LowerExprDefault(ma.Expression, bindings, state, pre);
         var name = ma.Name.Identifier.ValueText;
-        if (string.Equals(name, "Length", StringComparison.Ordinal) || string.Equals(name, "Count", StringComparison.Ordinal))
+        var targetSym = state.Model.GetSymbolInfo(ma.Expression).Symbol;
+        if (string.Equals(name, "Count", StringComparison.Ordinal))
+        {
+            if (targetSym is not null && state.Options.LocalLists is { } locals && locals.Contains(targetSym))
+                return target + ".count";
+            if (targetSym is not null && state.Options.LocalListRefs is { } listRefs && listRefs.Contains(targetSym))
+                return target + "->count";
+            if (targetSym is not null && state.Options.WritableLists is { } wLists && wLists.Contains(targetSym))
+                return "(*" + target + "_count)";
             return target + "_length";
+        }
+        if (string.Equals(name, "Length", StringComparison.Ordinal))
+        {
+            if (targetSym is not null && state.Options.LengthNames is { } lenMap && lenMap.TryGetValue(targetSym, out var mapped))
+                return mapped;
+            return target + "_length";
+        }
         return target + "." + name;
     }
 
