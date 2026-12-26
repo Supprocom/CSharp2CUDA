@@ -5,13 +5,6 @@
   <Project Path="Supprocom.CSharp2CUDA.PackageTests.Verify/Supprocom.CSharp2CUDA.PackageTests.Verify.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.Build/Supprocom.CSharp2CUDA.Build.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.Compiler/Supprocom.CSharp2CUDA.Compiler.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.ParityHarness/Supprocom.CSharp2CUDA.ParityHarness.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.ParityHarness.Child/Supprocom.CSharp2CUDA.ParityHarness.Child.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.ParityHarness.Tests/Supprocom.CSharp2CUDA.ParityHarness.Tests.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.Runtime/Supprocom.CSharp2CUDA.Runtime.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.Runtime.Benchmarks/Supprocom.CSharp2CUDA.Runtime.Benchmarks.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.Runtime.CacheProbe/Supprocom.CSharp2CUDA.Runtime.CacheProbe.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.Runtime.Tests/Supprocom.CSharp2CUDA.Runtime.Tests.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.Tests/Supprocom.CSharp2CUDA.Tests.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.Tool/Supprocom.CSharp2CUDA.Tool.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.Tool.Tests/Supprocom.CSharp2CUDA.Tool.Tests.csproj" />

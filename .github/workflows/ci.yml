@@ -40,7 +40,6 @@ jobs:
         run: >-
           timeout 30m dotnet test Supprocom.CSharp2CUDA.slnx
           --configuration Release --no-build
-          --filter "Category!=Gpu&Category!=Nvrtc"
           --logger "console;verbosity=minimal"
 
       - name: Pack exact source
@@ -52,12 +51,6 @@ jobs:
             -p:RepositoryBranch=$GITHUB_REF_NAME \
             -p:ContinuousIntegrationBuild=true
           dotnet pack Supprocom.CSharp2CUDA.Tool/Supprocom.CSharp2CUDA.Tool.csproj \
-            --configuration Release --no-restore \
-            --output artifacts/package \
-            -p:RepositoryCommit=$GITHUB_SHA \
-            -p:RepositoryBranch=$GITHUB_REF_NAME \
-            -p:ContinuousIntegrationBuild=true
-          dotnet pack Supprocom.CSharp2CUDA.Runtime/Supprocom.CSharp2CUDA.Runtime.csproj \
             --configuration Release --no-restore \
             --output artifacts/package \
             -p:RepositoryCommit=$GITHUB_SHA \

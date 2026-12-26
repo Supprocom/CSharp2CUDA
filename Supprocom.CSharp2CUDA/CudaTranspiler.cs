@@ -510,17 +510,6 @@ public static class CudaTranspiler
                 nameof(value))
         };
 
-    /// <summary>
-    /// Returns the references a transpile with these options compiles against, in the order it uses them.
-    /// A transpile cache keys on their identities.
-    /// </summary>
-    internal static ImmutableArray<MetadataReference> GetReferences(CudaFileCompilationOptions compilationOptions)
-    {
-        ArgumentNullException.ThrowIfNull(compilationOptions);
-        ValidateFileCompilationOptions(compilationOptions);
-        return CreateReferences(compilationOptions);
-    }
-
     private static ImmutableArray<MetadataReference> CreateReferences(
         CudaFileCompilationOptions options)
     {
