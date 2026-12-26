@@ -17,28 +17,15 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>csharp2cuda</ToolCommandName>
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
-    <PackageReleaseNotes>Tool and build:
-- Several errors: the tool showed only the first one and hid restore and workspace warnings. It now shows all of them.
-- Your own class named TranspileToCUDA: check, scaffold and refresh failed. They now work, and the adapter keeps your project's output path.
-- A source file that could not be read: it was treated as empty. The tool now stops with an error.
-- A damaged scaffold manifest (a field missing, null or empty): you got "unexpected error". You now get CS2CUDA113, which names the field.
-- scaffold: Using, Reference and FrameworkReference items and the TranspileToCUDA property were left out without a word. It now names each one.
-- TranspileToCUDA set to something that is not true or false (such as yes): it was accepted or ignored without a word. Warning CS2CUDA051 now says so, and the value counts as false.
-- TranspileToCUDAOutputPath without TranspileToCUDA: the path was ignored without a word. Warning CS2CUDA063 now says so.
-- An old .cu file that could not be removed: it was forgotten. The build now tells you, and fails while a linked or unreachable one remains.
-Translator:
-- An array created inside a loop now gets a free row whenever a variable or enclosing foreach loop can still reach an earlier iteration's array, with one unused element after each row so an end pointer does not match the start of the next row. Non-constant collection-expression spans that outlive their step reuse one function-scope storage array, matching C# without dangling C++ references. Arrays whose holders cannot be counted or that escape are refused with CS2CUDA033, and loop rows count toward the 1,024-element limit (CS2CUDA040).
-- Pointer ordering operators (&lt;, &lt;=, &gt;, &gt;=) are now translated for pointers into the same array. Inline-array pointer comparisons, subtractions, and ordering are allowed only when both operands come from the same unchanged struct value; comparisons across different or possibly modified structs are refused with CS2CUDA005.
-- Supprocom.CSharp2CUDA.Emulation members are now translated from [CudaName] metadata with no emulation assembly dependency and no compiler flags emitted (class-level -ftz attributes are ignored): vector types, dim3, CLong/CULong, nint/nuint, Half/Half2, BFloat16/BFloat16x2, CudaAtomicRef&lt;T&gt;, thread/grid properties, and const int fields (__NV_ATOMIC_*, __NV_THREAD_SCOPE_*); CudaCalls, CudaFloat, and CudaFloatFtz calls including cache-hint loads/stores, __trap, CLong/CULong overloads, packed SIMD (__v*), 128-bit generic atomics, Half/BFloat16 conversions and atomics, __nv_atomic_* built-ins, address-space predicates/conversions, and compiler hints; plus launch, shared, sharedArray, sharedDynamic, volatileLoad, and volatileStore. #include &lt;cuda_fp16.h&gt;, &lt;cuda_bf16.h&gt;, and &lt;cuda/atomic&gt; are emitted only when used. Local-memory atomics (CS2CUDA005) and read-only writes (CS2CUDA031) are enforced.
-- A kernel in a nested class was left out of the output without an error. It is now translated. A kernel written as a local function is now an error.
-- [StructLayout(3)] (automatic layout written as a number) was laid out as sequential, unlike .NET. It is now an error.
-- A method named like a CUDA math function (sin, max, expf) kept that name, so CUDA's function could be called instead of yours. It is now emitted as Type_name. A kernel or an explicit Name with such a name is now an error.
-- =&gt; (F(x)); was refused, and recursion inside it was not reported. Both now work.
-- __arglist could crash the translator. It is now a clear error.
-- A reference to a misaligned field in a packed struct gave "unsupported syntax". CS2CUDA064 now says why and what to write instead.
-- These were refused and now work: new O { I = { V = a } }; a static readonly struct field with no initializer; calls through a generic interface constraint; |=, &amp;= and ^= on bool; this(...) and field or property initializers in structs; structs that implement interfaces.
-Packages:
-- The packages named the Git branch they were built from. They now name only the commit.
+    <PackageReleaseNotes>Translator:
+- Non-declaration span or array creations that reuse memory and escape a loop iteration (such as params Span&lt;T&gt; or params ReadOnlySpan&lt;T&gt; arguments returned from a loop) are now refused with CS2CUDA033 instead of emitting loop-local storage that escapes the iteration.
+- Pointer ordering operators (&lt;, &lt;=, &gt;, &gt;=) are now refused with CS2CUDA005 when either operand is proven null (including default(T*), (T*)null, and integer-zero casts such as (int*)0, (int*)0L, (int*)0u, (int*)0UL, and (int*)(nint)0) or when the two operands are proven to refer to distinct allocations. Same-allocation and caller-supplied pointer comparisons remain accepted.
+- Supprocom.CSharp2CUDA.Emulation interop fixes:
+  - __builtin_assume_aligned now separates read-only pointer slots from pointers to read-only elements and preserves pointer-to-pointer const qualifiers on ref locals (including ref int* locals).
+  - Scoped CudaAtomicRef&lt;T&gt; values now preserve their thread scope across local copy initializers, and reassignment, unknown-scope initializers, or passing a non-default-scoped value to a helper parameter (by value, in, ref, or out) are refused with CS2CUDA005.
+  - Omitted optional parameters on generic [CudaName] calls now emit their compile-time default values with matching casts (and type{} with required headers for value-type defaults, never nullptr).
+  - Function-scope __shared__ names colliding with the function's own parameters, locals, foreach variables, out var declarations, or module-level emitted names are now refused with CS2CUDA010 without checking unrelated nested local functions or lambdas.
+- Added a defense-in-depth read-only guard before emitting const_cast for inline-array fields.
 
 This version comes with version 4.1 of the Supprocom Commercial License.
 Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
