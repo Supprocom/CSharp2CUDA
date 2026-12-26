@@ -418,16 +418,21 @@ internal sealed class CudaSymbolCatalog
 
     public AttributeData? GetAttribute(ISymbol symbol, string metadataName)
     {
+        if (IsFunctionsLayoutAttribute(metadataName))
+            return CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, metadataName);
         if (!packageAttributes.TryGetValue(metadataName, out var attributeType))
             return null;
         return symbol.GetAttributes().FirstOrDefault(attribute =>
             IsType(attribute.AttributeClass, attributeType));
     }
 
-    public bool IsAttributeType(ITypeSymbol? type, string metadataName) =>
-        packageAttributes.TryGetValue(metadataName, out var attributeType)
-            ? IsType(type, attributeType)
-            : string.Equals(metadataName, "System.Runtime.InteropServices.StructLayoutAttribute"
+    public bool IsAttributeType(ITypeSymbol? type, string metadataName)
+    {
+        if (packageAttributes.TryGetValue(metadataName, out var attributeType))
+            return IsType(type, attributeType);
+        if (IsFunctionsLayoutAttribute(metadataName))
+            return string.Equals(type?.ToDisplayString(), metadataName, StringComparison.Ordinal);
+        return string.Equals(metadataName, "System.Runtime.InteropServices.StructLayoutAttribute"
 , StringComparison.Ordinal) ? IsType(type, StructLayoutAttributeType)
                 : string.Equals(metadataName, "System.Runtime.InteropServices.FieldOffsetAttribute", StringComparison.Ordinal)
                     ? IsType(type, FieldOffsetAttributeType)
@@ -437,6 +442,12 @@ internal sealed class CudaSymbolCatalog
                             ? string.Equals(type?.ToDisplayString(), CudaFunctionQualifiers.ClusterDimsAttributeName, StringComparison.Ordinal)
                             : metadataName is "System.ObsoleteAttribute" or "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute" &&
                               string.Equals(type?.ToDisplayString(), metadataName, StringComparison.Ordinal);
+    }
+
+    private static bool IsFunctionsLayoutAttribute(string metadataName) =>
+        string.Equals(metadataName, CudaEmissionPlan.FunctionsAlignAttributeName, StringComparison.Ordinal) ||
+        string.Equals(metadataName, CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName, StringComparison.Ordinal) ||
+        string.Equals(metadataName, CudaEmissionPlan.FunctionsTemplateArgumentAttributeName, StringComparison.Ordinal);
 
     public AttributeData? GetStructLayoutAttribute(INamedTypeSymbol type) =>
         GetExactAttribute(type, StructLayoutAttributeType);
