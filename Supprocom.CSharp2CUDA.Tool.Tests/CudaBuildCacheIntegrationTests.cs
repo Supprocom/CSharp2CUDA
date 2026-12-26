@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -45,11 +46,11 @@ public sealed class CudaBuildCacheIntegrationTests
         Assert.Null(absent.Cache);
         Assert.Null(blank.Cache);
         Assert.NotNull(absolute.Cache);
-        Assert.Equal(absoluteCache, absolute.Cache.DiskCacheDirectory, StringComparer.Ordinal);
+        Assert.Equal(absoluteCache, absolute.Cache.Options.DiskCacheDirectory, StringComparer.Ordinal);
         Assert.NotNull(relative.Cache);
         Assert.Equal(
             Path.GetFullPath(Path.Combine(sourceRoot, ".cuda-cache")),
-            relative.Cache.DiskCacheDirectory,
+            relative.Cache.Options.DiskCacheDirectory,
             StringComparer.Ordinal);
     }
 
@@ -101,6 +102,37 @@ public sealed class CudaBuildCacheIntegrationTests
             Assert.DoesNotContain(outcome.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error);
             Assert.Null(outcome.Payload);
             Assert.Empty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UnwritableCacheDirReportsCs2Cuda074WarningAndSucceeds()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "c2c-unwritable-cache-" + Guid.NewGuid().ToString("N"));
+        var blockedCachePath = Path.Combine(root, "not-a-directory");
+        var payloadPath = Path.Combine(root, "Supprocom.CSharp2CUDA.payload");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(blockedCachePath, "blocker", new UTF8Encoding(false));
+        try
+        {
+            var compilation = CreateCompilation(root);
+            var outcome = await RunAnalyzerAsync(compilation, root, payloadPath, blockedCachePath, designTime: false)
+                .ConfigureAwait(true);
+
+            Assert.DoesNotContain(outcome.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error);
+            Assert.NotNull(outcome.Payload);
+            var warnings = outcome.Diagnostics
+                .Where(static d => string.Equals(d.Id, "CS2CUDA074", StringComparison.Ordinal))
+                .ToArray();
+            Assert.True(warnings.Length is 1, "Expected exactly one CS2CUDA074 warning.");
+            Assert.Equal(DiagnosticSeverity.Warning, warnings[0].Severity);
+            var expectedPrefix = $"The cache directory '{Path.GetFullPath(blockedCachePath)}' cannot be used: ";
+            Assert.StartsWith(expectedPrefix, warnings[0].GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         }
         finally
         {
