@@ -102,8 +102,7 @@ internal static class MarkedGenericMathSpecializer
                 Parameters,
                 ReturnKind,
                 ReturnElementType,
-                TupleFields,
-                ImmutableDictionary<string, CudaLoopOrder>.Empty)
+                TupleFields)
             {
                 SpecializationKey = SpecializationKey,
                 UsesError = UsesError,

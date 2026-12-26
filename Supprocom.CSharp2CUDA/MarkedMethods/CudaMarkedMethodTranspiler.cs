@@ -12,7 +12,6 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 internal static class CudaMarkedMethodTranspiler
 {
     private const string TranspileAttributeName = "Supprocom.CSharp2CUDA.TranspileToCUDAAttribute";
-    private const string LoopAttributeName = "Supprocom.CSharp2CUDA.CudaLoopAttribute";
 
     public static List<MethodDeclarationSyntax> FindMarkedMethods(
         CSharpCompilation compilation,
@@ -122,8 +121,7 @@ internal static class CudaMarkedMethodTranspiler
             diagnostics.ToImmutable(),
             requestedPath,
             entryPoints,
-            output.SourceMap,
-            BuildManifest(context, emitter));
+            output.SourceMap);
     }
 
     private static CudaTranspilationResult Failed(ImmutableArray<Diagnostic>.Builder diagnostics) =>
@@ -165,7 +163,6 @@ internal static class CudaMarkedMethodTranspiler
         bool isEntryPoint,
         MarkedContext context)
     {
-        var loopOrders = ReadLoopOrders(symbol, context);
         var parameters = symbol.Parameters.Select(CreateParam).ToImmutableArray();
         var (returnKind, returnElem, tupleFields) = ClassifyReturnType(symbol.ReturnType);
         var plan = new MarkedMethodPlan(
@@ -177,8 +174,7 @@ internal static class CudaMarkedMethodTranspiler
             parameters,
             returnKind,
             returnElem,
-            tupleFields,
-            loopOrders);
+            tupleFields);
         if (symbol.Parameters.Any(static p => IsNullableType(p.Type)) || IsNullableType(symbol.ReturnType))
         {
             plan.UsesNullable = true;
@@ -261,7 +257,7 @@ internal static class CudaMarkedMethodTranspiler
     private static MarkedMethodPlan CreateTempPlanForScan(IMethodSymbol sym, SemanticModel model, MarkedClassPlan owner, bool usesArena, bool usesError)
     {
         var syntax = SyntaxFactory.MethodDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)), sym.Name);
-        return new MarkedMethodPlan(sym, syntax, model, sym.Name, false, [], MarkedReturnKind.Void, null, [], ImmutableDictionary<string, CudaLoopOrder>.Empty)
+        return new MarkedMethodPlan(sym, syntax, model, sym.Name, false, [], MarkedReturnKind.Void, null, [])
         {
             IsInstanceMember = true,
             OwnerClass = owner,
@@ -571,22 +567,6 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void ReportUnsupportedObject(Location location, ITypeSymbol type, MarkedContext context) =>
         context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.UnsupportedType, location, type.ToDisplayString()));
-
-    private static ImmutableDictionary<string, CudaLoopOrder> ReadLoopOrders(IMethodSymbol symbol, MarkedContext context)
-    {
-        var attrType = context.Compilation.GetTypeByMetadataName(LoopAttributeName);
-        if (attrType is null)
-            return ImmutableDictionary<string, CudaLoopOrder>.Empty;
-        var builder = ImmutableDictionary.CreateBuilder<string, CudaLoopOrder>(StringComparer.Ordinal);
-        foreach (var attr in symbol.GetAttributes())
-        {
-            if (!SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attrType))
-                continue;
-            if (attr.ConstructorArguments is [{ Value: string variable }, { Value: int rawOrder }])
-                builder[variable] = (CudaLoopOrder)rawOrder;
-        }
-        return builder.ToImmutable();
-    }
 
     internal static MarkedParam CreateParam(IParameterSymbol param)
     {
@@ -1104,6 +1084,8 @@ internal static class CudaMarkedMethodTranspiler
         Queue<MarkedMethodPlan> queue)
     {
         var method = invocation.TargetMethod;
+        if (CudaMarkedLoopAdapter.IsCudaLoopDirectiveMethod(method))
+            return;
         if (MarkedContext.IsNonExactMathMethod(method))
         {
             context.RefuseMethod(
@@ -1675,25 +1657,4 @@ internal static class CudaMarkedMethodTranspiler
 
     private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attribute) =>
         symbol.GetAttributes().Any(item => SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute));
-
-    private static CudaModuleManifest BuildManifest(MarkedContext context, CudaMarkedMethodEmitter emitter)
-    {
-        var kernels = context.EntryPoints
-            .Select(method => new CudaManifestKernel(
-                method.EmittedName,
-                $"{method.Symbol.ContainingType?.ToDisplayString()}.{method.Symbol.Name}",
-                emitter.BuildKernelManifestParameters(method)))
-            .ToImmutableArray();
-        var functions = context.Methods.Values
-            .Where(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate && !m.IsInstanceMember)
-            .Concat(context.EmittedSpecializations)
-            .Select(method => new CudaManifestFunction(
-                method.EmittedName,
-                $"{method.Symbol.ContainingType?.ToDisplayString()}.{method.Symbol.Name}",
-                emitter.FormatType(method.Symbol.ReturnType),
-                emitter.BuildKernelManifestParameters(method),
-                CudaManifestFunctionKind.Defined))
-            .ToImmutableArray();
-        return new CudaModuleManifest(kernels, functions, [], [], []);
-    }
 }

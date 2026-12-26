@@ -225,8 +225,8 @@ internal static class CudaLoopAnalyzer
 
         var varName = induction.VariableName;
         var hasDuplicate = varName is not null && index.LoopVarCounts.GetValueOrDefault(varName) > 1;
-        var matchingRequest = FindRequest(requests, varName);
-        var hasDuplicateConflict = hasDuplicate && matchingRequest is not null;
+        var matchingRequest = FindRequest(requests, loop, varName);
+        var hasDuplicateConflict = hasDuplicate && matchingRequest is { LoopSyntax: null };
         var requestedOrder = matchingRequest?.Order ?? CudaLoopOrderKind.Default;
         var nextOuter = induction.VariableSymbol is not null ? outerInductionVars.Add(induction.VariableSymbol) : outerInductionVars;
 
@@ -487,20 +487,25 @@ internal static class CudaLoopAnalyzer
         var conflicts = ImmutableArray.CreateBuilder<CudaLoopOrderRequest>();
         foreach (var request in requests)
         {
-            if (loopVarCounts.GetValueOrDefault(request.VariableName) > 1)
+            if (request.LoopSyntax is null && loopVarCounts.GetValueOrDefault(request.VariableName) > 1)
                 conflicts.Add(request);
         }
 
         return conflicts.ToImmutable();
     }
 
-    private static CudaLoopOrderRequest? FindRequest(IReadOnlyList<CudaLoopOrderRequest> requests, string? varName)
+    private static CudaLoopOrderRequest? FindRequest(IReadOnlyList<CudaLoopOrderRequest> requests, ILoopOperation loop, string? varName)
     {
+        foreach (var request in requests)
+        {
+            if (request.LoopSyntax is not null && ReferenceEquals(request.LoopSyntax, loop.Syntax))
+                return request;
+        }
         if (varName is null)
             return null;
         foreach (var request in requests)
         {
-            if (string.Equals(request.VariableName, varName, StringComparison.Ordinal))
+            if (request.LoopSyntax is null && string.Equals(request.VariableName, varName, StringComparison.Ordinal))
                 return request;
         }
 

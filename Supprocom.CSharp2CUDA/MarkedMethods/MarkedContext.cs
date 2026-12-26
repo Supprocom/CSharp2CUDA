@@ -81,8 +81,7 @@ internal sealed class MarkedContext(
         ImmutableArray<MarkedParam> parameters,
         MarkedReturnKind returnKind,
         ITypeSymbol? returnElementType,
-        ImmutableArray<MarkedTupleField> tupleFields,
-        ImmutableDictionary<string, CudaLoopOrder> loopOrders)
+        ImmutableArray<MarkedTupleField> tupleFields)
     {
         public IMethodSymbol Symbol { get; } = symbol;
         public MethodDeclarationSyntax Syntax { get; } = syntax;
@@ -93,7 +92,9 @@ internal sealed class MarkedContext(
         public MarkedReturnKind ReturnKind { get; } = returnKind;
         public ITypeSymbol? ReturnElementType { get; } = returnElementType;
         public ImmutableArray<MarkedTupleField> TupleFields { get; } = tupleFields;
-        public ImmutableDictionary<string, CudaLoopOrder> LoopOrders { get; } = loopOrders;
+        public HashSet<SyntaxNode> AnyOrderLoops { get; } = [];
+        public Dictionary<SyntaxNode, int?> UnrollPragmas { get; } = [];
+        public HashSet<StatementSyntax> DirectiveStatements { get; } = [];
         public HashSet<IMethodSymbol> Callees { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<ISymbol> UsedStaticSymbols { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<int> WrittenParamIndices { get; } = [];

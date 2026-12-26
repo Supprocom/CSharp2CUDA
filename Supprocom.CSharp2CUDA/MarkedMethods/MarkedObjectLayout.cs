@@ -655,7 +655,7 @@ internal static class MarkedObjectLayout
     }
 
     private static MarkedMethodPlan CreateOwnerDummy(IMethodSymbol sym, SemanticModel model, MarkedClassPlan owner) =>
-        new(sym, SyntaxFactory.MethodDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)), sym.Name), model, sym.Name, false, [], MarkedReturnKind.Void, null, [], ImmutableDictionary<string, CudaLoopOrder>.Empty)
+        new(sym, SyntaxFactory.MethodDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)), sym.Name), model, sym.Name, false, [], MarkedReturnKind.Void, null, [])
         {
             IsInstanceMember = true,
             OwnerClass = owner
@@ -795,7 +795,7 @@ internal static class MarkedObjectLayout
         var clone = new MarkedMethodPlan(
             template.Symbol, template.Syntax, template.Model, emitted, isEntryPoint: false,
             paramBuilder.MoveToImmutable(), template.ReturnKind, template.ReturnElementType,
-            template.TupleFields, template.LoopOrders)
+            template.TupleFields)
         {
             SpecializationKey = key,
             UsesError = template.UsesError,
@@ -805,6 +805,12 @@ internal static class MarkedObjectLayout
             WritesAnyStatic = template.WritesAnyStatic,
             ForceSingleThread = usesListRef
         };
+        foreach (var loop in template.AnyOrderLoops)
+            clone.AnyOrderLoops.Add(loop);
+        foreach (var (loop, count) in template.UnrollPragmas)
+            clone.UnrollPragmas[loop] = count;
+        foreach (var dir in template.DirectiveStatements)
+            clone.DirectiveStatements.Add(dir);
         foreach (var c in template.Callees)
             clone.Callees.Add(c);
         foreach (var s in template.UsedStaticSymbols)

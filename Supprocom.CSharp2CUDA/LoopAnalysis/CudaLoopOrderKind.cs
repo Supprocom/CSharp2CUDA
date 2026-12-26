@@ -1,6 +1,6 @@
 namespace Supprocom.CSharp2CUDA.LoopAnalysis;
 
-/// <summary>Requested execution order for a loop, matching future <c>[CudaLoop]</c> semantics.</summary>
+/// <summary>Requested execution order for a loop, driven by <c>Cuda.AnyOrder()</c>.</summary>
 internal enum CudaLoopOrderKind
 {
     Default = 0,

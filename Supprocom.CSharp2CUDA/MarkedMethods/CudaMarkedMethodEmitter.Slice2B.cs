@@ -431,6 +431,7 @@ internal sealed partial class CudaMarkedMethodEmitter
     {
         var outerIdx = FormatCollapsedOuterIndex(stepVar, nInner, outerStep);
         var innerIdx = FormatCollapsedInnerIndex(stepVar, nInner, innerStep);
+        EmitPendingUnrollPragma(state, indent);
         state.Body.Append(indent).Append("for (long long ").Append(stepVar).Append(" = csharp2cuda_thread(); ").Append(stepVar).Append(" < ").Append(total).Append("; ").Append(stepVar).Append(" += csharp2cuda_threads())").Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
         if (guardWithMinStep)
@@ -622,6 +623,7 @@ internal sealed partial class CudaMarkedMethodEmitter
             ? "csharp2cuda_thread()"
             : $"(csharp2cuda_thread() * ({stepExpr}))";
 
+        EmitPendingUnrollPragma(state, indent);
         state.Body.Append(indent).Append("for (long long ").Append(stepVar).Append(" = (long long)(").Append(startExpr).Append(") + ").Append(startOff).Append("; ").Append(stepVar).Append(" < (long long)(").Append(endExpr).Append("); ").Append(stepVar).Append(" += ").Append(stride).Append(')').Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
         if (guardWithMinStep)

@@ -54,7 +54,7 @@ internal static class CudaLoopDependenceAnalyzer
                 requestedOrder,
                 CudaLoopExecutionMode.SequentialWithFinding,
                 CudaLoopDiagnosticKind.DuplicateLoopVariableConflict,
-                $"Multiple loops use variable '{loopVar}'. Rename one of the loops before applying [CudaLoop(\"{loopVar}\", ...)].",
+                $"Multiple loops use variable '{loopVar}'. Put Cuda.AnyOrder(); directly before the specific loop instead.",
                 AllowsFreeOrderFloatingPointSum: false,
                 reasons);
         }
@@ -116,7 +116,7 @@ internal static class CudaLoopDependenceAnalyzer
         var primary = reasons.FirstOrDefault(static r => r.VerdictContribution == CudaLoopVerdict.PossibleNotProven)
             ?? reasons.FirstOrDefault();
         var message = primary?.Message
-            ?? $"The loop over '{loopVar}' runs in order, because independence could not be proven. Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if safe, or CudaLoopOrder.AsWritten to silence this finding.";
+            ?? $"The loop over '{loopVar}' runs in order, because independence could not be proven. Put Cuda.AnyOrder(); before the loop when its steps do not conflict.";
         return new CudaLoopDependenceResult(
             CudaLoopVerdict.PossibleNotProven,
             order,
@@ -186,7 +186,7 @@ internal static class CudaLoopDependenceAnalyzer
             ?? reasons.FirstOrDefault();
         var symName = conflict?.SymbolNames.FirstOrDefault() ?? loopVar;
         var line = conflict?.SourceLine ?? 0;
-        var conflictMsg = $"'{symName}' needs its value from the step before (line {line}), so the loop over '{loopVar}' can't run in any order. Remove [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)].";
+        var conflictMsg = $"'{symName}' needs its value from the step before (line {line}), so the loop over '{loopVar}' can't run in any order. Remove Cuda.AnyOrder().";
         return new CudaLoopDependenceResult(
             CudaLoopVerdict.LoopCarriedDependency,
             order,
@@ -211,7 +211,7 @@ internal static class CudaLoopDependenceAnalyzer
             shouldEmit062 ? CudaLoopExecutionMode.SequentialWithFinding : CudaLoopExecutionMode.SequentialQuiet,
             shouldEmit062 ? CudaLoopDiagnosticKind.Cs2Cuda062FloatingPointSumOrder : CudaLoopDiagnosticKind.None,
             shouldEmit062
-                ? $"The loop over '{loopVar}' adds '{sumName}' in C#'s order, which is slower than a free order. [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] allows a free order: the last digits can then differ from C#. CudaLoopOrder.AsWritten keeps C#'s order without this finding."
+                ? $"The loop over '{loopVar}' adds '{sumName}' in C#'s order, which is slower than a free order. Cuda.AnyOrder(); before the loop allows a free order: the last digits can then differ from C#."
                 : null,
             AllowsFreeOrderFloatingPointSum: false,
             reasons);
@@ -569,10 +569,10 @@ internal static class CudaLoopDependenceAnalyzer
             write.SourceLine,
             isCompoundRmw
                 ? $"The loop over '{loopVar}' runs in order, because '{write.BaseSymbol.Name}' is read and written at indirect index '{idxLabel}' (line {write.SourceLine})."
-                : $"The loop over '{loopVar}' runs in order, because two steps may write the same place in '{write.BaseSymbol.Name}'. Give each step its own place, or, if '{idxLabel}' never holds a number twice, add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)]. To keep the order without this finding, use CudaLoopOrder.AsWritten.",
+                : $"The loop over '{loopVar}' runs in order, because two steps may write the same place in '{write.BaseSymbol.Name}'. Give each step its own place, or, if '{idxLabel}' never holds a number twice, put Cuda.AnyOrder(); before the loop.",
             isCompoundRmw
                 ? $"Give each step its own slot in '{write.BaseSymbol.Name}' instead of updating '{idxLabel}'."
-                : $"Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if '{idxLabel}' has unique indices."));
+                : $"Put Cuda.AnyOrder(); before the loop if '{idxLabel}' has unique indices."));
     }
 
     private static void CheckSameStoragePair(
@@ -596,8 +596,8 @@ internal static class CudaLoopDependenceAnalyzer
                 [write.BaseSymbol],
                 [write.BaseSymbol.Name],
                 other.SourceLine,
-                $"The loop over '{loopVar}' runs in order, because steps read pivot slices of '{write.BaseSymbol.Name}' that other steps may write. Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if the data guarantees safety.",
-                $"Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if pivot updates do not affect results."));
+                $"The loop over '{loopVar}' runs in order, because steps read pivot slices of '{write.BaseSymbol.Name}' that other steps may write. Put Cuda.AnyOrder(); before the loop if the data guarantees safety.",
+                $"Put Cuda.AnyOrder(); before the loop if pivot updates do not affect results."));
             return;
         }
 
@@ -640,8 +640,8 @@ internal static class CudaLoopDependenceAnalyzer
             [write.BaseSymbol, other.BaseSymbol],
             [write.BaseSymbol.Name, other.BaseSymbol.Name],
             other.SourceLine,
-            $"The loop over '{loopVar}' runs in order, because {detail}. Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if they cannot overlap, or CudaLoopOrder.AsWritten to silence this finding.",
-            $"Use separate buffers for '{write.BaseSymbol.Name}' and '{other.BaseSymbol.Name}', or add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)]."));
+            $"The loop over '{loopVar}' runs in order, because {detail}. Put Cuda.AnyOrder(); before the loop if they cannot overlap.",
+            $"Use separate buffers for '{write.BaseSymbol.Name}' and '{other.BaseSymbol.Name}', or put Cuda.AnyOrder(); before the loop."));
     }
 
     private static void CheckUnresolvedAccesses(
@@ -688,7 +688,7 @@ internal static class CudaLoopDependenceAnalyzer
                 names,
                 call.SourceLine,
                 $"The loop runs in order, because '{call.DisplayName}' (line {call.SourceLine}) is unanalyzed or may write {writtenList}.",
-                $"Inline or mark '{call.DisplayName}' pure, or override with CudaLoopOrder if safe."));
+                $"Inline or mark '{call.DisplayName}' pure, or put Cuda.AnyOrder(); before the loop if safe."));
         }
     }
 

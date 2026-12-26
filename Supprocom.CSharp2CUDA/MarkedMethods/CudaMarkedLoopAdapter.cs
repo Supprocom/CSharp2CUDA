@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -8,21 +9,41 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 /// <summary>
 /// Bridges <see cref="CudaLoopAnalyzer"/> (single source of truth for loop verdicts, nesting,
-/// exception rounds, and <c>[CudaLoop]</c> diagnostics) into <c>MarkedMethods/</c>.
+/// exception rounds, and <c>Cuda.AnyOrder()</c>/<c>Cuda.Unroll()</c> directives) into <c>MarkedMethods/</c>.
 /// </summary>
 internal static class CudaMarkedLoopAdapter
 {
+    private const string AnyOrderPlacementError = "Cuda.AnyOrder must stand directly before a loop, once";
+    private const string UnrollPlacementError = "Cuda.Unroll must stand directly before a loop, once";
+    private const string UnrollArgumentError = "Cuda.Unroll takes no argument or a constant of 1 or more";
+
+    private sealed class PendingDirectives
+    {
+        public Location? AnyOrderLocation { get; set; }
+        public bool HasUnroll { get; set; }
+        public int? UnrollCount { get; set; }
+        public Location? UnrollLocation { get; set; }
+        public bool UnrollInvalidArg { get; set; }
+    }
+
+    public static bool IsCudaLoopDirectiveMethod(IMethodSymbol symbol) =>
+        string.Equals(symbol.ContainingType?.Name, "Cuda", StringComparison.Ordinal) &&
+        symbol.ContainingType?.ContainingNamespace is
+        {
+            Name: "CSharp2CUDA",
+            ContainingNamespace: { Name: "Supprocom", ContainingNamespace.IsGlobalNamespace: true }
+        } &&
+        symbol.Name is "AnyOrder" or "Unroll";
+
     public static void Analyze(MarkedMethodPlan method, MarkedContext context)
     {
         if (method.Syntax.Body is null && method.Syntax.ExpressionBody is null)
             return;
 
-        var requests = method.LoopOrders
-            .Select(static kvp => new CudaLoopOrderRequest(
-                kvp.Key,
-                kvp.Value == CudaLoopOrder.Any ? CudaLoopOrderKind.Any : CudaLoopOrderKind.AsWritten))
-            .ToList();
+        if (method.Syntax.Body is { } directiveBody)
+            ScanAndValidateLoopDirectives(directiveBody, method, context, emitDiagnostics: method.SpecializationKey is null);
 
+        var requests = BuildOrderRequests(method);
         var result = CudaLoopAnalyzer.AnalyzeMethod(method.Symbol, method.Model, requests);
         method.LoopAnalysis = result;
 
@@ -31,7 +52,7 @@ internal static class CudaMarkedLoopAdapter
             context.Diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.UnsupportedSyntax,
                 method.Syntax.Identifier.GetLocation(),
-                $"duplicate loop variable '{conflict.VariableName}' referenced by [CudaLoop]"));
+                $"multiple loops use variable '{conflict.VariableName}'"));
         }
 
         if (method.Syntax.Body is { } body)
@@ -49,6 +70,204 @@ internal static class CudaMarkedLoopAdapter
 
         PredictEmissionFlags(method, result, context);
     }
+
+    private static List<CudaLoopOrderRequest> BuildOrderRequests(MarkedMethodPlan method)
+    {
+        var requests = new List<CudaLoopOrderRequest>(method.AnyOrderLoops.Count);
+        foreach (var loopSyntax in method.AnyOrderLoops)
+        {
+            var line = loopSyntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            requests.Add(new CudaLoopOrderRequest(string.Empty, CudaLoopOrderKind.Any, line, loopSyntax));
+        }
+        return requests;
+    }
+
+    private static void ScanAndValidateLoopDirectives(
+        BlockSyntax rootBody,
+        MarkedMethodPlan method,
+        MarkedContext context,
+        bool emitDiagnostics)
+    {
+        ScanDirectiveStatementList(rootBody.Statements, method, context, emitDiagnostics);
+        foreach (var node in rootBody.DescendantNodes())
+        {
+            if (node is BlockSyntax block)
+                ScanDirectiveStatementList(block.Statements, method, context, emitDiagnostics);
+            else if (node is SwitchSectionSyntax section)
+                ScanDirectiveStatementList(section.Statements, method, context, emitDiagnostics);
+            else if (node is ExpressionStatementSyntax exprStmt &&
+                     exprStmt.Parent is not (BlockSyntax or SwitchSectionSyntax) &&
+                     TryMatchCudaLoopDirective(exprStmt, method.Model, out _, out var isAnyOrder))
+            {
+                method.DirectiveStatements.Add(exprStmt);
+                if (emitDiagnostics)
+                    ReportDirectiveError(context, exprStmt.GetLocation(), isAnyOrder ? AnyOrderPlacementError : UnrollPlacementError);
+            }
+        }
+    }
+
+    private static void ScanDirectiveStatementList(
+        SyntaxList<StatementSyntax> statements,
+        MarkedMethodPlan method,
+        MarkedContext context,
+        bool emitDiagnostics)
+    {
+        var pending = new PendingDirectives();
+        foreach (var statement in statements)
+        {
+            if (TryMatchCudaLoopDirective(statement, method.Model, out var inv, out var isAnyOrder))
+            {
+                method.DirectiveStatements.Add(statement);
+                if (isAnyOrder)
+                    HandleAnyOrderDirective(statement, inv, pending, context, emitDiagnostics);
+                else
+                    HandleUnrollDirective(statement, inv, method.Model, pending, context, emitDiagnostics);
+                continue;
+            }
+            if (IsLoopStatement(statement))
+                ConsumePendingForLoop(statement, pending, method);
+            else
+                FlushPendingDirectives(pending, context, emitDiagnostics);
+        }
+        FlushPendingDirectives(pending, context, emitDiagnostics);
+    }
+
+    private static void HandleAnyOrderDirective(
+        StatementSyntax statement,
+        InvocationExpressionSyntax invocation,
+        PendingDirectives pending,
+        MarkedContext context,
+        bool emitDiagnostics)
+    {
+        if (pending.AnyOrderLocation is not null || invocation.ArgumentList.Arguments.Count != 0)
+        {
+            if (emitDiagnostics)
+                ReportDirectiveError(context, statement.GetLocation(), AnyOrderPlacementError);
+            return;
+        }
+        pending.AnyOrderLocation = statement.GetLocation();
+    }
+
+    private static void HandleUnrollDirective(
+        StatementSyntax statement,
+        InvocationExpressionSyntax invocation,
+        SemanticModel model,
+        PendingDirectives pending,
+        MarkedContext context,
+        bool emitDiagnostics)
+    {
+        if (pending.HasUnroll)
+        {
+            if (emitDiagnostics)
+                ReportDirectiveError(context, statement.GetLocation(), UnrollPlacementError);
+            return;
+        }
+        pending.HasUnroll = true;
+        pending.UnrollLocation = statement.GetLocation();
+        var argCount = invocation.ArgumentList.Arguments.Count;
+        if (argCount == 0)
+        {
+            pending.UnrollCount = null;
+            pending.UnrollInvalidArg = false;
+            return;
+        }
+        if (argCount == 1 && TryGetConstantPositiveInt(invocation.ArgumentList.Arguments[0].Expression, model, out var count))
+        {
+            pending.UnrollCount = count;
+            pending.UnrollInvalidArg = false;
+            return;
+        }
+        pending.UnrollInvalidArg = true;
+        if (emitDiagnostics)
+            ReportDirectiveError(context, statement.GetLocation(), UnrollArgumentError);
+    }
+
+    private static void ConsumePendingForLoop(StatementSyntax loop, PendingDirectives pending, MarkedMethodPlan method)
+    {
+        if (pending.AnyOrderLocation is not null)
+        {
+            method.AnyOrderLoops.Add(loop);
+            pending.AnyOrderLocation = null;
+        }
+        if (pending.HasUnroll)
+        {
+            if (!pending.UnrollInvalidArg)
+                method.UnrollPragmas[loop] = pending.UnrollCount;
+            pending.HasUnroll = false;
+            pending.UnrollCount = null;
+            pending.UnrollLocation = null;
+            pending.UnrollInvalidArg = false;
+        }
+    }
+
+    private static void FlushPendingDirectives(PendingDirectives pending, MarkedContext context, bool emitDiagnostics)
+    {
+        if (pending.AnyOrderLocation is { } anyLoc)
+        {
+            if (emitDiagnostics)
+                ReportDirectiveError(context, anyLoc, AnyOrderPlacementError);
+            pending.AnyOrderLocation = null;
+        }
+        if (pending.HasUnroll)
+        {
+            if (emitDiagnostics && !pending.UnrollInvalidArg && pending.UnrollLocation is { } unrollLoc)
+                ReportDirectiveError(context, unrollLoc, UnrollPlacementError);
+            pending.HasUnroll = false;
+            pending.UnrollCount = null;
+            pending.UnrollLocation = null;
+            pending.UnrollInvalidArg = false;
+        }
+    }
+
+    private static bool TryMatchCudaLoopDirective(
+        StatementSyntax stmt,
+        SemanticModel model,
+        out InvocationExpressionSyntax invocation,
+        out bool isAnyOrder)
+    {
+        invocation = null!;
+        isAnyOrder = false;
+        if (stmt is not ExpressionStatementSyntax { Expression: InvocationExpressionSyntax inv } ||
+            model.GetSymbolInfo(inv).Symbol is not IMethodSymbol sym ||
+            !IsCudaLoopDirectiveMethod(sym))
+        {
+            return false;
+        }
+        invocation = inv;
+        isAnyOrder = string.Equals(sym.Name, "AnyOrder", StringComparison.Ordinal);
+        return true;
+    }
+
+    private static bool IsLoopStatement(StatementSyntax stmt) =>
+        stmt is ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax;
+
+    private static bool TryGetConstantPositiveInt(ExpressionSyntax expr, SemanticModel model, out int count)
+    {
+        count = 0;
+        var constant = model.GetConstantValue(expr);
+        if (!constant.HasValue || constant.Value is null)
+            return false;
+        long value;
+        switch (constant.Value)
+        {
+            case sbyte v: value = v; break;
+            case byte v: value = v; break;
+            case short v: value = v; break;
+            case ushort v: value = v; break;
+            case int v: value = v; break;
+            case uint v: value = v; break;
+            case long v: value = v; break;
+            case ulong v when v <= long.MaxValue: value = (long)v; break;
+            default: return false;
+        }
+        if (value < 1 || value > int.MaxValue)
+            return false;
+        count = (int)value;
+        return true;
+    }
+
+    private static void ReportDirectiveError(MarkedContext context, Location location, string message) =>
+        context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidUnroll, location, message));
 
     public static void PropagateLoopFlagsFixpoint(MarkedContext context)
     {
@@ -459,14 +678,21 @@ internal static class CudaMarkedLoopAdapter
         var sym = method.Model.GetSymbolInfo(id).Symbol;
         if (sym is IParameterSymbol paramSym)
         {
-            return method.Parameters.Any(p =>
-                SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym) &&
-                p.Kind is MarkedParamKind.ReadOnlySequence or MarkedParamKind.WritableSequence);
+            foreach (var p in method.Parameters)
+            {
+                if (SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym) &&
+                    p.Kind is MarkedParamKind.ReadOnlySequence or MarkedParamKind.WritableSequence)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
         if (sym is IFieldSymbol { IsStatic: true } field)
             return context.Statics.TryGetValue(field, out var staticEntry) && staticEntry.IsArray;
         return sym is ILocalSymbol local &&
-               local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax
+               local.DeclaringSyntaxReferences.Length > 0 &&
+               local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax
                {
                    Initializer.Value: ArrayCreationExpressionSyntax { Type.RankSpecifiers.Count: 1 } ac
                } &&
@@ -631,7 +857,7 @@ internal static class CudaMarkedLoopAdapter
 
         foreach (var stmt in body.DescendantNodes().OfType<StatementSyntax>())
         {
-            if (stmt is not (ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax))
+            if (stmt is not (ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax))
                 continue;
             var line = stmt.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
             if (byLine.TryGetValue(line, out var matches) && matches.Count > 0)
@@ -647,57 +873,89 @@ internal static class CudaMarkedLoopAdapter
     {
         var location = FindLoopLocation(method, loop.SourceLine);
         var varName = loop.Induction.VariableName ?? "loop";
-        var primary = loop.Reasons.FirstOrDefault(r => r.VerdictContribution == loop.Verdict) ?? loop.Reasons.FirstOrDefault();
-        var symbolName = primary?.SymbolNames.FirstOrDefault() ?? primary?.Message ?? varName;
+        var primary = FindPrimaryReason(loop.Reasons, loop.Verdict);
+        var symbolName = primary is { SymbolNames.Length: > 0 } ? primary.SymbolNames[0] : primary?.Message ?? varName;
         var reasonText = primary?.Message ?? "the loop steps cannot be proven independent";
         var depLine = primary?.SourceLine > 0 ? primary.SourceLine : loop.SourceLine;
 
         switch (loop.DiagnosticKind)
         {
             case CudaLoopDiagnosticKind.Cs2Cuda052PossibleNotProven:
-                context.Diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.LoopNotProvenIndependent,
-                    location,
-                    varName,
-                    reasonText));
+                if (!IsWarningSuppressedAt(location, "CS2CUDA052"))
+                    context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.LoopNotProvenIndependent, location, varName, reasonText));
                 break;
 
             case CudaLoopDiagnosticKind.Cs2Cuda053LoopCarriedDependency:
-                context.Diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.LoopCarriedDependency,
-                    location,
-                    varName,
-                    symbolName,
-                    depLine));
+                context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.LoopCarriedDependency, location, varName, symbolName, depLine));
                 break;
 
             case CudaLoopDiagnosticKind.Cs2Cuda054OverrideConflict:
-                context.Diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.LoopOrderAnyConflict,
-                    location,
-                    symbolName,
-                    depLine,
-                    varName));
+                context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.LoopOrderAnyConflict, location, symbolName, depLine, varName));
                 break;
 
             case CudaLoopDiagnosticKind.Cs2Cuda062FloatingPointSumOrder:
-                var sumTarget = loop.KnownPatterns
-                    .FirstOrDefault(static p => p.ShouldEmitCs2Cuda062 && p.TargetName is not null)
-                    ?.TargetName ?? symbolName;
-                context.Diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.ExactOrderSumLoop,
-                    location,
-                    varName,
-                    sumTarget));
+                if (!IsWarningSuppressedAt(location, "CS2CUDA062"))
+                    context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ExactOrderSumLoop, location, varName, FindSumTarget(loop.KnownPatterns, symbolName)));
                 break;
 
             case CudaLoopDiagnosticKind.DuplicateLoopVariableConflict:
-                context.Diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.UnsupportedSyntax,
-                    location,
-                    $"duplicate loop variable '{varName}' referenced by [CudaLoop]"));
+                context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.UnsupportedSyntax, location, $"multiple loops use variable '{varName}'"));
                 break;
         }
+    }
+
+    private static CudaLoopDependencyReason? FindPrimaryReason(ImmutableArray<CudaLoopDependencyReason> reasons, CudaLoopVerdict verdict)
+    {
+        foreach (var reason in reasons)
+        {
+            if (reason.VerdictContribution == verdict)
+                return reason;
+        }
+        return reasons.Length > 0 ? reasons[0] : null;
+    }
+
+    private static string FindSumTarget(ImmutableArray<CudaKnownPatternMatch> patterns, string fallback)
+    {
+        foreach (var pattern in patterns)
+        {
+            if (pattern.ShouldEmitCs2Cuda062 && pattern.TargetName is not null)
+                return pattern.TargetName;
+        }
+        return fallback;
+    }
+
+    private static bool IsWarningSuppressedAt(Location location, string diagnosticId)
+    {
+        var tree = location.SourceTree;
+        if (tree is null)
+            return false;
+        var targetPos = location.SourceSpan.Start;
+        var suppressed = false;
+        foreach (var trivia in tree.GetRoot().DescendantTrivia(descendIntoTrivia: true))
+        {
+            if (trivia.SpanStart > targetPos)
+                break;
+            if (!trivia.IsKind(SyntaxKind.PragmaWarningDirectiveTrivia) ||
+                trivia.GetStructure() is not PragmaWarningDirectiveTriviaSyntax { IsActive: true } pragma)
+            {
+                continue;
+            }
+            if (MatchesPragmaId(pragma, diagnosticId))
+                suppressed = pragma.DisableOrRestoreKeyword.IsKind(SyntaxKind.DisableKeyword);
+        }
+        return suppressed;
+    }
+
+    private static bool MatchesPragmaId(PragmaWarningDirectiveTriviaSyntax pragma, string diagnosticId)
+    {
+        if (pragma.ErrorCodes.Count == 0)
+            return true;
+        foreach (var code in pragma.ErrorCodes)
+        {
+            if (string.Equals(code.ToString().Trim(), diagnosticId, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static Location FindLoopLocation(MarkedMethodPlan method, int line)
