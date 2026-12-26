@@ -10,7 +10,7 @@ using Supprocom.CSharp2CUDA.Emission;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
 
-internal sealed class CudaOperationLowerer(
+internal sealed partial class CudaOperationLowerer(
     CudaEmissionPlan plan,
     CudaFunctionPlan function,
     ImmutableArray<Diagnostic>.Builder diagnostics)
@@ -34,9 +34,12 @@ internal sealed class CudaOperationLowerer(
     public CudaFunctionBodyIr? Lower()
     {
         var body = LowerFunctionBody();
-        return body is null || rows.Count == 0
+        return body is null || (rows.Count == 0 && emulationSharedDeclarations.Count == 0)
             ? body
-            : new CudaFunctionBodyIr(body.Body with { Statements = [.. rows, .. body.Body.Statements] });
+            : new CudaFunctionBodyIr(body.Body with
+            {
+                Statements = [.. rows, .. emulationSharedDeclarations, .. body.Body.Statements]
+            });
     }
 
     private CudaFunctionBodyIr? LowerFunctionBody()
@@ -412,11 +415,16 @@ internal sealed class CudaOperationLowerer(
                  IsReadOnlyPointerExpression(initializerOperation));
             if (readOnlyPointer)
                 readOnlyPointerLocals.Add(local);
-            statements.Add(new CudaVariableDeclarationStatementIr(
+            var localTypeName = TryGetEmulationLocalTypeName(
+                local,
+                variable.Initializer?.Value,
+                declaration.Type.GetLocation()) ??
                 FormatType(
                     local.Type,
                     deepReadOnly || viewMutability == CudaViewMutability.ReadOnly || readOnlyPointer,
-                    declaration.Type.GetLocation()),
+                    declaration.Type.GetLocation());
+            statements.Add(new CudaVariableDeclarationStatementIr(
+                localTypeName,
                 plan.GetIdentifier(local),
                 initializer?.Value,
                 modifiers.Any(SyntaxKind.ConstKeyword),
@@ -1075,6 +1083,13 @@ internal sealed class CudaOperationLowerer(
     {
         if (field.Field.HasConstantValue)
         {
+            if (CudaEmulationMetadata.TryGetConstFieldCudaName(field.Field, out var constFieldName))
+            {
+                return ReferenceExpression(
+                    constFieldName,
+                    field.Field.Type,
+                    field.Syntax.GetLocation());
+            }
             if (field.Field.Type.TypeKind != TypeKind.Enum &&
                 !field.Field.Locations.Any(static location => location.IsInSource) &&
                 !plan.TryGetRuntimeField(field.Field, out _))
@@ -1135,7 +1150,8 @@ internal sealed class CudaOperationLowerer(
                     false,
                     field.Syntax.GetLocation()));
         }
-        if (!plan.TryGetIdentifier(field.Field, out var name))
+        if (!plan.TryGetIdentifier(field.Field, out var name) &&
+            !CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out name))
         {
             ReportUnsupported(field.Syntax);
             return InvalidExpression(field.Syntax.GetLocation());
@@ -1247,6 +1263,22 @@ internal sealed class CudaOperationLowerer(
 
     private CudaExpressionIr LowerProperty(IPropertyReferenceOperation property)
     {
+        if (CudaEmulationMetadata.TryGetBuiltInPropertyName(property.Property, out var builtInProperty))
+            return ReferenceExpression(builtInProperty, property.Type, property.Syntax.GetLocation());
+        if (property.Instance is not null && CudaEmulationMetadata.IsCLongValueProperty(property.Property))
+        {
+            var valuePrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+            var instance = Materialize(LowerOperation(property.Instance), valuePrefix).Code;
+            var castType = FormatType(property.Type!, false, property.Syntax.GetLocation());
+            return new CudaExpressionIr(
+                valuePrefix.ToImmutable(),
+                new CudaValueIr(
+                    $"(({castType})({instance}))",
+                    property.Type,
+                    CudaEffectIr.None,
+                    false,
+                    property.Syntax.GetLocation()));
+        }
         if (property.Syntax is MemberAccessExpressionSyntax member &&
             plan.TryGetDimensionReplacement(member, out var replacement))
         {
@@ -1684,7 +1716,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ? anonymous.Symbol
             : plan.InvokedMethod(invocation, function);
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
-        if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod))
+        if (CudaEmissionPlan.IsGeneratedRecordMember(targetMethod) &&
+            !CudaEmulationMetadata.IsEmulationNamedType(targetMethod.ContainingType))
         {
             if (string.Equals(targetMethod.Name, nameof(object.Equals), StringComparison.Ordinal) &&
                 invocation.Instance is not null &&
@@ -1717,6 +1750,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         if (call.Kind is CudaCallKind.Atomic or CudaCallKind.SignedInt64Atomic)
             return LowerAtomic(invocation, call);
+        if (CudaEmulationMetadata.IsEmulationCallKind(call.Kind))
+            return LowerEmulationInvocation(invocation, targetMethod, call, preserveReference);
         if (call.Kind == CudaCallKind.DynamicSharedView)
             return LowerDynamicSharedView(invocation);
         if (call.Kind is CudaCallKind.ArrayView or CudaCallKind.ReadOnlyArrayView)
@@ -2240,6 +2275,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             if (creation.Type is INamedTypeSymbol structure &&
                 creation.Constructor is { } constructor)
             {
+                if (TryLowerEmulationObjectCreation(creation, structure, out var emulationCreation))
+                    return emulationCreation;
                 var isRecordConstructor = !constructor.IsImplicitlyDeclared &&
                     CudaEmissionPlan.IsGeneratedRecordMember(constructor);
                 if (isRecordConstructor &&
@@ -2659,6 +2696,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ReportUnsupported(conversion.Syntax);
             return InvalidExpression(conversion.Syntax.GetLocation());
         }
+        if (TryLowerEmulationConversion(conversion, out var emulationConversion))
+            return emulationConversion;
         if (TryGetUserDefinedCall(conversion.OperatorMethod, out var conversionTarget, out var conversionCall))
         {
             return LowerUserDefinedCall(
@@ -5495,7 +5534,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 CudaEffectIr.Read,
                 field.Syntax.GetLocation());
         }
-        if (!plan.TryGetIdentifier(field.Field, out var name))
+        if (!plan.TryGetIdentifier(field.Field, out var name) &&
+            !CudaEmulationMetadata.TryGetVectorFieldName(field.Field, out name))
         {
             ReportUnsupported(field.Syntax);
             name = "csharp2cuda_invalid";

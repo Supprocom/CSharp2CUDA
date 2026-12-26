@@ -1140,7 +1140,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             instance = null;
         else
             instance = invocation.Instance;
-        var kind = plan.GetCallPlan(plan.ResolveMethod(method, frame))?.Kind;
+        var resolved = plan.ResolveMethod(method, frame);
+        var call = plan.GetCallPlan(resolved);
+        var kind = call?.Kind;
 
         var operands = new List<Operand>();
         if (instance is not null)
@@ -1159,6 +1161,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             return Atomic(invocation, operands);
         if (kind == CudaCallKind.Storage)
             return Unknown;
+        if (call is not null && CudaEmulationMetadata.IsEmulationCallKind(call.Kind))
+            return AnalyzeEmulationCall(invocation, resolved, call, operands);
         CheckIntrinsicWrite(invocation, kind, operands);
         if (TryGetBody(method, out var target))
         {
@@ -1233,6 +1237,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
         for (var index = 0; index < operands.Count; index++)
             operands[index] = operands[index] with { Value = Current(operands[index].Value, after[index]) };
+        if (creation.Constructor is { } atomicRefCtor && CudaEmulationMetadata.IsAtomicRefCtor(atomicRefCtor))
+            return AnalyzeAtomicRefCreation(creation, operands);
         if (creation.Constructor is { } constructor && TryGetBody(constructor, out var target))
         {
             var created = Get((frame.Symbol, creation.Syntax), ObjectKind.Temporary);
@@ -1254,6 +1260,169 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 .ToImmutableHashSet();
         }
         return External(operands, creation.Type, false);
+    }
+
+    private ImmutableHashSet<Entry> AnalyzeAtomicRefCreation(IObjectCreationOperation creation, List<Operand> operands)
+    {
+        for (var index = 0; index < operands.Count; index++)
+        {
+            if (creation.Arguments[index].Parameter?.Ordinal != 0)
+                continue;
+            var target = operands[index].Value;
+            if (target.Any(item => IsOwn(item.To.Object)))
+                Report(creation.Arguments[index].Value.Syntax);
+            CheckWrite(target, creation.Arguments[index].Value.Syntax);
+            return target;
+        }
+        return Nothing;
+    }
+
+    private ImmutableHashSet<Entry> AnalyzeEmulationCall(
+        IInvocationOperation invocation,
+        IMethodSymbol method,
+        CudaCallPlan call,
+        List<Operand> operands) => call.Kind switch
+        {
+            CudaCallKind.EmulationLaunch => Nothing,
+            CudaCallKind.EmulationShared or CudaCallKind.EmulationSharedArray or CudaCallKind.EmulationSharedDynamic =>
+                Unknown,
+            CudaCallKind.EmulationVolatileLoad => operands.Count > 0 ? Load(operands[0].Value) : Nothing,
+            CudaCallKind.EmulationVolatileStore => AnalyzeVolatileStore(invocation, operands),
+            CudaCallKind.EmulationAtomicRefMethod => AnalyzeAtomicRefMethod(invocation, call.Name, operands),
+            _ => AnalyzeEmulationPlainCall(invocation, method, call.Name, operands)
+        };
+
+    private ImmutableHashSet<Entry> AnalyzeVolatileStore(IInvocationOperation invocation, List<Operand> operands)
+    {
+        var target = FindOperand(invocation, operands, 0, out var targetOperand);
+        var value = FindOperand(invocation, operands, 1, out _);
+        CheckWrite(target, invocation.Syntax);
+        var contentType = targetOperand is { } targetOp ? Content(targetOp) : null;
+        WroteStruct(target, contentType);
+        WroteTargets(target, contentType);
+        Store(target, value);
+        return Nothing;
+    }
+
+    private ImmutableHashSet<Entry> AnalyzeAtomicRefMethod(
+        IInvocationOperation invocation,
+        string methodName,
+        List<Operand> operands)
+    {
+        if (operands.Count == 0)
+            return Nothing;
+        var target = operands[0].Value;
+        if (CudaEmulationMetadata.IsAtomicRefReadOnlyMethod(methodName))
+            return Load(target);
+        if (target.Any(item => IsOwn(item.To.Object)))
+            Report(invocation.Syntax);
+        CheckWrite(target, invocation.Syntax);
+        var contentType = Content(operands[0]);
+        WroteStruct(target, contentType);
+        WroteTargets(target, contentType);
+        var values = Nothing;
+        for (var index = 1; index < operands.Count; index++)
+        {
+            var parameter = invocation.Arguments[index - 1].Parameter;
+            if (parameter?.RefKind is RefKind.Ref or RefKind.Out)
+            {
+                CheckWrite(operands[index].Value, invocation.Arguments[index - 1].Value.Syntax);
+                var expectedType = Content(operands[index]);
+                WroteStruct(operands[index].Value, expectedType);
+                WroteTargets(operands[index].Value, expectedType);
+                Store(operands[index].Value, Unknown);
+            }
+            else
+            {
+                values = values.Union(operands[index].Value);
+            }
+        }
+        Store(target, values);
+        return CanHold(invocation.Type) ? Load(target) : Nothing;
+    }
+
+    private ImmutableHashSet<Entry> AnalyzeEmulationPlainCall(
+        IInvocationOperation invocation,
+        IMethodSymbol method,
+        string callName,
+        List<Operand> operands)
+    {
+        if (string.Equals(callName, "__builtin_assume_aligned", StringComparison.Ordinal) && method.ReturnsByRef)
+            return operands.Count > 0 ? operands[0].Value : Nothing;
+        if (CudaEmulationMetadata.IsReadOnlyLoad(callName))
+            return operands.Count > 0 ? Load(operands[0].Value) : Nothing;
+        if (CudaEmulationMetadata.IsAddressSpacePredicate(callName))
+            return Nothing;
+        if (CudaEmulationMetadata.IsAtomicLoad(callName))
+            return AnalyzeEmulationAtomicLoad(invocation, callName, operands);
+
+        var isMutatingAtomic = CudaEmulationMetadata.IsMutatingAtomicTargetCall(callName);
+        var first = invocation.Instance is null ? 0 : 1;
+        for (var index = 0; index < invocation.Arguments.Length; index++)
+        {
+            var argument = invocation.Arguments[index];
+            var operand = operands[first + index];
+            if (argument.Parameter is not { } parameter)
+                continue;
+            if (isMutatingAtomic && parameter.Ordinal == 0 && operand.Value.Any(item => IsOwn(item.To.Object)))
+                Report(argument.Value.Syntax);
+            if (CudaEmulationMetadata.IsWrittenRefParameter(callName, parameter))
+            {
+                CheckWrite(operand.Value, argument.Value.Syntax);
+                var contentType = Content(operand);
+                WroteStruct(operand.Value, contentType);
+                WroteTargets(operand.Value, contentType);
+                Store(operand.Value, Unknown);
+            }
+        }
+        CheckComparingCall(invocation.TargetMethod, operands, invocation.Syntax);
+        return External(operands, invocation.Type, method.ReturnsByRef || method.ReturnsByRefReadonly);
+    }
+
+    private ImmutableHashSet<Entry> AnalyzeEmulationAtomicLoad(
+        IInvocationOperation invocation,
+        string callName,
+        List<Operand> operands)
+    {
+        var address = FindOperand(invocation, operands, 0, out _);
+        if (address.Any(item => IsOwn(item.To.Object)))
+        {
+            var addressArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0);
+            Report(addressArg?.Value.Syntax ?? invocation.Syntax);
+        }
+        var loaded = Load(address);
+        if (string.Equals(callName, "__nv_atomic_load", StringComparison.Ordinal))
+        {
+            var ret = FindOperand(invocation, operands, 1, out var retOperand);
+            var retArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 1);
+            CheckWrite(ret, retArg?.Value.Syntax ?? invocation.Syntax);
+            var retType = retOperand is { } retOp ? Content(retOp) : null;
+            WroteStruct(ret, retType);
+            WroteTargets(ret, retType);
+            Store(ret, loaded);
+            return Nothing;
+        }
+        return loaded;
+    }
+
+    private static ImmutableHashSet<Entry> FindOperand(
+        IInvocationOperation invocation,
+        List<Operand> operands,
+        int ordinal,
+        out Operand? matched)
+    {
+        var first = invocation.Instance is null ? 0 : 1;
+        for (var index = 0; index < invocation.Arguments.Length; index++)
+        {
+            if (invocation.Arguments[index].Parameter?.Ordinal == ordinal)
+            {
+                var found = operands[first + index];
+                matched = found;
+                return found.Value;
+            }
+        }
+        matched = null;
+        return Nothing;
     }
 
     private void CheckWrite(ImmutableHashSet<Entry> address, SyntaxNode syntax)

@@ -43,6 +43,26 @@ internal sealed class CudaModuleEmitter(
             sections.Add(EmitFunction(function));
 
         // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
+        AddHelpersAndHeaders(sections, functions, structures);
+
+        var source = string.Join(
+            options.NewLine + options.NewLine,
+            sections.Select(static section => section.Source));
+        var sourceMap = CombineSourceMaps(sections);
+        var entryPoints = plan.Functions
+            .Where(static function => function.Kind == CudaFunctionKind.Global)
+            .Select(static function => new CudaEntryPoint(
+                function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                function.EmittedName))
+            .ToImmutableArray();
+        return new CudaModuleEmission(source, entryPoints, sourceMap);
+    }
+
+    private void AddHelpersAndHeaders(
+        List<CudaModuleSection> sections,
+        CudaFunctionPlan[] functions,
+        CudaStructPlan[] structures)
+    {
         var helpers = new List<CudaModuleSection>();
         if (functions.Length > 0)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
@@ -61,18 +81,20 @@ internal sealed class CudaModuleEmitter(
         if (plan.UsesGlobalTimer)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
         sections.InsertRange(0, helpers);
+        AddConditionalHeaders(sections);
+    }
 
-        var source = string.Join(
-            options.NewLine + options.NewLine,
-            sections.Select(static section => section.Source));
-        var sourceMap = CombineSourceMaps(sections);
-        var entryPoints = plan.Functions
-            .Where(static function => function.Kind == CudaFunctionKind.Global)
-            .Select(static function => new CudaEntryPoint(
-                function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
-                function.EmittedName))
-            .ToImmutableArray();
-        return new CudaModuleEmission(source, entryPoints, sourceMap);
+    private void AddConditionalHeaders(List<CudaModuleSection> sections)
+    {
+        var headers = new List<CudaModuleSection>();
+        if (plan.UsesHalfHeader)
+            headers.Add(CudaModuleSection.Raw("#include <cuda_fp16.h>"));
+        if (plan.UsesBFloat16Header)
+            headers.Add(CudaModuleSection.Raw("#include <cuda_bf16.h>"));
+        if (plan.UsesCudaAtomicHeader)
+            headers.Add(CudaModuleSection.Raw("#include <cuda/atomic>"));
+        if (headers.Count > 0)
+            sections.InsertRange(0, headers);
     }
 
     private void AddMathHelpers(List<CudaModuleSection> helpers)

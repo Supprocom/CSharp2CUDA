@@ -251,6 +251,13 @@ internal sealed class CudaCppBodyEmitter(
                     .Append(storage.Name)
                     .Append("[]");
                 break;
+            case CudaStorageKind.DynamicSharedArray:
+                output.Append("extern __shared__ ")
+                    .Append(storage.ElementTypeName)
+                    .Append(' ')
+                    .Append(storage.Name)
+                    .Append("[]");
+                break;
             default:
                 throw new InvalidOperationException(
                     $"Unknown CUDA storage kind '{storage.Kind}'.");
