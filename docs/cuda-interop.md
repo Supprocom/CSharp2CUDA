@@ -93,18 +93,19 @@ private static unsafe double Sum([CudaReadOnly] double* values, int count)
   `[CudaReadOnly]`). Non-pointer parameters report `CS2CUDA065`.
 - **`Cuda.Unroll()` / `Cuda.Unroll(int count)`** directly before a `for`,
   `foreach`, `while`, or `do` loop emits `#pragma unroll` or `#pragma unroll <count>`
-  (`count >= 0` compile-time constant). Misuse reports `CS2CUDA066`. Both
+  (`count >= 1` compile-time constant). Misuse reports `CS2CUDA066`. Both
   methods are no-ops on the CPU.
 - **`[CudaLaunchBounds]`** (1–3 positive arguments) and
   **`[CudaMaxRegisters]`** emit `__launch_bounds__(...)` and `__maxnreg__(...)`
   on `[CudaGlobal]` kernels (mutually exclusive).
 - **`[ClusterDims]`** (0–3 arguments) emits `__cluster_dims__()` or
   `__cluster_dims__(x, y, z)` on non-tile `[CudaGlobal]` kernels.
-- **`[CudaGridConstant]`** on an `in` parameter of a `[CudaGlobal]` kernel
-  emits `const __grid_constant__ T name` (or `T* const __grid_constant__ name`
-  for pointers). Misuse reports `CS2CUDA068`.
-- **`[CudaInline(CudaInlining.Never | Always | Hint)]`** emits `__noinline__`,
-  `__forceinline__`, or `__inline_hint__` on `[CudaDevice]` methods.
+- An **`in` parameter** on a `[CudaGlobal]` kernel emits
+  `const __grid_constant__ T name` (or `T* const __grid_constant__ name` for
+  pointers).
+- **`[MethodImpl(MethodImplOptions.NoInlining | AggressiveInlining)]`** emits
+  `__noinline__` or `__forceinline__`, and **`[CudaInlineHint]`** emits
+  `__inline_hint__`, on `[CudaDevice]` methods.
 - **`[CudaNvPure]`** emits `__nv_pure__` on `[CudaDevice]` methods;
   **`[CudaNvAbi(PreserveData = ..., PreserveControl = ...)]`** emits
   `#pragma nv_abi ...` above `[CudaDevice]` methods;
@@ -122,11 +123,11 @@ private static unsafe double Sum([CudaReadOnly] double* values, int count)
 
 ## File-scope device, managed, constant, and tile variables
 
-Declare file-scope static unmanaged scalars or `static readonly` fixed-length
-arrays with:
-- **`[CudaDeviceMemory]`** → `__device__`
+Declare file-scope static unmanaged scalars or fixed-length arrays (including
+initialized arrays) with:
+- **`[CudaDeviceMemory]`** → `__device__` (supports initialized arrays)
 - **`[CudaManaged]`** → `__device__ __managed__` (scalars cannot be `readonly`)
-- **`[CudaConstantMemory]`** → `__constant__` (writes refused with `CS2CUDA031`)
+- **`[CudaConstant]`** → `__constant__` (supports `Length`, initialized arrays, and scalars; writes refused with `CS2CUDA031`)
 - **`[CudaTileMemory]`** → `__tile__`
 
 Invalid declarations report `CS2CUDA069`.

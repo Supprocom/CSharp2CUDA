@@ -55,7 +55,7 @@ class. A local function cannot be a kernel.
 ## Scalar framework mappings
 
 The compiler recognizes supported framework members by exact Roslyn symbol,
-not by text name. Alongside the existing math surface, 0.3.1 supports the
+not by text name. Alongside the existing math surface, CSharp2CUDA supports the
 applicable portable integral overloads of `Math.Abs`, `Math.Min`, `Math.Max`,
 `Math.Clamp`, and `Math.Sign`; `MathF.E`, `MathF.PI`, and `MathF.Tau`; and the
 portable overloads of `BitOperations.IsPow2` and
@@ -209,10 +209,10 @@ Placing `[TranspileToCUDA]` directly on an ordinary `static` method translates
 the whole method into a CUDA kernel without writing a manual `[CudaGlobal]`
 adapter:
 
-- **Parallel loops and `[CudaLoop]`:** Proven-independent loops run across
-  threads with cooperative waiting. `[CudaLoop("var", CudaLoopOrder.Any)]`
-  allows free ordering; `CudaLoopOrder.AsWritten` keeps sequential order.
-  See [Getting started](getting-started.md) for the loop diagnostics.
+- **Parallel loops and `Cuda.AnyOrder()`:** Proven-independent loops run
+  across threads with cooperative waiting. `Cuda.AnyOrder();` directly before
+  a loop says its steps do not conflict. See [Getting started](getting-started.md)
+  for the loop diagnostics and suppression pragma.
 - **Parallel patterns and exact sums:** Reductions, prefix sums, min/max, and
   safe loop rewrites are recognized automatically. Floating-point sum loops
   preserve C#'s exact addition order by default. Checked integer sums preserve
