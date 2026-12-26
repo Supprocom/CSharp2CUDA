@@ -10,7 +10,6 @@ Install the .NET 10 SDK. Use Visual Studio 2026 or the `dotnet` command when you
 You do not need the CUDA toolkit to translate C# source. You need a CUDA toolchain later when you compile and run the generated `.cu` file.
 
 Add the `Supprocom.CSharp2CUDA` package to a .NET 10 project.
-Version 0.3.9 supplies the file APIs and build integration in this guide.
 
 Add the package directly to each project that uses automatic build transpilation.
 
@@ -61,14 +60,14 @@ internal static unsafe class HelloCuda
     [CudaGlobal(Name = "hello_kernel")]
     private static void Kernel(int* output)
     {
-        output[0] = Add(Cuda.ThreadIdx.X, 1);
+        output[Cuda.ThreadIdx.X] = Add(Cuda.ThreadIdx.X, 1);
     }
 }
 ```
 
 This source defines one device function and one global function.
-The global function writes the thread index plus one to the first output
-element.
+The global function writes the thread index plus one to the output
+element at the thread index.
 
 The `unsafe` modifier is required because the example uses an `int*`
 parameter.
@@ -101,10 +100,11 @@ With `TranspileToCUDAOutputPath` set and `TranspileToCUDA` not true, the path
 is not used (`CS2CUDA063`). A `TranspileToCUDA` value that is not a boolean is
 read as false (`CS2CUDA051`).
 
-## Mark a class in a managed project
+## Mark a class or method in a managed project
 
 Use `TranspileToCUDAAttribute` when the project must keep its managed assembly.
-The build selects only marked classes.
+You can place `[TranspileToCUDA]` on a class containing explicit `[CudaGlobal]`
+entry points, or directly on an ordinary static method:
 
 ```csharp
 using Supprocom.CSharp2CUDA;
@@ -115,14 +115,45 @@ internal static unsafe class HelloCuda
     [CudaGlobal(Name = "hello_kernel")]
     private static void Kernel(int* output)
     {
-        output[0] = Cuda.ThreadIdx.X + 1;
+        output[Cuda.ThreadIdx.X] = Cuda.ThreadIdx.X + 1;
     }
 }
 ```
 
+```csharp
+using Supprocom.CSharp2CUDA;
+
+internal static class NumericalWork
+{
+    [TranspileToCUDA]
+    [CudaLoop("i", CudaLoopOrder.Any)]
+    public static double Sum(double[] values)
+    {
+        double total = 0.0;
+        for (int i = 0; i < values.Length; i++)
+            total += values[i];
+        return total;
+    }
+}
+```
+
+CSharp2CUDA makes a kernel of the method. The comment above the kernel says how to launch it and what its extra parameters are:
+- `result` receives the method's return value.
+- `memory` and `memory_length` are device memory for arrays, lists and sums. If it's too small, `error` says so.
+- `error` has to be zero before the launch. Afterwards, `code` is 0, or the number of an exception in the comment's list.
+
+A kernel that needs a cooperative launch is started with `cudaLaunchCooperativeKernel` or `cuLaunchCooperativeKernel`.
+
+Use `[CudaLoop("variable", CudaLoopOrder.AsWritten)]` or
+`[CudaLoop("variable", CudaLoopOrder.Any)]` to control loop ordering:
+- `CS2CUDA052` (Info): loop is not proven independent and runs in order.
+- `CS2CUDA053` (Info): loop step depends on an earlier step and runs in order.
+- `CS2CUDA054` (Error): `CudaLoopOrder.Any` placed on a loop with a proven dependency.
+- `CS2CUDA062` (Info): floating-point sum loop keeps C#'s exact addition order because no `[CudaLoop]` order is set.
+
 Use `[TranspileToCUDA]` or `[TranspileToCUDA("")]` to select
 `<AssemblyName>.cu`.
-All marked classes form one module.
+All marked classes and methods in a project form one module.
 Their nonempty custom paths must match.
 
 ## Select files manually
@@ -159,10 +190,75 @@ Manual APIs return source and never write an output file.
 
 Set `OutputKind` and `MainTypeName` when executable source needs those Roslyn compilation settings.
 
-Use `CudaTranspiler.Transpile(CSharpCompilation)` when another Roslyn-based tool
-already owns the selected syntax trees, references, and compilation options.
-This overload includes source-generator trees that the compilation owner added.
-`TranspileFile` and `TranspileFiles` do not run project source generators.
+Use `CudaTranspiler.TranspileSources` to transpile in-memory `CudaSourceText`
+entries without writing files to disk. Use `CudaTranspiler.Transpile(CSharpCompilation)`
+when another Roslyn-based tool already owns the selected syntax trees,
+references, and compilation options. This overload includes source-generator
+trees that the compilation owner added. `TranspileFile` and `TranspileFiles`
+do not run project source generators.
+
+`result.SourceSha256` provides the SHA-256 hex digest of the emitted CUDA text,
+and `result.Manifest` (`CudaModuleManifest`) lists the emitted kernels, device
+functions, constant arrays, structs, and `[CudaParameter]` specializations.
+
+## Caching
+
+Repeated translations of the same C# with the same options are cached in
+memory, up to 256 results. A cache hit returns the same CUDA source, manifest,
+and diagnostics.
+
+Pass a `CudaTranspilationCache` via `CudaTranspilationOptions.Cache` to change
+the limit, disable memory caching (`MaxMemoryEntries = 0`), inspect
+statistics, or opt into an on-disk cache:
+
+```csharp
+var cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
+{
+    MaxMemoryEntries = 256,
+    DiskCacheDirectory = "obj/cuda-cache",
+    ReadOnlyDiskCache = false
+});
+
+var result = CudaTranspiler.TranspileFile(
+    "HelloCuda.cs",
+    options: new CudaTranspilationOptions { Cache = cache });
+
+var stats = cache.GetStatistics();
+cache.ClearMemory();
+```
+
+`ClearMemory()` clears only in-memory entries and never deletes disk files.
+`CudaTranspilationCache` throws if `MaxMemoryEntries` is negative or if
+`ReadOnlyDiskCache` is `true` without a `DiskCacheDirectory`.
+
+To enable on-disk caching during `dotnet build`, set the MSBuild property:
+
+```xml
+<PropertyGroup>
+  <SupprocomCSharp2CUDACacheDirectory>obj/cuda-cache</SupprocomCSharp2CUDACacheDirectory>
+</PropertyGroup>
+```
+
+Relative paths resolve against the project directory. If the cache directory
+cannot be used, translation still succeeds and the build reports warning
+`CS2CUDA074`. Damaged cache entries are detected and translated again.
+
+CSharp2CUDA never deletes files from a cache directory; clean it explicitly
+when needed. Entry checksums detect corruption, not tampering: anyone with
+write access to the cache directory controls which CUDA text is returned.
+
+## Static memory and data-race warnings
+
+CSharp2CUDA reports six static warnings without stopping `.cu` emission
+(projects using `TreatWarningsAsErrors` will fail on each detected fault):
+- `CS2CUDA055`: Out-of-bounds access on known-length storage.
+- `CS2CUDA056`: Reading shared memory or `[SkipLocalsInit]` local storage before writing it.
+- `CS2CUDA057`: Pointer to a local variable escaping its scope or declaring function.
+- `CS2CUDA058`: Every thread writing the same thread-invariant global or shared location without synchronization.
+- `CS2CUDA059`: Pointer cast with a known misaligned byte offset.
+- `CS2CUDA060`: Per-thread local storage exceeding safe byte (4,096) or element (1,024) limits.
+
+The generated file refuses to compile with `-use_fast_math`, `-ftz=true`, `-prec-div=false` or `-prec-sqrt=false`, because its results would differ from C#. `RequireExactMathOptions = false`, or the MSBuild property `SupprocomCSharp2CUDARequireExactMathOptions`, turns this off.
 
 ## Understand the generated source
 
@@ -172,7 +268,7 @@ The emitter writes struct forward declarations before struct definitions. It wri
 
 The `Add` method becomes a `__device__` function. The `Kernel` method becomes an `extern "C" __global__` function named `hello_kernel`.
 
-The assignment to `output[0]` becomes a CUDA pointer write. The `Cuda.ThreadIdx.X` reference becomes `threadIdx.x`.
+The assignment to `output[Cuda.ThreadIdx.X]` becomes a CUDA pointer write; `Cuda.ThreadIdx.X` becomes `threadIdx.x`.
 
 The integer addition can become a call to a generated helper such as `csharp2cuda_i32_add`. The helper name is reserved and cannot be used by source identifiers.
 

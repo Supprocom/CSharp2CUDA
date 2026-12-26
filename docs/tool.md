@@ -42,7 +42,7 @@ csharp2cuda scaffold \
 
 The output directory must be empty. The tool creates a normal C# project, a
 generated `CudaAdapter.cs`, and `csharp2cuda.json`. It links the source files
-needed to compile the selected method and references the matching 0.3.9 core
+needed to compile the selected method and references the matching core
 package. It does not modify the source project.
 
 The generated adapter project can be built normally:
@@ -62,5 +62,31 @@ tool owns. It verifies their recorded hashes first and refuses to overwrite a
 generated file that has been edited. Keep custom launch/runtime code outside
 the owned scaffold files.
 
-The tool is an adoption helper, not a CUDA compiler or runtime. It neither
-builds `.cu` with NVCC/NVRTC nor launches the generated kernel.
+## Transpile a project directly
+
+```text
+csharp2cuda transpile \
+  --project cuda/Algorithms.Cuda/Algorithms.Cuda.csproj \
+  --output cuda/Algorithms.Cuda/Algorithms.cu \
+  --cache-dir .cuda-cache
+```
+
+`transpile` loads the project through MSBuild, applies its
+`SupprocomCSharp2CUDA*` project properties so the output matches
+`dotnet build -c Release`, and writes `<file.cu>`. If `<file.cu>` already
+exists with identical content, the file and its timestamp are left untouched.
+Exit code 0 means success, 1 means transpilation failed (errors on stderr;
+any existing output file is left untouched), and 2 means the command or
+project failed to load.
+
+## Disk caching (`--cache-dir`)
+
+`check`, `scaffold`, `refresh`, and `transpile` accept
+`--cache-dir <directory>` to reuse cached translation results on disk between
+runs. Disk caching is off unless `--cache-dir` is supplied. Damaged entries
+are detected and translated again; if the cache directory cannot be used, the
+tool prints a warning line on stderr and still completes translation. The tool
+never deletes files from the cache directory.
+
+The tool is a source-generation helper, not a CUDA compiler or runtime. It
+neither builds `.cu` with NVCC/NVRTC nor launches the generated kernel.

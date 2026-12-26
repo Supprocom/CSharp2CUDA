@@ -60,9 +60,10 @@ from ordinary managed code.
 dotnet add package Supprocom.CSharp2CUDA
 ```
 
-Build normally with `dotnet build`. A marked class keeps the managed assembly
-and adds a `.cu` output; a dedicated transpilation project can instead set
-`<TranspileToCUDA>true</TranspileToCUDA>`.
+Build normally with `dotnet build`. You can mark an ordinary static method or
+a class with `[TranspileToCUDA]` while keeping the managed assembly and adding
+a `.cu` output, or set `<TranspileToCUDA>true</TranspileToCUDA>` for a
+dedicated transpilation project.
 
 The package emits CUDA C++ source. Your application still chooses a CUDA
 toolchain, owns device memory, and launches kernels.
@@ -70,11 +71,13 @@ toolchain, owns device memory, and launches kernels.
 ## Where to go next
 
 - [Getting started](docs/getting-started.md) explains project selection,
-  generated files, diagnostics, and manual Roslyn APIs.
+  marked methods, generated files, diagnostics, caching, and manual Roslyn APIs.
 - [Portable C# profile](docs/portable-csharp.md) lists supported C# features,
-  restrictions, traps, lifetime rules, and examples.
-- [CUDA interop](docs/cuda-interop.md) covers intrinsics, shared and constant
-  storage, ABI rules, and external CUDA linkage.
+  marked-method loop parallelization, static memory warnings, restrictions,
+  traps, lifetime rules, and examples.
+- [CUDA interop](docs/cuda-interop.md) covers intrinsics, launch and function
+  qualifiers, shared/constant/device/managed/tile storage, inline PTX,
+  `Supprocom.CSharp2CUDA.Functions` interop, ABI rules, and external linkage.
 - [Tool package](docs/tool.md) explains when to use
   `Supprocom.CSharp2CUDA.Tool` instead of the build-integrated package.
 - [Contributing](.github/CONTRIBUTING.md) states the contribution terms.

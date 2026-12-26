@@ -17,15 +17,20 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>csharp2cuda</ToolCommandName>
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
-    <PackageReleaseNotes>Translator:
-- Non-declaration span or array creations that reuse memory and escape a loop iteration (such as params Span&lt;T&gt; or params ReadOnlySpan&lt;T&gt; arguments returned from a loop) are now refused with CS2CUDA033 instead of emitting loop-local storage that escapes the iteration.
-- Pointer ordering operators (&lt;, &lt;=, &gt;, &gt;=) are now refused with CS2CUDA005 when either operand is proven null (including default(T*), (T*)null, and integer-zero casts such as (int*)0, (int*)0L, (int*)0u, (int*)0UL, and (int*)(nint)0) or when the two operands are proven to refer to distinct allocations. Same-allocation and caller-supplied pointer comparisons remain accepted.
-- Supprocom.CSharp2CUDA.Functions interop fixes:
-  - __builtin_assume_aligned now separates read-only pointer slots from pointers to read-only elements and preserves pointer-to-pointer const qualifiers on ref locals (including ref int* locals).
-  - Scoped CudaAtomicRef&lt;T&gt; values now preserve their thread scope across local copy initializers, and reassignment, unknown-scope initializers, or passing a non-default-scoped value to a helper parameter (by value, in, ref, or out) are refused with CS2CUDA005.
-  - Omitted optional parameters on generic [CudaName] calls now emit their compile-time default values with matching casts (and type{} with required headers for value-type defaults, never nullptr).
-  - Function-scope __shared__ names colliding with the function's own parameters, locals, foreach variables, out var declarations, or module-level emitted names are now refused with CS2CUDA010 without checking unrelated nested local functions or lambdas.
-- Added a defense-in-depth read-only guard before emitting const_cast for inline-array fields.
+    <PackageReleaseNotes>Tool:
+- New option --cache-dir keeps results on disk between runs.
+- New command csharp2cuda transpile writes a project's CUDA file and leaves it untouched when nothing changed.
+
+Translator:
+- [TranspileToCUDA] on a static method makes a CUDA kernel of it. Loops whose steps don't depend on each other run on many threads; [CudaLoop] sets a loop's order.
+- New warnings for memory faults and data races: CS2CUDA055 to CS2CUDA060. With TreatWarningsAsErrors, each one stops the build.
+- Changed: the generated file refuses to compile with -use_fast_math, -ftz=true, -prec-div=false or -prec-sqrt=false, because its results would differ from C#. CudaTranspilationOptions.RequireExactMathOptions = false turns this off.
+- More of CUDA: restrict pointers, loop unrolling, launch bounds, grid constants, device, managed, constant and tile memory, and inline PTX.
+- More of Supprocom.CSharp2CUDA.Functions: textures, surfaces, FP8, FP6, FP4, __float128, complex numbers, cooperative groups, barriers, pipelines, semaphores, WMMA and tile kernels.
+- More of C#: BitConverter, Unsafe, Volatile, CompareTo, System.Numerics interfaces, static abstract members, goto, stackalloc with a size known at run time, UTF-8 literals and static readonly values.
+- CudaTranspiler.TranspileSources translates source text without files. CudaTranspilationResult.Manifest lists what was generated. [CudaParameter] fields take their value at translation or at run time.
+- Repeated translations of the same C# with the same options are cached in memory, up to 256 results. CudaTranspilationOptions.Cache changes or disables this.
+- An optional disk cache keeps results between runs: CudaTranspilationCacheOptions.DiskCacheDirectory, or the MSBuild property SupprocomCSharp2CUDACacheDirectory.
 
 This version comes with version 4.1 of the Supprocom Commercial License.
 Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
