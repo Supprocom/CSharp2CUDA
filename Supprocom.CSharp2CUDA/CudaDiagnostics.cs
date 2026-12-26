@@ -351,14 +351,6 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
-    public static readonly DiagnosticDescriptor InlineArrayLengthLimit = new(
-        "CS2CUDA043",
-        "Inline array is too long",
-        "Inline array '{0}' has {1} elements; the configured limit is {2} elements (MaxInlineArrayLength)",
-        Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
     public static readonly DiagnosticDescriptor InvalidInlineArrayLayout = new(
         "CS2CUDA044",
         "Inline array layout is not supported",
@@ -383,14 +375,6 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
-    public static readonly DiagnosticDescriptor MissingExternalDefinition = new(
-        "CS2CUDA047",
-        "External has no definition in the module set",
-        "External '{0}' has no definition in this module set",
-        Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
     public static readonly DiagnosticDescriptor BakedParameterWithoutValue = new(
         "CS2CUDA048",
         "Baked parameter has no value",
@@ -402,15 +386,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor InvalidSpecialization = new(
         "CS2CUDA049",
         "Specialization does not match a parameter",
-        "Specialization '{0}' does not match a parameter: {1}",
-        Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
-    public static readonly DiagnosticDescriptor RuntimeParameterInShape = new(
-        "CS2CUDA050",
-        "Runtime parameter used as a compile-time constant",
-        "Runtime parameter '{0}' is used where a compile-time constant is required; bake it",
+        "Specialization '{0}' does not match a [CudaParameter] field: {1}",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -426,7 +402,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor LoopNotProvenIndependent = new(
         "CS2CUDA052",
         "Loop is not proven independent",
-        "The loop over '{0}' runs in order, because {1}. Give each step its own place, or add [CudaLoop(\"{0}\", CudaLoopOrder.Any)] when the steps do not conflict. To keep the order without this finding, use CudaLoopOrder.AsWritten.",
+        "The loop over '{0}' runs in order, because {1}. Give each step its own place, or put Cuda.AnyOrder(); before the loop when its steps do not conflict.",
         Category,
         DiagnosticSeverity.Info,
         isEnabledByDefault: true);
@@ -442,7 +418,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor LoopOrderAnyConflict = new(
         "CS2CUDA054",
         "Loop cannot run in any order",
-        "'{0}' needs its value from the step before (line {1}), so the loop over '{2}' can't run in any order. Remove [CudaLoop(\"{2}\", CudaLoopOrder.Any)].",
+        "'{0}' needs its value from the step before (line {1}), so the loop over '{2}' can't run in any order. Remove Cuda.AnyOrder().",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -506,7 +482,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor ExactOrderSumLoop = new(
         "CS2CUDA062",
         "Exact-order sum loop",
-        "The loop over '{0}' adds '{1}' in C#'s order, which is slower than a free order. [CudaLoop(\"{0}\", CudaLoopOrder.Any)] allows a free order: the last digits can then differ from C#. CudaLoopOrder.AsWritten keeps C#'s order without this finding.",
+        "The loop over '{0}' adds '{1}' in C#'s order, which is slower than a free order. Cuda.AnyOrder(); before the loop allows a free order: the last digits can then differ from C#.",
         Category,
         DiagnosticSeverity.Info,
         isEnabledByDefault: true);
@@ -538,7 +514,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor InvalidUnroll = new(
         "CS2CUDA066",
         "Cuda.Unroll call is invalid",
-        "Cuda.Unroll must stand directly before a loop, once, and take no argument or a constant of 0 or more",
+        "{0}",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -547,14 +523,6 @@ internal static class CudaDiagnostics
         "CS2CUDA067",
         "Qualifier or launch is invalid",
         "Qualifier or launch on '{0}' is invalid: {1}",
-        Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
-    public static readonly DiagnosticDescriptor InvalidGridConstant = new(
-        "CS2CUDA068",
-        "Grid constant parameter is invalid",
-        "'{0}' cannot use [CudaGridConstant]: it needs an 'in' parameter of a [CudaGlobal] method",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -651,14 +619,11 @@ internal static class CudaDiagnostics
         FixedLocalStorageLimit,
         InvalidInlineArrayElement,
         InvalidInlineArrayLength,
-        InlineArrayLengthLimit,
         InvalidInlineArrayLayout,
         InlineArraySpanConversion,
         ExternalDeclarationMismatch,
-        MissingExternalDefinition,
         BakedParameterWithoutValue,
         InvalidSpecialization,
-        RuntimeParameterInShape,
         UnreadEntireProjectValue,
         LoopNotProvenIndependent,
         LoopCarriedDependency,
@@ -676,7 +641,6 @@ internal static class CudaDiagnostics
         InvalidRestrictParameter,
         InvalidUnroll,
         InvalidQualifierOrLaunch,
-        InvalidGridConstant,
         InvalidDeviceVariable,
         InvalidAsmMethod,
         InvalidStringArgument,

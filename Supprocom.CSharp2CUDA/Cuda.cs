@@ -198,6 +198,9 @@ public static unsafe class Cuda
     /// <param name="count">The compile-time non-negative unroll factor.</param>
     public static void Unroll(int count) => _ = count;
 
+    /// <summary>Allows the loop directly following this call to run its iterations in any order. Does nothing on the CPU.</summary>
+    public static void AnyOrder() { }
+
     private static InvalidOperationException ManagedExecutionException() =>
         new("CUDA intrinsics are available only during C# to CUDA transpilation.");
 }
