@@ -1206,8 +1206,8 @@ internal static class MarkedLambdaAnalyzer
             {
                 foreach (ref readonly var target in CollectionsMarshal.AsSpan(member.Targets))
                 {
-                    if (!tagMap.ContainsKey(target))
-                        tagMap[target] = nextTag++;
+                    if (tagMap.TryAdd(target, nextTag))
+                        nextTag++;
                 }
             }
             foreach (ref readonly var member in CollectionsMarshal.AsSpan(group))

@@ -12,6 +12,8 @@ namespace Supprocom.CSharp2CUDA.Tests;
 
 public sealed class CudaMarkedMethodPatch5LambdasTests
 {
+    private static readonly string[] SingleXArgument = ["x"];
+
     [Fact]
     public void EntryPointDelegateParameterIsRefusedWithCS2CUDA061()
     {
@@ -775,7 +777,7 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
 
         var emitter = CreateEmitter(context, analysis);
         var prototypes = emitter.BuildLambdaPrototypes();
-        var inlineBody = emitter.EmitInlineLambdaCallForTest(analysis.Lambdas[0], ["x"]);
+        var inlineBody = emitter.EmitInlineLambdaCallForTest(analysis.Lambdas[0], SingleXArgument);
 
         Assert.Contains("__device__ double Integrate_lambda1(double k, double a, double b, int n);", prototypes, StringComparison.Ordinal);
         Assert.Contains("static __device__ double Evaluate_lambda2(double t);", prototypes, StringComparison.Ordinal);
