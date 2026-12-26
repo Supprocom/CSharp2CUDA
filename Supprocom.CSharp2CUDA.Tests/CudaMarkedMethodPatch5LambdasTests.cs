@@ -496,8 +496,8 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
         var (context, analysis) = AnalyzeSource(source);
         Assert.Empty(context.Diagnostics);
         Assert.Equal(2, analysis.HelperSpecializations.Count);
-        Assert.NotEqual(analysis.HelperSpecializations[0].CacheKey, analysis.HelperSpecializations[1].CacheKey);
-        Assert.NotEqual(analysis.HelperSpecializations[0].EmittedName, analysis.HelperSpecializations[1].EmittedName);
+        Assert.NotEqual(analysis.HelperSpecializations[0].CacheKey, analysis.HelperSpecializations[1].CacheKey, StringComparer.Ordinal);
+        Assert.NotEqual(analysis.HelperSpecializations[0].EmittedName, analysis.HelperSpecializations[1].EmittedName, StringComparer.Ordinal);
 
         var emitter = CreateEmitter(context, analysis);
         var callerA = FindMethodPlan(context, "CallerA");
@@ -544,7 +544,7 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
         var callFromOuter1 = emitter.EmitDelegateInvocationForTest(innerCall, outerMethod, activeSpec: outerSpecs[0]);
         var callFromOuter2 = emitter.EmitDelegateInvocationForTest(innerCall, outerMethod, activeSpec: outerSpecs[1]);
 
-        Assert.NotEqual(callFromOuter1, callFromOuter2);
+        Assert.NotEqual(callFromOuter1, callFromOuter2, StringComparer.Ordinal);
         Assert.StartsWith("Inner_lambda1(", callFromOuter1, StringComparison.Ordinal);
         Assert.Contains("(k, x)", callFromOuter2, StringComparison.Ordinal);
     }
@@ -741,7 +741,7 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
     // WIRING-INTEGRATION: Ready for end-to-end CudaTestCompiler.Transpile(source) once the Supervisor
     // wires MarkedLambdaAnalyzer and CudaMarkedMethodEmitter.Lambdas into CudaMarkedMethodTranspiler & CudaMarkedMethodEmitter.
     [Fact]
-    public void WiringReadyIntegration_SpecializedHelperAndMultiLambdaSwitchEmitExpectedCudaUnits()
+    public void WiringReadyIntegrationSpecializedHelperAndMultiLambdaSwitchEmitExpectedCudaUnits()
     {
         const string source = """
             using System;

@@ -416,7 +416,9 @@ public sealed class CudaMarkedMethodPatch5GenericMathTests
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
         var context = new MarkedContext(compilation, new CudaTranspilationOptions(), diagnostics);
         var iface = compilation.GetTypeByMetadataName("IShape")!;
-        var areaMethod = iface.GetMembers("Area").OfType<IMethodSymbol>().Single();
+        var areaMethods = iface.GetMembers("Area").OfType<IMethodSymbol>().ToArray();
+        Assert.True(areaMethods.Length == 1);
+        var areaMethod = areaMethods[0];
         var squareType = compilation.GetTypeByMetadataName("Square")!;
         return (compilation, context, iface, areaMethod, squareType);
     }
@@ -617,8 +619,11 @@ public sealed class CudaMarkedMethodPatch5GenericMathTests
     {
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
-        var syntax = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
-            .Single(m => string.Equals(m.Identifier.ValueText, methodName, StringComparison.Ordinal));
+        var matches = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>()
+            .Where(m => string.Equals(m.Identifier.ValueText, methodName, StringComparison.Ordinal))
+            .ToArray();
+        Assert.True(matches.Length == 1);
+        var syntax = matches[0];
         var symbol = model.GetDeclaredSymbol(syntax)!;
         var parameters = symbol.Parameters.Select(CudaMarkedMethodTranspiler.CreateParam).ToImmutableArray();
         var (retKind, retElem, tupleFields) = CudaMarkedMethodTranspiler.ClassifyReturnType(symbol.ReturnType);
