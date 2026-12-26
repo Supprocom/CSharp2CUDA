@@ -47,13 +47,11 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static bool HasDefaultClause(ISwitchOperation switchOperation)
     {
-        var cases = switchOperation.Cases;
-        for (var i = 0; i < cases.Length; i++)
+        foreach (var section in switchOperation.Cases)
         {
-            var clauses = cases[i].Clauses;
-            for (var j = 0; j < clauses.Length; j++)
+            foreach (var clause in section.Clauses)
             {
-                if (clauses[j] is IDefaultCaseClauseOperation)
+                if (clause is IDefaultCaseClauseOperation)
                     return true;
             }
         }
@@ -79,10 +77,10 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static IArgumentOperation? FindArgumentByOrdinal(ImmutableArray<IArgumentOperation> arguments, int ordinal)
     {
-        for (var i = 0; i < arguments.Length; i++)
+        foreach (var argument in arguments)
         {
-            if (arguments[i].Parameter?.Ordinal == ordinal)
-                return arguments[i];
+            if (argument.Parameter?.Ordinal == ordinal)
+                return argument;
         }
         return null;
     }
@@ -221,9 +219,9 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private bool HasThreadVaryingOperation(ImmutableArray<IOperation> operations, FunctionState state)
     {
-        for (var i = 0; i < operations.Length; i++)
+        foreach (var operation in operations)
         {
-            if (IsThreadVarying(operations[i], state))
+            if (IsThreadVarying(operation, state))
                 return true;
         }
         return false;
@@ -231,9 +229,9 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private bool HasThreadVaryingArgument(ImmutableArray<IArgumentOperation> arguments, FunctionState state)
     {
-        for (var i = 0; i < arguments.Length; i++)
+        foreach (var argument in arguments)
         {
-            if (IsThreadVarying(arguments[i].Value, state))
+            if (IsThreadVarying(argument.Value, state))
                 return true;
         }
         return false;
@@ -291,10 +289,9 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private bool IsLocalIntraBlockVarying(ILocalSymbol local, FunctionState state)
     {
-        var references = local.DeclaringSyntaxReferences;
-        for (var i = 0; i < references.Length; i++)
+        foreach (var reference in local.DeclaringSyntaxReferences)
         {
-            if (references[i].GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
+            if (reference.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
                 GetCachedOperation(init, state) is { } op &&
                 IsIntraBlockThreadVarying(op, state))
             {
@@ -341,12 +338,11 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static bool HasOnlySingleValueClauses(ISwitchCaseOperation section)
     {
-        var clauses = section.Clauses;
-        if (clauses.Length == 0)
+        if (section.Clauses.Length == 0)
             return false;
-        for (var i = 0; i < clauses.Length; i++)
+        foreach (var clause in section.Clauses)
         {
-            if (clauses[i] is not ISingleValueCaseClauseOperation)
+            if (clause is not ISingleValueCaseClauseOperation)
                 return false;
         }
         return true;

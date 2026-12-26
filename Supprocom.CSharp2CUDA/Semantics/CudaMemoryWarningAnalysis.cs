@@ -898,10 +898,9 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private CudaStoragePlan? TryGetStoragePlanForLocal(ILocalSymbol local)
     {
-        var references = local.DeclaringSyntaxReferences;
-        for (var i = 0; i < references.Length; i++)
+        foreach (var reference in local.DeclaringSyntaxReferences)
         {
-            for (var node = references[i].GetSyntax(); node is not null; node = node.Parent)
+            for (var node = reference.GetSyntax(); node is not null; node = node.Parent)
             {
                 if (node is LocalDeclarationStatementSyntax decl)
                 {
@@ -1346,8 +1345,13 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                 MarkDanglingForSoleDead(soleDead);
                 return;
             }
+            MarkDanglingForDeadSet(deadSpan);
+        }
+
+        private void MarkDanglingForDeadSet(Span<ILocalSymbol> deadSpan)
+        {
             var dead = new HashSet<ILocalSymbol>(deadSpan.Length, SymbolEqualityComparer.Default);
-            foreach (var local in deadSpan)
+            foreach (ref readonly var local in deadSpan)
             {
                 dead.Add(local);
                 DeadLocals.Add(local);
