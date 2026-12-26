@@ -283,6 +283,31 @@ public sealed class CudaPhase2BonusLanguageTests
     }
 
     [Fact]
+    public void UnsafeByteOffsetOnUserDefinedIndexerIsRefused()
+    {
+        var result = Transpile("""
+            struct TwoArrays
+            {
+                public int[] A;
+                public int[] B;
+                public ref int this[int i]
+                {
+                    get
+                    {
+                        if (i == 0)
+                            return ref A[0];
+                        return ref B[0];
+                    }
+                }
+            }
+            [CudaDevice]
+            static long Bad(TwoArrays t) =>
+                (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref t[0], ref t[1]);
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Fact]
     public void UnsafeByteOffsetOnSameSpanParamWithPureIndicesSucceeds()
     {
         var result = AssertSucceeded("""

@@ -938,52 +938,16 @@ internal sealed partial class CudaOperationLowerer(
         var isReference = iteration.RefKind != RefKind.None || syntax.Type is RefTypeSyntax;
         var isReadOnlyReference = iteration.RefKind == RefKind.RefReadOnly ||
             syntax.Type is RefTypeSyntax { ReadOnlyKeyword.RawKind: not 0 };
-        var collectionOperation = semanticModel.GetOperation(syntax.Expression);
         var collectionName = NewTemporaryName();
         collectionNames[syntax] = collectionName;
-        var accessPrefix = collectionName;
-        if (collectionOperation is not null && IsVariable(collectionOperation))
-        {
-            var isReadOnlySource = IsReadOnlyPlace(collectionOperation) ||
-                CudaStorageAnalysis.IsConstInCuda(collectionOperation, function);
-            if (isReference && !isReadOnlyReference && isReadOnlySource)
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.ViewEscape,
-                    syntax.Type.GetLocation(),
-                    iteration.Name));
-            }
-            var place = LowerPlace(collectionOperation);
-            initializers.AddRange(place.Prefix);
-            var pointerIsConst = !isReference || isReadOnlyReference || isReadOnlySource;
-            var pointerType = (pointerIsConst ? "const " : string.Empty) +
-                FormatType(collectionType, false, syntax.Expression.GetLocation()) + "*";
-            initializers.Add(new CudaVariableDeclarationStatementIr(
-                pointerType,
-                collectionName,
-                new CudaValueIr(place.AddressCode, semanticModel.Compilation.CreatePointerTypeSymbol(collectionType), place.Effects, false, syntax.Expression.GetLocation()),
-                false,
-                syntax.Expression.GetLocation()));
-            accessPrefix = $"*({collectionName})";
-        }
-        else
-        {
-            if (isReference && !isReadOnlyReference)
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.ViewEscape,
-                    syntax.Type.GetLocation(),
-                    iteration.Name));
-            }
-            var collection = LowerExpression(syntax.Expression);
-            initializers.AddRange(collection.Prefix);
-            initializers.Add(new CudaVariableDeclarationStatementIr(
-                FormatType(collectionType, false, syntax.Expression.GetLocation()),
-                collectionName,
-                collection.Value,
-                false,
-                syntax.Expression.GetLocation()));
-        }
+        var accessPrefix = BindInlineArrayCollection(
+            syntax,
+            iteration,
+            collectionType,
+            collectionName,
+            isReference,
+            isReadOnlyReference,
+            initializers);
         var indexName = NewTemporaryName();
         var intType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
         var boolType = semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean);
@@ -1031,6 +995,65 @@ internal sealed partial class CudaOperationLowerer(
             ScopeForContinue(body, syntax, syntax.Statement),
             $"csharp2cuda_for_continue_{labelIndex++}",
             syntax.GetLocation());
+    }
+
+    private string BindInlineArrayCollection(
+        ForEachStatementSyntax syntax,
+        ILocalSymbol iteration,
+        ITypeSymbol collectionType,
+        string collectionName,
+        bool isReference,
+        bool isReadOnlyReference,
+        ImmutableArray<CudaStatementIr>.Builder initializers)
+    {
+        var collectionOperation = semanticModel.GetOperation(syntax.Expression);
+        if (collectionOperation is not null && IsVariable(collectionOperation))
+        {
+            var isReadOnlySource = IsReadOnlyPlace(collectionOperation) ||
+                CudaStorageAnalysis.IsConstInCuda(collectionOperation, function);
+            if (isReference && !isReadOnlyReference && isReadOnlySource)
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.ViewEscape,
+                    syntax.Type.GetLocation(),
+                    iteration.Name));
+            }
+            var place = LowerPlace(collectionOperation);
+            initializers.AddRange(place.Prefix);
+            if (!isReference && place.Packed is not null)
+                return place.AccessCode;
+            var pointerIsConst = !isReference || isReadOnlyReference || isReadOnlySource;
+            var pointerType = (pointerIsConst ? "const " : string.Empty) +
+                FormatType(collectionType, false, syntax.Expression.GetLocation()) + "*";
+            initializers.Add(new CudaVariableDeclarationStatementIr(
+                pointerType,
+                collectionName,
+                new CudaValueIr(
+                    EscapingAddress(place),
+                    semanticModel.Compilation.CreatePointerTypeSymbol(collectionType),
+                    place.Effects,
+                    false,
+                    syntax.Expression.GetLocation()),
+                false,
+                syntax.Expression.GetLocation()));
+            return $"*({collectionName})";
+        }
+        if (isReference && !isReadOnlyReference)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                syntax.Type.GetLocation(),
+                iteration.Name));
+        }
+        var collection = LowerExpression(syntax.Expression);
+        initializers.AddRange(collection.Prefix);
+        initializers.Add(new CudaVariableDeclarationStatementIr(
+            FormatType(collectionType, false, syntax.Expression.GetLocation()),
+            collectionName,
+            collection.Value,
+            false,
+            syntax.Expression.GetLocation()));
+        return collectionName;
     }
 
     private CudaStatementIr LowerSwitch(SwitchStatementSyntax syntax)

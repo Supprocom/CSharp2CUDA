@@ -315,4 +315,26 @@ public sealed class CudaSmallLanguageTests
         Assert.Contains("&(a)", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("A3 csharp2cuda_temp_0 = a;", result.Source, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void PackedInlineArrayForEachDoesNotFormMisalignedPointer()
+    {
+        var source = CudaLanguageTestHarness.WrapModule("""
+            [System.Runtime.CompilerServices.InlineArray(3)] struct A3 { int e; }
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+            struct P { public byte B; public A3 Items; }
+            [CudaDevice]
+            static long Run()
+            {
+                var p = new P();
+                int sum = 0;
+                foreach (var x in p.Items)
+                    sum += x;
+                return sum;
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain("A3*", result.Source, StringComparison.Ordinal);
+    }
 }

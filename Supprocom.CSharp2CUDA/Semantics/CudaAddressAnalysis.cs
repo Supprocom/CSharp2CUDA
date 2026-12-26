@@ -1292,7 +1292,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             IsSameSimpleBase(invocation.Arguments[0].Value, invocation.Arguments[1].Value);
     }
 
-    private static bool IsSameSimpleBase(IOperation origin, IOperation target)
+    private bool IsSameSimpleBase(IOperation origin, IOperation target)
     {
         origin = UnwrapParentheses(origin);
         target = UnwrapParentheses(target);
@@ -1313,7 +1313,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             IsSideEffectFreeIndex(rightIndex);
     }
 
-    private static bool TryGetIndexedBase(
+    private bool TryGetIndexedBase(
         IOperation operation,
         out IParameterSymbol parameter,
         out IOperation index)
@@ -1323,7 +1323,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         IOperation? instance;
         switch (operation)
         {
-            case IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [var arg] } property:
+            case IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [var arg] } property
+                when plan.IsSpanType(property.Instance?.Type, out _):
                 instance = property.Instance;
                 index = arg.Value;
                 break;
