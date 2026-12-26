@@ -583,4 +583,37 @@ public sealed class CudaParameterTests
         Assert.Contains(result.Diagnostics, static diagnostic =>
             string.Equals(diagnostic.Id, "CS2CUDA013", StringComparison.Ordinal));
     }
+
+    [Theory]
+    [InlineData("output[P[0]] = 1;")]
+    [InlineData("Bump(ref output[P[0]]);")]
+    [InlineData("System.Span<int> s = new System.Span<int>(output, 4); s[P[0]] = 1;")]
+    public void IndexingAWritableTargetByAnArrayParameterIsAllowed(string body)
+    {
+        var members = "[CudaParameter] public static int[] P = [0, 1]; " +
+            "[CudaDevice] private static void Bump(ref int value) { value++; } " +
+            $"[CudaGlobal] private static void Run(int* output) {{ {body} }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members));
+
+        Assert.True(result.Succeeded, Describe(result));
+    }
+
+    [Theory]
+    [InlineData("P[T[0]] = 1;")]
+    [InlineData("Bump(ref P[T[0]]);")]
+    [InlineData("P[T[0]] += 1;")]
+    [InlineData("(output[0] == T[0] ? ref P[0] : ref output[0]) = 1;")]
+    public void WritingAnArrayParameterIndexedByAConstantArrayIsRefused(string body)
+    {
+        var members =
+            "[CudaConstant] private static readonly int[] T = [0, 1]; " +
+            "[CudaParameter] public static int[] P = [0, 1]; " +
+            "[CudaDevice] private static void Bump(ref int value) { value++; } " +
+            $"[CudaGlobal] private static void Run(int* output) {{ {body} output[0] = 0; }}";
+
+        var result = CudaTestCompiler.Transpile(Module(members));
+
+        AssertFailsWith(result, "CS2CUDA020");
+    }
 }

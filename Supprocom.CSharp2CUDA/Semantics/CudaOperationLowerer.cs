@@ -2080,8 +2080,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
 
         if (parameter.RefKind is RefKind.Ref or RefKind.Out &&
-            FindConstantArrayField(operation) is { } arrayField &&
-            plan.TryGetParameter(arrayField, out _))
+            FindParameterArrayField(operation) is { } arrayField)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ConstantWrite,
@@ -6214,16 +6213,24 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             : CudaViewMutability.Writable;
     }
 
-    // The [CudaConstant] array or array [CudaParameter] a place is stored in, if any.
-    private IFieldSymbol? FindConstantArrayField(IOperation target) =>
-        EnumerateOperationTree(target)
-            .OfType<IFieldReferenceOperation>()
-            .Select(reference => plan.TryGetConstantArray(reference.Field, out var value)
-                ? value.Symbol
-                : plan.TryGetParameter(reference.Field, out var arrayParameter) && arrayParameter.IsArray
-                    ? arrayParameter.Symbol
-                    : null)
-            .FirstOrDefault(static value => value is not null);
+    // The array [CudaParameter] a place is stored in, if any. Only the storage receiver is followed, never index or
+    // condition operands.
+    private IFieldSymbol? FindParameterArrayField(IOperation target) => target switch
+    {
+        IParenthesizedOperation parenthesized => FindParameterArrayField(parenthesized.Operand),
+        IConversionOperation { Conversion.IsIdentity: true } conversion => FindParameterArrayField(conversion.Operand),
+        IFieldReferenceOperation field when plan.TryGetParameter(field.Field, out var arrayParameter) && arrayParameter.IsArray =>
+            arrayParameter.Symbol,
+        IFieldReferenceOperation { Instance: { } instance } => FindParameterArrayField(instance),
+        IArrayElementReferenceOperation element => FindParameterArrayField(element.ArrayReference),
+        IImplicitIndexerReferenceOperation { Instance: { } instance } => FindParameterArrayField(instance),
+        IInlineArrayAccessOperation inlineArray => FindParameterArrayField(inlineArray.Instance),
+        IPropertyReferenceOperation { Instance: { } instance } => FindParameterArrayField(instance),
+        ISimpleAssignmentOperation { IsRef: true } assignment => FindParameterArrayField(assignment.Target),
+        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
+            FindParameterArrayField(conditional.WhenTrue) ?? FindParameterArrayField(whenFalse),
+        _ => null
+    };
 
     private void RejectWrite(CudaPlaceIr place, IOperation target)
     {
@@ -6252,8 +6259,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
-        if (FindConstantArrayField(target) is { } arrayParameter &&
-            plan.TryGetParameter(arrayParameter, out _))
+        if (FindParameterArrayField(target) is { } arrayParameter)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ConstantWrite,
