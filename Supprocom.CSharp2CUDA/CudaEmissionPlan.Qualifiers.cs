@@ -599,15 +599,30 @@ internal sealed partial class CudaEmissionPlan
             function.ClusterDims = new CudaClusterDims(true, 0, 0, 0);
             return;
         }
-        if (attribute.ConstructorArguments.Length != 3 ||
-            !TryGetPositiveUInt(attribute.ConstructorArguments[0], out var x) ||
-            !TryGetPositiveUInt(attribute.ConstructorArguments[1], out var y) ||
-            !TryGetPositiveUInt(attribute.ConstructorArguments[2], out var z))
+        if (!TryReadClusterDims(attribute.ConstructorArguments, out var x, out var y, out var z))
         {
             ReportInvalidQualifier(function, "ClusterDims dimensions must be positive");
             return;
         }
         function.ClusterDims = new CudaClusterDims(false, x, y, z);
+    }
+
+    private static bool TryReadClusterDims(
+        ImmutableArray<TypedConstant> arguments,
+        out uint x,
+        out uint y,
+        out uint z)
+    {
+        x = y = z = 1;
+        return arguments.Length switch
+        {
+            1 => TryGetPositiveUInt(arguments[0], out x),
+            2 => TryGetPositiveUInt(arguments[0], out x) && TryGetPositiveUInt(arguments[1], out y),
+            3 => TryGetPositiveUInt(arguments[0], out x) &&
+                TryGetPositiveUInt(arguments[1], out y) &&
+                TryGetPositiveUInt(arguments[2], out z),
+            _ => false
+        };
     }
 
     private static bool TryGetPositiveUInt(TypedConstant constant, out uint value)
@@ -649,6 +664,78 @@ internal sealed partial class CudaEmissionPlan
                 ReportInvalidQualifier(function, "CudaMmaThroughput can be used only on a [CudaGlobal] kernel");
             else
                 function.IsMmaThroughput = true;
+        }
+        ValidateCutileHints(function, symbol);
+    }
+
+    private void ValidateCutileHints(CudaFunctionPlan function, IMethodSymbol symbol)
+    {
+        var attributes = CudaFunctionQualifiers.GetAttributesByFullName(
+            symbol,
+            CudaFunctionQualifiers.CutileHintAttributeName);
+        if (attributes.IsEmpty)
+            return;
+        if (!function.IsTile)
+        {
+            ReportInvalidQualifier(function, "CutileHint can be used only on a tile function");
+            return;
+        }
+        var hints = ImmutableArray.CreateBuilder<CudaCutileHint>(attributes.Length);
+        for (var index = 0; index < attributes.Length; index++)
+        {
+            if (!TryParseCutileHint(function, attributes[index], out var hint))
+                return;
+            hints.Add(hint);
+        }
+        function.CutileHints = hints.ToImmutable();
+    }
+
+    private bool TryParseCutileHint(
+        CudaFunctionPlan function,
+        AttributeData attribute,
+        out CudaCutileHint hint)
+    {
+        hint = default;
+        if (attribute.ConstructorArguments is not [{ Value: int arch }] || arch < 0)
+        {
+            ReportInvalidQualifier(function, "CutileHint arch must be a non-negative integer");
+            return false;
+        }
+        hint = new CudaCutileHint(arch, 0, 0, 0, 0, true, false);
+        for (var index = 0; index < attribute.NamedArguments.Length; index++)
+        {
+            if (!TryApplyCutileHintArgument(function, attribute.NamedArguments[index], ref hint))
+                return false;
+        }
+        return true;
+    }
+
+    private bool TryApplyCutileHintArgument(
+        CudaFunctionPlan function,
+        KeyValuePair<string, TypedConstant> argument,
+        ref CudaCutileHint hint)
+    {
+        switch (argument.Key)
+        {
+            case "NumCtaInCga" when argument.Value.Value is int cta and (0 or 1 or 2 or 4 or 8 or 16):
+                hint = hint with { NumCtaInCga = cta };
+                return true;
+            case "Occupancy" when argument.Value.Value is int occupancy and >= 0 and <= 32:
+                hint = hint with { Occupancy = occupancy };
+                return true;
+            case "NumWorkerWarpsPerCta" when argument.Value.Value is int warps &&
+                (warps == 0 || warps is >= 1 and <= 32 && (warps & (warps - 1)) == 0):
+                hint = hint with { NumWorkerWarpsPerCta = warps };
+                return true;
+            case "Latency" when argument.Value.Value is int latency and >= 0 and <= 10:
+                hint = hint with { Latency = latency };
+                return true;
+            case "AllowTma" when argument.Value.Value is bool allowTma:
+                hint = hint with { AllowTma = allowTma, HasAllowTma = true };
+                return true;
+            default:
+                ReportInvalidQualifier(function, $"CutileHint argument '{argument.Key}' is invalid");
+                return false;
         }
     }
 

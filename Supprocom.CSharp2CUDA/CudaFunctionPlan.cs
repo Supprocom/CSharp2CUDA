@@ -31,6 +31,7 @@ internal sealed record CudaFunctionPlan(
     public ImmutableArray<int> LaunchBounds { get; set; } = [];
     public int? MaxRegisters { get; set; }
     public CudaClusterDims? ClusterDims { get; set; }
+    public ImmutableArray<CudaCutileHint> CutileHints { get; set; } = [];
     public bool IsNvPure { get; set; }
     public CudaNvAbiPragma? NvAbi { get; set; }
     public bool IsMmaThroughput { get; set; }
