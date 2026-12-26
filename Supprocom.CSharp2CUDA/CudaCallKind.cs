@@ -36,6 +36,8 @@ internal enum CudaCallKind
     Unroll,
     FunctionsCall,
     FunctionsLaunch,
+    FunctionsClusterLaunch,
+    FunctionsTileLaunch,
     FunctionsShared,
     FunctionsSharedArray,
     FunctionsSharedDynamic,

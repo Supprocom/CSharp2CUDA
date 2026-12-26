@@ -169,13 +169,27 @@ internal sealed partial class CudaEmissionPlan
 
     public bool UsesCudaAtomicHeader { get; private set; }
 
+    public bool UsesTileHeader { get; private set; }
+
+    private readonly SortedSet<string> systemHeaders = new(StringComparer.Ordinal);
+
+    public IEnumerable<string> SystemHeaders => systemHeaders;
+
     private bool usesAtomics;
     private bool usesReadOnly;
     private bool usesInlineArrays;
 
     public void RequireAtomics() => usesAtomics = true;
 
+    public void RequireHalfHeader() => UsesHalfHeader = true;
+
+    public void RequireBFloat16Header() => UsesBFloat16Header = true;
+
     public void RequireCudaAtomicHeader() => UsesCudaAtomicHeader = true;
+
+    public void RequireTileHeader() => UsesTileHeader = true;
+
+    public void RequireSystemHeader(string header) => systemHeaders.Add(header);
 
     public void RecordFunctionsTypeHeaders(ITypeSymbol? type)
     {
@@ -190,8 +204,32 @@ internal sealed partial class CudaEmissionPlan
                 RecordFunctionsTypeHeaders(element);
             return;
         }
+        if (CudaFunctionsMetadata.IsBarrierType(type))
+        {
+            RequireSystemHeader("<cuda/barrier>");
+            return;
+        }
+        if (CudaFunctionsMetadata.IsPipelineSharedStateType(type))
+        {
+            RequireSystemHeader("<cuda/pipeline>");
+            return;
+        }
+        if (CudaFunctionsMetadata.IsTilePtrType(type) || CudaFunctionsMetadata.IsSystemMemoryType(type))
+        {
+            UsesTileHeader = true;
+            if (type is INamedTypeSymbol { TypeArguments: [var element] })
+                RecordFunctionsTypeHeaders(element);
+            return;
+        }
         if (CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var name))
-            RecordFunctionsTypeNameHeaders(name);
+        {
+            CudaFunctionsMetadata.CollectHeadersForTypeName(name, this);
+            if (type is INamedTypeSymbol { IsGenericType: true } generic)
+            {
+                foreach (var arg in generic.TypeArguments)
+                    RecordFunctionsTypeHeaders(arg);
+            }
+        }
     }
 
     private string? TryFormatFunctionsType(ITypeSymbol type, Location location)
@@ -202,20 +240,33 @@ internal sealed partial class CudaEmissionPlan
             var element = FormatType(((INamedTypeSymbol)type).TypeArguments[0], false, location);
             return $"cuda::atomic_ref<{element}>";
         }
+        if (CudaFunctionsMetadata.IsBarrierType(type))
+        {
+            RequireSystemHeader("<cuda/barrier>");
+            return "cuda::barrier<cuda::thread_scope_block>";
+        }
+        if (CudaFunctionsMetadata.IsPipelineSharedStateType(type))
+        {
+            RequireSystemHeader("<cuda/pipeline>");
+            return "cuda::pipeline_shared_state<cuda::thread_scope_block, 1>";
+        }
+        if (CudaFunctionsMetadata.IsTilePtrType(type) || CudaFunctionsMetadata.IsSystemMemoryType(type))
+        {
+            UsesTileHeader = true;
+            var element = FormatType(((INamedTypeSymbol)type).TypeArguments[0], false, location);
+            return $"{element}*";
+        }
         if (CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var functionsTypeName))
         {
-            RecordFunctionsTypeNameHeaders(functionsTypeName);
+            CudaFunctionsMetadata.CollectHeadersForTypeName(functionsTypeName, this);
+            if (type is INamedTypeSymbol { IsGenericType: true } generic)
+            {
+                var args = generic.TypeArguments.Select(arg => FormatType(arg, false, location));
+                return $"{functionsTypeName}<{string.Join(", ", args)}>";
+            }
             return functionsTypeName;
         }
         return null;
-    }
-
-    private void RecordFunctionsTypeNameHeaders(string cudaTypeName)
-    {
-        if (CudaFunctionsMetadata.IsHalfHeaderTypeName(cudaTypeName))
-            UsesHalfHeader = true;
-        else if (CudaFunctionsMetadata.IsBFloat16HeaderTypeName(cudaTypeName))
-            UsesBFloat16Header = true;
     }
 
     public bool UsesDotNetHelper(string name) => dotNetHelpers.Contains(name);
@@ -943,6 +994,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
+        ValidateTileCrossKindCalls(functions);
         ValidateManagedVariableAddresses();
         FinalizeDeviceVariables();
         AnalyzeCaptures(functions);
@@ -1924,7 +1976,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             isInferred)
         {
             Inlining = GetInlining(symbol),
-            HasAsmAttribute = GetAttribute(symbol, AsmAttributeName) is not null
+            HasAsmAttribute = GetAttribute(symbol, AsmAttributeName) is not null,
+            IsTile = HasTileFlag(global, device)
         };
         functions.Add(function);
         functionPlans[symbol] = function;
@@ -5879,6 +5932,24 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         if (functionPlans.TryGetValue(target, out targetFunction!))
             return true;
 
+        if (target.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet &&
+            CudaFunctionsMetadata.IsInFunctionsNamespace(target.ContainingType))
+        {
+            var callPath = BuildCallPath(caller.Symbol, target, parents);
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.MissingReachableBody,
+                invocation.Syntax.GetLocation(),
+                CreateReachabilityProperties(
+                    caller.Symbol,
+                    target,
+                    parents,
+                    callPath,
+                    "Move the unsupported call outside the CUDA kernel."),
+                target.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat),
+                callPath));
+            return false;
+        }
+
         if (!TryGetSourceFunction(target, out var syntax, out var model))
         {
             if (target.MethodKind is MethodKind.UserDefinedOperator or MethodKind.Conversion)
@@ -5992,8 +6063,12 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 yield return new CudaCallSite(reference.Method, reference.Syntax, reference.ConstrainedToType);
                 break;
             case IDelegateCreationOperation creation
+                when TryGetFunctionsDelegateCallSite(creation, out var delegateSite):
+                if (delegateSite is not null)
+                    yield return delegateSite;
+                break;
+            case IDelegateCreationOperation creation
                 when !IsDirectlyInvokedDelegate(creation) &&
-                    !CudaFunctionsMetadata.IsLaunchKernelArgument(creation) &&
                     !(creation.Target is IMethodReferenceOperation target && IsRefusedReference(target, function)):
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.ClosureEscape,
@@ -6217,6 +6292,38 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return true;
         }
         anonymous = null!;
+        return false;
+    }
+
+    private bool HasTileFlag(AttributeData? global, AttributeData? device)
+    {
+        var isTile = (global is not null && GetNamedBoolean(global, nameof(CudaGlobalAttribute.Tile), false)) ||
+            (device is not null && GetNamedBoolean(device, nameof(CudaDeviceAttribute.Tile), false));
+        if (isTile)
+            UsesTileHeader = true;
+        return isTile;
+    }
+
+    private static bool TryGetFunctionsDelegateCallSite(IDelegateCreationOperation creation, out CudaCallSite? callSite)
+    {
+        if (CudaFunctionsMetadata.IsFunctionsLaunchKernelArgument(creation))
+        {
+            callSite = TryGetLaunchTargetMethod(creation, out var launchTarget)
+                ? new CudaCallSite(launchTarget, creation.Syntax)
+                : null;
+            return true;
+        }
+        if (CudaFunctionsMetadata.IsFunctionsDelegateArgument(creation))
+        {
+            callSite = creation.Target switch
+            {
+                IMethodReferenceOperation delegateTarget => new CudaCallSite(delegateTarget.Method, delegateTarget.Syntax),
+                IAnonymousFunctionOperation anonymousDelegate => new CudaCallSite(anonymousDelegate.Symbol, creation.Syntax),
+                _ => null
+            };
+            return true;
+        }
+        callSite = null;
         return false;
     }
 

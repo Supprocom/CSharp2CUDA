@@ -35,6 +35,7 @@ internal sealed record CudaFunctionPlan(
     public CudaNvAbiPragma? NvAbi { get; set; }
     public bool IsMmaThroughput { get; set; }
     public bool HasAsmAttribute { get; set; }
+    public bool IsTile { get; set; }
     public CudaAsmPlan? Asm { get; set; }
     public CudaFunctionBodyIr? Body { get; set; }
     public ImmutableArray<CudaCapturePlan> Captures { get; set; } = [];

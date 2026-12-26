@@ -1309,7 +1309,20 @@ internal sealed partial class CudaOperationLowerer(
     private CudaExpressionIr LowerProperty(IPropertyReferenceOperation property)
     {
         if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(property.Property, out var builtInProperty))
-            return ReferenceExpression(builtInProperty, property.Type, property.Syntax.GetLocation());
+        {
+            plan.RecordFunctionsTypeHeaders(ResolveType(property.Type));
+            if (property.Instance is null)
+                return ReferenceExpression(builtInProperty, property.Type, property.Syntax.GetLocation());
+            var builtInPlace = LowerBuiltInPropertyPlace(property, property.Instance, builtInProperty);
+            return new CudaExpressionIr(
+                builtInPlace.Prefix,
+                new CudaValueIr(
+                    builtInPlace.AccessCode,
+                    property.Type,
+                    builtInPlace.Effects,
+                    false,
+                    builtInPlace.Location));
+        }
         if (property.Instance is not null && CudaFunctionsMetadata.IsCLongValueProperty(property.Property))
         {
             var valuePrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
@@ -5548,6 +5561,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         {
             place = LowerReturnedPlace(property, getter, getterCall);
         }
+        else if (property.Instance is not null &&
+            CudaFunctionsMetadata.TryGetBuiltInPropertyName(property.Property, out var builtInProperty))
+        {
+            plan.RecordFunctionsTypeHeaders(ResolveType(property.Type));
+            place = LowerBuiltInPropertyPlace(property, property.Instance, builtInProperty);
+        }
         else if (property.Instance is not null && plan.TryGetProperty(property.Property, out var propertyPlan))
         {
             place = LowerStoredPropertyPlace(property, property.Instance, plan.GetIdentifier(propertyPlan.Symbol));
@@ -5564,6 +5583,38 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             place = null;
         }
         return place is not null;
+    }
+
+    private CudaPlaceIr LowerBuiltInPropertyPlace(IPropertyReferenceOperation property, IOperation instance, string name)
+    {
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        string access;
+        var isConst = property.Property.ReturnsByRefReadonly;
+        if (property.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression))
+        {
+            access = $"({Materialize(LowerOperation(instance), prefix).Code})->{name}";
+        }
+        else if (IsVariable(instance))
+        {
+            var owner = LowerPlace(instance);
+            prefix.AddRange(owner.Prefix);
+            access = $"({owner.AccessCode}).{name}";
+            isConst |= owner.IsConst;
+        }
+        else
+        {
+            access = $"({Materialize(LowerOperation(instance), prefix).Code}).{name}";
+        }
+        return new CudaPlaceIr(
+            prefix.ToImmutable(),
+            access,
+            $"&({access})",
+            property.Type!,
+            CudaEffectIr.Read,
+            property.Syntax.GetLocation())
+        {
+            IsConst = isConst
+        };
     }
 
     private CudaPlaceIr LowerStoredPropertyPlace(IPropertyReferenceOperation property, IOperation instance, string name)

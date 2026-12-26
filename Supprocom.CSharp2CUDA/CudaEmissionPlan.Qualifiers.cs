@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
 using Supprocom.CSharp2CUDA.Semantics;
 
 namespace Supprocom.CSharp2CUDA;
@@ -16,6 +17,7 @@ internal sealed partial class CudaEmissionPlan
     internal const string DeviceMemoryAttributeName = "Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute";
     internal const string ManagedAttributeName = "Supprocom.CSharp2CUDA.CudaManagedAttribute";
     internal const string ConstantMemoryAttributeName = "Supprocom.CSharp2CUDA.CudaConstantMemoryAttribute";
+    internal const string TileMemoryAttributeName = "Supprocom.CSharp2CUDA.CudaTileMemoryAttribute";
     internal const string NvPureAttributeName = "Supprocom.CSharp2CUDA.CudaNvPureAttribute";
     internal const string NvAbiAttributeName = "Supprocom.CSharp2CUDA.CudaNvAbiAttribute";
     internal const string MmaThroughputAttributeName = "Supprocom.CSharp2CUDA.CudaMmaThroughputAttribute";
@@ -65,6 +67,12 @@ internal sealed partial class CudaEmissionPlan
             attribute = constant;
             return true;
         }
+        if (GetAttribute(symbol, TileMemoryAttributeName) is { } tile)
+        {
+            kind = CudaDeviceVariableKind.TileMemory;
+            attribute = tile;
+            return true;
+        }
         kind = default;
         attribute = null!;
         return false;
@@ -89,8 +97,11 @@ internal sealed partial class CudaEmissionPlan
         {
             CudaDeviceVariableKind.Device => DeviceMemoryAttributeName,
             CudaDeviceVariableKind.Managed => ManagedAttributeName,
+            CudaDeviceVariableKind.TileMemory => TileMemoryAttributeName,
             _ => ConstantMemoryAttributeName
         };
+        if (kind == CudaDeviceVariableKind.TileMemory)
+            UsesTileHeader = true;
         if (!HasOnlyAttributes(syntax.AttributeLists, attributeName))
         {
             ReportInvalidDeviceVariable(syntax, symbol.Name, "conflicting or unsupported attributes");
@@ -377,6 +388,76 @@ internal sealed partial class CudaEmissionPlan
         DeviceVariables = builder.ToImmutable();
     }
 
+    private void ValidateTileCrossKindCalls(List<CudaFunctionPlan> allFunctions)
+    {
+        foreach (ref readonly var caller in CollectionsMarshal.AsSpan(allFunctions))
+        {
+            if (caller.IsExternal || caller.HasAsmAttribute)
+                continue;
+            foreach (var callSite in EnumerateCallSites(caller))
+            {
+                var resolved = ResolveMethod(callSite.Target, caller);
+                if (!TryGetFunction(resolved, out var callee) || callee.IsExternal)
+                    continue;
+                if (caller.IsTile && !callee.IsTile)
+                {
+                    ReportInvalidQualifier(
+                        caller,
+                        $"tile function cannot call non-tile function '{callee.Symbol.Name}'");
+                }
+                else if (!caller.IsTile && callee.IsTile)
+                {
+                    ReportInvalidQualifier(
+                        caller,
+                        $"non-tile function cannot call or launch tile function '{callee.Symbol.Name}'");
+                }
+            }
+        }
+    }
+
+    private static bool TryGetLaunchTargetMethod(IDelegateCreationOperation creation, out IMethodSymbol method)
+    {
+        if (creation.Target is IMethodReferenceOperation reference)
+        {
+            method = reference.Method;
+            return true;
+        }
+        if (creation.Target is IAnonymousFunctionOperation { Symbol.Parameters.Length: 0 } anonymous &&
+            TryExtractSingleLaunchInvocation(anonymous, out var invocation))
+        {
+            method = invocation.TargetMethod;
+            return true;
+        }
+        method = null!;
+        return false;
+    }
+
+    internal static bool TryExtractSingleLaunchInvocation(
+        IAnonymousFunctionOperation anonymous,
+        out IInvocationOperation invocation)
+    {
+        invocation = null!;
+        var statements = anonymous.Body.Operations
+            .Where(static op => op is not IReturnOperation { ReturnedValue: null })
+            .ToArray();
+        if (statements.Length != 1)
+            return false;
+        var candidate = statements[0] switch
+        {
+            IExpressionStatementOperation expression => expression.Operation,
+            IReturnOperation { ReturnedValue: { } returned } => returned,
+            _ => null
+        };
+        while (candidate is IParenthesizedOperation parenthesized)
+            candidate = parenthesized.Operand;
+        if (candidate is IInvocationOperation found)
+        {
+            invocation = found;
+            return true;
+        }
+        return false;
+    }
+
     private void ValidateFunctionQualifiersAndAsm(CudaFunctionPlan function)
     {
         ValidateLaunchQualifiers(function);
@@ -447,6 +528,11 @@ internal sealed partial class CudaEmissionPlan
         if (function.Kind != CudaFunctionKind.Global)
         {
             ReportInvalidQualifier(function, "ClusterDims can be used only on a [CudaGlobal] kernel");
+            return;
+        }
+        if (function.IsTile)
+        {
+            ReportInvalidQualifier(function, "ClusterDims cannot be used on a tile kernel");
             return;
         }
         if (attribute.ConstructorArguments.IsEmpty)

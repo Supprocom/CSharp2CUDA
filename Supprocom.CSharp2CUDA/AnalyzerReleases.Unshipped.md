@@ -41,3 +41,6 @@ CS2CUDA067 | Supprocom.CSharp2CUDA | Error | Reports an invalid kernel or device
 CS2CUDA068 | Supprocom.CSharp2CUDA | Error | Reports CudaGridConstant used on anything other than an 'in' parameter of a kernel.
 CS2CUDA069 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaDeviceMemory, CudaManaged, or CudaConstantMemory field.
 CS2CUDA070 | Supprocom.CSharp2CUDA | Error | Reports an invalid CudaAsm method or CudaAsmOperand parameter.
+CS2CUDA071 | Supprocom.CSharp2CUDA | Error | Reports a non-constant string argument or string with embedded null character passed to a device function.
+CS2CUDA072 | Supprocom.CSharp2CUDA | Error | Reports a non-constant argument passed to a template argument parameter.
+CS2CUDA073 | Supprocom.CSharp2CUDA | Error | Reports a barrier init call with a completion delegate whose C++ type depends on the completion function's type.

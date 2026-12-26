@@ -671,6 +671,59 @@ public sealed class CudaFunctionsTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
     }
 
+    [Fact]
+    public void InstanceRefPropertyAndStaticHalfConstantProperty()
+    {
+        const string source = """
+            using System;
+            using System.Runtime.InteropServices;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            namespace Supprocom.CSharp2CUDA.Functions
+            {
+                [AttributeUsage(AttributeTargets.All, Inherited = false)]
+                public sealed class CudaNameAttribute(string name) : Attribute
+                {
+                    public string Name { get; } = name;
+                }
+
+                [CudaName("long2")]
+                public struct long2
+                {
+                    private long _x;
+                    private long _y;
+                    [CudaName("x")] public ref CLong x => throw null!;
+                    [CudaName("y")] public ref CLong y => throw null!;
+                }
+
+                public static class CudaCalls
+                {
+                    [CudaName("CUDART_INF_FP16")] public static Half CUDART_INF_FP16 => default;
+                }
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class PropModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(long2* p, Half* h)
+                {
+                    long2 v = default;
+                    v.x = new CLong(5);
+                    p[0].y = v.x;
+                    h[0] = CudaCalls.CUDART_INF_FP16;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("#include <cuda_fp16.h>", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(v).x", result.Source, StringComparison.Ordinal);
+        Assert.Contains(").y", result.Source, StringComparison.Ordinal);
+        Assert.Contains("CUDART_INF_FP16", result.Source, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("launch_lambda", "CudaCalls.launch(new dim3(1), new dim3(1), () => { });", "CS2CUDA005")]
     [InlineData("launch_non_kernel", "CudaCalls.launch(new dim3(1), new dim3(1), Helper);", "CS2CUDA005")]
