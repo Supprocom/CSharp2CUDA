@@ -501,8 +501,10 @@ public sealed class CudaLoopAnalysisTests
                 return s;
             }
 
-            public static void FusionPositive(int[] a, int[] b, int n)
+            public static void FusionPositive(int n)
             {
+                var a = new int[n];
+                var b = new int[n];
                 for (int i = 0; i < n; i++)
                     a[i] = i * 2;
                 for (int i = 0; i < n; i++)
@@ -888,9 +890,9 @@ public sealed class CudaLoopAnalysisTests
 
             public static void FusionNegativeWar(int[] a, int[] b, int n)
             {
-                for (int i = 0; i < n; i++)
-                    b[i] = a[i + 1];
-                for (int i = 0; i < n; i++)
+                for (int i = 1; i < n; i++)
+                    b[i] = a[i - 1];
+                for (int i = 1; i < n; i++)
                     a[i] = i;
             }
 
@@ -996,6 +998,97 @@ public sealed class CudaLoopAnalysisTests
                 for (int t = 0; t < steps; t++)
                     for (int i = 0; i < a.Length; i++)
                         a[i] = a[i] + rng.Next();
+            }
+
+            private static System.Collections.Generic.List<int[]>? s_leakedList;
+
+            public static void ReassignLocalToLocal(int n)
+            {
+                var b = new double[n];
+                var a = new double[n];
+                a = b;
+                for (int i = 1; i < n; i++)
+                    b[i] = a[i - 1] + 1;
+            }
+
+            public static int[] CatchReadsTernaryAlias(int[] vals, bool flag)
+            {
+                var map = new int[vals.Length];
+                var other = new int[vals.Length];
+                var view = flag ? map : other;
+                try
+                {
+                    for (int i = 0; i < vals.Length; i++)
+                        map[i] = 100 / vals[i];
+                }
+                catch
+                {
+                    view[0] = -1;
+                }
+                return map;
+            }
+
+            public static void CollectionExpressionEscape(int[] vals)
+            {
+                var map = new int[vals.Length];
+                s_leakedList = [map];
+                for (int i = 0; i < vals.Length; i++)
+                    map[i] = 100 / vals[i];
+            }
+
+            public static void AsMemorySpanEscape(int[] vals)
+            {
+                var map = new int[vals.Length];
+                var span = map.AsMemory().Span;
+                for (int i = 0; i < vals.Length; i++)
+                    map[i] = 100 / vals[i];
+                span[0] = 0;
+            }
+
+            public static void HelperWritesConstantIndex(int[] dst)
+            {
+                for (int i = 0; i < dst.Length; i++)
+                    WriteZero(dst, i);
+            }
+
+            private static void WriteZero(int[] a, int i) => a[0] = i;
+
+            public static double ChainedRefLocals(double[] v)
+            {
+                double sum = 0;
+                for (int i = 0; i < v.Length; i++)
+                {
+                    ref double r1 = ref sum;
+                    ref double r2 = ref r1;
+                    r2 += v[i];
+                }
+                return sum;
+            }
+
+            public static void FusionNegativeBothCanThrow(int[] a, int[] b, int n)
+            {
+                for (int i = 0; i < n; i++)
+                    a[i] = i * 2;
+                for (int i = 0; i < n; i++)
+                    b[i] = a[i] + 1;
+            }
+
+            public static void FusionNegativeWawOffset(int n)
+            {
+                var a = new int[n + 2];
+                for (int i = 1; i < n; i++)
+                    a[i] = i;
+                for (int i = 1; i < n; i++)
+                    a[i - 1] = i * 2;
+            }
+
+            public static void RefLocalMutatesLength(int n)
+            {
+                var arr = new int[n];
+                ref int rn = ref n;
+                rn = 100;
+                for (int i = 0; i < n; i++)
+                    arr[i] = i;
             }
         }
         """;
@@ -1635,6 +1728,38 @@ public sealed class CudaLoopAnalysisTests
         Assert.Null(Only(Analyze(ReviewBlockersSource, "InterchangeNegativeExceptionRound").TopLevelLoops).Nesting.InterchangeHint);
         Assert.Null(Only(Analyze(ReviewBlockersSource, "InterchangeNegativeScalarWrite").TopLevelLoops).Nesting.InterchangeHint);
         Assert.Null(Only(Analyze(ReviewBlockersSource, "InterchangeNegativeSharedRng").TopLevelLoops).Nesting.InterchangeHint);
+    }
+
+    [Fact]
+    public void ReReviewBlocker1OriginAndEscapeCounterexamples()
+    {
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "ReassignLocalToLocal").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaExceptionRoundKind.OneRoundNonEscapingWrites, Only(Analyze(ReviewBlockersSource, "CatchReadsTernaryAlias").TopLevelLoops).ExceptionRound);
+        Assert.NotEqual(CudaExceptionRoundKind.OneRoundNonEscapingWrites, Only(Analyze(ReviewBlockersSource, "CollectionExpressionEscape").TopLevelLoops).ExceptionRound);
+        Assert.NotEqual(CudaExceptionRoundKind.OneRoundNonEscapingWrites, Only(Analyze(ReviewBlockersSource, "AsMemorySpanEscape").TopLevelLoops).ExceptionRound);
+    }
+
+    [Fact]
+    public void ReReviewBlocker2HelperNonInjectiveCounterexample()
+    {
+        var writeZeroAny = Only(Analyze(ReviewBlockersSource, "HelperWritesConstantIndex", [new("i", CudaLoopOrderKind.Any)]).TopLevelLoops);
+        Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, writeZeroAny.Verdict);
+        Assert.Equal(CudaLoopDiagnosticKind.Cs2Cuda054OverrideConflict, writeZeroAny.DiagnosticKind);
+    }
+
+    [Fact]
+    public void ReReviewBlocker3ChainedRefLocalsCounterexample()
+    {
+        Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, Only(Analyze(ReviewBlockersSource, "ChainedRefLocals").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaExceptionRoundKind.None, Only(Analyze(ReviewBlockersSource, "RefLocalMutatesLength").TopLevelLoops).ExceptionRound);
+    }
+
+    [Fact]
+    public void ReReviewBlocker4FusionWarWawAndExceptionCounterexamples()
+    {
+        Assert.DoesNotContain(Analyze(ReviewBlockersSource, "FusionNegativeWar").CrossLoopRewrites, static r => r.Kind == CudaLoopRewriteKind.LoopFusion);
+        Assert.DoesNotContain(Analyze(ReviewBlockersSource, "FusionNegativeWawOffset").CrossLoopRewrites, static r => r.Kind == CudaLoopRewriteKind.LoopFusion);
+        Assert.DoesNotContain(Analyze(ReviewBlockersSource, "FusionNegativeBothCanThrow").CrossLoopRewrites, static r => r.Kind == CudaLoopRewriteKind.LoopFusion);
     }
 
     private static T Only<T>(ImmutableArray<T> items)

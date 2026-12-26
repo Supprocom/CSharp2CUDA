@@ -700,7 +700,11 @@ internal sealed class CudaLoopBodyCollector
         }
     }
 
-    private void VisitLocalReference(ILocalReferenceOperation localRef, bool isWrite, bool isReadAndWrite)
+    private void VisitLocalReference(
+        ILocalReferenceOperation localRef,
+        bool isWrite,
+        bool isReadAndWrite,
+        HashSet<ILocalSymbol>? visited = null)
     {
         if (!localRef.Local.IsRef)
         {
@@ -708,7 +712,10 @@ internal sealed class CudaLoopBodyCollector
             return;
         }
 
-        if (_unresolvedRefLocals.Contains(localRef.Local) || !_refLocalTargets.TryGetValue(localRef.Local, out var target))
+        visited ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        if (!visited.Add(localRef.Local) ||
+            _unresolvedRefLocals.Contains(localRef.Local) ||
+            !_refLocalTargets.TryGetValue(localRef.Local, out var target))
         {
             _summary.UnresolvedAccesses.Add(new CudaUnresolvedAccess(GetLine(localRef), localRef.Syntax.ToString(), IsWrite: isWrite, _sequenceIndex++));
             return;
@@ -721,6 +728,12 @@ internal sealed class CudaLoopBodyCollector
                 break;
             case IPropertyReferenceOperation prop when prop.Property.IsIndexer:
                 VisitPropertyReference(prop, isWrite, isReadAndWrite);
+                break;
+            case ILocalReferenceOperation innerLocal when innerLocal.Local.IsRef:
+                if (visited.Contains(innerLocal.Local))
+                    _summary.UnresolvedAccesses.Add(new CudaUnresolvedAccess(GetLine(localRef), localRef.Syntax.ToString(), IsWrite: isWrite, _sequenceIndex++));
+                else
+                    VisitLocalReference(innerLocal, isWrite, isReadAndWrite, visited);
                 break;
             case ILocalReferenceOperation innerLocal:
                 RecordScalarAccess(innerLocal.Local, GetLine(localRef), isRead: !isWrite || isReadAndWrite, isWrite: isWrite, isCompound: isReadAndWrite);

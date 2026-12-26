@@ -550,11 +550,12 @@ internal static class CudaLoopPatternAnalyzer
     {
         foreach (ref var other in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
         {
-            if (ReferenceEquals(write, other) ||
-                !SymbolEqualityComparer.Default.Equals(write.BaseSymbol, other.BaseSymbol))
-            {
+            if (ReferenceEquals(write, other))
                 continue;
-            }
+
+            var sameStorage = SymbolEqualityComparer.Default.Equals(write.BaseSymbol, other.BaseSymbol);
+            if (!sameStorage && !CudaOriginTracker.CanOriginsAlias(write.Origin, other.Origin))
+                continue;
 
             if (!CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, other.Indices))
                 return false;
@@ -841,6 +842,9 @@ internal static class CudaLoopPatternAnalyzer
             return true;
         }
 
+        if (firstSummary.ExceptionSources.Count > 0 && secondSummary.ExceptionSources.Count > 0)
+            return true;
+
         foreach (var (sym, s1) in firstSummary.Scalars)
         {
             if (secondSummary.Scalars.TryGetValue(sym, out var s2) && (s1.HasWrite || s2.HasWrite))
@@ -878,15 +882,20 @@ internal static class CudaLoopPatternAnalyzer
                     sharedArrayName = a1.BaseSymbol.Name;
                 }
 
-                // Check RAW (first writes, second reads), WAW (both write), and WAR (first reads, second writes).
-                if (a1.IsWrite && CudaLoopIndexAnalysis.ReadsLaterStep(
+                if (a1.IsWrite && !a2.IsWrite && CudaLoopIndexAnalysis.ReadsLaterStep(
                         a1.Indices, a2.Indices, first.VariableSymbol!, second.VariableSymbol!, first.StepDirection))
                 {
                     return false;
                 }
 
-                if (a2.IsWrite && CudaLoopIndexAnalysis.ReadsLaterStep(
-                        a2.Indices, a1.Indices, second.VariableSymbol!, first.VariableSymbol!, first.StepDirection))
+                if (!a1.IsWrite && a2.IsWrite && CudaLoopIndexAnalysis.ReadsEarlierStep(
+                        a1.Indices, a2.Indices, first.VariableSymbol!, second.VariableSymbol!, first.StepDirection))
+                {
+                    return false;
+                }
+
+                if (a1.IsWrite && a2.IsWrite && CudaLoopIndexAnalysis.HasDifferentFusionOffset(
+                        a1.Indices, a2.Indices, first.VariableSymbol!, second.VariableSymbol!))
                 {
                     return false;
                 }

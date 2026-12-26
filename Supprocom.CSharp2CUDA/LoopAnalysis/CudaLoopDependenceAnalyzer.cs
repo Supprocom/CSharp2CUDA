@@ -647,7 +647,7 @@ internal static class CudaLoopDependenceAnalyzer
                 }
             }
 
-            var contribution = (call.WritesScalarOrGlobal || conflictsWithBody)
+            var contribution = (call.WritesScalarOrGlobal || call.WritesNonInjectiveParam || conflictsWithBody)
                 ? CudaLoopVerdict.LoopCarriedDependency
                 : CudaLoopVerdict.PossibleNotProven;
 

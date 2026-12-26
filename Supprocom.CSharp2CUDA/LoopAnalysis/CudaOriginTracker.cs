@@ -15,6 +15,7 @@ internal sealed class CudaOriginTracker
     private readonly HashSet<ISymbol> _mutatedInMethod = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IOperation> _swapAssignmentOps = [];
     private readonly HashSet<ISymbol> _swapTempSymbols = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, IOperation> _refLocalTargets = new(SymbolEqualityComparer.Default);
     private readonly HashSet<int> _escapedAllocationIds = [];
     private int _nextAllocationId = 1;
     private int _nextSwapGroupId = 1;
@@ -76,6 +77,9 @@ internal sealed class CudaOriginTracker
             return false;
         }
 
+        if (a.Kind == CudaStorageOriginKind.Unknown || b.Kind == CudaStorageOriginKind.Unknown)
+            return true;
+
         if (a.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop &&
             b.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop)
         {
@@ -96,6 +100,9 @@ internal sealed class CudaOriginTracker
         {
             return true;
         }
+
+        if (a.Kind == CudaStorageOriginKind.Unknown || b.Kind == CudaStorageOriginKind.Unknown)
+            return true;
 
         if (a.Kind == CudaStorageOriginKind.Unknown || b.Kind == CudaStorageOriginKind.Unknown)
             return true;
@@ -149,6 +156,12 @@ internal sealed class CudaOriginTracker
 
     private void CollectSwapsAndMutations(IOperation methodBody)
     {
+        foreach (var decl in methodBody.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
+        {
+            if (decl.Symbol.IsRef && decl.Initializer?.Value is { } init)
+                _refLocalTargets[decl.Symbol] = CudaLoopIndexAnalysis.UnwrapConversion(init);
+        }
+
         foreach (var block in methodBody.DescendantsAndSelf().OfType<IBlockOperation>())
             RecordTempVariableSwaps(block, methodBody);
 
@@ -191,12 +204,12 @@ internal sealed class CudaOriginTracker
         }
     }
 
-    private void MarkNonSwappedTarget(IOperation target)
+    private void MarkNonSwappedTarget(IOperation target, HashSet<ILocalSymbol>? visitedRefs = null)
     {
         if (target is ITupleOperation tuple)
         {
             foreach (var elem in tuple.Elements)
-                MarkNonSwappedTarget(elem);
+                MarkNonSwappedTarget(elem, visitedRefs);
             return;
         }
 
@@ -204,6 +217,12 @@ internal sealed class CudaOriginTracker
         {
             _mutatedInMethod.Add(sym);
             _nonSwappedReassignments.Add(sym);
+            if (sym is ILocalSymbol { IsRef: true } refLocal && _refLocalTargets.TryGetValue(refLocal, out var refTarget))
+            {
+                visitedRefs ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+                if (visitedRefs.Add(refLocal))
+                    MarkNonSwappedTarget(refTarget, visitedRefs);
+            }
         }
     }
 
@@ -295,6 +314,22 @@ internal sealed class CudaOriginTracker
             case IReturnOperation ret when insideLoopDepth > 0 && ret.ReturnedValue is not null:
                 MarkValueEscaped(ret.ReturnedValue);
                 break;
+            case IConditionalOperation { WhenFalse: { } whenFalse, Type.SpecialType: not SpecialType.System_Void } ternary:
+                MarkValueEscaped(ternary.WhenTrue);
+                MarkValueEscaped(whenFalse);
+                break;
+            case ISwitchExpressionOperation switchExpr:
+                foreach (var arm in switchExpr.Arms)
+                    MarkValueEscaped(arm.Value);
+                break;
+            case ICoalesceOperation coalesce:
+                MarkValueEscaped(coalesce.Value);
+                MarkValueEscaped(coalesce.WhenNull);
+                break;
+            case ICollectionExpressionOperation collection:
+                foreach (var elem in collection.Elements)
+                    MarkValueEscaped(elem);
+                break;
         }
 
         var nextDepth = operation is ILoopOperation ? insideLoopDepth + 1 : insideLoopDepth;
@@ -355,6 +390,9 @@ internal sealed class CudaOriginTracker
 
         if (CudaLoopBodyCollector.IsKnownPureMethod(inv.TargetMethod))
             return;
+
+        if (inv.Instance is not null)
+            MarkValueEscaped(inv.Instance);
 
         foreach (var arg in inv.Arguments)
             MarkValueEscaped(arg.Value);

@@ -54,7 +54,7 @@ internal static class CudaLoopHelperInspector
     private static CudaCallAccess Unanalyzed(IMethodSymbol method, int line, ImmutableArray<ISymbol> args) =>
         new(method, FormatMethodName(method), line,
             IsAnalyzedPure: false, MayThrow: true, MayWriteCallerVisibleState: true,
-            args, args, WritesScalarOrGlobal: false, WritesNonInjectiveParam: true);
+            args, args, WritesScalarOrGlobal: false, WritesNonInjectiveParam: false);
 
     private static ImmutableArray<ISymbol> MapWrittenSymbols(
         IInvocationOperation invocation,
@@ -170,7 +170,7 @@ internal static class CudaLoopHelperInspector
         var target = nested.TargetMethod;
         if (IsPureViewCall(target) || CudaLoopBodyCollector.IsKnownPureMethod(target))
         {
-            if (IsThrowingMathCall(target))
+            if (IsThrowingMathCall(target) || IsThrowingViewCall(target, nested))
                 outcome.MayThrow = true;
             return true;
         }
@@ -362,6 +362,11 @@ internal static class CudaLoopHelperInspector
         (method.ContainingType?.SpecialType == SpecialType.System_Array ||
          string.Equals(method.ContainingType?.ToDisplayString(), "System.MemoryExtensions", StringComparison.Ordinal) ||
          CudaOriginTracker.IsSpanType(method.ContainingType));
+
+    private static bool IsThrowingViewCall(IMethodSymbol method, IInvocationOperation inv) =>
+        string.Equals(method.Name, "Slice", StringComparison.Ordinal) ||
+        (string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
+         (inv.Instance is not null ? inv.Arguments.Length > 0 : inv.Arguments.Length > 1));
 
     private static bool IsPureLengthProperty(IPropertySymbol prop) =>
         prop.Name is "Length" or "LongLength" or "Count" or "Rank";

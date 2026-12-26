@@ -227,6 +227,69 @@ internal static class CudaLoopIndexAnalysis
         return strictForward;
     }
 
+    public static bool ReadsEarlierStep(
+        ImmutableArray<CudaLoopIndexExpression> firstReadIndices,
+        ImmutableArray<CudaLoopIndexExpression> secondWriteIndices,
+        ISymbol firstVar,
+        ISymbol secondVar,
+        CudaLoopStepDirection direction)
+    {
+        if (firstReadIndices.Length != secondWriteIndices.Length || firstReadIndices.Length == 0)
+            return true;
+
+        var strictBackward = false;
+        for (var d = 0; d < firstReadIndices.Length; d++)
+        {
+            var r = firstReadIndices[d];
+            var w = secondWriteIndices[d];
+            if (w.Kind != CudaLoopIndexKind.Affine || r.Kind != CudaLoopIndexKind.Affine ||
+                !SymbolEqualityComparer.Default.Equals(r.InductionVariable, firstVar) ||
+                !SymbolEqualityComparer.Default.Equals(w.InductionVariable, secondVar) ||
+                w.Multiplier != r.Multiplier || w.Multiplier == 0)
+            {
+                return true;
+            }
+
+            var delta = r.Offset - w.Offset;
+            if (delta == 0)
+                continue;
+
+            var readsBehind = direction == CudaLoopStepDirection.Descending
+                ? delta * w.Multiplier > 0
+                : delta * w.Multiplier < 0;
+            if (readsBehind)
+                strictBackward = true;
+        }
+
+        return strictBackward;
+    }
+
+    public static bool HasDifferentFusionOffset(
+        ImmutableArray<CudaLoopIndexExpression> firstWriteIndices,
+        ImmutableArray<CudaLoopIndexExpression> secondWriteIndices,
+        ISymbol firstVar,
+        ISymbol secondVar)
+    {
+        if (firstWriteIndices.Length != secondWriteIndices.Length || firstWriteIndices.Length == 0)
+            return true;
+
+        for (var d = 0; d < firstWriteIndices.Length; d++)
+        {
+            var w1 = firstWriteIndices[d];
+            var w2 = secondWriteIndices[d];
+            if (w1.Kind != CudaLoopIndexKind.Affine || w2.Kind != CudaLoopIndexKind.Affine ||
+                !SymbolEqualityComparer.Default.Equals(w1.InductionVariable, firstVar) ||
+                !SymbolEqualityComparer.Default.Equals(w2.InductionVariable, secondVar) ||
+                w1.Multiplier != w2.Multiplier || w1.Multiplier == 0 ||
+                w1.Offset != w2.Offset)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool AreSingleIdentical(CudaLoopIndexExpression a, CudaLoopIndexExpression b)
     {
         if (a.Kind != b.Kind)
