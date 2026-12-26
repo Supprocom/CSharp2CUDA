@@ -35,6 +35,13 @@ internal sealed partial class CudaOperationLowerer(
     private readonly List<CudaStatementIr> rows = [];
     // The names of the collections that the enclosing foreach loops go through.
     private readonly Dictionary<ForEachStatementSyntax, string> collectionNames = [];
+    private readonly Dictionary<ITypeSymbol, ITypeSymbol> resolvedTypes =
+        new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ITypeSymbol, string> formattedTypes =
+        new(SymbolEqualityComparer.Default);
+    private Dictionary<ITypeSymbol, string>? formattedReadOnlyTypes;
+    private readonly Dictionary<ISymbol, (CudaStructLayout Layout, CudaFieldLayout Field)?> fieldLayouts =
+        new(SymbolEqualityComparer.Default);
 
     public CudaFunctionBodyIr? Lower()
     {
@@ -1038,6 +1045,12 @@ internal sealed partial class CudaOperationLowerer(
                     syntax.Type.GetLocation(),
                     iteration.Name));
             }
+            if (!isReference &&
+                IsMisaligned(collectionOperation) &&
+                TryBindPackedPointerInlineArray(collectionOperation, initializers, true, out var pinnedAccess))
+            {
+                return pinnedAccess;
+            }
             var place = LowerPlace(collectionOperation);
             initializers.AddRange(place.Prefix);
             if (!isReference && place.Packed is { } packed)
@@ -1353,9 +1366,8 @@ internal sealed partial class CudaOperationLowerer(
             return InvalidExpression(operation.Syntax.GetLocation());
         }
 
-        var children = operation.ChildOperations.ToArray();
-        if (children.Length == 1)
-            return LowerOperation(children[0]);
+        if (operation.ChildOperations.Count == 1)
+            return LowerOperation(operation.ChildOperations.First());
 
         if (operation.Syntax is ParenthesizedExpressionSyntax parenthesized)
             return LowerExpression(parenthesized.Expression);
@@ -2016,13 +2028,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 });
         }
 
-        var children = element.ChildOperations.ToArray();
         CudaExpressionIr targetExpression;
         CudaExpressionIr indexExpression;
-        if (children.Length == 2)
+        if (element.ChildOperations.Count == 2)
         {
-            targetExpression = LowerOperation(children[0]);
-            indexExpression = LowerOperation(children[1]);
+            targetExpression = LowerOperation(element.ChildOperations.First());
+            indexExpression = LowerOperation(element.ChildOperations.Last());
         }
         else if (element.Syntax is ElementAccessExpressionSyntax syntax &&
             syntax.ArgumentList.Arguments.Count == 1)
@@ -2318,9 +2329,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 targetMethod.Parameters[0],
                 prefix);
         }
-        var explicitArguments = invocation.Arguments
-            .Where(static item => item.ArgumentKind != ArgumentKind.DefaultValue)
-            .OrderBy(static item => item.Syntax.SpanStart);
+        var explicitArguments = OrderArgumentsBySource(invocation.Arguments, skipDefaultArguments: true);
         PopulateInvocationArguments(
             invocation,
             targetMethod,
@@ -2340,7 +2349,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         var finalArguments = templateOrdinals.IsEmpty
             ? arguments
-            : arguments.Where((_, index) => !templateOrdinals.Contains(index - argumentOffset)).ToArray();
+            : FilterTemplateArguments(arguments, argumentOffset, templateOrdinals);
         foreach (ref var argument in finalArguments.AsSpan())
             argument ??= "csharp2cuda_invalid";
         var effects = plan.IsPureCall(targetMethod)
@@ -2414,7 +2423,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         int argumentOffset,
         string?[] arguments,
         ImmutableArray<CudaStatementIr>.Builder prefix,
-        IOrderedEnumerable<IArgumentOperation> explicitArguments,
+        IArgumentOperation[] explicitArguments,
         ImmutableArray<int> templateOrdinals = default)
     {
         var slots = new List<(OperandSlot Slot, int Index)>();
@@ -2703,7 +2712,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaExpressionIr LowerAtomic(IInvocationOperation invocation, CudaCallPlan call)
     {
         // Named arguments may be written in another order: they are evaluated as written and passed by parameter.
-        var written = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var written = OrderArgumentsBySource(invocation.Arguments);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var slots = new List<OperandSlot>();
         var values = new OperandSlot?[written.Length];
@@ -2721,7 +2730,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             var location = LowerPlace(argument.Value);
             RejectWrite(location, argument.Value);
             // The address is that of this point, also when a later argument changes what it is computed from.
-            if (written.Skip(index + 1).Any(later => OperandOrder.Analyze(later.Value).Writes))
+            if (HasLaterWrite(written, index + 1))
             {
                 address = MaterializeAddress(location, prefix).Code;
             }
@@ -2733,9 +2742,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         if (call.Kind == CudaCallKind.SignedInt64Atomic)
             address = $"(unsigned long long*)({address})";
-        var arguments = new List<string> { address };
-        foreach (var value in values.Skip(1))
+        var arguments = new List<string>(values.Length) { address };
+        for (var index = 1; index < values.Length; index++)
         {
+            var value = values[index];
             arguments.Add(call.Kind == CudaCallKind.SignedInt64Atomic
                 ? $"(unsigned long long)({value!.Code})"
                 : value!.Code);
@@ -2818,7 +2828,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (invocation.Arguments.Length != 2)
             return UnsupportedExpression(invocation);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var ordered = OrderArgumentsBySource(invocation.Arguments);
         CudaValueIr? source = null;
         CudaValueIr? offset = null;
         foreach (var argument in ordered)
@@ -2860,7 +2870,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (invocation.Arguments.Length != 2)
             return UnsupportedExpression(invocation);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var ordered = OrderArgumentsBySource(invocation.Arguments);
         CudaValueIr? left = null;
         CudaValueIr? right = null;
         foreach (var argument in ordered)
@@ -2889,7 +2899,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (invocation.Arguments.Length != 2)
             return UnsupportedExpression(invocation);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var ordered = OrderArgumentsBySource(invocation.Arguments);
         CudaValueIr? origin = null;
         CudaValueIr? target = null;
         foreach (var argument in ordered)
@@ -3281,9 +3291,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var instance = Materialize(LowerOperation(invocation.Instance), prefix);
-        var arguments = AddArgumentsByParameter(invocation.Arguments, prefix)
-            .Select(static slot => slot.Value.Code)
-            .ToArray();
+        var argumentSlots = AddArgumentsByParameter(invocation.Arguments, prefix);
+        var arguments = argumentSlots.Length == 0 ? [] : new string[argumentSlots.Length];
+        for (var index = 0; index < argumentSlots.Length; index++)
+            arguments[index] = argumentSlots[index].Value.Code;
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -3307,25 +3318,21 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 return UnsupportedExpression(invocation);
             receiver = Materialize(LowerOperation(invocation.Instance), prefix);
         }
-        var values = AddArgumentsByParameter(
-                invocation.Arguments.Where(static argument => argument.ArgumentKind != ArgumentKind.DefaultValue),
-                prefix)
-            .Select(static slot => slot.Value)
-            .ToList();
-        if (receiver is not null)
-            values.Insert(0, receiver);
-        if (values.Count is < 1 or > 3)
+        var argumentSlots = AddArgumentsByParameter(invocation.Arguments, prefix, skipDefaultArguments: true);
+        var offset = receiver is null ? 0 : 1;
+        var totalCount = argumentSlots.Length + offset;
+        if (totalCount is < 1 or > 3)
             return UnsupportedExpression(invocation);
 
-        var source = values[0];
+        var source = receiver ?? argumentSlots[0].Value;
         var code = $"({source.Code}).as_span()";
-        for (var index = 1; index < values.Count; index++)
+        if (totalCount > 1)
         {
-            var argument = values[index];
-            code += index == 1 ? $".slice({argument.Code}" : $", {argument.Code}";
+            var firstArg = receiver is null ? argumentSlots[1].Value : argumentSlots[0].Value;
+            code = totalCount == 2
+                ? $"{code}.slice({firstArg.Code})"
+                : $"{code}.slice({firstArg.Code}, {(receiver is null ? argumentSlots[2].Value : argumentSlots[1].Value).Code})";
         }
-        if (values.Count > 1)
-            code += ")";
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -3357,10 +3364,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 invocation.Syntax.GetLocation(),
                 invocation.TargetMethod.Name));
         }
-        var arguments = invocation.Arguments
-            .OrderBy(static argument => argument.Syntax.SpanStart)
-            .Select(argument => Materialize(LowerOperation(argument.Value), prefix).Code)
-            .ToArray();
+        var ordered = OrderArgumentsBySource(invocation.Arguments);
+        var arguments = ordered.Length == 0 ? [] : new string[ordered.Length];
+        for (var index = 0; index < ordered.Length; index++)
+            arguments[index] = Materialize(LowerOperation(ordered[index].Value), prefix).Code;
         var effects = call.Kind is CudaCallKind.ClearView or CudaCallKind.FillView or
             CudaCallKind.CopyView or CudaCallKind.TryCopyView
             ? CudaEffectIr.Read | CudaEffectIr.Write
@@ -4044,7 +4051,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var tupleSlots = new List<OperandSlot>();
         foreach (var element in tuple.Elements)
             AddOperand(tupleSlots, element, prefix);
-        var elements = tupleSlots.Select(static slot => slot.Value.Code).ToArray();
+        var elements = new string[tupleSlots.Count];
+        for (var index = 0; index < tupleSlots.Count; index++)
+            elements[index] = tupleSlots[index].Value.Code;
         var typeName = FormatType(tuple.Type!, false, tuple.Syntax.GetLocation());
         return new CudaExpressionIr(
             prefix.ToImmutable(),
@@ -4313,7 +4322,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 false,
                 invocation.Instance.Syntax.GetLocation()));
         }
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var ordered = OrderArgumentsBySource(invocation.Arguments);
         var targets = new Dictionary<IOperation, string>();
         foreach (var argument in ordered)
             LocateDeconstructionTargets(argument.Value, targets, prefix);
@@ -4563,8 +4572,14 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return TryCallDeconstruct(method, source, state, location, out parts, out types);
         if (sourceType is INamedTypeSymbol { IsTupleType: true } tupleType)
         {
-            types = tupleType.TupleElements.Select(static element => element.Type).ToArray();
-            parts = types.Select((_, index) => $"({source}).item{index + 1}").ToArray();
+            var tupleElements = tupleType.TupleElements;
+            types = new ITypeSymbol[tupleElements.Length];
+            parts = new string[tupleElements.Length];
+            for (var index = 0; index < tupleElements.Length; index++)
+            {
+                types[index] = tupleElements[index].Type;
+                parts[index] = $"({source}).item{index + 1}";
+            }
             return true;
         }
         if (sourceType is INamedTypeSymbol recordType &&
@@ -6442,10 +6457,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private bool TryGetMemberAlignment(IOperation operation, out int actual, out int needed)
     {
-        while (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
-            operation = conversion.Operand;
-        while (operation is IParenthesizedOperation parenthesized)
-            operation = parenthesized.Operand;
+        operation = UnwrapIdentityAndParens(operation);
         actual = needed = 0;
         if (TryGetInlineArray(operation, out var array))
             return TryGetElementAlignment(array, out actual, out needed);
@@ -6470,14 +6482,32 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private bool TryGetFieldLayout(ISymbol member, out CudaStructLayout layout, out CudaFieldLayout field)
     {
+        if (!fieldLayouts.TryGetValue(member, out var cached))
+        {
+            if (plan.TryGetStruct(member.ContainingType, out var structure) && structure.Layout is { } found)
+            {
+                CudaFieldLayout? match = null;
+                foreach (var item in found.Fields)
+                {
+                    if (SymbolEqualityComparer.Default.Equals(item.Member.Symbol, member))
+                    {
+                        match = item;
+                        break;
+                    }
+                }
+                cached = match is null ? null : (found, match);
+            }
+            fieldLayouts[member] = cached;
+        }
+        if (cached is { } hit)
+        {
+            layout = hit.Layout;
+            field = hit.Field;
+            return true;
+        }
         layout = null!;
         field = null!;
-        if (!plan.TryGetStruct(member.ContainingType, out var structure) || structure.Layout is not { } found)
-            return false;
-        layout = found;
-        field = found.Fields.FirstOrDefault(item =>
-            SymbolEqualityComparer.Default.Equals(item.Member.Symbol, member))!;
-        return field is not null;
+        return false;
     }
 
     // The elements lie one size apart from where the array starts, whichever the index is.
@@ -6513,15 +6543,33 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     // An element of a misaligned inline array is named through the array, so no pointer to it or to the array is made.
     private CudaPlaceIr LowerMisalignedElementPlace(IOperation element, IFieldReferenceOperation array)
     {
-        var holder = LowerPlace(array);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        prefix.AddRange(holder.Prefix);
+        var indexOperation = element.ChildOperations.Count == 2
+            ? element.ChildOperations.Last()
+            : element.Syntax is ElementAccessExpressionSyntax elementSyntax
+                ? semanticModel.GetOperation(elementSyntax.ArgumentList.Arguments[0].Expression)
+                : null;
+        string holderAccess;
+        CudaPlaceIr? packedContainer = null;
+        if (indexOperation is not null &&
+            OperandOrder.CanChange(OperandOrder.Analyze(array), OperandOrder.Analyze(indexOperation)) &&
+            TryBindPackedPointerInlineArray(array, prefix, IsReadOnlyPlace(array), out var pinnedAccess))
+        {
+            holderAccess = pinnedAccess;
+        }
+        else
+        {
+            var holder = LowerPlace(array);
+            prefix.AddRange(holder.Prefix);
+            holderAccess = holder.AccessCode;
+            packedContainer = holder;
+        }
         var index = Materialize(
             element.ChildOperations.Count == 2
-                ? LowerOperation(element.ChildOperations.Last())
+                ? LowerOperation(indexOperation!)
                 : LowerExpression(((ElementAccessExpressionSyntax)element.Syntax).ArgumentList.Arguments[0].Expression),
             prefix);
-        var access = $"({holder.AccessCode})[{index.Code}]";
+        var access = $"({holderAccess})[{index.Code}]";
         var type = element.Type ?? semanticModel.GetTypeInfo(element.Syntax).Type!;
         return new CudaPlaceIr(
             prefix.ToImmutable(),
@@ -6532,9 +6580,107 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             element.Syntax.GetLocation())
         {
             Packed = IsMisaligned(element)
-                ? new CudaPackedMember(holder, $"[{index.Code}]", element.Syntax) { IsElement = true }
+                ? new CudaPackedMember(packedContainer, $"[{index.Code}]", element.Syntax) { IsElement = true }
                 : null
         };
+    }
+
+    private bool TryBindPackedPointerInlineArray(
+        IOperation collectionOperation,
+        ImmutableArray<CudaStatementIr>.Builder initializers,
+        bool readOnly,
+        out string accessPath)
+    {
+        accessPath = string.Empty;
+        var fields = new List<string>();
+        var current = UnwrapIdentityAndParens(collectionOperation);
+        IOperation? pointerOperation = null;
+        while (current is IFieldReferenceOperation field)
+        {
+            if (field.Instance is null ||
+                plan.TryGetExplicitFieldLayout(field.Field, out _, out _) ||
+                IsInlineArrayElementField(field.Field) ||
+                !plan.TryGetIdentifier(field.Field, out var fieldName))
+            {
+                return false;
+            }
+            fields.Add(fieldName);
+            if (TryGetPointerBase(field, out var basePointer))
+            {
+                pointerOperation = basePointer;
+                break;
+            }
+            current = UnwrapIdentityAndParens(field.Instance);
+        }
+        if (pointerOperation is null ||
+            ResolveType(pointerOperation.Type) is not IPointerTypeSymbol pointerType)
+        {
+            return false;
+        }
+        var loweredPointer = LowerOperation(pointerOperation);
+        initializers.AddRange(loweredPointer.Prefix);
+        var pointerIsConst = readOnly || loweredPointer.Value.PointsToReadOnly;
+        var pointeeTypeName = FormatType(
+            pointerType.PointedAtType,
+            false,
+            pointerOperation.Syntax.GetLocation());
+        var temp = DeclareTemporary(
+            pointerIsConst ? $"const {pointeeTypeName}*" : $"{pointeeTypeName}*",
+            loweredPointer.Value with { PointsToReadOnly = pointerIsConst },
+            initializers);
+        var path = $"({temp.Code})->{fields[^1]}";
+        for (var index = fields.Count - 2; index >= 0; index--)
+            path = $"({path}).{fields[index]}";
+        accessPath = path;
+        return true;
+    }
+
+    private static bool TryGetPointerBase(
+        IFieldReferenceOperation field,
+        [NotNullWhen(true)] out IOperation? pointerOperation)
+    {
+        if (field.Instance is not { } instance)
+        {
+            pointerOperation = null;
+            return false;
+        }
+        if (IsPointerMemberAccess(field))
+        {
+            if (instance.Type is IPointerTypeSymbol)
+            {
+                pointerOperation = instance;
+            }
+            else if (instance.ChildOperations.Count > 0)
+            {
+                pointerOperation = instance.ChildOperations.First();
+            }
+            else
+            {
+                pointerOperation = null;
+                return false;
+            }
+            return true;
+        }
+        if (IsPointerIndirection(instance) && instance.ChildOperations.Count > 0)
+        {
+            pointerOperation = instance.ChildOperations.First();
+            return true;
+        }
+        pointerOperation = null;
+        return false;
+    }
+
+    private static IOperation UnwrapIdentityAndParens(IOperation operation)
+    {
+        while (true)
+        {
+            if (operation is IConversionOperation { Conversion.IsIdentity: true } conversion)
+                operation = conversion.Operand;
+            else if (operation is IParenthesizedOperation parenthesized)
+                operation = parenthesized.Operand;
+            else
+                return operation;
+        }
     }
 
     // The one rule for an address that leaves the expression: none may point to a misaligned member.
@@ -6745,9 +6891,24 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         string instanceCode;
         if (IsVariable(access.Instance))
         {
-            var instance = LowerPlace(access.Instance);
-            prefix.AddRange(instance.Prefix);
-            instanceCode = instance.AccessCode;
+            if (IsMisaligned(access.Instance) &&
+                OperandOrder.CanChange(
+                    OperandOrder.Analyze(access.Instance),
+                    OperandOrder.Analyze(access.Argument)) &&
+                TryBindPackedPointerInlineArray(
+                    access.Instance,
+                    prefix,
+                    IsReadOnlyPlace(access.Instance),
+                    out var pinnedAccess))
+            {
+                instanceCode = pinnedAccess;
+            }
+            else
+            {
+                var instance = LowerPlace(access.Instance);
+                prefix.AddRange(instance.Prefix);
+                instanceCode = instance.AccessCode;
+            }
         }
         else
         {
@@ -6820,13 +6981,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (TryGetInlineArray(element, out var array) && IsMisaligned(array))
             return LowerMisalignedElementPlace(element, array);
 
-        var children = element.ChildOperations.ToArray();
         CudaExpressionIr targetExpression;
         CudaExpressionIr indexExpression;
-        if (children.Length == 2)
+        if (element.ChildOperations.Count == 2)
         {
-            targetExpression = LowerOperation(children[0]);
-            indexExpression = LowerOperation(children[1]);
+            targetExpression = LowerOperation(element.ChildOperations.First());
+            indexExpression = LowerOperation(element.ChildOperations.Last());
         }
         else if (element.Syntax is ElementAccessExpressionSyntax syntax &&
             syntax.ArgumentList.Arguments.Count == 1)
@@ -6959,17 +7119,114 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     // Evaluates the arguments in the order written, as C# does, and returns them in the order of the parameters.
     private OperandSlot[] AddArgumentsByParameter(
-        IEnumerable<IArgumentOperation> arguments,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+        ImmutableArray<IArgumentOperation> arguments,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        bool skipDefaultArguments = false)
     {
-        var earlier = new List<OperandSlot>();
-        return arguments
-            .OrderBy(static argument => argument.Syntax.SpanStart)
-            .Select(argument => (argument.Parameter, Slot: AddOperand(earlier, argument.Value, prefix)))
-            .ToArray()
-            .OrderBy(static item => item.Parameter?.Ordinal ?? int.MaxValue)
-            .Select(static item => item.Slot)
-            .ToArray();
+        var ordered = OrderArgumentsBySource(arguments, skipDefaultArguments);
+        if (ordered.Length == 0)
+            return [];
+        var earlier = new List<OperandSlot>(ordered.Length);
+        var entries = new (int Ordinal, OperandSlot Slot)[ordered.Length];
+        for (var index = 0; index < ordered.Length; index++)
+        {
+            var argument = ordered[index];
+            entries[index] = (
+                argument.Parameter?.Ordinal ?? int.MaxValue,
+                AddOperand(earlier, argument.Value, prefix));
+        }
+        // Stable insertion sort by parameter ordinal, matching Enumerable.OrderBy.
+        for (var index = 1; index < entries.Length; index++)
+        {
+            var current = entries[index];
+            var position = index - 1;
+            while (position >= 0 && entries[position].Ordinal > current.Ordinal)
+            {
+                entries[position + 1] = entries[position];
+                position--;
+            }
+            entries[position + 1] = current;
+        }
+        var slots = new OperandSlot[entries.Length];
+        for (var index = 0; index < entries.Length; index++)
+            slots[index] = entries[index].Slot;
+        return slots;
+    }
+
+    private static IArgumentOperation[] OrderArgumentsBySource(
+        ImmutableArray<IArgumentOperation> arguments,
+        bool skipDefaultArguments = false)
+    {
+        if (arguments.IsEmpty)
+            return [];
+        IArgumentOperation[] ordered;
+        if (!skipDefaultArguments)
+        {
+            ordered = new IArgumentOperation[arguments.Length];
+            arguments.CopyTo(ordered);
+        }
+        else
+        {
+            var count = 0;
+            foreach (var argument in arguments)
+            {
+                if (argument.ArgumentKind != ArgumentKind.DefaultValue)
+                    count++;
+            }
+            if (count == 0)
+                return [];
+            ordered = new IArgumentOperation[count];
+            var target = 0;
+            foreach (var argument in arguments)
+            {
+                if (argument.ArgumentKind != ArgumentKind.DefaultValue)
+                    ordered[target++] = argument;
+            }
+        }
+        for (var index = 1; index < ordered.Length; index++)
+        {
+            var current = ordered[index];
+            var start = current.Syntax.SpanStart;
+            var position = index - 1;
+            while (position >= 0 && ordered[position].Syntax.SpanStart > start)
+            {
+                ordered[position + 1] = ordered[position];
+                position--;
+            }
+            ordered[position + 1] = current;
+        }
+        return ordered;
+    }
+
+    private static string?[] FilterTemplateArguments(
+        string?[] arguments,
+        int argumentOffset,
+        ImmutableArray<int> templateOrdinals)
+    {
+        var kept = 0;
+        for (var index = 0; index < arguments.Length; index++)
+        {
+            if (!templateOrdinals.Contains(index - argumentOffset))
+                kept++;
+        }
+        var result = new string?[kept];
+        var target = 0;
+        for (var index = 0; index < arguments.Length; index++)
+        {
+            if (!templateOrdinals.Contains(index - argumentOffset))
+                result[target++] = arguments[index];
+        }
+        return result;
+    }
+
+    private bool HasLaterWrite(IArgumentOperation[] arguments, int startIndex)
+    {
+        for (var index = startIndex; index < arguments.Length; index++)
+        {
+            if (OperandOrder.Analyze(arguments[index].Value).Writes)
+                return true;
+        }
+        return false;
     }
 
     private OperandSlot AddArgumentOperand(
@@ -7999,9 +8256,44 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaCallPlan? GetCallPlan(IMethodSymbol method) =>
         plan.GetCallPlan(plan.ResolveMethod(method, function));
 
-    private ITypeSymbol? ResolveType(ITypeSymbol? type) =>
-        type is null ? null : plan.SubstituteType(type, function);
+    private ITypeSymbol? ResolveType(ITypeSymbol? type)
+    {
+        if (type is null)
+            return null;
+        if (resolvedTypes.TryGetValue(type, out var cached))
+            return cached;
+        var resolved = plan.SubstituteType(type, function);
+        resolvedTypes[type] = resolved;
+        return resolved;
+    }
 
-    private string FormatType(ITypeSymbol type, bool deepReadOnly, Location location) =>
-        plan.FormatType(plan.SubstituteType(type, function), deepReadOnly, location);
+    private string FormatType(ITypeSymbol type, bool deepReadOnly, Location location)
+    {
+        var resolved = ResolveType(type)!;
+        if (deepReadOnly)
+        {
+            if (formattedReadOnlyTypes is not null &&
+                formattedReadOnlyTypes.TryGetValue(resolved, out var cachedReadOnly))
+            {
+                return cachedReadOnly;
+            }
+            var formattedReadOnly = plan.FormatType(resolved, true, location);
+            if (IsCacheableTypeName(formattedReadOnly))
+            {
+                formattedReadOnlyTypes ??= new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
+                formattedReadOnlyTypes[resolved] = formattedReadOnly;
+            }
+            return formattedReadOnly;
+        }
+        if (formattedTypes.TryGetValue(resolved, out var cached))
+            return cached;
+        var formatted = plan.FormatType(resolved, false, location);
+        if (IsCacheableTypeName(formatted))
+            formattedTypes[resolved] = formatted;
+        return formatted;
+    }
+
+    private static bool IsCacheableTypeName(string formatted) =>
+        !formatted.Contains("csharp2cuda_unsupported_type", StringComparison.Ordinal) &&
+        !formatted.Contains("csharp2cuda_invalid", StringComparison.Ordinal);
 }
