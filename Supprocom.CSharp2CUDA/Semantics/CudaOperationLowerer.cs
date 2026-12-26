@@ -2965,6 +2965,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         if (!plan.IsArrayViewType(creation.Type))
         {
+            if (creation.Type is INamedTypeSymbol functionsClass &&
+                CudaFunctionsMetadata.IsFunctionsClassType(functionsClass) &&
+                TryLowerFunctionsObjectCreation(creation, functionsClass, out var functionsClassCreation))
+            {
+                return functionsClassCreation;
+            }
             if (creation.Type?.IsReferenceType == true)
                 return ManagedAllocationExpression(creation);
             if (creation.Type is INamedTypeSymbol structure &&

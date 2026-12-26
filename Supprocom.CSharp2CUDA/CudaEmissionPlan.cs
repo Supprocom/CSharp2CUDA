@@ -260,6 +260,10 @@ internal sealed partial class CudaEmissionPlan
         if (CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var functionsTypeName))
         {
             CudaFunctionsMetadata.CollectHeadersForTypeName(functionsTypeName, this);
+            if (functionsTypeName is "cuda::binary_semaphore" or "cuda::counting_semaphore")
+                return $"{functionsTypeName}<cuda::thread_scope_block>";
+            if (string.Equals(functionsTypeName, "cuda::aligned_size_t", StringComparison.Ordinal))
+                return "cuda::aligned_size_t<1>";
             if (type is INamedTypeSymbol { IsGenericType: true } generic)
             {
                 var args = generic.TypeArguments.Select(arg => FormatType(arg, false, location));
@@ -4351,7 +4355,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         var type = model.GetTypeInfo(declaration.Declaration.Type).Type;
         if (type is null)
             return;
-        if (type.IsReferenceType && !IsArrayViewType(type))
+        if (type.IsReferenceType && !IsArrayViewType(type) && !CudaFunctionsMetadata.IsFunctionsClassType(type))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ManagedAllocation,

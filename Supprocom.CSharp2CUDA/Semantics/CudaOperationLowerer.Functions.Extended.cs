@@ -10,6 +10,9 @@ internal sealed partial class CudaOperationLowerer
 {
     private readonly Dictionary<ILocalSymbol, string> functionsPipelineStateTypes =
         new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, string> functionsTemplateLocalTypes =
+        new(SymbolEqualityComparer.Default);
+    private readonly HashSet<SyntaxNode> reportedInvalidTemplateCreations = [];
 
     private string LowerFunctionsStringArgument(IOperation operation, string callName)
     {
@@ -179,7 +182,7 @@ internal sealed partial class CudaOperationLowerer
             {
                 templateParamOrdinals.Add(axisParam.Ordinal);
                 var axisArg = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == axisParam.Ordinal)?.Value;
-                args.Add(ReadFunctionsTemplateConstant(axisArg, cudaName, location));
+                args.Add(ReadFunctionsTemplateConstant(axisArg, axisParam, cudaName, location));
             }
             return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
         }
@@ -202,14 +205,20 @@ internal sealed partial class CudaOperationLowerer
                 continue;
             templateParamOrdinals.Add(parameter.Ordinal);
             var arg = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal)?.Value;
-            args.Add(ReadFunctionsTemplateConstant(arg, cudaName, location));
+            args.Add(ReadFunctionsTemplateConstant(arg, parameter, cudaName, location));
         }
         return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
     }
 
-    private string ReadFunctionsTemplateConstant(IOperation? argument, string callName, Location location)
+    private string ReadFunctionsTemplateConstant(
+        IOperation? argument,
+        IParameterSymbol? parameter,
+        string callName,
+        Location location,
+        SyntaxNode? fallbackKey = null)
     {
         object? value = null;
+        var valueType = argument?.Type;
         if (argument is not null)
         {
             if (argument.ConstantValue is { HasValue: true, Value: not null } constant)
@@ -217,12 +226,21 @@ internal sealed partial class CudaOperationLowerer
             else
                 new CudaConstevalEvaluator(semanticModel.Compilation).TryEvaluateConstant(argument, out value);
         }
-        if (argument?.Type is not { } argumentType || value is null || IsNonFiniteOrNegativeZero(value))
+        else if (parameter is { HasExplicitDefaultValue: true, ExplicitDefaultValue: not null })
         {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidTemplateArgument,
-                argument?.Syntax.GetLocation() ?? location,
-                callName));
+            value = parameter.ExplicitDefaultValue;
+            valueType = parameter.Type;
+        }
+        if (valueType is not { } argumentType || value is null || IsNonFiniteOrNegativeZero(value))
+        {
+            var diagnosticKey = argument?.Syntax ?? fallbackKey;
+            if (diagnosticKey is null || reportedInvalidTemplateCreations.Add(diagnosticKey))
+            {
+                diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.InvalidTemplateArgument,
+                    argument?.Syntax.GetLocation() ?? location,
+                    callName));
+            }
             return "0";
         }
         plan.RecordFunctionsTypeHeaders(ResolveType(argumentType));
@@ -269,10 +287,13 @@ internal sealed partial class CudaOperationLowerer
             return $"cuda::pipeline_shared_state<cuda::thread_scope_block, {stages}>";
         }
         valid = false;
-        diagnostics.Add(Diagnostic.Create(
-            CudaDiagnostics.InvalidTemplateArgument,
-            stageArg?.Syntax.GetLocation() ?? location,
-            "cuda::pipeline_shared_state"));
+        if (reportedInvalidTemplateCreations.Add(creation.Syntax))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidTemplateArgument,
+                stageArg?.Syntax.GetLocation() ?? location,
+                "cuda::pipeline_shared_state"));
+        }
         return "cuda::pipeline_shared_state<cuda::thread_scope_block, 1>";
     }
 

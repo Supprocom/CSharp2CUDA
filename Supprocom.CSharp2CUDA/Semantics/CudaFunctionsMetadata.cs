@@ -107,10 +107,12 @@ internal static partial class CudaFunctionsMetadata
             cudaTypeName = "unsigned long";
             return true;
         }
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Enum } named &&
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Enum or TypeKind.Class, IsStatic: false } named &&
+            !(named.TypeKind == TypeKind.Class && IsAttributeClass(named)) &&
             IsInFunctionsNamespace(named) &&
             TryGetCudaName(named, out var name) &&
-            (IsValidCudaName(name) || (named.TypeKind == TypeKind.Struct && (IsNumericMarker(name) || name is "*"))))
+            (IsValidCudaName(name) ||
+             (named.TypeKind == TypeKind.Struct && (IsComplexTypeName(name) || IsNumericMarker(name) || name is "*"))))
         {
             cudaTypeName = name;
             return true;
@@ -118,6 +120,13 @@ internal static partial class CudaFunctionsMetadata
         cudaTypeName = string.Empty;
         return false;
     }
+
+    public static bool IsFunctionsClassType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false } named &&
+        !IsAttributeClass(named) &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        IsValidCudaName(name);
 
     public static bool IsFunctionsNamedType(ITypeSymbol? type) =>
         TryGetBuiltInTypeName(type, out _) || IsAtomicRefType(type) || IsBarrierType(type) ||
@@ -334,6 +343,7 @@ internal static partial class CudaFunctionsMetadata
     private static CudaCallKind? ClassifyCallKind(IMethodSymbol method, string cudaName) => cudaName switch
     {
         "<<<grid, block, sharedBytes>>>" => CudaCallKind.FunctionsLaunch,
+        "<<<grid, block, sharedBytes, stream>>>" => CudaCallKind.FunctionsLaunch,
         "cudaLaunchAttributeClusterDimension" => CudaCallKind.FunctionsClusterLaunch,
         "<<<grid, 1>>>" => CudaCallKind.FunctionsTileLaunch,
         "__shared__" when string.Equals(method.Name, "shared", StringComparison.Ordinal) =>

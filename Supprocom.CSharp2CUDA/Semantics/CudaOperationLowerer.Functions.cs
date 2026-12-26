@@ -62,7 +62,9 @@ internal sealed partial class CudaOperationLowerer
         var templateParamOrdinals = new HashSet<int>();
         var templateSuffix = BuildFunctionsTemplateSuffix(invocation, targetMethod, call.Name, location, templateParamOrdinals);
         var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(invocation, targetMethod, call.Name, templateParamOrdinals, prefix, location);
-        var callee = receiver is null ? call.Name : $"{receiver}.{call.Name}";
+        var callee = receiver is null
+            ? FormatFunctionsStaticCallee(targetMethod, call.Name)
+            : $"{receiver}.{call.Name}";
         var callCode = call.Name is "cuda::tiles::extents" or "cuda::tiles::tensor_span" or "cuda::tiles::partition_view"
             ? $"{callee}{{{string.Join(", ", argList)}}}"
             : $"{callee}{templateSuffix}({string.Join(", ", argList)})";
@@ -530,6 +532,8 @@ internal sealed partial class CudaOperationLowerer
             }
             return FormatType(local.Type, false, location);
         }
+        if (CudaFunctionsMetadata.IsTemplateConstructorType(local.Type))
+            return TryGetFunctionsTemplateLocalTypeName(local, initializerSyntax, location);
         if (!CudaFunctionsMetadata.IsAtomicRefType(local.Type))
             return null;
         if (initializerSyntax is not null)
@@ -891,22 +895,7 @@ internal sealed partial class CudaOperationLowerer
             result = LowerDim3Creation(creation, structure, location);
             return true;
         }
-        if (structure.IsGenericType && CudaFunctionsMetadata.IsFunctionsNamedType(structure) &&
-            creation.Initializer is null)
-        {
-            var genericPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-            var genericArgs = creation.Arguments
-                .OrderBy(static a => a.Syntax.SpanStart)
-                .Select(a => Materialize(LowerOperation(a.Value), genericPrefix).Code)
-                .ToArray();
-            var genericType = FormatType(structure, false, location);
-            result = new CudaExpressionIr(
-                genericPrefix.ToImmutable(),
-                new CudaValueIr($"{genericType}({string.Join(", ", genericArgs)})", structure, CudaEffectIr.None, false, location));
-            return true;
-        }
-        result = null!;
-        return false;
+        return TryLowerFunctionsAdditionalCreation(creation, structure, location, out result);
     }
 
     private CudaExpressionIr LowerCLongCreation(

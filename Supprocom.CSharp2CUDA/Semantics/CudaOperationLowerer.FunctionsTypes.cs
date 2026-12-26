@@ -203,6 +203,12 @@ internal sealed partial class CudaOperationLowerer
         {
             return false;
         }
+        if (explicitTarget is not null &&
+            method.ContainingType.OriginalDefinition.TypeParameters.Any(tp =>
+                string.Equals(tp.Name, explicitTarget, StringComparison.Ordinal)))
+        {
+            explicitTarget = null;
+        }
         var location = conversion.Syntax.GetLocation();
         var resolvedTarget = ResolveType(conversion.Type) ?? conversion.Type!;
         plan.RecordFunctionsTypeHeaders(ResolveType(conversion.Operand.Type));
@@ -227,6 +233,13 @@ internal sealed partial class CudaOperationLowerer
         BinaryOperatorKind.Subtract => "-",
         BinaryOperatorKind.Multiply => "*",
         BinaryOperatorKind.Divide => "/",
+        BinaryOperatorKind.Remainder => "%",
+        BinaryOperatorKind.And => "&",
+        BinaryOperatorKind.Or => "|",
+        BinaryOperatorKind.ExclusiveOr => "^",
+        BinaryOperatorKind.LeftShift => "<<",
+        BinaryOperatorKind.RightShift => ">>",
+        BinaryOperatorKind.UnsignedRightShift => ">>",
         BinaryOperatorKind.Equals => "==",
         BinaryOperatorKind.NotEquals => "!=",
         BinaryOperatorKind.LessThan => "<",
@@ -271,6 +284,8 @@ internal sealed partial class CudaOperationLowerer
         {
             UnaryOperatorKind.Plus => "+",
             UnaryOperatorKind.Minus => "-",
+            UnaryOperatorKind.BitwiseNegation => "~",
+            UnaryOperatorKind.Not => "!",
             _ => null
         };
         if (op is null)
@@ -586,5 +601,174 @@ internal sealed partial class CudaOperationLowerer
                 ViewMutability = CudaViewMutability.ReadOnly
             });
         return true;
+    }
+
+    private string FormatFunctionsStaticCallee(IMethodSymbol targetMethod, string callName)
+    {
+        if (!targetMethod.IsStatic || callName.Contains("::", StringComparison.Ordinal))
+            return callName;
+        if (CudaFunctionsMetadata.IsBarrierType(targetMethod.ContainingType))
+        {
+            plan.RequireSystemHeader("<cuda/barrier>");
+            return $"cuda::barrier<cuda::thread_scope_block>::{callName}";
+        }
+        if (CudaFunctionsMetadata.TryGetBuiltInTypeName(targetMethod.ContainingType, out var ownerName) &&
+            !ownerName.Contains('<', StringComparison.Ordinal) &&
+            ownerName is not (
+                "cuda::pipeline" or
+                "cuda::pipeline_shared_state" or
+                "cuda::binary_semaphore" or
+                "cuda::counting_semaphore" or
+                "cuda::aligned_size_t"))
+        {
+            CudaFunctionsMetadata.CollectHeadersForTypeName(ownerName, plan);
+            return $"{ownerName}::{callName}";
+        }
+        return callName;
+    }
+
+    private string? TryGetFunctionsTemplateLocalTypeName(
+        ILocalSymbol local,
+        ExpressionSyntax? initializerSyntax,
+        Location location)
+    {
+        if (initializerSyntax is not null)
+        {
+            var operation = semanticModel.GetOperation(initializerSyntax);
+            while (operation is IParenthesizedOperation parenthesized)
+                operation = parenthesized.Operand;
+            if (operation is IObjectCreationOperation creation &&
+                CudaFunctionsMetadata.HasTemplateArgumentParameters(creation.Constructor))
+            {
+                var templateType = FormatFunctionsTemplateCreationType(creation, location, out _);
+                functionsTemplateLocalTypes[local] = templateType;
+                return templateType;
+            }
+            if (operation is ILocalReferenceOperation { Local: var previous } &&
+                functionsTemplateLocalTypes.TryGetValue(previous, out var previousType))
+            {
+                functionsTemplateLocalTypes[local] = previousType;
+                return previousType;
+            }
+        }
+        return FormatType(local.Type, false, location);
+    }
+
+    private string FormatFunctionsTemplateCreationType(
+        IObjectCreationOperation creation,
+        Location location,
+        out HashSet<int> templateOrdinals)
+    {
+        templateOrdinals = [];
+        plan.RecordFunctionsTypeHeaders(creation.Type);
+        if (creation.Type is not { } createdType)
+            return "csharp2cuda_invalid";
+        if (!CudaFunctionsMetadata.TryGetBuiltInTypeName(createdType, out var cudaName) ||
+            creation.Constructor is null)
+        {
+            return FormatType(createdType, false, location);
+        }
+        var templateArgs = new List<string>();
+        foreach (var parameter in creation.Constructor.Parameters)
+        {
+            if (!CudaFunctionsMetadata.IsTemplateArgumentParameter(parameter))
+                continue;
+            templateOrdinals.Add(parameter.Ordinal);
+            var arg = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal)?.Value;
+            templateArgs.Add(ReadFunctionsTemplateConstant(arg, parameter, cudaName, location, creation.Syntax));
+        }
+        return templateArgs.Count > 0 ? $"{cudaName}<{string.Join(", ", templateArgs)}>" : cudaName;
+    }
+
+    private bool TryLowerFunctionsAdditionalCreation(
+        IObjectCreationOperation creation,
+        INamedTypeSymbol structure,
+        Location location,
+        out CudaExpressionIr result)
+    {
+        if (CudaFunctionsMetadata.IsFunctionsNamedType(structure) &&
+            CudaFunctionsMetadata.HasTemplateArgumentParameters(creation.Constructor))
+        {
+            result = LowerFunctionsTemplateCreation(creation, structure, location);
+            return true;
+        }
+        if (!structure.IsGenericType && CudaFunctionsMetadata.IsFunctionsClassType(structure) &&
+            creation.Initializer is null)
+        {
+            result = LowerFunctionsClassCreation(creation, structure, location);
+            return true;
+        }
+        if (structure.IsGenericType && CudaFunctionsMetadata.IsFunctionsNamedType(structure) &&
+            creation.Initializer is null)
+        {
+            var genericPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+            var genericArgs = creation.Arguments
+                .OrderBy(static a => a.Syntax.SpanStart)
+                .Select(a => Materialize(LowerOperation(a.Value), genericPrefix).Code)
+                .ToArray();
+            var genericType = FormatType(structure, false, location);
+            result = new CudaExpressionIr(
+                genericPrefix.ToImmutable(),
+                new CudaValueIr($"{genericType}({string.Join(", ", genericArgs)})", structure, CudaEffectIr.None, false, location));
+            return true;
+        }
+        result = null!;
+        return false;
+    }
+
+    private CudaExpressionIr LowerFunctionsTemplateCreation(
+        IObjectCreationOperation creation,
+        INamedTypeSymbol structure,
+        Location location)
+    {
+        var typeName = FormatFunctionsTemplateCreationType(creation, location, out var templateOrdinals);
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var args = LowerFunctionsCtorArguments(creation, templateOrdinals, prefix, location);
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr($"{typeName}({string.Join(", ", args)})", structure, CudaEffectIr.None, false, location));
+    }
+
+    private CudaExpressionIr LowerFunctionsClassCreation(
+        IObjectCreationOperation creation,
+        INamedTypeSymbol structure,
+        Location location)
+    {
+        plan.RecordFunctionsTypeHeaders(structure);
+        var typeName = FormatType(structure, false, location);
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var args = LowerFunctionsCtorArguments(creation, [], prefix, location);
+        return new CudaExpressionIr(
+            prefix.ToImmutable(),
+            new CudaValueIr($"{typeName}({string.Join(", ", args)})", structure, CudaEffectIr.None, false, location));
+    }
+
+    private List<string> LowerFunctionsCtorArguments(
+        IObjectCreationOperation creation,
+        HashSet<int> templateOrdinals,
+        ImmutableArray<CudaStatementIr>.Builder prefix,
+        Location location)
+    {
+        var args = new List<string>();
+        var slotOperands = new List<OperandSlot>();
+        foreach (var argument in creation.Arguments
+                     .Where(static a => a.ArgumentKind != ArgumentKind.DefaultValue)
+                     .OrderBy(static a => a.Syntax.SpanStart))
+        {
+            if (argument.Parameter is { } param && templateOrdinals.Contains(param.Ordinal))
+                continue;
+            PinEarlierOperands(slotOperands, argument.Value, prefix);
+            var value = Materialize(LowerOperation(argument.Value), prefix).Code;
+            var paramType = argument.Parameter?.Type;
+            plan.RecordFunctionsTypeHeaders(ResolveType(paramType ?? argument.Value.Type));
+            if (paramType is not null && CudaFunctionsMetadata.IsScalarOrCLongCastType(paramType))
+            {
+                var castType = FormatType(ResolveType(paramType) ?? paramType, false, location);
+                value = $"(({castType})({value}))";
+            }
+            slotOperands.Add(new OperandSlot(argument.Value, value));
+            args.Add(value);
+        }
+        return args;
     }
 }
