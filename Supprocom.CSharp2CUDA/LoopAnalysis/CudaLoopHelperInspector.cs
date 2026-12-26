@@ -17,15 +17,24 @@ internal static class CudaLoopHelperInspector
     public static CudaCallAccess InspectCall(
         IInvocationOperation invocation,
         RoslynCompilation compilation,
-        IMethodSymbol caller)
+        IMethodSymbol caller) =>
+        InspectCall(invocation, compilation, caller, cache: null);
+
+    internal static CudaCallAccess InspectCall(
+        IInvocationOperation invocation,
+        RoslynCompilation compilation,
+        IMethodSymbol caller,
+        HelperCache? cache)
     {
         var method = invocation.TargetMethod;
         var line = CudaLoopBodyCollector.GetLine(invocation);
-        var argSymbols = invocation.Arguments
-            .Select(static a => CudaLoopIndexAnalysis.TryGetRootSymbol(a.Value))
-            .Where(static s => s is not null)
-            .Cast<ISymbol>()
-            .ToImmutableArray();
+        var argBuilder = ImmutableArray.CreateBuilder<ISymbol>(invocation.Arguments.Length);
+        foreach (var argument in invocation.Arguments)
+        {
+            if (CudaLoopIndexAnalysis.TryGetRootSymbol(argument.Value) is { } root)
+                argBuilder.Add(root);
+        }
+        var argSymbols = argBuilder.ToImmutable();
 
         if (method.IsVirtual || method.IsAbstract ||
             method.MethodKind == MethodKind.DelegateInvoke ||
@@ -34,8 +43,21 @@ internal static class CudaLoopHelperInspector
             return Unanalyzed(method, line, argSymbols);
         }
 
-        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default) { caller };
-        if (!TryAnalyzeHelper(method, compilation, visited, 0, out var outcome))
+        bool succeeded;
+        HelperOutcome outcome;
+        if (cache is not null && cache.TryGetOutcome(method, caller, out var cached))
+        {
+            succeeded = cached.Succeeded;
+            outcome = cached.Outcome;
+        }
+        else
+        {
+            var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default) { caller };
+            succeeded = TryAnalyzeHelper(method, compilation, visited, 0, cache, out outcome);
+            cache?.SetOutcome(method, caller, new CachedOutcome(succeeded, outcome));
+        }
+
+        if (!succeeded)
             return Unanalyzed(method, line, argSymbols);
 
         var writtenSymbols = MapWrittenSymbols(invocation, outcome.WrittenParamIndices, out var writesScalarOrGlobal);
@@ -82,6 +104,7 @@ internal static class CudaLoopHelperInspector
         RoslynCompilation compilation,
         HashSet<IMethodSymbol> visited,
         int depth,
+        HelperCache? cache,
         out HelperOutcome outcome)
     {
         outcome = new HelperOutcome();
@@ -89,10 +112,16 @@ internal static class CudaLoopHelperInspector
             return false;
 
         var syntax = method.DeclaringSyntaxReferences[0].GetSyntax();
-        if (!compilation.SyntaxTrees.Contains(syntax.SyntaxTree))
+        var inCompilation = cache is not null
+            ? cache.ContainsTree(syntax.SyntaxTree)
+            : compilation.SyntaxTrees.Contains(syntax.SyntaxTree);
+        if (!inCompilation)
             return false;
 
-        var body = ResolveBody(compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax));
+        var operation = cache is not null
+            ? cache.GetOperation(syntax, compilation)
+            : compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax);
+        var body = ResolveBody(operation);
         if (body is null)
             return false;
 
@@ -102,7 +131,7 @@ internal static class CudaLoopHelperInspector
 
         foreach (var node in body.DescendantsAndSelf())
         {
-            if (!VisitHelperNode(node, method, aliases, compilation, visited, depth, outcome))
+            if (!VisitHelperNode(node, method, aliases, compilation, visited, depth, cache, outcome))
                 return false;
         }
 
@@ -123,6 +152,7 @@ internal static class CudaLoopHelperInspector
         RoslynCompilation compilation,
         HashSet<IMethodSymbol> visited,
         int depth,
+        HelperCache? cache,
         HelperOutcome outcome)
     {
         if (MayNodeThrow(node))
@@ -153,7 +183,7 @@ internal static class CudaLoopHelperInspector
                 CheckTarget(arg.Value, aliases, outcome);
                 return true;
             case IInvocationOperation nested:
-                return VisitNestedCall(nested, aliases, compilation, visited, depth, outcome);
+                return VisitNestedCall(nested, aliases, compilation, visited, depth, cache, outcome);
             default:
                 return true;
         }
@@ -165,6 +195,7 @@ internal static class CudaLoopHelperInspector
         RoslynCompilation compilation,
         HashSet<IMethodSymbol> visited,
         int depth,
+        HelperCache? cache,
         HelperOutcome outcome)
     {
         var target = nested.TargetMethod;
@@ -175,7 +206,7 @@ internal static class CudaLoopHelperInspector
             return true;
         }
 
-        if (!TryAnalyzeHelper(target, compilation, visited, depth + 1, out var nestedOutcome))
+        if (!TryAnalyzeHelper(target, compilation, visited, depth + 1, cache, out var nestedOutcome))
             return false;
 
         outcome.MayThrow |= nestedOutcome.MayThrow;
@@ -374,7 +405,54 @@ internal static class CudaLoopHelperInspector
     private static string FormatMethodName(IMethodSymbol method) =>
         method.ContainingType is null ? method.Name : $"{method.ContainingType.Name}.{method.Name}";
 
-    private sealed class HelperOutcome
+    internal sealed class HelperCache(RoslynCompilation compilation)
+    {
+        private readonly HashSet<SyntaxTree> _compilationTrees = [.. compilation.SyntaxTrees];
+        private readonly Dictionary<SyntaxTree, SemanticModel> _models = [];
+        private readonly Dictionary<SyntaxNode, IOperation?> _operations = [];
+        private readonly Dictionary<(IMethodSymbol Method, IMethodSymbol Caller), CachedOutcome> _outcomes =
+            new(MethodCallerPairComparer.Instance);
+
+        public bool ContainsTree(SyntaxTree tree) => _compilationTrees.Contains(tree);
+
+        public IOperation? GetOperation(SyntaxNode syntax, RoslynCompilation roslynCompilation)
+        {
+            if (_operations.TryGetValue(syntax, out var cached))
+                return cached;
+            if (!_models.TryGetValue(syntax.SyntaxTree, out var model))
+            {
+                model = roslynCompilation.GetSemanticModel(syntax.SyntaxTree);
+                _models[syntax.SyntaxTree] = model;
+            }
+            var operation = model.GetOperation(syntax);
+            _operations[syntax] = operation;
+            return operation;
+        }
+
+        public bool TryGetOutcome(IMethodSymbol method, IMethodSymbol caller, out CachedOutcome outcome) =>
+            _outcomes.TryGetValue((method, caller), out outcome);
+
+        public void SetOutcome(IMethodSymbol method, IMethodSymbol caller, CachedOutcome outcome) =>
+            _outcomes[(method, caller)] = outcome;
+    }
+
+    internal readonly record struct CachedOutcome(bool Succeeded, HelperOutcome Outcome);
+
+    private sealed class MethodCallerPairComparer : IEqualityComparer<(IMethodSymbol Method, IMethodSymbol Caller)>
+    {
+        public static readonly MethodCallerPairComparer Instance = new();
+
+        public bool Equals((IMethodSymbol Method, IMethodSymbol Caller) x, (IMethodSymbol Method, IMethodSymbol Caller) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Method, y.Method) &&
+            SymbolEqualityComparer.Default.Equals(x.Caller, y.Caller);
+
+        public int GetHashCode((IMethodSymbol Method, IMethodSymbol Caller) obj) =>
+            HashCode.Combine(
+                SymbolEqualityComparer.Default.GetHashCode(obj.Method),
+                SymbolEqualityComparer.Default.GetHashCode(obj.Caller));
+    }
+
+    internal sealed class HelperOutcome
     {
         public bool MayThrow { get; set; }
 

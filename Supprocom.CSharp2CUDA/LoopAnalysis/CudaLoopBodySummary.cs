@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -41,7 +42,18 @@ internal sealed class CudaLoopBodySummary
 
     public HashSet<ILabelSymbol> LabelsInLoop { get; } = new(SymbolEqualityComparer.Default);
 
-    public bool HasUnresolvedMemoryWrite => UnresolvedAccesses.Any(static a => a.IsWrite);
+    public bool HasUnresolvedMemoryWrite
+    {
+        get
+        {
+            foreach (ref readonly var access in CollectionsMarshal.AsSpan(UnresolvedAccesses))
+            {
+                if (access.IsWrite)
+                    return true;
+            }
+            return false;
+        }
+    }
 
     public bool HasBreak { get; set; }
 
