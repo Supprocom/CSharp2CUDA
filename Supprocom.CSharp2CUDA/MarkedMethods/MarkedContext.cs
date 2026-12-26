@@ -86,17 +86,20 @@ internal sealed class MarkedContext(
         public IMethodSymbol Symbol { get; } = symbol;
         public MethodDeclarationSyntax Syntax { get; } = syntax;
         public SemanticModel Model { get; } = model;
-        public string EmittedName { get; } = emittedName;
+        public string EmittedName { get; set; } = emittedName;
         public bool IsEntryPoint { get; } = isEntryPoint;
-        public ImmutableArray<MarkedParam> Parameters { get; } = parameters;
+        public ImmutableArray<MarkedParam> Parameters { get; set; } = parameters;
         public MarkedReturnKind ReturnKind { get; } = returnKind;
         public ITypeSymbol? ReturnElementType { get; } = returnElementType;
         public ImmutableArray<MarkedTupleField> TupleFields { get; } = tupleFields;
         public ImmutableDictionary<string, CudaLoopOrder> LoopOrders { get; } = loopOrders;
-        public List<MarkedStaticEntry> UsedStatics { get; } = [];
+        public HashSet<IMethodSymbol> Callees { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<ISymbol> UsedStaticSymbols { get; } = new(SymbolEqualityComparer.Default);
+        public HashSet<int> WrittenParamIndices { get; } = [];
         public List<MarkedLoopVerdict> LoopVerdicts { get; } = [];
         public bool UsesError { get; set; }
         public bool UsesNullable { get; set; }
+        public bool WritesAnyStatic { get; set; }
         public ILocalSymbol? ReturnedArrayLocal { get; set; }
         public ExpressionSyntax? ReturnedArrayLengthExpr { get; set; }
         public string RenderedHeader { get; set; } = string.Empty;
@@ -113,11 +116,26 @@ internal sealed class MarkedContext(
     public List<MarkedMethodPlan> EntryPoints { get; } = [];
     public List<INamedTypeSymbol> Structs { get; } = [];
     public HashSet<INamedTypeSymbol> StructSet { get; } = new(SymbolEqualityComparer.Default);
+    public Dictionary<INamedTypeSymbol, string> StructNames { get; } = new(SymbolEqualityComparer.Default);
     public Dictionary<ISymbol, MarkedStaticEntry> Statics { get; } = new(SymbolEqualityComparer.Default);
     public HashSet<ISymbol> WrittenStatics { get; } = new(SymbolEqualityComparer.Default);
-    public bool UsesError => errors.Count > 0 || EntryPoints.Exists(static m => m.UsesError);
+    public HashSet<ISymbol> LockOnlyObjects { get; } = new(SymbolEqualityComparer.Default);
+    public bool UsesError => errors.Count > 0 || Methods.Values.Any(static m => m.UsesError);
     public bool UsesNullable { get; set; }
+    public bool UsesIntHelpers { get; set; }
+    public bool UsesFloatToIntHelpers { get; set; }
+    public bool UsesFloatCompareHelpers { get; set; }
+    public bool UsesNullableEqualsHelper { get; set; }
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
+
+    public string GetStructName(INamedTypeSymbol symbol) =>
+        StructNames.TryGetValue(symbol, out var name) ? name : symbol.Name;
+
+    public IEnumerable<MarkedStaticEntry> GetUsedStatics(MarkedMethodPlan method) =>
+        method.UsedStaticSymbols
+            .OrderBy(static s => s.Name, StringComparer.Ordinal)
+            .ThenBy(static s => s.ContainingType?.ToDisplayString() ?? string.Empty, StringComparer.Ordinal)
+            .Select(s => Statics[s]);
 
     public int RegisterError(string exceptionName, int line, string message)
     {
@@ -163,5 +181,14 @@ internal sealed class MarkedContext(
             displayName,
             $"{reason} (called from '{callerName}')",
             suggestion));
+    }
+
+    public static string SanitizeIdentifier(string raw)
+    {
+        var chars = raw.Select(static c => char.IsLetterOrDigit(c) || c == '_' ? c : '_').ToArray();
+        var text = new string(chars);
+        while (text.Contains("__", StringComparison.Ordinal))
+            text = text.Replace("__", "_", StringComparison.Ordinal);
+        return text.Trim('_');
     }
 }

@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -29,11 +28,9 @@ internal static class CudaMarkedMethodTranspiler
             var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
             foreach (var candidate in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
             {
-                if (model.GetDeclaredSymbol(candidate) is not IMethodSymbol symbol)
+                if (model.GetDeclaredSymbol(candidate) is not IMethodSymbol symbol || !HasAttribute(symbol, attribute))
                     continue;
-                if (!HasAttribute(symbol, attribute))
-                    continue;
-                if (!symbol.IsStatic || symbol.IsGenericMethod || symbol.ReturnsByRef || symbol.ReturnsByRefReadonly)
+                if (!IsValidEntryMethod(symbol))
                 {
                     if (validateInvalidTargets)
                     {
@@ -50,6 +47,21 @@ internal static class CudaMarkedMethodTranspiler
         return methods;
     }
 
+    private static bool IsValidEntryMethod(IMethodSymbol symbol)
+    {
+        if (!symbol.IsStatic || symbol.IsGenericMethod || symbol.IsAsync ||
+            symbol.ReturnsByRef || symbol.ReturnsByRefReadonly)
+        {
+            return false;
+        }
+        for (var t = symbol.ContainingType; t is not null; t = t.ContainingType)
+        {
+            if (t.IsGenericType)
+                return false;
+        }
+        return symbol.Parameters.All(static p => p.RefKind != RefKind.In && !p.IsParams);
+    }
+
     public static CudaTranspilationResult Transpile(
         CSharpCompilation compilation,
         IReadOnlyList<MethodDeclarationSyntax> markedMethods,
@@ -58,6 +70,9 @@ internal static class CudaMarkedMethodTranspiler
     {
         var context = new MarkedContext(compilation, options, diagnostics);
         var queue = new Queue<MarkedMethodPlan>();
+        var requestedPath = GetRequestedOutputPath(markedMethods, compilation, diagnostics);
+        if (context.HasErrors())
+            return Failed(diagnostics);
 
         foreach (var syntax in markedMethods)
         {
@@ -74,7 +89,15 @@ internal static class CudaMarkedMethodTranspiler
         if (context.HasErrors())
             return Failed(diagnostics);
 
-        ClassifyParameterMutability(context);
+        AssignDisambiguatedNames(context);
+        DetectRecursion(context);
+        ValidateObjectTypes(context);
+        ValidateNonEntrySequenceHelpers(context);
+        if (context.HasErrors())
+            return Failed(diagnostics);
+
+        ClassifyParameterMutabilityFixpoint(context);
+        PropagateStaticAndErrorFixpoint(context);
         var loopAnalysis = new CudaLoopDependencyAnalysis(context);
         foreach (var method in context.Methods.Values)
             loopAnalysis.Analyze(method);
@@ -91,34 +114,45 @@ internal static class CudaMarkedMethodTranspiler
                 $"{m.Symbol.ContainingType?.ToDisplayString()}.{m.Symbol.Name}",
                 m.EmittedName))
             .ToImmutableArray();
-        var manifest = BuildManifest(context, emitter);
         return new CudaTranspilationResult(
             output.Source,
             diagnostics.ToImmutable(),
-            GetRequestedOutputPath(context),
+            requestedPath,
             entryPoints,
             output.SourceMap,
-            manifest);
+            BuildManifest(context, emitter));
     }
 
     private static CudaTranspilationResult Failed(ImmutableArray<Diagnostic>.Builder diagnostics) =>
         new(string.Empty, diagnostics.ToImmutable());
 
-    private static string? GetRequestedOutputPath(MarkedContext context)
+    private static string? GetRequestedOutputPath(
+        IReadOnlyList<MethodDeclarationSyntax> markedMethods,
+        CSharpCompilation compilation,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        var attribute = context.Compilation.GetTypeByMetadataName(TranspileAttributeName);
-        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(context.EntryPoints))
+        var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
+        string? normalizedPath = null;
+        foreach (var syntax in markedMethods)
         {
-            var marker = entry.Symbol.GetAttributes().FirstOrDefault(item =>
+            var model = compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+            if (model.GetDeclaredSymbol(syntax) is not IMethodSymbol symbol)
+                continue;
+            var marker = symbol.GetAttributes().FirstOrDefault(item =>
                 SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute));
-            if (marker is { ConstructorArguments: [{ Value: string path }] } &&
-                !string.IsNullOrWhiteSpace(path) &&
-                CudaOutputPath.TryNormalize(path, out var normalized))
+            if (marker is not { ConstructorArguments: [{ Value: string raw }] } || string.IsNullOrWhiteSpace(raw))
+                continue;
+            if (!CudaOutputPath.TryNormalize(raw, out var candidate))
             {
-                return normalized;
+                diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidOutputPath, syntax.Identifier.GetLocation(), raw));
+                continue;
             }
+            if (normalizedPath is null)
+                normalizedPath = candidate;
+            else if (!string.Equals(normalizedPath, candidate, StringComparison.Ordinal))
+                diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ConflictingOutputPaths, syntax.Identifier.GetLocation(), candidate, normalizedPath));
         }
-        return null;
+        return normalizedPath;
     }
 
     private static MarkedMethodPlan CreateMethodPlan(
@@ -128,27 +162,21 @@ internal static class CudaMarkedMethodTranspiler
         bool isEntryPoint,
         MarkedContext context)
     {
-        var emittedName = isEntryPoint
-            ? symbol.Name
-            : BuildDeviceMethodName(symbol);
         var loopOrders = ReadLoopOrders(symbol, context);
-        var parameters = symbol.Parameters
-            .Select(static p => CreateParam(p))
-            .ToImmutableArray();
+        var parameters = symbol.Parameters.Select(CreateParam).ToImmutableArray();
         var (returnKind, returnElem, tupleFields) = ClassifyReturnType(symbol.ReturnType);
         var plan = new MarkedMethodPlan(
             symbol,
             syntax,
             model,
-            emittedName,
+            symbol.Name,
             isEntryPoint,
             parameters,
             returnKind,
             returnElem,
             tupleFields,
             loopOrders);
-        if (symbol.Parameters.Any(static p => IsNullableType(p.Type)) ||
-            IsNullableType(symbol.ReturnType))
+        if (symbol.Parameters.Any(static p => IsNullableType(p.Type)) || IsNullableType(symbol.ReturnType))
         {
             plan.UsesNullable = true;
             context.UsesNullable = true;
@@ -156,11 +184,197 @@ internal static class CudaMarkedMethodTranspiler
         return plan;
     }
 
-    private static string BuildDeviceMethodName(IMethodSymbol symbol)
+    private static void AssignDisambiguatedNames(MarkedContext context)
+    {
+        AssignEntryNames(context);
+        AssignDeviceMethodNames(context);
+        AssignStructNames(context);
+    }
+
+    private static void AssignEntryNames(MarkedContext context)
+    {
+        var nameCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(context.EntryPoints))
+            nameCounts[entry.Symbol.Name] = nameCounts.GetValueOrDefault(entry.Symbol.Name) + 1;
+
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(context.EntryPoints))
+        {
+            var baseName = nameCounts[entry.Symbol.Name] == 1
+                ? entry.Symbol.Name
+                : SanitizeIdentifier($"{entry.Symbol.ContainingType?.ToDisplayString()}_{entry.Symbol.Name}");
+            entry.EmittedName = MakeUnique(baseName, used);
+        }
+    }
+
+    private static void AssignDeviceMethodNames(MarkedContext context)
+    {
+        var methods = context.Methods.Values.Where(static m => !m.IsEntryPoint).ToList();
+        var simpleCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (ref readonly var m in CollectionsMarshal.AsSpan(methods))
+        {
+            var simple = BuildSimpleDeviceName(m.Symbol);
+            simpleCounts[simple] = simpleCounts.GetValueOrDefault(simple) + 1;
+        }
+
+        var used = new HashSet<string>(context.EntryPoints.Select(static e => e.EmittedName), StringComparer.Ordinal);
+        foreach (ref readonly var m in CollectionsMarshal.AsSpan(methods))
+        {
+            var simple = BuildSimpleDeviceName(m.Symbol);
+            var candidate = simpleCounts[simple] == 1
+                ? simple
+                : SanitizeIdentifier(
+                    $"{m.Symbol.ContainingType?.ToDisplayString()}_{m.Symbol.Name}_" +
+                    string.Join("_", m.Symbol.Parameters.Select(static p => p.Type.ToDisplayString())));
+            m.EmittedName = MakeUnique(candidate, used);
+        }
+    }
+
+    private static string BuildSimpleDeviceName(IMethodSymbol symbol)
     {
         var type = symbol.ContainingType?.Name;
         return string.IsNullOrEmpty(type) ? symbol.Name : $"{type}_{symbol.Name}";
     }
+
+    private static void AssignStructNames(MarkedContext context)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (ref readonly var s in CollectionsMarshal.AsSpan(context.Structs))
+            counts[s.Name] = counts.GetValueOrDefault(s.Name) + 1;
+
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ref readonly var s in CollectionsMarshal.AsSpan(context.Structs))
+        {
+            var candidate = counts[s.Name] == 1 ? s.Name : SanitizeIdentifier(s.ToDisplayString());
+            context.StructNames[s] = MakeUnique(candidate, used);
+        }
+    }
+
+    private static string MakeUnique(string candidate, HashSet<string> used)
+    {
+        var name = candidate;
+        var suffix = 2;
+        while (!used.Add(name))
+            name = $"{candidate}_{suffix++}";
+        return name;
+    }
+
+    private static void DetectRecursion(MarkedContext context)
+    {
+        var state = new Dictionary<IMethodSymbol, int>(SymbolEqualityComparer.Default);
+        var path = new List<IMethodSymbol>();
+        foreach (var method in context.Methods.Values)
+        {
+            if (state.GetValueOrDefault(method.Symbol) == 0)
+                VisitForCycle(method, context, state, path);
+        }
+    }
+
+    private static void VisitForCycle(
+        MarkedMethodPlan current,
+        MarkedContext context,
+        Dictionary<IMethodSymbol, int> state,
+        List<IMethodSymbol> path)
+    {
+        state[current.Symbol] = 1;
+        path.Add(current.Symbol);
+        foreach (var calleeSymbol in current.Callees)
+        {
+            if (!context.Methods.TryGetValue(calleeSymbol, out var callee))
+                continue;
+            var calleeState = state.GetValueOrDefault(calleeSymbol);
+            if (calleeState == 1)
+            {
+                var start = path.IndexOf(calleeSymbol);
+                var cycle = string.Join(" -> ", path.Skip(start).Append(calleeSymbol).Select(static s => s.Name));
+                context.Diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.RecursiveCall,
+                    current.Syntax.Identifier.GetLocation(),
+                    cycle));
+            }
+            else if (calleeState == 0)
+            {
+                VisitForCycle(callee, context, state, path);
+            }
+        }
+        path.RemoveAt(path.Count - 1);
+        state[current.Symbol] = 2;
+    }
+
+    private static void ValidateNonEntrySequenceHelpers(MarkedContext context)
+    {
+        foreach (var method in context.Methods.Values)
+        {
+            if (!method.IsEntryPoint && method.ReturnKind == MarkedReturnKind.Sequence)
+            {
+                context.Diagnostics.Add(Diagnostic.Create(
+                    CudaDiagnostics.NoTranslation,
+                    method.Syntax.ReturnType.GetLocation(),
+                    $"{method.Symbol.ContainingType?.Name}.{method.Symbol.Name}",
+                    "returning a sequence from a helper method requires the Slice 2B memory allocator",
+                    "Allocate the array in the marked entry method and pass it into the helper"));
+            }
+        }
+    }
+
+    private static void ValidateObjectTypes(MarkedContext context)
+    {
+        foreach (var method in context.Methods.Values)
+        {
+            if (IsObjectType(method.Symbol.ReturnType))
+                ReportUnsupportedObject(method.Syntax.ReturnType.GetLocation(), method.Symbol.ReturnType, context);
+            foreach (var param in method.Symbol.Parameters)
+            {
+                if (IsObjectType(param.Type))
+                    ReportUnsupportedObject(param.Locations.FirstOrDefault() ?? method.Syntax.GetLocation(), param.Type, context);
+            }
+            var body = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
+            if (body is null)
+                continue;
+            var lockObjects = CollectLockOnlyObjects(body, method.Model);
+            foreach (var symbol in lockObjects)
+                context.LockOnlyObjects.Add(symbol);
+
+            foreach (var decl in body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+            {
+                if (method.Model.GetDeclaredSymbol(decl) is ILocalSymbol local &&
+                    IsObjectType(local.Type) &&
+                    !context.LockOnlyObjects.Contains(local))
+                {
+                    ReportUnsupportedObject(decl.Identifier.GetLocation(), local.Type, context);
+                }
+            }
+        }
+    }
+
+    private static HashSet<ISymbol> CollectLockOnlyObjects(SyntaxNode body, SemanticModel model)
+    {
+        var lockTargets = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var nonLockUses = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var lockStmt in body.DescendantNodes().OfType<LockStatementSyntax>())
+        {
+            if (model.GetSymbolInfo(lockStmt.Expression).Symbol is ISymbol sym && IsObjectSymbol(sym))
+                lockTargets.Add(sym);
+        }
+        foreach (var id in body.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            if (id.Parent is LockStatementSyntax ls && ReferenceEquals(ls.Expression, id))
+                continue;
+            if (model.GetSymbolInfo(id).Symbol is ISymbol sym && lockTargets.Contains(sym))
+                nonLockUses.Add(sym);
+        }
+        lockTargets.ExceptWith(nonLockUses);
+        return lockTargets;
+    }
+
+    private static bool IsObjectSymbol(ISymbol sym) =>
+        sym is ILocalSymbol l && IsObjectType(l.Type) ||
+        sym is IFieldSymbol f && IsObjectType(f.Type);
+
+    private static bool IsObjectType(ITypeSymbol type) => type.SpecialType == SpecialType.System_Object;
+
+    private static void ReportUnsupportedObject(Location location, ITypeSymbol type, MarkedContext context) =>
+        context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.UnsupportedType, location, type.ToDisplayString()));
 
     private static ImmutableDictionary<string, CudaLoopOrder> ReadLoopOrders(IMethodSymbol symbol, MarkedContext context)
     {
@@ -221,15 +435,25 @@ internal static class CudaMarkedMethodTranspiler
             var body = (SyntaxNode?)current.Syntax.Body ?? current.Syntax.ExpressionBody?.Expression;
             if (body is null)
                 continue;
+            CheckUnsupportedCheckedSyntax(body, context);
             var root = current.Model.GetOperation(body);
             if (root is null)
                 continue;
 
             RegisterStructTypesInMethod(current, context);
             foreach (var node in root.DescendantsAndSelf())
-            {
                 InspectNode(node, current, context, queue);
-            }
+        }
+    }
+
+    private static void CheckUnsupportedCheckedSyntax(SyntaxNode body, MarkedContext context)
+    {
+        foreach (var node in body.DescendantNodesAndSelf())
+        {
+            if (node is CheckedExpressionSyntax ce && ce.IsKind(SyntaxKind.CheckedExpression))
+                context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.CheckedOverflowCompilation, ce.GetLocation()));
+            else if (node is CheckedStatementSyntax cs && cs.IsKind(SyntaxKind.CheckedStatement))
+                context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.CheckedOverflowCompilation, cs.GetLocation()));
         }
     }
 
@@ -290,29 +514,62 @@ internal static class CudaMarkedMethodTranspiler
                 HandleInvocationDiscovery(invocation, current, context, queue);
                 break;
             case IFieldReferenceOperation fieldRef when fieldRef.Field.IsStatic:
-                HandleStaticFieldDiscovery(fieldRef, current, context, queue);
+                HandleStaticFieldDiscovery(fieldRef, current, context);
                 break;
             case IPropertyReferenceOperation propRef when propRef.Property.IsStatic:
                 HandleStaticPropertyDiscovery(propRef, current, context);
                 break;
+            case IPropertyReferenceOperation propRef
+                when IsNullableType(propRef.Instance?.Type) &&
+                     string.Equals(propRef.Property.Name, "Value", StringComparison.Ordinal):
+                current.UsesError = true;
+                break;
+            case IArrayElementReferenceOperation { Indices.Length: 2 }:
+                current.UsesError = true;
+                break;
+            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } bin
+                when IsIntegralType(bin.Type):
+                current.UsesError = true;
+                break;
+            case ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } comp
+                when IsIntegralType(comp.Type):
+                current.UsesError = true;
+                break;
             case IObjectCreationOperation creation:
-                RegisterStructIfNeeded(creation.Type, context);
-                if (creation.Type is INamedTypeSymbol { TypeKind: TypeKind.Struct } &&
-                    creation.Constructor is { DeclaringSyntaxReferences.Length: > 0 })
-                {
-                    break;
-                }
-                if (string.Equals(creation.Type?.ToDisplayString(), "System.Random", StringComparison.Ordinal))
-                {
-                    context.RefuseMethod(
-                        creation.Constructor!,
-                        current.Symbol,
-                        creation.Syntax.GetLocation(),
-                        "System.Random has no deterministic CUDA translation without a seed",
-                        "Pass a seed or precomputed values as a parameter");
-                }
+                HandleObjectCreationDiscovery(creation, current, context);
                 break;
         }
+    }
+
+    private static void HandleObjectCreationDiscovery(
+        IObjectCreationOperation creation,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        var type = creation.Type;
+        if (type is null)
+            return;
+        if (IsNullableType(type))
+        {
+            current.UsesNullable = true;
+            context.UsesNullable = true;
+            return;
+        }
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } named &&
+            !named.ContainingNamespace.ToDisplayString().StartsWith("System", StringComparison.Ordinal))
+        {
+            RegisterStructIfNeeded(named, context);
+            return;
+        }
+        if (creation.Syntax.Ancestors().OfType<LockStatementSyntax>().Any() &&
+            type.SpecialType == SpecialType.System_Object)
+        {
+            return;
+        }
+        context.Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.ManagedAllocation,
+            creation.Syntax.GetLocation(),
+            $"new {type.ToDisplayString()}()"));
     }
 
     private static void HandleInvocationDiscovery(
@@ -338,22 +595,17 @@ internal static class CudaMarkedMethodTranspiler
                 current.UsesError = true;
             return;
         }
-        if (context.Methods.TryGetValue(method, out var existing))
-        {
-            foreach (ref readonly var used in CollectionsMarshal.AsSpan(existing.UsedStatics))
-            {
-                if (!current.UsedStatics.Contains(used))
-                    current.UsedStatics.Add(used);
-            }
-            return;
-        }
         if (method.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is MethodDeclarationSyntax syntax &&
             context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
         {
-            var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
-            var plan = CreateMethodPlan(method, syntax, model, isEntryPoint: false, context);
-            context.Methods[method] = plan;
-            queue.Enqueue(plan);
+            current.Callees.Add(method);
+            if (!context.Methods.ContainsKey(method))
+            {
+                var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+                var plan = CreateMethodPlan(method, syntax, model, isEntryPoint: false, context);
+                context.Methods[method] = plan;
+                queue.Enqueue(plan);
+            }
             return;
         }
         context.RefuseMethod(
@@ -367,40 +619,47 @@ internal static class CudaMarkedMethodTranspiler
     private static void HandleStaticFieldDiscovery(
         IFieldReferenceOperation fieldRef,
         MarkedMethodPlan current,
-        MarkedContext context,
-        Queue<MarkedMethodPlan> queue)
+        MarkedContext context)
     {
         var field = fieldRef.Field;
         if (field.HasConstantValue)
             return;
-        if (IsWrittenTarget(fieldRef))
+        if (IsObjectType(field.Type) && IsLockOperand(fieldRef))
+        {
+            context.LockOnlyObjects.Add(field);
+            return;
+        }
+        var written = IsWrittenTarget(fieldRef);
+        if (written)
+        {
             context.WrittenStatics.Add(field);
+            current.WritesAnyStatic = true;
+        }
 
         if (!context.Statics.TryGetValue(field, out var entry))
         {
             entry = ClassifyStaticField(field, context);
-            if (entry is null)
-                return;
             context.Statics[field] = entry;
-            _ = queue;
         }
         else if (context.WrittenStatics.Contains(field) && entry.Kind != MarkedStaticKind.WrittenParameter)
         {
             entry = entry with { Kind = MarkedStaticKind.WrittenParameter };
             context.Statics[field] = entry;
         }
-        if (!current.UsedStatics.Exists(s => SymbolEqualityComparer.Default.Equals(s.Symbol, field)))
-            current.UsedStatics.Add(entry);
+        current.UsedStaticSymbols.Add(field);
     }
 
-    private static MarkedStaticEntry? ClassifyStaticField(IFieldSymbol field, MarkedContext context)
+    private static bool IsLockOperand(IOperation op) =>
+        op.Syntax.Parent is LockStatementSyntax ls && ReferenceEquals(ls.Expression, op.Syntax);
+
+    private static MarkedStaticEntry ClassifyStaticField(IFieldSymbol field, MarkedContext context)
     {
         var sourceDisplay = $"{field.ContainingType?.Name}.{field.Name}";
         var isArray = field.Type is IArrayTypeSymbol { Rank: 1 };
         var elemType = field.Type is IArrayTypeSymbol arr ? arr.ElementType : field.Type;
         var syntax = field.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as VariableDeclaratorSyntax;
 
-        if (isArray && field.IsReadOnly && syntax?.Initializer?.Value is { } initExpr)
+        if (isArray && field.IsReadOnly && !context.WrittenStatics.Contains(field) && syntax?.Initializer?.Value is { } initExpr)
         {
             var model = context.Compilation.GetSemanticModel(initExpr.SyntaxTree, ignoreAccessibility: true);
             if (TryExtractLiteralElements(initExpr, model, elemType, out var values))
@@ -426,19 +685,28 @@ internal static class CudaMarkedMethodTranspiler
                 sourceDisplay);
         }
 
-        if (context.WrittenStatics.Contains(field) || !field.IsReadOnly)
+        if (field.IsReadOnly && !context.WrittenStatics.Contains(field))
         {
             return new MarkedStaticEntry(
                 field,
                 field.Name,
-                MarkedStaticKind.WrittenParameter,
+                MarkedStaticKind.ComputedParameter,
                 elemType,
                 isArray,
                 0,
                 [],
                 sourceDisplay);
         }
-        return null;
+
+        return new MarkedStaticEntry(
+            field,
+            field.Name,
+            MarkedStaticKind.WrittenParameter,
+            elemType,
+            isArray,
+            0,
+            [],
+            sourceDisplay);
     }
 
     private static void HandleStaticPropertyDiscovery(
@@ -449,30 +717,42 @@ internal static class CudaMarkedMethodTranspiler
         var property = propRef.Property;
         if (property.Type is not INamedTypeSymbol { Name: "ReadOnlySpan", TypeArguments.Length: 1 } spanType)
             return;
-        if (context.Statics.TryGetValue(property, out var existing))
+        if (context.Statics.ContainsKey(property))
         {
-            if (!current.UsedStatics.Exists(s => SymbolEqualityComparer.Default.Equals(s.Symbol, property)))
-                current.UsedStatics.Add(existing);
+            current.UsedStaticSymbols.Add(property);
             return;
         }
         var syntax = property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as PropertyDeclarationSyntax;
         var expr = syntax?.ExpressionBody?.Expression ?? syntax?.Initializer?.Value;
-        if (expr is null)
-            return;
-        var model = context.Compilation.GetSemanticModel(expr.SyntaxTree, ignoreAccessibility: true);
-        if (!TryExtractLiteralElements(expr, model, spanType.TypeArguments[0], out var values))
-            return;
-        var entry = new MarkedStaticEntry(
+        var elemType = spanType.TypeArguments[0];
+        if (expr is not null)
+        {
+            var model = context.Compilation.GetSemanticModel(expr.SyntaxTree, ignoreAccessibility: true);
+            if (TryExtractLiteralElements(expr, model, elemType, out var values))
+            {
+                context.Statics[property] = new MarkedStaticEntry(
+                    property,
+                    property.Name,
+                    MarkedStaticKind.LiteralDeviceConst,
+                    elemType,
+                    true,
+                    values.Length,
+                    values,
+                    $"{property.ContainingType?.Name}.{property.Name}");
+                current.UsedStaticSymbols.Add(property);
+                return;
+            }
+        }
+        context.Statics[property] = new MarkedStaticEntry(
             property,
             property.Name,
-            MarkedStaticKind.LiteralDeviceConst,
-            spanType.TypeArguments[0],
+            MarkedStaticKind.ComputedParameter,
+            elemType,
             true,
-            values.Length,
-            values,
+            0,
+            [],
             $"{property.ContainingType?.Name}.{property.Name}");
-        context.Statics[property] = entry;
-        current.UsedStatics.Add(entry);
+        current.UsedStaticSymbols.Add(property);
     }
 
     private static bool TryExtractLiteralElements(
@@ -504,87 +784,131 @@ internal static class CudaMarkedMethodTranspiler
                 literals = [];
                 return false;
             }
-            builder.Add(FormatConstantLiteral(constant.Value, elementType));
+            builder.Add(MarkedLiteralFormatter.Format(constant.Value, elementType));
         }
         literals = builder.ToImmutable();
         return builder.Count > 0;
     }
 
-    private static string FormatConstantLiteral(object value, ITypeSymbol elementType) => elementType.SpecialType switch
-    {
-        SpecialType.System_Double => Convert.ToDouble(value, CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture),
-        SpecialType.System_Single => Convert.ToSingle(value, CultureInfo.InvariantCulture).ToString("R", CultureInfo.InvariantCulture) + "f",
-        SpecialType.System_Byte or SpecialType.System_UInt16 or SpecialType.System_UInt32 =>
-            Convert.ToUInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) + "u",
-        SpecialType.System_UInt64 =>
-            Convert.ToUInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) + "ull",
-        SpecialType.System_Int64 =>
-            Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture) + "ll",
-        SpecialType.System_Boolean => value is true ? "true" : "false",
-        SpecialType.System_Char => ((int)Convert.ToChar(value, CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture),
-        _ => Convert.ToInt64(value, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)
-    };
-
-    private static void ClassifyParameterMutability(MarkedContext context)
+    private static void ClassifyParameterMutabilityFixpoint(MarkedContext context)
     {
         foreach (var method in context.Methods.Values)
         {
             var body = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
-            if (body is null)
+            if (body is null || method.Model.GetOperation(body) is not { } root)
                 continue;
-            var root = method.Model.GetOperation(body);
-            if (root is null)
-                continue;
-
-            var writtenParams = CollectWrittenParameters(root);
-            var updated = ImmutableArray.CreateBuilder<MarkedParam>(method.Parameters.Length);
-            foreach (var param in method.Parameters)
+            var written = CollectWrittenParameters(root);
+            for (var i = 0; i < method.Parameters.Length; i++)
             {
-                if (writtenParams.Contains(param.Symbol))
-                {
-                    var isList = param.Symbol.Type is INamedTypeSymbol { Name: "List" };
-                    var newKind = param.Kind switch
-                    {
-                        MarkedParamKind.ReadOnlySequence when isList => MarkedParamKind.WritableList,
-                        MarkedParamKind.ReadOnlySequence => MarkedParamKind.WritableSequence,
-                        _ => param.Kind
-                    };
-                    updated.Add(param with { Kind = newKind, IsReadOnly = false });
-                }
-                else
-                {
-                    updated.Add(param);
-                }
+                if (written.Contains(method.Parameters[i].Symbol))
+                    method.WrittenParamIndices.Add(i);
             }
-            PropagateParameterUpdates(method, updated.MoveToImmutable(), context);
         }
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var method in context.Methods.Values)
+            {
+                var body = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
+                if (body is null || method.Model.GetOperation(body) is not { } root)
+                    continue;
+                if (PropagateWrittenParamsFromCalls(method, root, context))
+                    changed = true;
+            }
+        }
+
+        foreach (var method in context.Methods.Values)
+            ApplyWrittenParameterKinds(method);
     }
 
-    private static void PropagateParameterUpdates(
+    private static bool PropagateWrittenParamsFromCalls(
         MarkedMethodPlan method,
-        ImmutableArray<MarkedParam> updated,
+        IOperation root,
         MarkedContext context)
     {
-        var replacement = new MarkedMethodPlan(
-            method.Symbol,
-            method.Syntax,
-            method.Model,
-            method.EmittedName,
-            method.IsEntryPoint,
-            updated,
-            method.ReturnKind,
-            method.ReturnElementType,
-            method.TupleFields,
-            method.LoopOrders)
+        var changed = false;
+        foreach (var invocation in root.DescendantsAndSelf().OfType<IInvocationOperation>())
         {
-            UsesError = method.UsesError,
-            UsesNullable = method.UsesNullable
-        };
-        replacement.UsedStatics.AddRange(method.UsedStatics);
-        context.Methods[method.Symbol] = replacement;
-        var entryIndex = context.EntryPoints.IndexOf(method);
-        if (entryIndex >= 0)
-            context.EntryPoints[entryIndex] = replacement;
+            if (!context.Methods.TryGetValue(invocation.TargetMethod, out var callee))
+                continue;
+            for (var i = 0; i < invocation.Arguments.Length; i++)
+            {
+                var paramIndex = invocation.Arguments[i].Parameter?.Ordinal ?? i;
+                if (!callee.WrittenParamIndices.Contains(paramIndex))
+                    continue;
+                if (UnwrapConversions(invocation.Arguments[i].Value) is IParameterReferenceOperation pr)
+                {
+                    var callerIndex = method.Parameters.IndexOf(
+                        method.Parameters.FirstOrDefault(p => SymbolEqualityComparer.Default.Equals(p.Symbol, pr.Parameter))!);
+                    if (callerIndex >= 0 && method.WrittenParamIndices.Add(callerIndex))
+                        changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    private static void ApplyWrittenParameterKinds(MarkedMethodPlan method)
+    {
+        var updated = ImmutableArray.CreateBuilder<MarkedParam>(method.Parameters.Length);
+        for (var i = 0; i < method.Parameters.Length; i++)
+        {
+            var param = method.Parameters[i];
+            if (!method.WrittenParamIndices.Contains(i))
+            {
+                updated.Add(param);
+                continue;
+            }
+            var isList = param.Symbol.Type is INamedTypeSymbol { Name: "List" };
+            var newKind = param.Kind switch
+            {
+                MarkedParamKind.ReadOnlySequence when isList => MarkedParamKind.WritableList,
+                MarkedParamKind.ReadOnlySequence => MarkedParamKind.WritableSequence,
+                _ => param.Kind
+            };
+            updated.Add(param with { Kind = newKind, IsReadOnly = false });
+        }
+        method.Parameters = updated.MoveToImmutable();
+    }
+
+    private static void PropagateStaticAndErrorFixpoint(MarkedContext context)
+    {
+        foreach (var method in context.Methods.Values)
+        {
+            if (method.IsEntryPoint && method.ReturnKind == MarkedReturnKind.Sequence)
+                method.UsesError = true;
+        }
+
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var caller in context.Methods.Values)
+            {
+                foreach (var calleeSymbol in caller.Callees)
+                {
+                    if (!context.Methods.TryGetValue(calleeSymbol, out var callee))
+                        continue;
+                    if (callee.UsesError && !caller.UsesError)
+                    {
+                        caller.UsesError = true;
+                        changed = true;
+                    }
+                    if (callee.WritesAnyStatic && !caller.WritesAnyStatic)
+                    {
+                        caller.WritesAnyStatic = true;
+                        changed = true;
+                    }
+                    foreach (var sym in callee.UsedStaticSymbols)
+                    {
+                        if (caller.UsedStaticSymbols.Add(sym))
+                            changed = true;
+                    }
+                }
+            }
+        }
     }
 
     private static HashSet<IParameterSymbol> CollectWrittenParameters(IOperation root)
@@ -604,15 +928,10 @@ internal static class CudaMarkedMethodTranspiler
                     MarkWrittenParam(increment.Target, written);
                     break;
                 case IInvocationOperation invocation
-                    when string.Equals(invocation.TargetMethod.ContainingType?.ToDisplayString(), "System.Array", StringComparison.Ordinal) &&
+                    when invocation.TargetMethod.ContainingType?.SpecialType == SpecialType.System_Array &&
                          invocation.TargetMethod.Name is "Fill" or "Clear" &&
                          invocation.Arguments.Length >= 1:
                     MarkWrittenParam(invocation.Arguments[0].Value, written);
-                    break;
-                case IInvocationOperation invocation
-                    when invocation.Instance is IParameterReferenceOperation listParam &&
-                         invocation.TargetMethod.Name is "Add" or "Clear":
-                    written.Add(listParam.Parameter);
                     break;
             }
         }
@@ -621,13 +940,16 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void MarkWrittenParam(IOperation target, HashSet<IParameterSymbol> written)
     {
+        target = UnwrapConversions(target);
         switch (target)
         {
-            case IArrayElementReferenceOperation { ArrayReference: IParameterReferenceOperation param }:
-                written.Add(param.Parameter);
+            case IArrayElementReferenceOperation { ArrayReference: var arr }:
+                if (UnwrapConversions(arr) is IParameterReferenceOperation arrParam)
+                    written.Add(arrParam.Parameter);
                 break;
-            case IPropertyReferenceOperation { Property.IsIndexer: true, Instance: IParameterReferenceOperation param }:
-                written.Add(param.Parameter);
+            case IPropertyReferenceOperation { Property.IsIndexer: true, Instance: { } inst }:
+                if (UnwrapConversions(inst) is IParameterReferenceOperation idxParam)
+                    written.Add(idxParam.Parameter);
                 break;
             case IParameterReferenceOperation param:
                 written.Add(param.Parameter);
@@ -635,11 +957,32 @@ internal static class CudaMarkedMethodTranspiler
         }
     }
 
-    private static bool IsWrittenTarget(IOperation op) =>
-        op.Parent is ISimpleAssignmentOperation a && ReferenceEquals(a.Target, op) ||
-        op.Parent is ICompoundAssignmentOperation c && ReferenceEquals(c.Target, op) ||
-        op.Parent is IIncrementOrDecrementOperation ||
-        op.Parent is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out };
+    private static bool IsWrittenTarget(IOperation op)
+    {
+        var current = op;
+        while (current.Parent is IConversionOperation { Conversion.IsIdentity: true })
+            current = current.Parent;
+
+        if (current.Parent is IArrayElementReferenceOperation elem && ReferenceEquals(elem.ArrayReference, current))
+            current = elem;
+        else if (current.Parent is IPropertyReferenceOperation { Property.IsIndexer: true } idx && ReferenceEquals(idx.Instance, current))
+            current = idx;
+
+        return current.Parent is ISimpleAssignmentOperation a && ReferenceEquals(a.Target, current) ||
+               current.Parent is ICompoundAssignmentOperation c && ReferenceEquals(c.Target, current) ||
+               current.Parent is IIncrementOrDecrementOperation ||
+               current.Parent is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } ||
+               (current.Parent is IArgumentOperation { Parameter.Ordinal: 0, Parent: IInvocationOperation inv } &&
+                inv.TargetMethod.ContainingType?.SpecialType == SpecialType.System_Array &&
+                inv.TargetMethod.Name is "Fill" or "Clear");
+    }
+
+    private static IOperation UnwrapConversions(IOperation op)
+    {
+        while (op is IConversionOperation conversion)
+            op = conversion.Operand;
+        return op;
+    }
 
     internal static bool IsSupportedIntrinsic(IMethodSymbol method)
     {
@@ -661,25 +1004,29 @@ internal static class CudaMarkedMethodTranspiler
                 method.Name is "ThrowIfNegative" or "ThrowIfNegativeOrZero" or "ThrowIfZero" or
                     "ThrowIfEqual" or "ThrowIfNotEqual" or "ThrowIfGreaterThan" or
                     "ThrowIfGreaterThanOrEqual" or "ThrowIfLessThan" or "ThrowIfLessThanOrEqual",
-            "System.Array" =>
-                method.Name is "Fill" or "Clear" or "GetLength",
             "System.Threading.Interlocked" =>
                 method.Name is "Increment" or "Decrement" or "Add",
             _ when IsNullableType(method.ContainingType) &&
                    string.Equals(method.Name, "GetValueOrDefault", StringComparison.Ordinal) => true,
-            _ when method.ContainingType is { Name: "List" } &&
-                   method.Name is "Add" or "Clear" => true,
             _ => false
         };
     }
 
     private static bool IsErrorThrowingIntrinsic(IMethodSymbol method)
     {
+        if (method.ContainingType?.SpecialType == SpecialType.System_Array && method.Name is "Fill" or "Clear")
+            return true;
         var typeName = method.ContainingType?.ToDisplayString();
         return typeName is "System.ArgumentNullException" or "System.ArgumentOutOfRangeException";
     }
 
-    internal static bool IsSequenceType(ITypeSymbol type, out ITypeSymbol elementType)
+    internal static bool IsIntegralType(ITypeSymbol? type) =>
+        type?.SpecialType is SpecialType.System_SByte or SpecialType.System_Byte or
+            SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char or
+            SpecialType.System_Int32 or SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or SpecialType.System_UInt64;
+
+    internal static bool IsSequenceType(ITypeSymbol? type, out ITypeSymbol elementType)
     {
         if (type is IArrayTypeSymbol { Rank: 1 } array)
         {

@@ -15,7 +15,7 @@ static __device__ __forceinline__ long long csharp2cuda_threads() { return (long
 
 // SqrtAdd, input.cs line 5
 //   execution: single-thread (Slice 2A); loop verdicts reported via CS2CUDA052-CS2CUDA054
-//   result: returned value, valid if error stays zero
+//   result: returned value
 extern "C" __global__ void SqrtAdd(double a, double b, double* result)
 {
     if (csharp2cuda_thread() != 0) return;

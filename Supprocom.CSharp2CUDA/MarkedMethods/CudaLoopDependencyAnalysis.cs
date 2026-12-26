@@ -7,8 +7,9 @@ using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 /// <summary>
-/// Classifies loops in marked methods and emits CS2CUDA052 (not proven independent),
-/// CS2CUDA053 (loop-carried dependency), and CS2CUDA054 (CudaLoopOrder.Any on a carried dependency).
+/// Fail-closed loop dependency analyzer for marked methods.
+/// Emits CS2CUDA052 (not proven independent), CS2CUDA053 (loop-carried dependency),
+/// and CS2CUDA054 (CudaLoopOrder.Any placed on a loop with a carried or unproven conflicting dependency).
 /// </summary>
 internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
 {
@@ -101,11 +102,14 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
             return UnclearVerdict(syntax, variableName, "the loop body could not be analyzed", line, attributeOrder);
 
         var declaredInside = CollectDeclaredLocals(bodyOp);
+        var aliases = BuildAliasMap(bodyOp);
         if (TryFindCarriedScalarDependency(bodyOp, declaredInside, variableName, out var carriedVar, out var carriedLine))
             return new MarkedLoopVerdict(syntax, variableName, MarkedLoopVerdictKind.LoopCarriedDependency, carriedVar, carriedLine > 0 ? carriedLine : line, attributeOrder);
-        if (TryFindCarriedIndexedDependency(method.Model, bodyOp, variableName, out var carriedArray, out var arrayLine))
+        if (TryFindCarriedIndexedOrAliasedDependency(method, bodyOp, aliases, variableName, out var carriedArray, out var arrayLine))
             return new MarkedLoopVerdict(syntax, variableName, MarkedLoopVerdictKind.LoopCarriedDependency, carriedArray, arrayLine > 0 ? arrayLine : line, attributeOrder);
-        if (TryFindUnclearDependency(bodyOp, variableName, out var reason))
+        if (TryFindUnclearForHeader(syntax, bodyOp, declaredInside, variableName, out var headerReason))
+            return UnclearVerdict(syntax, variableName, headerReason, line, attributeOrder);
+        if (TryFindUnclearDependency(bodyOp, aliases, variableName, out var reason))
             return UnclearVerdict(syntax, variableName, reason, line, attributeOrder);
         return new MarkedLoopVerdict(syntax, variableName, MarkedLoopVerdictKind.ProvenIndependent, string.Empty, line, attributeOrder);
     }
@@ -175,6 +179,110 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         return set;
     }
 
+    private static Dictionary<string, string> BuildAliasMap(IOperation body)
+    {
+        var parent = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var node in body.DescendantsAndSelf())
+        {
+            if (node is IVariableDeclaratorOperation decl &&
+                decl.Initializer?.Value is { } init &&
+                TryExtractBaseName(init, out var target))
+            {
+                parent[decl.Symbol.Name] = target;
+            }
+            else if (node is ISimpleAssignmentOperation assign &&
+                     TryExtractBaseName(assign.Target, out var lhs) &&
+                     TryExtractBaseName(assign.Value, out var rhs) &&
+                     !string.Equals(lhs, rhs, StringComparison.Ordinal))
+            {
+                parent[lhs] = rhs;
+            }
+        }
+        return parent;
+    }
+
+    private static string ResolveAlias(string name, Dictionary<string, string> aliases)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var current = name;
+        while (seen.Add(current) && aliases.TryGetValue(current, out var next))
+            current = next;
+        return current;
+    }
+
+    private static bool TryExtractBaseName(IOperation op, out string name)
+    {
+        while (op is IConversionOperation conv)
+            op = conv.Operand;
+        switch (op)
+        {
+            case ILocalReferenceOperation l when !l.Local.Type.IsValueType || CudaMarkedMethodTranspiler.IsSequenceType(l.Local.Type, out _):
+                name = l.Local.Name;
+                return true;
+            case IParameterReferenceOperation p when !p.Parameter.Type.IsValueType || CudaMarkedMethodTranspiler.IsSequenceType(p.Parameter.Type, out _):
+                name = p.Parameter.Name;
+                return true;
+            case IFieldReferenceOperation f when f.Field.IsStatic && (!f.Field.Type.IsValueType || CudaMarkedMethodTranspiler.IsSequenceType(f.Field.Type, out _)):
+                name = f.Field.Name;
+                return true;
+            default:
+                name = string.Empty;
+                return false;
+        }
+    }
+
+    private static bool TryFindUnclearForHeader(
+        StatementSyntax syntax,
+        IOperation body,
+        HashSet<ISymbol> declaredInside,
+        string loopVar,
+        out string reason)
+    {
+        if (syntax is not ForStatementSyntax forStmt)
+        {
+            reason = string.Empty;
+            return false;
+        }
+        if (forStmt.Declaration is { Variables.Count: > 1 })
+        {
+            reason = "the loop declares more than one loop variable";
+            return true;
+        }
+        if (forStmt.Incrementors.Count != 1 || !IsSimpleStepIncrementor(forStmt.Incrementors[0], loopVar))
+        {
+            reason = $"the loop step for '{loopVar}' is not a simple unit step";
+            return true;
+        }
+        foreach (var node in body.DescendantsAndSelf())
+        {
+            if (node is ISimpleAssignmentOperation a && IsNamedVar(a.Target, loopVar) ||
+                node is ICompoundAssignmentOperation c && IsNamedVar(c.Target, loopVar) ||
+                node is IIncrementOrDecrementOperation inc && IsNamedVar(inc.Target, loopVar))
+            {
+                reason = $"the loop variable '{loopVar}' is modified inside the loop body";
+                return true;
+            }
+        }
+        _ = declaredInside;
+        reason = string.Empty;
+        return false;
+    }
+
+    private static bool IsSimpleStepIncrementor(ExpressionSyntax expr, string loopVar) => expr switch
+    {
+        PostfixUnaryExpressionSyntax p when p.IsKind(SyntaxKind.PostIncrementExpression) || p.IsKind(SyntaxKind.PostDecrementExpression) =>
+            p.Operand is IdentifierNameSyntax id && string.Equals(id.Identifier.ValueText, loopVar, StringComparison.Ordinal),
+        PrefixUnaryExpressionSyntax p when p.IsKind(SyntaxKind.PreIncrementExpression) || p.IsKind(SyntaxKind.PreDecrementExpression) =>
+            p.Operand is IdentifierNameSyntax id && string.Equals(id.Identifier.ValueText, loopVar, StringComparison.Ordinal),
+        AssignmentExpressionSyntax a when (a.IsKind(SyntaxKind.AddAssignmentExpression) || a.IsKind(SyntaxKind.SubtractAssignmentExpression)) &&
+            a.Left is IdentifierNameSyntax id && string.Equals(id.Identifier.ValueText, loopVar, StringComparison.Ordinal) => true,
+        _ => false
+    };
+
+    private static bool IsNamedVar(IOperation op, string name) =>
+        op is ILocalReferenceOperation l && string.Equals(l.Local.Name, name, StringComparison.Ordinal) ||
+        op is IParameterReferenceOperation p && string.Equals(p.Parameter.Name, name, StringComparison.Ordinal);
+
     private static bool TryFindCarriedScalarDependency(
         IOperation body,
         HashSet<ISymbol> declaredInside,
@@ -209,6 +317,10 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
                 case IFieldReferenceOperation fieldRef when fieldRef.Field.IsStatic && !IsDirectAssignmentTarget(fieldRef):
                     RecordScalarRead(fieldRef, declaredInside, loopVar, read);
                     break;
+                case IInvocationOperation inv when inv.Instance is not null && inv.Instance.Type?.IsValueType == true && !inv.TargetMethod.IsReadOnly:
+                    RecordScalarWrite(inv.Instance, declaredInside, loopVar, written);
+                    RecordScalarRead(inv.Instance, declaredInside, loopVar, read);
+                    break;
             }
         }
 
@@ -221,7 +333,6 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
                 return true;
             }
         }
-
         variableName = string.Empty;
         line = 0;
         return false;
@@ -262,85 +373,140 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
     private static bool IsDirectAssignmentTarget(IOperation operation) =>
         operation.Parent is ISimpleAssignmentOperation assignment && ReferenceEquals(assignment.Target, operation);
 
-    private static bool TryFindCarriedIndexedDependency(
-        SemanticModel model,
+    private bool TryFindCarriedIndexedOrAliasedDependency(
+        MarkedMethodPlan method,
         IOperation body,
+        Dictionary<string, string> aliases,
         string loopVar,
         out string arrayName,
         out int line)
     {
-        var writtenArrays = new Dictionary<string, (int Line, List<string> Indices)>(StringComparer.Ordinal);
-        foreach (var node in body.DescendantsAndSelf())
+        var writes = new Dictionary<string, List<(int Line, List<string> Indices)>>(StringComparer.Ordinal);
+        var reads = new Dictionary<string, List<(int Line, List<string> Indices)>>(StringComparer.Ordinal);
+        CollectIndexedAccesses(body, aliases, writes, reads);
+
+        foreach (var node in body.DescendantsAndSelf().OfType<IInvocationOperation>())
         {
-            if (node is ISimpleAssignmentOperation assignment &&
-                TryGetIndexedAccess(assignment.Target, out var targetName, out var targetIndices))
-            {
-                writtenArrays[targetName] = (assignment.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1, targetIndices);
-            }
-            else if (node is ICompoundAssignmentOperation compound &&
-                     TryGetIndexedAccess(compound.Target, out var compName, out var compIndices))
-            {
-                writtenArrays[compName] = (compound.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1, compIndices);
-            }
+            if (TryCheckMutatingCallConflict(node, aliases, writes, reads, out arrayName, out line))
+                return true;
         }
 
-        _ = model;
-        foreach (var node in body.DescendantsAndSelf())
+        foreach (var (rootArray, writeList) in writes)
         {
-            if (IsDirectAssignmentTarget(node))
+            if (!reads.TryGetValue(rootArray, out var readList))
                 continue;
-            if (TryGetIndexedAccess(node, out var readName, out var readIndices) &&
-                writtenArrays.TryGetValue(readName, out var writtenInfo))
+            var allWritesSimple = writeList.All(w => IsPureLoopVarIndex(w.Indices, loopVar));
+            var allReadsSimple = readList.All(r => IsPureLoopVarIndex(r.Indices, loopVar));
+            if (!allWritesSimple || !allReadsSimple)
             {
-                if (IsShiftedIndex(writtenInfo.Indices, readIndices, loopVar))
-                {
-                    arrayName = readName;
-                    line = writtenInfo.Line;
-                    return true;
-                }
+                arrayName = rootArray;
+                line = writeList[0].Line;
+                return true;
             }
         }
-
+        _ = method;
         arrayName = string.Empty;
         line = 0;
         return false;
     }
 
-    private static bool IsShiftedIndex(List<string> writeIndices, List<string> readIndices, string loopVar)
+    private static void CollectIndexedAccesses(
+        IOperation body,
+        Dictionary<string, string> aliases,
+        Dictionary<string, List<(int Line, List<string> Indices)>> writes,
+        Dictionary<string, List<(int Line, List<string> Indices)>> reads)
     {
-        if (writeIndices.Count != readIndices.Count)
-            return false;
-        for (var i = 0; i < writeIndices.Count; i++)
+        foreach (var node in body.DescendantsAndSelf())
         {
-            var writeIdx = writeIndices[i].Replace(" ", string.Empty, StringComparison.Ordinal);
-            var readIdx = readIndices[i].Replace(" ", string.Empty, StringComparison.Ordinal);
-            if (!string.Equals(writeIdx, readIdx, StringComparison.Ordinal) &&
-                (readIdx.Contains(loopVar + "-", StringComparison.Ordinal) ||
-                 readIdx.Contains(loopVar + "+", StringComparison.Ordinal) ||
-                 writeIdx.Contains(loopVar + "-", StringComparison.Ordinal) ||
-                 writeIdx.Contains(loopVar + "+", StringComparison.Ordinal)))
+            var nodeLine = node.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            if (node is ISimpleAssignmentOperation assignment &&
+                TryGetIndexedAccess(assignment.Target, aliases, out var targetName, out var targetIndices))
             {
-                return true;
+                AddAccess(writes, targetName, nodeLine, targetIndices);
+            }
+            else if (node is ICompoundAssignmentOperation compound &&
+                     TryGetIndexedAccess(compound.Target, aliases, out var compName, out var compIndices))
+            {
+                AddAccess(writes, compName, nodeLine, compIndices);
+                AddAccess(reads, compName, nodeLine, compIndices);
+            }
+            else if (node is IIncrementOrDecrementOperation inc &&
+                     TryGetIndexedAccess(inc.Target, aliases, out var incName, out var incIndices))
+            {
+                AddAccess(writes, incName, nodeLine, incIndices);
+                AddAccess(reads, incName, nodeLine, incIndices);
+            }
+            else if (!IsDirectAssignmentTarget(node) &&
+                     TryGetIndexedAccess(node, aliases, out var readName, out var readIndices))
+            {
+                AddAccess(reads, readName, nodeLine, readIndices);
             }
         }
+    }
+
+    private bool TryCheckMutatingCallConflict(
+        IInvocationOperation invocation,
+        Dictionary<string, string> aliases,
+        Dictionary<string, List<(int Line, List<string> Indices)>> writes,
+        Dictionary<string, List<(int Line, List<string> Indices)>> reads,
+        out string arrayName,
+        out int line)
+    {
+        if (context.Methods.TryGetValue(invocation.TargetMethod, out var callee))
+        {
+            for (var i = 0; i < invocation.Arguments.Length; i++)
+            {
+                var ordinal = invocation.Arguments[i].Parameter?.Ordinal ?? i;
+                if (!callee.WrittenParamIndices.Contains(ordinal))
+                    continue;
+                if (TryExtractBaseName(invocation.Arguments[i].Value, out var raw))
+                {
+                    var root = ResolveAlias(raw, aliases);
+                    var callLine = invocation.Syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+                    AddAccess(writes, root, callLine, ["*"]);
+                    if (reads.ContainsKey(root))
+                    {
+                        arrayName = root;
+                        line = callLine;
+                        return true;
+                    }
+                }
+            }
+        }
+        arrayName = string.Empty;
+        line = 0;
         return false;
     }
 
-    private bool TryFindUnclearDependency(IOperation body, string loopVar, out string reason)
+    private static void AddAccess(
+        Dictionary<string, List<(int Line, List<string> Indices)>> map,
+        string name,
+        int line,
+        List<string> indices)
     {
-        var writtenArrays = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        if (!map.TryGetValue(name, out var list))
+        {
+            list = [];
+            map[name] = list;
+        }
+        list.Add((line, indices));
+    }
+
+    private bool TryFindUnclearDependency(IOperation body, Dictionary<string, string> aliases, string loopVar, out string reason)
+    {
         foreach (var node in body.DescendantsAndSelf())
         {
-            if (TryDescribeUnclearNode(node, loopVar, writtenArrays, out reason))
+            if (TryDescribeUnclearNode(node, aliases, loopVar, out reason))
                 return true;
         }
-        return HasMismatchedArrayReadWrite(body, writtenArrays, out reason);
+        reason = string.Empty;
+        return false;
     }
 
     private bool TryDescribeUnclearNode(
         IOperation node,
+        Dictionary<string, string> aliases,
         string loopVar,
-        Dictionary<string, List<string>> writtenArrays,
         out string reason)
     {
         if (node is IBranchOperation { BranchKind: BranchKind.Break } && node.Syntax is BreakStatementSyntax)
@@ -353,30 +519,25 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
             reason = "a 'return' statement can stop later steps from running";
             return true;
         }
-        if (node is ISimpleAssignmentOperation assignment &&
-            TryGetIndexedAccess(assignment.Target, out var targetName, out var indices))
+        if (node is IAddressOfOperation || node.Type is IPointerTypeSymbol)
         {
-            if (!IndicesMatchSimpleVariable(indices, loopVar))
-            {
-                reason = $"two steps may write the same place in '{targetName}'";
-                return true;
-            }
-            writtenArrays[targetName] = indices;
+            reason = "pointers or ref addresses may alias between steps";
+            return true;
         }
-        else if (node is ICompoundAssignmentOperation compound &&
-                 TryGetIndexedAccess(compound.Target, out var compName, out var compIndices))
+        if (node is IVariableDeclaratorOperation { Symbol.RefKind: not RefKind.None })
         {
-            if (!IndicesMatchSimpleVariable(compIndices, loopVar))
-            {
-                reason = $"two steps may write the same place in '{compName}'";
-                return true;
-            }
-            writtenArrays[compName] = compIndices;
+            reason = "a ref local may alias shared storage between steps";
+            return true;
         }
-        else if (node is IInvocationOperation invocation &&
-                 invocation.TargetMethod.ContainingType?.ToDisplayString() is not ("System.Math" or "System.MathF" or "System.Double" or "System.Single") &&
-                 (context.Statics.Values.Any(static s => s.Kind == MarkedStaticKind.WrittenParameter) ||
-                  invocation.Arguments.Any(static a => a.Parameter?.RefKind is RefKind.Ref or RefKind.Out)))
+        if ((node is ISimpleAssignmentOperation a && TryGetIndexedAccess(a.Target, aliases, out var targetName, out var indices) ||
+             node is ICompoundAssignmentOperation c && TryGetIndexedAccess(c.Target, aliases, out targetName, out indices) ||
+             node is IIncrementOrDecrementOperation inc && TryGetIndexedAccess(inc.Target, aliases, out targetName, out indices)) &&
+            !IsPureLoopVarIndex(indices, loopVar))
+        {
+            reason = $"two steps may write the same place in '{targetName}'";
+            return true;
+        }
+        if (node is IInvocationOperation invocation && IsPotentiallySideEffectingCall(invocation))
         {
             reason = $"calling '{invocation.TargetMethod.Name}' may write shared data";
             return true;
@@ -385,38 +546,34 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         return false;
     }
 
-    private static bool HasMismatchedArrayReadWrite(
-        IOperation body,
-        Dictionary<string, List<string>> writtenArrays,
-        out string reason)
+    private bool IsPotentiallySideEffectingCall(IInvocationOperation invocation)
     {
-        foreach (var node in body.DescendantsAndSelf())
-        {
-            if (IsDirectAssignmentTarget(node))
-                continue;
-            if (TryGetIndexedAccess(node, out var readName, out var readIndices) &&
-                writtenArrays.TryGetValue(readName, out var writeIndices) &&
-                !IndicesAreEqual(readIndices, writeIndices))
-            {
-                reason = $"one step reads '{readName}' at a different index than another step writes";
-                return true;
-            }
-        }
-        reason = string.Empty;
-        return false;
+        if (MarkedContext.IsExactMathMethod(invocation.TargetMethod))
+            return false;
+        if (invocation.TargetMethod.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+            return false;
+        if (context.Methods.TryGetValue(invocation.TargetMethod, out var callee))
+            return callee.WritesAnyStatic || callee.WrittenParamIndices.Count > 0;
+        return invocation.Arguments.Any(static a => a.Parameter?.RefKind is RefKind.Ref or RefKind.Out) ||
+               invocation.TargetMethod.ContainingType?.SpecialType == SpecialType.System_Array &&
+               invocation.TargetMethod.Name is "Fill" or "Clear";
     }
 
-    private static bool TryGetIndexedAccess(IOperation node, out string targetName, out List<string> indices)
+    private static bool TryGetIndexedAccess(
+        IOperation node,
+        Dictionary<string, string> aliases,
+        out string targetName,
+        out List<string> indices)
     {
         if (node is IArrayElementReferenceOperation arrayElem)
         {
-            targetName = arrayElem.ArrayReference.Syntax.ToString().Trim();
+            targetName = ResolveAlias(arrayElem.ArrayReference.Syntax.ToString().Trim(), aliases);
             indices = arrayElem.Indices.Select(static i => i.Syntax.ToString().Trim()).ToList();
             return true;
         }
         if (node is IPropertyReferenceOperation { Property.IsIndexer: true, Instance: { } instance } propIndexer)
         {
-            targetName = instance.Syntax.ToString().Trim();
+            targetName = ResolveAlias(instance.Syntax.ToString().Trim(), aliases);
             indices = propIndexer.Arguments.Select(static a => a.Value.Syntax.ToString().Trim()).ToList();
             return true;
         }
@@ -425,18 +582,6 @@ internal sealed class CudaLoopDependencyAnalysis(MarkedContext context)
         return false;
     }
 
-    private static bool IndicesMatchSimpleVariable(List<string> indices, string loopVar) =>
-        indices.Any(idx => string.Equals(idx, loopVar, StringComparison.Ordinal));
-
-    private static bool IndicesAreEqual(List<string> left, List<string> right)
-    {
-        if (left.Count != right.Count)
-            return false;
-        for (var i = 0; i < left.Count; i++)
-        {
-            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
-                return false;
-        }
-        return true;
-    }
+    private static bool IsPureLoopVarIndex(List<string> indices, string loopVar) =>
+        indices.Count == 1 && string.Equals(indices[0], loopVar, StringComparison.Ordinal);
 }

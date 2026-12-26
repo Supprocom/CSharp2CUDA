@@ -147,7 +147,7 @@ public sealed class CudaMarkedMethodTests
 
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("__device__ const double Gradients[4] = { 5, 2, -5, 2 };", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__device__ const double Gradients[4] = { 5.0, 2.0, -5.0, 2.0 };", result.Source, StringComparison.Ordinal);
         Assert.Contains("__device__ const int Fixed[3] = { 1, 2, 3 };", result.Source, StringComparison.Ordinal);
         Assert.Contains("const int* Primes, int Primes_length", result.Source, StringComparison.Ordinal);
         Assert.Contains("int* Calls", result.Source, StringComparison.Ordinal);
@@ -280,9 +280,11 @@ public sealed class CudaMarkedMethodTests
         Assert.Contains("SmallThings_TryDouble(v, &(y))", result.Source, StringComparison.Ordinal);
         Assert.Contains("(((p).X) > (0)) && (((p).Y) >= (1))", result.Source, StringComparison.Ordinal);
         Assert.Contains("/* lock elided: single-thread marked method */", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(++((*Total)))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(--((*Total)))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(((*Total)) += (3))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i32_pre_inc((*Total))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i32_pre_dec((*Total))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_i32_add_assign((*Total), 3)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("int local_result = 0;", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("int result = ", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -331,8 +333,9 @@ public sealed class CudaMarkedMethodTests
         Assert.Contains("0x0010000000000000ull", result.Source, StringComparison.Ordinal);
         Assert.Contains("0x00800000u", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_throw(error,", result.Source, StringComparison.Ordinal);
-        Assert.Contains("data[c2c_i] = 7;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("data[c2c_i] = {};", result.Source, StringComparison.Ordinal);
+        Assert.Contains("data[c2c_i_", result.Source, StringComparison.Ordinal);
+        Assert.Contains("= 7;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("= {};", result.Source, StringComparison.Ordinal);
     }
 
     [Theory]
