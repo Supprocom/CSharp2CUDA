@@ -27,7 +27,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.True(File.Exists(outputFile));
         Assert.Contains("= 1;", File.ReadAllText(outputFile), StringComparison.Ordinal);
         Assert.True(Directory.Exists(cacheDir));
-        Assert.True(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories).Any());
+        Assert.NotEmpty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
 
         var sentinelTime = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         File.SetLastWriteTimeUtc(outputFile, sentinelTime);
@@ -107,7 +107,9 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
             .Replace("\r\n", "\n", StringComparison.Ordinal)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var expectedPrefix = $"CS2CUDA074: The cache directory '{Path.GetFullPath(blockedCachePath)}' cannot be used: ";
-        Assert.Equal(1, warningLines.Count(line => line.StartsWith(expectedPrefix, StringComparison.Ordinal)));
+        Assert.True(
+            warningLines.Count(line => line.StartsWith(expectedPrefix, StringComparison.Ordinal)) is 1,
+            "Expected exactly one CS2CUDA074 warning line.");
     }
 
     [Fact]
@@ -140,7 +142,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.Equal(0, strict.ExitCode);
         Assert.Contains("__USE_FAST_MATH__", File.ReadAllText(outputFile), StringComparison.Ordinal);
         Assert.True(Directory.Exists(cacheDir));
-        Assert.True(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories).Any());
+        Assert.NotEmpty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
 
         WritePropsProject(projectPath, requireExactMathOptions: "false");
         var relaxed = await RunAsync("transpile", "--project", projectPath, "--output", outputFile).ConfigureAwait(true);

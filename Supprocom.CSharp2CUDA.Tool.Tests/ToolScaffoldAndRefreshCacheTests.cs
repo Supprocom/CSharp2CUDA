@@ -28,7 +28,7 @@ public sealed class ToolScaffoldAndRefreshCacheTests : OwnTranslationUnitTest
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("Created CUDA scaffold:", result.Output, StringComparison.Ordinal);
         Assert.True(Directory.Exists(cacheDir));
-        Assert.True(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories).Any());
+        Assert.NotEmpty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
     }
 
     [Fact]

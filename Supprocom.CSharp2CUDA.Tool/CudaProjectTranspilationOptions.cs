@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Supprocom.CSharp2CUDA.Tool;
 
 internal static class CudaProjectTranspilationOptions
@@ -33,7 +35,7 @@ internal static class CudaProjectTranspilationOptions
     public static string? ReadCacheDirectory(CudaProjectModel model) =>
         Read(model.TranspilerProperties, CacheDirectoryName);
 
-    private static string? Read(IReadOnlyDictionary<string, string> props, string name) =>
+    private static string? Read(ImmutableDictionary<string, string> props, string name) =>
         props.TryGetValue(name, out var value) ? value : null;
 
     private static bool TryParseBoolean(string name, string? value, out bool? result, out string? error)
