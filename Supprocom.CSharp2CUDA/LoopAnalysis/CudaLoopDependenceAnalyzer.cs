@@ -455,16 +455,15 @@ internal static class CudaLoopDependenceAnalyzer
         ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
     {
         var loopVar = induction.VariableName ?? "<loop>";
-        var writes = summary.MemoryAccesses.Where(static a => a.IsWrite).ToList();
 
-        foreach (ref var write in CollectionsMarshal.AsSpan(writes))
+        foreach (ref readonly var write in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
         {
-            if (write.Origin.Kind == CudaStorageOriginKind.LocalAllocationInsideLoop)
+            if (!write.IsWrite || write.Origin.Kind == CudaStorageOriginKind.LocalAllocationInsideLoop)
                 continue;
 
             CheckSingleWriteInjectivity(induction, loopVar, write, loopRangesByVar, reasons);
 
-            foreach (ref var other in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
+            foreach (ref readonly var other in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
             {
                 if (ReferenceEquals(write, other))
                     continue;
@@ -506,35 +505,30 @@ internal static class CudaLoopDependenceAnalyzer
         if (CudaLoopIndexAnalysis.IsWriteInjective(write.Indices, induction.VariableSymbol, loopRangesByVar))
             return;
 
-        var indirectIndex = write.Indices.FirstOrDefault(static i => i.Kind == CudaLoopIndexKind.Indirect);
+        CudaLoopIndexExpression? indirectIndex = null;
+        foreach (var index in write.Indices)
+        {
+            if (index.Kind == CudaLoopIndexKind.Indirect)
+            {
+                indirectIndex = index;
+                break;
+            }
+        }
         if (indirectIndex is not null)
         {
-            var idxNames = indirectIndex.IndirectSources.Select(static s => s.Name).ToArray();
-            var idxLabel = idxNames.Length > 0 ? string.Join(", ", idxNames) : "index";
-            var symbols = ImmutableArray.CreateBuilder<ISymbol>();
-            symbols.Add(write.BaseSymbol);
-            symbols.AddRange(indirectIndex.IndirectSources);
-            var names = ImmutableArray.CreateBuilder<string>();
-            names.Add(write.BaseSymbol.Name);
-            names.AddRange(idxNames);
-
-            var isCompoundRmw = write.IsReadAndWrite && write.Operation.Parent is not Microsoft.CodeAnalysis.Operations.IIncrementOrDecrementOperation;
-            reasons.Add(new CudaLoopDependencyReason(
-                isCompoundRmw ? CudaLoopReasonKind.SelfArrayDependence : CudaLoopReasonKind.IndirectWrite,
-                isCompoundRmw ? CudaLoopVerdict.LoopCarriedDependency : CudaLoopVerdict.PossibleNotProven,
-                symbols.ToImmutable(),
-                names.ToImmutable(),
-                write.SourceLine,
-                isCompoundRmw
-                    ? $"The loop over '{loopVar}' runs in order, because '{write.BaseSymbol.Name}' is read and written at indirect index '{idxLabel}' (line {write.SourceLine})."
-                    : $"The loop over '{loopVar}' runs in order, because two steps may write the same place in '{write.BaseSymbol.Name}'. Give each step its own place, or, if '{idxLabel}' never holds a number twice, add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)]. To keep the order without this finding, use CudaLoopOrder.AsWritten.",
-                isCompoundRmw
-                    ? $"Give each step its own slot in '{write.BaseSymbol.Name}' instead of updating '{idxLabel}'."
-                    : $"Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if '{idxLabel}' has unique indices."));
+            ReportIndirectWrite(loopVar, write, indirectIndex, reasons);
             return;
         }
 
-        var allInvariant = write.Indices.All(i => i.IsInvariantIn(induction.VariableSymbol));
+        var allInvariant = true;
+        foreach (var index in write.Indices)
+        {
+            if (!index.IsInvariantIn(induction.VariableSymbol))
+            {
+                allInvariant = false;
+                break;
+            }
+        }
         reasons.Add(new CudaLoopDependencyReason(
             CudaLoopReasonKind.SelfArrayDependence,
             allInvariant ? CudaLoopVerdict.LoopCarriedDependency : CudaLoopVerdict.PossibleNotProven,
@@ -545,6 +539,42 @@ internal static class CudaLoopDependenceAnalyzer
             $"Index '{write.BaseSymbol.Name}' uniquely by '{loopVar}'."));
     }
 
+    private static void ReportIndirectWrite(
+        string loopVar,
+        CudaMemoryAccess write,
+        CudaLoopIndexExpression indirectIndex,
+        ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
+    {
+        var idxCount = indirectIndex.IndirectSources.Length;
+        var idxNames = idxCount > 0 ? new string[idxCount] : [];
+        var symbols = ImmutableArray.CreateBuilder<ISymbol>(idxCount + 1);
+        symbols.Add(write.BaseSymbol);
+        var names = ImmutableArray.CreateBuilder<string>(idxCount + 1);
+        names.Add(write.BaseSymbol.Name);
+        var sourceIndex = 0;
+        foreach (var source in indirectIndex.IndirectSources)
+        {
+            idxNames[sourceIndex++] = source.Name;
+            symbols.Add(source);
+            names.Add(source.Name);
+        }
+        var idxLabel = idxNames.Length > 0 ? string.Join(", ", idxNames) : "index";
+
+        var isCompoundRmw = write.IsReadAndWrite && write.Operation.Parent is not Microsoft.CodeAnalysis.Operations.IIncrementOrDecrementOperation;
+        reasons.Add(new CudaLoopDependencyReason(
+            isCompoundRmw ? CudaLoopReasonKind.SelfArrayDependence : CudaLoopReasonKind.IndirectWrite,
+            isCompoundRmw ? CudaLoopVerdict.LoopCarriedDependency : CudaLoopVerdict.PossibleNotProven,
+            symbols.MoveToImmutable(),
+            names.MoveToImmutable(),
+            write.SourceLine,
+            isCompoundRmw
+                ? $"The loop over '{loopVar}' runs in order, because '{write.BaseSymbol.Name}' is read and written at indirect index '{idxLabel}' (line {write.SourceLine})."
+                : $"The loop over '{loopVar}' runs in order, because two steps may write the same place in '{write.BaseSymbol.Name}'. Give each step its own place, or, if '{idxLabel}' never holds a number twice, add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)]. To keep the order without this finding, use CudaLoopOrder.AsWritten.",
+            isCompoundRmw
+                ? $"Give each step its own slot in '{write.BaseSymbol.Name}' instead of updating '{idxLabel}'."
+                : $"Add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)] if '{idxLabel}' has unique indices."));
+    }
+
     private static void CheckSameStoragePair(
         CudaLoopInductionInfo induction,
         string loopVar,
@@ -553,8 +583,7 @@ internal static class CudaLoopDependenceAnalyzer
         IReadOnlyCollection<ISymbol> outerInductionVars,
         ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
     {
-        var hasIndirect = write.Indices.Any(static i => i.Kind == CudaLoopIndexKind.Indirect) ||
-            other.Indices.Any(static i => i.Kind == CudaLoopIndexKind.Indirect);
+        var hasIndirect = HasIndirectIndex(write.Indices) || HasIndirectIndex(other.Indices);
         if (!hasIndirect && CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, other.Indices))
             return;
 
@@ -646,39 +675,75 @@ internal static class CudaLoopDependenceAnalyzer
             if (call.IsAnalyzedPure)
                 continue;
 
-            var conflictsWithBody = false;
-            foreach (var written in call.WrittenSymbols)
-            {
-                if (summary.MemoryAccesses.Any(a => SymbolEqualityComparer.Default.Equals(a.BaseSymbol, written)))
-                {
-                    conflictsWithBody = true;
-                    break;
-                }
-            }
-
+            var conflictsWithBody = CallWritesAccessedStorage(call.WrittenSymbols, summary.MemoryAccesses);
             var contribution = (call.WritesScalarOrGlobal || call.WritesNonInjectiveParam || conflictsWithBody)
                 ? CudaLoopVerdict.LoopCarriedDependency
                 : CudaLoopVerdict.PossibleNotProven;
 
-            var writtenList = call.WrittenSymbols.Length > 0
-                ? string.Join(", ", call.WrittenSymbols.Select(static s => $"'{s.Name}'"))
-                : "caller-visible state";
-            var symbols = ImmutableArray.CreateBuilder<ISymbol>();
-            symbols.Add(call.Method);
-            symbols.AddRange(call.WrittenSymbols);
-            var names = ImmutableArray.CreateBuilder<string>();
-            names.Add(call.DisplayName);
-            names.AddRange(call.WrittenSymbols.Select(static s => s.Name));
-
+            var writtenList = BuildCallSymbolsAndNames(call, out var symbols, out var names);
             reasons.Add(new CudaLoopDependencyReason(
                 CudaLoopReasonKind.UnanalyzedCall,
                 contribution,
-                symbols.ToImmutable(),
-                names.ToImmutable(),
+                symbols,
+                names,
                 call.SourceLine,
                 $"The loop runs in order, because '{call.DisplayName}' (line {call.SourceLine}) is unanalyzed or may write {writtenList}.",
                 $"Inline or mark '{call.DisplayName}' pure, or override with CudaLoopOrder if safe."));
         }
+    }
+
+    private static bool CallWritesAccessedStorage(
+        ImmutableArray<ISymbol> writtenSymbols,
+        List<CudaMemoryAccess> accesses)
+    {
+        foreach (var written in writtenSymbols)
+        {
+            foreach (ref readonly var access in CollectionsMarshal.AsSpan(accesses))
+            {
+                if (SymbolEqualityComparer.Default.Equals(access.BaseSymbol, written))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static string BuildCallSymbolsAndNames(
+        CudaCallAccess call,
+        out ImmutableArray<ISymbol> symbols,
+        out ImmutableArray<string> names)
+    {
+        var writtenCount = call.WrittenSymbols.Length;
+        var symbolBuilder = ImmutableArray.CreateBuilder<ISymbol>(writtenCount + 1);
+        symbolBuilder.Add(call.Method);
+        var nameBuilder = ImmutableArray.CreateBuilder<string>(writtenCount + 1);
+        nameBuilder.Add(call.DisplayName);
+        if (writtenCount == 0)
+        {
+            symbols = symbolBuilder.MoveToImmutable();
+            names = nameBuilder.MoveToImmutable();
+            return "caller-visible state";
+        }
+        var quoted = new string[writtenCount];
+        var index = 0;
+        foreach (var written in call.WrittenSymbols)
+        {
+            symbolBuilder.Add(written);
+            nameBuilder.Add(written.Name);
+            quoted[index++] = $"'{written.Name}'";
+        }
+        symbols = symbolBuilder.MoveToImmutable();
+        names = nameBuilder.MoveToImmutable();
+        return string.Join(", ", quoted);
+    }
+
+    private static bool HasIndirectIndex(ImmutableArray<CudaLoopIndexExpression> indices)
+    {
+        foreach (var index in indices)
+        {
+            if (index.Kind == CudaLoopIndexKind.Indirect)
+                return true;
+        }
+        return false;
     }
 
     private static CudaLoopVerdict ComputeVerdict(ImmutableArray<CudaLoopDependencyReason> reasons)

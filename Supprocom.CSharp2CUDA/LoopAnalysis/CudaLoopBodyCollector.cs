@@ -19,12 +19,12 @@ internal sealed class CudaLoopBodyCollector
     private readonly RoslynCompilation _compilation;
     private readonly CudaOriginTracker _originTracker;
     private readonly ISymbol? _inductionVar;
-    private readonly HashSet<ISymbol> _outerInductionVars;
-    private readonly HashSet<ISymbol> _innerInductionVars;
+    private readonly CudaLoopHelperInspector.HelperCache? _helperCache;
+    private readonly HashSet<ISymbol> _indexScopeVars;
     private readonly CudaLoopBodySummary _summary = new();
     private readonly HashSet<ISymbol> _definitelyWritten = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<ILocalSymbol, IOperation> _refLocalTargets = new(SymbolEqualityComparer.Default);
-    private readonly HashSet<ILocalSymbol> _unresolvedRefLocals = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, IOperation> _refLocalTargets;
+    private readonly HashSet<ILocalSymbol> _unresolvedRefLocals;
     private int _nestedLoopDepth;
     private int _nestedSwitchDepth;
     private int _conditionDepth;
@@ -38,15 +38,21 @@ internal sealed class CudaLoopBodyCollector
         CudaOriginTracker originTracker,
         ISymbol? inductionVar,
         IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyCollection<ISymbol> innerInductionVars)
+        IReadOnlyCollection<ISymbol> innerInductionVars,
+        MethodRefLocals? refLocals,
+        CudaLoopHelperInspector.HelperCache? helperCache)
     {
         _loop = loop;
         _containingMethod = containingMethod;
         _compilation = compilation;
         _originTracker = originTracker;
         _inductionVar = inductionVar;
-        _outerInductionVars = new HashSet<ISymbol>(outerInductionVars, SymbolEqualityComparer.Default);
-        _innerInductionVars = new HashSet<ISymbol>(innerInductionVars, SymbolEqualityComparer.Default);
+        _helperCache = helperCache;
+        _indexScopeVars = new HashSet<ISymbol>(outerInductionVars, SymbolEqualityComparer.Default);
+        _indexScopeVars.UnionWith(innerInductionVars);
+        var resolvedRefLocals = refLocals ?? CollectMethodRefLocals(FindMethodRoot(loop.Body));
+        _refLocalTargets = resolvedRefLocals.Targets;
+        _unresolvedRefLocals = resolvedRefLocals.Unresolved;
     }
 
     public static CudaLoopBodySummary Collect(
@@ -56,10 +62,25 @@ internal sealed class CudaLoopBodyCollector
         CudaOriginTracker originTracker,
         ISymbol? inductionVar,
         IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyCollection<ISymbol> innerInductionVars)
+        IReadOnlyCollection<ISymbol> innerInductionVars) =>
+        Collect(
+            loop, containingMethod, compilation, originTracker, inductionVar,
+            outerInductionVars, innerInductionVars, refLocals: null, helperCache: null);
+
+    internal static CudaLoopBodySummary Collect(
+        ILoopOperation loop,
+        IMethodSymbol containingMethod,
+        RoslynCompilation compilation,
+        CudaOriginTracker originTracker,
+        ISymbol? inductionVar,
+        IReadOnlyCollection<ISymbol> outerInductionVars,
+        IReadOnlyCollection<ISymbol> innerInductionVars,
+        MethodRefLocals? refLocals,
+        CudaLoopHelperInspector.HelperCache? helperCache)
     {
         var collector = new CudaLoopBodyCollector(
-            loop, containingMethod, compilation, originTracker, inductionVar, outerInductionVars, innerInductionVars);
+            loop, containingMethod, compilation, originTracker, inductionVar,
+            outerInductionVars, innerInductionVars, refLocals, helperCache);
         collector.PreScanBody(loop.Body);
         collector.VisitStatement(loop.Body);
         return collector._summary;
@@ -71,19 +92,10 @@ internal sealed class CudaLoopBodyCollector
         return syntax.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
     }
 
-    private IReadOnlyCollection<ISymbol> IndexScopeVars
-    {
-        get
-        {
-            var set = new HashSet<ISymbol>(_outerInductionVars, SymbolEqualityComparer.Default);
-            set.UnionWith(_innerInductionVars);
-            return set;
-        }
-    }
+    private IReadOnlyCollection<ISymbol> IndexScopeVars => _indexScopeVars;
 
     private void PreScanBody(IOperation body)
     {
-        CollectRefLocalTargets(FindMethodRoot(body));
         foreach (var node in body.DescendantsAndSelf())
         {
             switch (node)
@@ -132,22 +144,25 @@ internal sealed class CudaLoopBodyCollector
         return current;
     }
 
-    private void CollectRefLocalTargets(IOperation root)
+    internal static MethodRefLocals CollectMethodRefLocals(IOperation root)
     {
         var assignedRefLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        var refDeclarators = new List<IVariableDeclaratorOperation>();
         foreach (var node in root.DescendantsAndSelf())
         {
             if (node is ISimpleAssignmentOperation { IsRef: true, Target: ILocalReferenceOperation refTarget })
                 assignedRefLocals.Add(refTarget.Local);
+            else if (node is IVariableDeclaratorOperation { Symbol.IsRef: true } decl)
+                refDeclarators.Add(decl);
         }
 
-        foreach (var decl in root.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
+        var targets = new Dictionary<ILocalSymbol, IOperation>(SymbolEqualityComparer.Default);
+        var unresolved = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        foreach (ref readonly var decl in CollectionsMarshal.AsSpan(refDeclarators))
         {
-            if (!decl.Symbol.IsRef)
-                continue;
             if (assignedRefLocals.Contains(decl.Symbol) || decl.Initializer?.Value is null)
             {
-                _unresolvedRefLocals.Add(decl.Symbol);
+                unresolved.Add(decl.Symbol);
                 continue;
             }
 
@@ -155,14 +170,20 @@ internal sealed class CudaLoopBodyCollector
             if (target is IArrayElementReferenceOperation or IPropertyReferenceOperation { Property.IsIndexer: true }
                 or ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation)
             {
-                _refLocalTargets[decl.Symbol] = target;
+                targets[decl.Symbol] = target;
             }
             else
             {
-                _unresolvedRefLocals.Add(decl.Symbol);
+                unresolved.Add(decl.Symbol);
             }
         }
+
+        return new MethodRefLocals(targets, unresolved);
     }
+
+    internal sealed record MethodRefLocals(
+        Dictionary<ILocalSymbol, IOperation> Targets,
+        HashSet<ILocalSymbol> Unresolved);
 
     private void RecordMutatedSymbol(IOperation target)
     {
@@ -764,9 +785,10 @@ internal sealed class CudaLoopBodyCollector
         }
 
         var origin = _originTracker.Resolve(baseSymbol, _summary.DeclaredInsideLoop.Contains(baseSymbol));
-        var indices = arrayRef.Indices
-            .Select(i => CudaLoopIndexAnalysis.Classify(i, _inductionVar, IndexScopeVars, _summary.MutatedSymbols))
-            .ToImmutableArray();
+        var indexBuilder = ImmutableArray.CreateBuilder<CudaLoopIndexExpression>(arrayRef.Indices.Length);
+        foreach (var indexOp in arrayRef.Indices)
+            indexBuilder.Add(CudaLoopIndexAnalysis.Classify(indexOp, _inductionVar, IndexScopeVars, _summary.MutatedSymbols));
+        var indices = indexBuilder.MoveToImmutable();
 
         var access = new CudaMemoryAccess(
             baseSymbol, origin, isWrite, isReadAndWrite, _conditionDepth > 0,
@@ -798,9 +820,10 @@ internal sealed class CudaLoopBodyCollector
         }
 
         var origin = _originTracker.Resolve(baseSymbol, _summary.DeclaredInsideLoop.Contains(baseSymbol));
-        var indices = propRef.Arguments
-            .Select(a => CudaLoopIndexAnalysis.Classify(a.Value, _inductionVar, IndexScopeVars, _summary.MutatedSymbols))
-            .ToImmutableArray();
+        var indexBuilder = ImmutableArray.CreateBuilder<CudaLoopIndexExpression>(propRef.Arguments.Length);
+        foreach (var arg in propRef.Arguments)
+            indexBuilder.Add(CudaLoopIndexAnalysis.Classify(arg.Value, _inductionVar, IndexScopeVars, _summary.MutatedSymbols));
+        var indices = indexBuilder.MoveToImmutable();
 
         var access = new CudaMemoryAccess(
             baseSymbol, origin, isWrite, isReadAndWrite, _conditionDepth > 0,
@@ -878,7 +901,7 @@ internal sealed class CudaLoopBodyCollector
         if (TryHandleSpecialCall(method, line))
             return;
 
-        var analyzed = CudaLoopHelperInspector.InspectCall(invocation, _compilation, _containingMethod);
+        var analyzed = CudaLoopHelperInspector.InspectCall(invocation, _compilation, _containingMethod, _helperCache);
         _summary.Calls.Add(analyzed);
         if (analyzed.MayThrow)
         {

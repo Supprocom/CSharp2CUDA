@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Supprocom.CSharp2CUDA.LoopAnalysis;
 
@@ -36,13 +37,24 @@ internal static class CudaLoopPatternAnalyzer
         CudaLoopInductionInfo induction,
         CudaLoopBodySummary summary,
         CudaOriginTracker originTracker,
-        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar)
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar) =>
+        DetectLoopLocalRewrites(
+            loop, methodBody, induction, summary, originTracker, loopRangesByVar, symbolReadSpans: null);
+
+    internal static ImmutableArray<CudaLoopRewriteMatch> DetectLoopLocalRewrites(
+        ILoopOperation loop,
+        IOperation methodBody,
+        CudaLoopInductionInfo induction,
+        CudaLoopBodySummary summary,
+        CudaOriginTracker originTracker,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar,
+        IReadOnlyDictionary<ISymbol, List<TextSpan>>? symbolReadSpans)
     {
         var rewrites = ImmutableArray.CreateBuilder<CudaLoopRewriteMatch>();
         var statements = FlattenStatements(loop.Body);
 
         DetectLoopFission(statements, induction, summary, loopRangesByVar, rewrites);
-        DetectScratchPrivatization(loop, methodBody, induction, summary, originTracker, rewrites);
+        DetectScratchPrivatization(loop, methodBody, induction, summary, originTracker, symbolReadSpans, rewrites);
         DetectConditionalWrites(loop.Body, rewrites);
 
         return rewrites.ToImmutable();
@@ -601,39 +613,29 @@ internal static class CudaLoopPatternAnalyzer
         CudaLoopInductionInfo induction,
         CudaLoopBodySummary summary,
         CudaOriginTracker originTracker,
+        IReadOnlyDictionary<ISymbol, List<TextSpan>>? symbolReadSpans,
         ImmutableArray<CudaLoopRewriteMatch>.Builder rewrites)
     {
-        var candidateSymbols = summary.MemoryAccesses
-            .Select(static a => a.BaseSymbol)
-            .Distinct(SymbolEqualityComparer.Default)
-            .Where(s => originTracker.Resolve(s, summary.DeclaredInsideLoop.Contains(s)) is
-            { Kind: CudaStorageOriginKind.LocalAllocationOutsideLoop, IsEscaped: false });
+        var byScratch = GroupScratchAccesses(summary, originTracker);
+        if (byScratch is null)
+            return;
 
-        foreach (var scratch in candidateSymbols)
+        foreach (var (scratch, accesses) in byScratch)
         {
-            var accesses = summary.MemoryAccesses
-                .Where(a => SymbolEqualityComparer.Default.Equals(a.BaseSymbol, scratch))
-                .OrderBy(static a => a.SequenceIndex)
-                .ToList();
-            if (accesses.Count < 2 || CudaLoopAnalyzer.IsSymbolReadOutsideLoop(scratch, loop, methodBody))
+            if (accesses.Count < 2 ||
+                CudaLoopAnalyzer.IsSymbolReadOutsideLoop(scratch, loop, methodBody, symbolReadSpans))
+            {
                 continue;
+            }
 
-            var firstRead = accesses.FirstOrDefault(static a => !a.IsWrite);
+            EnsureSortedBySequence(accesses);
+            var firstRead = FindFirstRead(accesses);
             if (firstRead is null || !accesses[0].IsWrite || accesses[0].IsReadAndWrite)
                 continue;
 
-            var fillLoop = summary.DirectChildLoops.FirstOrDefault(child =>
-                summary.UnconditionalDirectChildLoops.Contains(child) &&
-                summary.DirectChildLoopWrittenArrays.TryGetValue(child, out var written) &&
-                written.Contains(scratch) &&
-                summary.DirectChildLoopSeq.GetValueOrDefault(child, int.MaxValue) < firstRead.SequenceIndex);
-
+            var fillLoop = FindFillLoop(summary, scratch, firstRead.SequenceIndex);
             var directOverwriteCoversAllReads = !accesses[0].IsConditional &&
-                accesses.Where(static a => !a.IsWrite).All(read =>
-                    accesses.Any(write => write.IsWrite && !write.IsReadAndWrite && !write.IsConditional &&
-                        write.SequenceIndex < read.SequenceIndex &&
-                        CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, read.Indices)));
-
+                DoDirectOverwritesCoverAllReads(accesses);
             if (fillLoop is null && !directOverwriteCoversAllReads)
                 continue;
 
@@ -645,6 +647,93 @@ internal static class CudaLoopPatternAnalyzer
                 null,
                 $"Local buffer '{scratch.Name}' is refilled before read in each iteration and unread after the loop; each thread can own a private copy."));
         }
+    }
+
+    private static Dictionary<ISymbol, List<CudaMemoryAccess>>? GroupScratchAccesses(
+        CudaLoopBodySummary summary,
+        CudaOriginTracker originTracker)
+    {
+        Dictionary<ISymbol, List<CudaMemoryAccess>>? byScratch = null;
+        foreach (ref readonly var access in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
+        {
+            var symbol = access.BaseSymbol;
+            if (byScratch is not null && byScratch.TryGetValue(symbol, out var existing))
+            {
+                existing.Add(access);
+                continue;
+            }
+            if (originTracker.Resolve(symbol, summary.DeclaredInsideLoop.Contains(symbol)) is not
+                { Kind: CudaStorageOriginKind.LocalAllocationOutsideLoop, IsEscaped: false })
+            {
+                continue;
+            }
+            byScratch ??= new Dictionary<ISymbol, List<CudaMemoryAccess>>(SymbolEqualityComparer.Default);
+            byScratch[symbol] = [access];
+        }
+        return byScratch;
+    }
+
+    private static void EnsureSortedBySequence(List<CudaMemoryAccess> accesses)
+    {
+        for (var i = 1; i < accesses.Count; i++)
+        {
+            if (accesses[i].SequenceIndex < accesses[i - 1].SequenceIndex)
+            {
+                accesses.Sort(static (left, right) => left.SequenceIndex.CompareTo(right.SequenceIndex));
+                return;
+            }
+        }
+    }
+
+    private static CudaMemoryAccess? FindFirstRead(List<CudaMemoryAccess> accesses)
+    {
+        foreach (ref readonly var access in CollectionsMarshal.AsSpan(accesses))
+        {
+            if (!access.IsWrite)
+                return access;
+        }
+        return null;
+    }
+
+    private static ILoopOperation? FindFillLoop(
+        CudaLoopBodySummary summary,
+        ISymbol scratch,
+        int firstReadSequence)
+    {
+        foreach (ref readonly var child in CollectionsMarshal.AsSpan(summary.DirectChildLoops))
+        {
+            if (summary.UnconditionalDirectChildLoops.Contains(child) &&
+                summary.DirectChildLoopWrittenArrays.TryGetValue(child, out var written) &&
+                written.Contains(scratch) &&
+                summary.DirectChildLoopSeq.GetValueOrDefault(child, int.MaxValue) < firstReadSequence)
+            {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    private static bool DoDirectOverwritesCoverAllReads(List<CudaMemoryAccess> accesses)
+    {
+        foreach (ref readonly var read in CollectionsMarshal.AsSpan(accesses))
+        {
+            if (read.IsWrite)
+                continue;
+            var covered = false;
+            foreach (ref readonly var write in CollectionsMarshal.AsSpan(accesses))
+            {
+                if (write.IsWrite && !write.IsReadAndWrite && !write.IsConditional &&
+                    write.SequenceIndex < read.SequenceIndex &&
+                    CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, read.Indices))
+                {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered)
+                return false;
+        }
+        return true;
     }
 
     private static void DetectConditionalWrites(

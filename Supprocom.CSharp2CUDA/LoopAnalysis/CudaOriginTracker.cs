@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -17,6 +18,7 @@ internal sealed class CudaOriginTracker
     private readonly HashSet<IOperation> _swapAssignmentOps = [];
     private readonly HashSet<ISymbol> _swapTempSymbols = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ILocalSymbol, IOperation> _refLocalTargets = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, int> _localRefCounts = new(SymbolEqualityComparer.Default);
     private readonly HashSet<int> _escapedAllocationIds = [];
     private int _nextAllocationId = 1;
     private int _nextSwapGroupId = 1;
@@ -154,51 +156,72 @@ internal sealed class CudaOriginTracker
 
     private void CollectSwapsAndMutations(IOperation methodBody)
     {
-        foreach (var decl in methodBody.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
-        {
-            if (decl.Symbol.IsRef && decl.Initializer?.Value is { } init)
-                _refLocalTargets[decl.Symbol] = CudaLoopIndexAnalysis.UnwrapConversion(init);
-        }
-
-        foreach (var block in methodBody.DescendantsAndSelf().OfType<IBlockOperation>())
-            RecordTempVariableSwaps(block, methodBody);
-
+        var blocks = new List<IBlockOperation>();
+        var mutations = new List<IOperation>();
         foreach (var node in methodBody.DescendantsAndSelf())
         {
-            if (node is ISimpleAssignmentOperation assign)
+            switch (node)
             {
-                if (_swapAssignmentOps.Contains(assign))
-                    continue;
-                if (TryRecordTupleSwap(assign.Target, assign.Value))
-                {
-                    _swapAssignmentOps.Add(assign);
-                    continue;
-                }
+                case IVariableDeclaratorOperation decl
+                    when decl.Symbol.IsRef && decl.Initializer?.Value is { } init:
+                    _refLocalTargets[decl.Symbol] = CudaLoopIndexAnalysis.UnwrapConversion(init);
+                    break;
+                case ILocalReferenceOperation localRef:
+                    _localRefCounts[localRef.Local] = _localRefCounts.GetValueOrDefault(localRef.Local) + 1;
+                    break;
+                case IBlockOperation block:
+                    blocks.Add(block);
+                    break;
+                case ISimpleAssignmentOperation or IDeconstructionAssignmentOperation
+                    or ICompoundAssignmentOperation or IIncrementOrDecrementOperation
+                    or IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out }:
+                    mutations.Add(node);
+                    break;
+            }
+        }
 
-                MarkNonSwappedTarget(assign.Target);
-            }
-            else if (node is IDeconstructionAssignmentOperation deconstruct)
-            {
-                if (TryRecordTupleSwap(deconstruct.Target, deconstruct.Value))
-                {
-                    _swapAssignmentOps.Add(deconstruct);
-                    continue;
-                }
+        foreach (ref readonly var block in CollectionsMarshal.AsSpan(blocks))
+            RecordTempVariableSwaps(block);
 
-                MarkNonSwappedTarget(deconstruct.Target);
-            }
-            else if (node is ICompoundAssignmentOperation compound)
+        foreach (ref readonly var node in CollectionsMarshal.AsSpan(mutations))
+            ProcessMutationNode(node);
+    }
+
+    private void ProcessMutationNode(IOperation node)
+    {
+        if (node is ISimpleAssignmentOperation assign)
+        {
+            if (_swapAssignmentOps.Contains(assign))
+                return;
+            if (TryRecordTupleSwap(assign.Target, assign.Value))
             {
-                MarkNonSwappedTarget(compound.Target);
+                _swapAssignmentOps.Add(assign);
+                return;
             }
-            else if (node is IIncrementOrDecrementOperation incDec)
+
+            MarkNonSwappedTarget(assign.Target);
+        }
+        else if (node is IDeconstructionAssignmentOperation deconstruct)
+        {
+            if (TryRecordTupleSwap(deconstruct.Target, deconstruct.Value))
             {
-                MarkNonSwappedTarget(incDec.Target);
+                _swapAssignmentOps.Add(deconstruct);
+                return;
             }
-            else if (node is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } arg)
-            {
-                MarkNonSwappedTarget(arg.Value);
-            }
+
+            MarkNonSwappedTarget(deconstruct.Target);
+        }
+        else if (node is ICompoundAssignmentOperation compound)
+        {
+            MarkNonSwappedTarget(compound.Target);
+        }
+        else if (node is IIncrementOrDecrementOperation incDec)
+        {
+            MarkNonSwappedTarget(incDec.Target);
+        }
+        else if (node is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } arg)
+        {
+            MarkNonSwappedTarget(arg.Value);
         }
     }
 
@@ -469,7 +492,7 @@ internal sealed class CudaOriginTracker
         return true;
     }
 
-    private void RecordTempVariableSwaps(IBlockOperation block, IOperation methodBody)
+    private void RecordTempVariableSwaps(IBlockOperation block)
     {
         var ops = block.Operations;
         for (var i = 0; i + 2 < ops.Length; i++)
@@ -487,22 +510,10 @@ internal sealed class CudaOriginTracker
                     _swapAssignmentOps.Add(swap1);
                 if (ops[i + 2] is IExpressionStatementOperation { Operation: ISimpleAssignmentOperation swap2 })
                     _swapAssignmentOps.Add(swap2);
-                if (CountLocalReferences(methodBody, temp) == 1)
+                if (_localRefCounts.GetValueOrDefault(temp) == 1)
                     _swapTempSymbols.Add(temp);
             }
         }
-    }
-
-    private static int CountLocalReferences(IOperation methodBody, ISymbol symbol)
-    {
-        var count = 0;
-        foreach (var node in methodBody.DescendantsAndSelf())
-        {
-            if (node is ILocalReferenceOperation local && SymbolEqualityComparer.Default.Equals(local.Local, symbol))
-                count++;
-        }
-
-        return count;
     }
 
     private void RegisterSwapPair(ISymbol first, ISymbol second)
