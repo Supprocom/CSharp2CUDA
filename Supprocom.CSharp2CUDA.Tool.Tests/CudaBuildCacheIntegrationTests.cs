@@ -46,11 +46,11 @@ public sealed class CudaBuildCacheIntegrationTests
         Assert.Null(absent.Cache);
         Assert.Null(blank.Cache);
         Assert.NotNull(absolute.Cache);
-        Assert.Equal(absoluteCache, absolute.Cache.Options.DiskCacheDirectory, StringComparer.Ordinal);
+        Assert.Equal(absoluteCache, CudaBuildProperties.GetDiskCacheDirectory(absolute.Cache), StringComparer.Ordinal);
         Assert.NotNull(relative.Cache);
         Assert.Equal(
             Path.GetFullPath(Path.Combine(sourceRoot, ".cuda-cache")),
-            relative.Cache.Options.DiskCacheDirectory,
+            CudaBuildProperties.GetDiskCacheDirectory(relative.Cache),
             StringComparer.Ordinal);
     }
 
@@ -102,6 +102,44 @@ public sealed class CudaBuildCacheIntegrationTests
             Assert.DoesNotContain(outcome.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error);
             Assert.Null(outcome.Payload);
             Assert.Empty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ChangingRequireExactMathOptionsInvalidatesDiskCacheEntry()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "c2c-option-cache-" + Guid.NewGuid().ToString("N"));
+        var cacheDir = Path.Combine(root, "cache");
+        var payloadPath = Path.Combine(root, "Supprocom.CSharp2CUDA.payload");
+        try
+        {
+            var compilation = CreateCompilation(root);
+            var strict = await RunAnalyzerAsync(
+                compilation,
+                root,
+                payloadPath,
+                cacheDir,
+                designTime: false,
+                (CudaBuildProperties.RequireExactMathOptionsName, "true")).ConfigureAwait(true);
+            var relaxed = await RunAnalyzerAsync(
+                compilation,
+                root,
+                payloadPath,
+                cacheDir,
+                designTime: false,
+                (CudaBuildProperties.RequireExactMathOptionsName, "false")).ConfigureAwait(true);
+
+            Assert.DoesNotContain(strict.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error);
+            Assert.DoesNotContain(relaxed.Diagnostics, static d => d.Severity == DiagnosticSeverity.Error);
+            Assert.Contains("__USE_FAST_MATH__", strict.Payload, StringComparison.Ordinal);
+            Assert.NotNull(relaxed.Payload);
+            Assert.DoesNotContain("__USE_FAST_MATH__", relaxed.Payload, StringComparison.Ordinal);
+            Assert.NotEqual(strict.Payload, relaxed.Payload, StringComparer.Ordinal);
         }
         finally
         {
@@ -189,7 +227,8 @@ public sealed class CudaBuildCacheIntegrationTests
         string sourceRoot,
         string payloadPath,
         string cacheDirectory,
-        bool designTime)
+        bool designTime,
+        params (string Name, string Value)[] extraProperties)
     {
         var globalOptions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -201,6 +240,8 @@ public sealed class CudaBuildCacheIntegrationTests
             ["build_property.SupprocomCSharp2CUDAIntermediatePayloadPath"] = payloadPath,
             ["build_property." + CachePropertyName] = cacheDirectory
         };
+        foreach (var (name, value) in extraProperties)
+            globalOptions["build_property." + name] = value;
         var analyzerOptions = new AnalyzerOptions([], new TestAnalyzerConfigOptionsProvider(globalOptions));
         var diagnostics = await compilation
             .WithAnalyzers([new CudaTranspilationAnalyzer()], analyzerOptions)

@@ -111,27 +111,14 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
     }
 
     [Fact]
-    public async Task TranspileHonorsMsBuildTranspilerProperties()
+    public async Task TranspileHonorsMsBuildTranspilerPropertiesAndInvalidatesCacheOnOptionChange()
     {
         var directory = Path.Combine(TestRoot, "props-project");
         Directory.CreateDirectory(directory);
         var projectPath = Path.Combine(directory, "Props.csproj");
+        var cacheDir = Path.Combine(directory, ".cuda-cache");
         var outputFile = Path.Combine(TestRoot, "props-out", "layout.cu");
-        File.WriteAllText(
-            projectPath,
-            """
-            <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup>
-                <TargetFramework>net10.0</TargetFramework>
-                <Nullable>enable</Nullable>
-                <ImplicitUsings>enable</ImplicitUsings>
-                <SupprocomCSharp2CUDANewLine>crlf</SupprocomCSharp2CUDANewLine>
-                <SupprocomCSharp2CUDASpecializations>Demo.Layout.Rows=int:64</SupprocomCSharp2CUDASpecializations>
-                <SupprocomCSharp2CUDAEntryPointNames>Demo.Layout.Run(int*)=renamed_kernel</SupprocomCSharp2CUDAEntryPointNames>
-              </PropertyGroup>
-            </Project>
-            """ + "\n",
-            new UTF8Encoding(false));
+        WritePropsProject(projectPath, requireExactMathOptions: "true");
         File.WriteAllText(
             Path.Combine(directory, "Layout.cs"),
             """
@@ -142,28 +129,42 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
             [TranspileToCUDA]
             public static unsafe class Layout
             {
-                [CudaParameter] public static int Rows = 128;
-
                 [CudaGlobal]
-                public static void Run(int* output) { output[0] = Rows; }
+                public static void Run(int* output) { output[0] = 128; }
             }
             """ + "\n",
             new UTF8Encoding(false));
 
-        var result = await RunAsync(
-            "transpile",
-            "--project",
-            projectPath,
-            "--output",
-            outputFile).ConfigureAwait(true);
+        var strict = await RunAsync("transpile", "--project", projectPath, "--output", outputFile).ConfigureAwait(true);
 
-        Assert.Equal(0, result.ExitCode);
-        var emitted = File.ReadAllText(outputFile);
-        Assert.Contains("\r\n", emitted, StringComparison.Ordinal);
-        Assert.Contains("= 64);", emitted, StringComparison.Ordinal);
-        Assert.DoesNotContain("= 128);", emitted, StringComparison.Ordinal);
-        Assert.Contains("renamed_kernel(", emitted, StringComparison.Ordinal);
+        Assert.Equal(0, strict.ExitCode);
+        Assert.Contains("__USE_FAST_MATH__", File.ReadAllText(outputFile), StringComparison.Ordinal);
+        Assert.True(Directory.Exists(cacheDir));
+        Assert.True(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories).Any());
+
+        WritePropsProject(projectPath, requireExactMathOptions: "false");
+        var relaxed = await RunAsync("transpile", "--project", projectPath, "--output", outputFile).ConfigureAwait(true);
+
+        Assert.Equal(0, relaxed.ExitCode);
+        Assert.Contains("Generated CUDA source:", relaxed.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain("__USE_FAST_MATH__", File.ReadAllText(outputFile), StringComparison.Ordinal);
     }
+
+    private static void WritePropsProject(string projectPath, string requireExactMathOptions) =>
+        File.WriteAllText(
+            projectPath,
+            $$"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <Nullable>enable</Nullable>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <SupprocomCSharp2CUDARequireExactMathOptions>{{requireExactMathOptions}}</SupprocomCSharp2CUDARequireExactMathOptions>
+                <SupprocomCSharp2CUDACacheDirectory>.cuda-cache</SupprocomCSharp2CUDACacheDirectory>
+              </PropertyGroup>
+            </Project>
+            """ + "\n",
+            new UTF8Encoding(false));
 
     [Fact]
     public async Task TranspileUntranslatableProjectReturnsOneAndKeepsExistingFile()

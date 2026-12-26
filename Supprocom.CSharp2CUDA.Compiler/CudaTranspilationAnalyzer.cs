@@ -66,7 +66,8 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                     GetProperty(globalOptions, SourceRootProperty),
                     !entireProject,
                     out var options,
-                    out var configurationError))
+                    out var configurationError,
+                    readOnlyDiskCache: designTimeBuild))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     CudaDiagnostics.BuildFailure,
@@ -74,9 +75,6 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                     configurationError));
                 return;
             }
-
-            if (designTimeBuild && options!.Cache is { Options.DiskCacheDirectory: not null })
-                options = WithReadOnlyDiskCache(options);
 
             ReportUnusedProjectOutputPath(context, globalOptions, entireProject);
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
@@ -96,30 +94,6 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 Location.None,
                 exception.Message));
         }
-    }
-
-    private static CudaTranspilationOptions WithReadOnlyDiskCache(CudaTranspilationOptions options)
-    {
-        var cache = options.Cache!;
-        return new CudaTranspilationOptions
-        {
-            SourceRoot = options.SourceRoot,
-            NewLine = options.NewLine,
-            EmitLineDirectives = options.EmitLineDirectives,
-            MaxInlineArrayLength = options.MaxInlineArrayLength,
-            RequireExternalDefinitions = options.RequireExternalDefinitions,
-            RequireExactMathOptions = options.RequireExactMathOptions,
-            RuntimeParameters = options.RuntimeParameters,
-            Specializations = options.Specializations,
-            EntryPointNames = options.EntryPointNames,
-            TranspileAttributedClassesOnly = options.TranspileAttributedClassesOnly,
-            Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
-            {
-                MaxMemoryEntries = cache.Options.MaxMemoryEntries,
-                DiskCacheDirectory = cache.Options.DiskCacheDirectory,
-                ReadOnlyDiskCache = true
-            })
-        };
     }
 
     private static void ReportUnusedProjectOutputPath(
@@ -166,7 +140,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 context.ReportDiagnostic(Diagnostic.Create(
                     CudaDiagnostics.CacheUnavailable,
                     Location.None,
-                    cache.Options.DiskCacheDirectory ?? string.Empty,
+                    cache.DiskCacheDirectory ?? string.Empty,
                     cache.LastDiskError ?? "I/O error"));
             }
         }
