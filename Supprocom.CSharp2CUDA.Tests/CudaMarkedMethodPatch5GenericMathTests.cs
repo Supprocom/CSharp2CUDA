@@ -467,6 +467,130 @@ public sealed class CudaMarkedMethodPatch5GenericMathTests
         Assert.DoesNotContain("switch (", output, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void NestedGenericCallPropagatesErrorParameterFromCalleeToCaller()
+    {
+        const string source = """
+            using System.Numerics;
+            using Supprocom.CSharp2CUDA;
+
+            public static class NestedGenericSample
+            {
+                private static T Outer<T>(T x) where T : INumber<T> => Inner(x);
+                private static T Inner<T>(T x) where T : INumber<T> => T.Abs(x);
+
+                [TranspileToCUDA]
+                public static double Run(int n, double d) => Outer(n) + Outer(d);
+            }
+            """;
+
+        var (output, context) = AnalyzeAndEmitGenericMath(source, "Run");
+        Assert.False(context.HasErrors(), FormatDiagnostics(context.Diagnostics));
+
+        Assert.Contains("__device__ int Outer_int(int x, csharp2cuda_error* error);", output, StringComparison.Ordinal);
+        Assert.Contains("__device__ int Outer_int(int x, csharp2cuda_error* error)\n{\n    return Inner_int(x, error);", output, StringComparison.Ordinal);
+        Assert.Contains("__device__ int Inner_int(int x, csharp2cuda_error* error);", output, StringComparison.Ordinal);
+        Assert.Contains("__device__ double Outer_double(double x);", output, StringComparison.Ordinal);
+        Assert.Contains("return Inner_double(x);", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CreateTruncatingFloatToSmallIntegersSaturatesLikeDotNet()
+    {
+        const string source = """
+            using System.Numerics;
+            using Supprocom.CSharp2CUDA;
+
+            public static class SmallTruncSample
+            {
+                private static T Trunc<T>(double v) where T : INumberBase<T> => T.CreateTruncating(v);
+
+                [TranspileToCUDA]
+                public static int Run(double a, double b)
+                {
+                    byte u8 = Trunc<byte>(a);
+                    sbyte i8 = Trunc<sbyte>(b);
+                    short i16 = Trunc<short>(a);
+                    ushort u16 = Trunc<ushort>(b);
+                    return u8 + i8 + i16 + u16;
+                }
+            }
+            """;
+
+        var (output, context) = AnalyzeAndEmitGenericMath(source, "Run");
+        Assert.False(context.HasErrors(), FormatDiagnostics(context.Diagnostics));
+
+        Assert.Contains("(unsigned char)255u", output, StringComparison.Ordinal);
+        Assert.Contains("(signed char)127", output, StringComparison.Ordinal);
+        Assert.Contains("(signed char)(-128)", output, StringComparison.Ordinal);
+        Assert.Contains("(short)32767", output, StringComparison.Ordinal);
+        Assert.Contains("(unsigned short)65535u", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_f64_to_u8", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_f64_to_i8", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UserInterfaceStaticAbstractExpIsNotRefusedAsNonExactMath()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            public interface ICustom
+            {
+                static abstract double Exp(double x);
+            }
+
+            public struct CustomOp : ICustom
+            {
+                public static double Exp(double x) => x + 1.0;
+            }
+
+            public static class CustomStaticSample
+            {
+                private static double Apply<T>(double x) where T : ICustom => T.Exp(x);
+
+                [TranspileToCUDA]
+                public static double Run(double x) => Apply<CustomOp>(x);
+            }
+            """;
+
+        var (output, context) = AnalyzeAndEmitGenericMath(source, "Run");
+        Assert.False(context.HasErrors(), FormatDiagnostics(context.Diagnostics));
+        Assert.DoesNotContain(context.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA061", StringComparison.Ordinal));
+        Assert.Contains("CustomOp_Exp(x)", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MonomorphizedStructRvalueReceiverBindsTempBeforeTakingAddress()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            public interface IValueMetric { double Measure(); }
+            public struct ValMetric : IValueMetric
+            {
+                public double V;
+                public double Measure() => V;
+            }
+
+            public static class RvalueMetricSample
+            {
+                private static T MakeMetric<T>(T v) => v;
+                private static double EvalRvalue<T>(T item) where T : IValueMetric => MakeMetric(item).Measure();
+
+                [TranspileToCUDA]
+                public static double Run(double x) => EvalRvalue(new ValMetric { V = x });
+            }
+            """;
+
+        var (output, context) = AnalyzeAndEmitGenericMath(source, "Run");
+        Assert.False(context.HasErrors(), FormatDiagnostics(context.Diagnostics));
+
+        Assert.Contains("ValMetric c2c_recv_0 = MakeMetric_ValMetric(item);", output, StringComparison.Ordinal);
+        Assert.Contains("ValMetric_Measure(&(c2c_recv_0))", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("&(MakeMetric_ValMetric(", output, StringComparison.Ordinal);
+    }
+
     private static (string Output, MarkedContext Context) AnalyzeAndEmitGenericMath(string source, string entryMethodName)
     {
         var compilation = CreateCleanCompilation(source);

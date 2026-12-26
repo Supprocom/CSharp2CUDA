@@ -15,9 +15,7 @@ internal sealed partial class CudaMarkedMethodEmitter
     internal string EmitGenericMathAndInterfacesBundle()
     {
         var catalog = GetCatalog(context);
-        var rendered = new List<(GenericSpecializationPlan Plan, string Definition)>(catalog.OrderedSpecializations.Count);
-        foreach (var spec in CollectionsMarshal.AsSpan(catalog.OrderedSpecializations))
-            rendered.Add((spec, EmitMonomorphizedMethod(spec)));
+        var rendered = RenderAllMonomorphizedMethods(catalog);
 
         var sb = new StringBuilder();
         EmitInterfaceDeclarations(sb);
@@ -27,13 +25,90 @@ internal sealed partial class CudaMarkedMethodEmitter
         return sb.ToString().TrimEnd('\r', '\n');
     }
 
+    private List<(GenericSpecializationPlan Plan, string Definition)> RenderAllMonomorphizedMethods(GenericMathCatalog catalog)
+    {
+        var beforeFlags = SnapshotSpecializationFlags(catalog);
+        var rendered = new List<(GenericSpecializationPlan Plan, string Definition)>(catalog.OrderedSpecializations.Count);
+        foreach (ref readonly var spec in CollectionsMarshal.AsSpan(catalog.OrderedSpecializations))
+            rendered.Add((spec, EmitMonomorphizedMethod(spec)));
+
+        PropagateGenericSpecializationFlags(catalog);
+        if (context.HasErrors())
+            return rendered;
+
+        var dirty = CollectDirtySpecializations(catalog, beforeFlags);
+        if (dirty.Count == 0)
+            return rendered;
+
+        for (var i = 0; i < rendered.Count; i++)
+        {
+            var spec = rendered[i].Plan;
+            if (dirty.Contains(spec))
+                rendered[i] = (spec, EmitMonomorphizedMethod(spec));
+        }
+        return rendered;
+    }
+
+    private static Dictionary<GenericSpecializationPlan, (bool Error, bool Arena, bool Nullable)> SnapshotSpecializationFlags(GenericMathCatalog catalog)
+    {
+        var snapshot = new Dictionary<GenericSpecializationPlan, (bool, bool, bool)>(catalog.OrderedSpecializations.Count);
+        foreach (ref readonly var spec in CollectionsMarshal.AsSpan(catalog.OrderedSpecializations))
+            snapshot[spec] = (spec.UsesError, spec.UsesMemoryArena, spec.UsesNullable);
+        return snapshot;
+    }
+
+    internal static void PropagateGenericSpecializationFlags(GenericMathCatalog catalog)
+    {
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (var entry in catalog.GenericCallTargets)
+            {
+                if (entry.Key.CallerSpecKey is null ||
+                    !catalog.Specializations.TryGetValue((entry.Key.Caller, entry.Key.CallerSpecKey), out var caller))
+                {
+                    continue;
+                }
+                var callee = entry.Value;
+                if (callee.UsesError && !caller.UsesError) { caller.UsesError = true; changed = true; }
+                if (callee.UsesMemoryArena && !caller.UsesMemoryArena) { caller.UsesMemoryArena = true; changed = true; }
+                if (callee.UsesNullable && !caller.UsesNullable) { caller.UsesNullable = true; changed = true; }
+            }
+        }
+    }
+
+    private static HashSet<GenericSpecializationPlan> CollectDirtySpecializations(
+        GenericMathCatalog catalog,
+        Dictionary<GenericSpecializationPlan, (bool Error, bool Arena, bool Nullable)> beforeFlags)
+    {
+        var changedFlags = new HashSet<GenericSpecializationPlan>();
+        foreach (ref readonly var spec in CollectionsMarshal.AsSpan(catalog.OrderedSpecializations))
+        {
+            var prev = beforeFlags[spec];
+            if (prev != (spec.UsesError, spec.UsesMemoryArena, spec.UsesNullable))
+                changedFlags.Add(spec);
+        }
+        var dirty = new HashSet<GenericSpecializationPlan>();
+        foreach (var entry in catalog.GenericCallTargets)
+        {
+            if (entry.Key.CallerSpecKey is not null &&
+                changedFlags.Contains(entry.Value) &&
+                catalog.Specializations.TryGetValue((entry.Key.Caller, entry.Key.CallerSpecKey), out var caller))
+            {
+                dirty.Add(caller);
+            }
+        }
+        return dirty;
+    }
+
     internal void EmitInterfaceDeclarations(StringBuilder target)
     {
         var catalog = GetCatalog(context);
         if (catalog.OrderedInterfaces.Count == 0)
             return;
         var emittedBoxes = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var ifacePlan in CollectionsMarshal.AsSpan(catalog.OrderedInterfaces))
+        foreach (ref readonly var ifacePlan in CollectionsMarshal.AsSpan(catalog.OrderedInterfaces))
         {
             target.Append("struct ").Append(ifacePlan.CudaHandleName).Append(nl)
                 .Append('{').Append(nl)
@@ -62,7 +137,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var catalog = GetCatalog(context);
         if (catalog.OrderedSpecializations.Count == 0)
             return;
-        foreach (var spec in CollectionsMarshal.AsSpan(catalog.OrderedSpecializations))
+        foreach (ref readonly var spec in CollectionsMarshal.AsSpan(catalog.OrderedSpecializations))
             target.Append("__device__ ").Append(FormatGenericReturnType(spec)).Append(' ').Append(spec.EmittedName)
                 .Append('(').Append(FormatGenericParams(spec)).Append(");").Append(nl);
         target.Append(nl);
@@ -726,7 +801,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         if (IsUserInterface(targetType) && targetType is INamedTypeSymbol iface &&
             spec.Model.GetSymbolInfo(member).Symbol is IPropertySymbol ifaceProp)
         {
-            return LowerInterfacePropertyGet(iface, ifaceProp, target, member.Expression, member.GetLocation(), state, pre);
+            return LowerInterfacePropertyGet(iface, ifaceProp, target, member.Expression, member.GetLocation(), spec.TypeMap, state, pre);
         }
         if (IsUserObjectType(targetType))
         {
@@ -821,11 +896,15 @@ internal sealed partial class CudaMarkedMethodEmitter
             return lowering.Expression;
         }
         if (concreteType is INamedTypeSymbol concreteNamed &&
-            FindInterfaceMethodImplementation(concreteNamed, staticMethod) is { } implMethod &&
-            context.Methods.TryGetValue(implMethod, out var implPlan))
+            FindInterfaceMethodImplementation(concreteNamed, staticMethod) is { } implMethod)
         {
-            AppendObjectExtraArgs(args, implPlan.UsesMemoryArena, implPlan.UsesError, state);
-            return $"{implPlan.EmittedName}({string.Join(", ", args)})";
+            if (context.Methods.TryGetValue(implMethod, out var implPlan))
+            {
+                AppendObjectExtraArgs(args, implPlan.UsesMemoryArena, implPlan.UsesError, state);
+                return $"{implPlan.EmittedName}({string.Join(", ", args)})";
+            }
+            var fallback = $"{SanitizeIdentifier(concreteNamed.Name)}_{SanitizeIdentifier(implMethod.Name)}";
+            return $"{fallback}({string.Join(", ", args)})";
         }
         context.RefuseMethod(staticMethod, spec.ConstructedMethod, inv.GetLocation(), "unsupported static abstract generic math method", "Use a supported exact numeric operation");
         return "0";
@@ -907,10 +986,7 @@ internal sealed partial class CudaMarkedMethodEmitter
             ? FindInterfaceMethodImplementation(concreteRecv, method)
             : method;
         var rawRecv = LowerGenericExpression(recvExpr, spec, state, pre);
-        var isHeap = IsHeapClass(concreteRecv, context);
-        var ptr = isHeap ? rawRecv : $"&({rawRecv})";
-        if (isHeap)
-            EmitInterfaceNullGuard(rawRecv, inv.GetLocation(), state, pre);
+        var ptr = BindMonomorphizedReceiverPtr(concreteRecv, rawRecv, recvExpr, inv.GetLocation(), spec, state, pre);
         var callArgs = new List<string> { ptr };
         foreach (var arg in inv.ArgumentList.Arguments)
             callArgs.Add(LowerGenericExpression(arg.Expression, spec, state, pre));
@@ -923,6 +999,35 @@ internal sealed partial class CudaMarkedMethodEmitter
         return $"{fallbackName}({string.Join(", ", callArgs)})";
     }
 
+    private string BindMonomorphizedReceiverPtr(
+        INamedTypeSymbol concreteRecv,
+        string rawRecv,
+        ExpressionSyntax recvExpr,
+        Location location,
+        GenericSpecializationPlan spec,
+        EmitState state,
+        List<string> pre)
+    {
+        if (IsHeapClass(concreteRecv, context))
+        {
+            var bound = BindReceiverTemp(rawRecv, FormatType(concreteRecv), recvExpr, state, pre);
+            EmitInterfaceNullGuard(bound, location, state, pre);
+            return bound;
+        }
+        if (IsAddressableStructExpr(recvExpr))
+            return $"&({rawRecv})";
+        var tmp = state.NextTemp("c2c_recv");
+        pre.Add($"{FormatGenericType(concreteRecv, spec.TypeMap)} {tmp} = {rawRecv};");
+        return $"&({tmp})";
+    }
+
+    private static bool IsAddressableStructExpr(ExpressionSyntax expr)
+    {
+        while (expr is ParenthesizedExpressionSyntax paren)
+            expr = paren.Expression;
+        return expr is IdentifierNameSyntax or ElementAccessExpressionSyntax or ThisExpressionSyntax;
+    }
+
     private string LowerMonomorphizedCall(
         GenericSpecializationPlan target,
         InvocationExpressionSyntax inv,
@@ -931,12 +1036,21 @@ internal sealed partial class CudaMarkedMethodEmitter
         List<string> pre)
     {
         var args = new List<string>();
-        for (var i = 0; i < inv.ArgumentList.Arguments.Count && i < target.Parameters.Length; i++)
+        var idx = 0;
+        foreach (var arg in inv.ArgumentList.Arguments)
         {
-            var argExpr = inv.ArgumentList.Arguments[i].Expression;
-            var lowered = LowerGenericConvertedExpression(argExpr, target.Parameters[i].ElementType, callerSpec, state, pre);
-            AppendUserCallArg(target.Parameters[i].Kind, argExpr, lowered, state, args);
+            if (idx >= target.Parameters.Length)
+                break;
+            var param = target.Parameters[idx++];
+            var lowered = LowerGenericConvertedExpression(arg.Expression, param.ElementType, callerSpec, state, pre);
+            AppendUserCallArg(param.Kind, arg.Expression, lowered, state, args);
         }
+        if (target.UsesError)
+            state.Method.UsesError = true;
+        if (target.UsesMemoryArena)
+            state.Method.UsesMemoryArena = true;
+        if (target.UsesNullable)
+            state.Method.UsesNullable = true;
         AppendObjectExtraArgs(args, target.UsesMemoryArena, target.UsesError, state);
         return $"{target.EmittedName}({string.Join(", ", args)})";
     }
@@ -953,7 +1067,9 @@ internal sealed partial class CudaMarkedMethodEmitter
         var body = new StringBuilder();
         var state = new EmitState(caller, body, BuildReservedNames(caller));
         var pre = new List<string>();
-        var resultExpr = LowerInterfaceMethodCallCore(iface, ifaceMethod, objExpr, null, rawArgs, location, state, pre);
+        var resultExpr = LowerInterfaceMethodCallCore(
+            iface, ifaceMethod, objExpr, null, rawArgs, location,
+            ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol>.Empty, state, pre);
         EmitPre(pre, state, string.Empty);
         if (!string.IsNullOrEmpty(resultExpr))
             body.Append(resultExpr);
@@ -974,7 +1090,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var rawArgs = new List<string>(inv.ArgumentList.Arguments.Count);
         foreach (var arg in inv.ArgumentList.Arguments)
             rawArgs.Add(LowerGenericExpression(arg.Expression, spec, state, pre));
-        return LowerInterfaceMethodCallCore(iface, ifaceMethod, rawRecv, recvExpr, rawArgs, inv.GetLocation(), state, pre);
+        return LowerInterfaceMethodCallCore(iface, ifaceMethod, rawRecv, recvExpr, rawArgs, inv.GetLocation(), spec.TypeMap, state, pre);
     }
 
     private string LowerInterfaceMethodCallCore(
@@ -984,6 +1100,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         ExpressionSyntax? recvSyntax,
         IReadOnlyList<string> rawArgs,
         Location location,
+        ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol> typeMap,
         EmitState state,
         List<string> pre)
     {
@@ -993,7 +1110,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var isVoid = ifaceMethod.ReturnsVoid;
         var tmp = isVoid ? string.Empty : state.NextTemp("c2c_iface");
         if (!isVoid)
-            pre.Add($"{FormatType(ifaceMethod.ReturnType)} {tmp} = {{}};");
+            pre.Add($"{FormatGenericType(ifaceMethod.ReturnType, typeMap)} {tmp} = {{}};");
         pre.Add($"switch ({obj}->type)");
         pre.Add("{");
         foreach (var implInfo in dispatchPlan.Implementers)
@@ -1041,6 +1158,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         string rawObjExpr,
         ExpressionSyntax? recvSyntax,
         Location location,
+        ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol> typeMap,
         EmitState state,
         List<string> pre)
     {
@@ -1048,7 +1166,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var obj = BindReceiverTemp(rawObjExpr, $"{dispatchPlan.CudaHandleName}*", recvSyntax, state, pre);
         EmitInterfaceNullGuard(obj, location, state, pre);
         var tmp = state.NextTemp("c2c_iprop");
-        pre.Add($"{FormatType(ifaceProp.Type)} {tmp} = {{}};");
+        pre.Add($"{FormatGenericType(ifaceProp.Type, typeMap)} {tmp} = {{}};");
         pre.Add($"switch ({obj}->type)");
         pre.Add("{");
         foreach (var implInfo in dispatchPlan.Implementers)

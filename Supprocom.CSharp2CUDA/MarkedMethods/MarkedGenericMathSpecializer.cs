@@ -193,6 +193,7 @@ internal static class MarkedGenericMathSpecializer
         IsSupportedGenericMathInterface(type) || IsUserInterface(type) || IsUserClassOrRecord(type);
 
     public static bool IsNonExactGenericMathMethod(IMethodSymbol method) =>
+        IsSupportedGenericMathInterface(method.ContainingType) &&
         NonExactGenericMathMethods.Contains(method.Name);
 
     public static bool AreAllConstraintsSupported(IMethodSymbol method)
@@ -225,8 +226,13 @@ internal static class MarkedGenericMathSpecializer
         ImmutableArray<ITypeSymbol> arguments,
         ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol>.Builder map)
     {
-        for (var i = 0; i < parameters.Length && i < arguments.Length; i++)
-            map[parameters[i]] = arguments[i];
+        var i = 0;
+        foreach (var parameter in parameters)
+        {
+            if (i >= arguments.Length)
+                break;
+            map[parameter] = arguments[i++];
+        }
     }
 
     public static ITypeSymbol SubstituteType(
@@ -257,10 +263,12 @@ internal static class MarkedGenericMathSpecializer
     {
         var changed = false;
         var args = new ITypeSymbol[named.TypeArguments.Length];
-        for (var i = 0; i < named.TypeArguments.Length; i++)
+        var i = 0;
+        foreach (var typeArg in named.TypeArguments)
         {
-            args[i] = SubstituteType(named.TypeArguments[i], typeMap, compilation);
-            if (!SymbolEqualityComparer.Default.Equals(args[i], named.TypeArguments[i]))
+            var sub = SubstituteType(typeArg, typeMap, compilation);
+            args[i++] = sub;
+            if (!SymbolEqualityComparer.Default.Equals(sub, typeArg))
                 changed = true;
         }
         return changed ? named.OriginalDefinition.Construct(args) : named;
@@ -292,9 +300,9 @@ internal static class MarkedGenericMathSpecializer
             return specialTag;
         if (type is INamedTypeSymbol { IsGenericType: true } gen)
         {
-            var argTags = new string[gen.TypeArguments.Length];
-            for (var i = 0; i < gen.TypeArguments.Length; i++)
-                argTags[i] = BuildTypeArgumentTag(gen.TypeArguments[i]);
+            var argTags = new List<string>(gen.TypeArguments.Length);
+            foreach (var arg in gen.TypeArguments)
+                argTags.Add(BuildTypeArgumentTag(arg));
             return $"{SanitizeIdentifier(gen.Name)}_{string.Join("_", argTags)}";
         }
         return SanitizeIdentifier(type.Name);
@@ -501,11 +509,13 @@ internal static class MarkedGenericMathSpecializer
         Compilation compilation)
     {
         var subArgs = new ITypeSymbol[called.TypeArguments.Length];
-        for (var i = 0; i < called.TypeArguments.Length; i++)
+        var i = 0;
+        foreach (var typeArg in called.TypeArguments)
         {
-            subArgs[i] = SubstituteType(called.TypeArguments[i], activeTypeMap, compilation);
-            if (HasUnresolvedTypeParameters(subArgs[i]))
+            var sub = SubstituteType(typeArg, activeTypeMap, compilation);
+            if (HasUnresolvedTypeParameters(sub))
                 return null;
+            subArgs[i++] = sub;
         }
         return called.OriginalDefinition.Construct(subArgs);
     }
@@ -919,7 +929,7 @@ internal static class MarkedGenericMathSpecializer
                 lowering = LowerStaticCreateChecked(concreteType, argTypes[0], args[0], location, context, nextTemp, errorAction);
                 return true;
             case "CreateTruncating" when args.Count == 1 && argTypes.Count == 1:
-                lowering = LowerStaticCreateTruncating(concreteType, argTypes[0], args[0]);
+                lowering = LowerStaticCreateTruncating(concreteType, argTypes[0], args[0], nextTemp);
                 return true;
             case "CreateSaturating" when args.Count == 1 && argTypes.Count == 1:
                 lowering = LowerStaticCreateSaturating(concreteType, argTypes[0], args[0], nextTemp);
@@ -1063,15 +1073,13 @@ internal static class MarkedGenericMathSpecializer
     private static StaticAbstractLowering LowerStaticCreateTruncating(
         ITypeSymbol targetType,
         ITypeSymbol sourceType,
-        string arg)
+        string arg,
+        Func<string, string> nextTemp)
     {
         if (sourceType.SpecialType == targetType.SpecialType)
             return new StaticAbstractLowering($"({arg})", []);
         if (IsFloatingType(sourceType) && CudaMarkedMethodTranspiler.IsIntegralType(targetType))
-        {
-            var pfx = sourceType.SpecialType == SpecialType.System_Double ? "f64" : "f32";
-            return new StaticAbstractLowering($"csharp2cuda_{pfx}_to_{GetIntHelperSuffix(targetType.SpecialType)}({arg})", [], UsesFloatToIntHelpers: true);
-        }
+            return LowerFloatToIntSaturating(sourceType.SpecialType == SpecialType.System_Double, targetType, arg, nextTemp);
         if (CudaMarkedMethodTranspiler.IsIntegralType(sourceType) &&
             targetType.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64)
         {
