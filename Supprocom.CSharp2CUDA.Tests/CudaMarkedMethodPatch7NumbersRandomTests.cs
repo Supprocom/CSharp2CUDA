@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -35,8 +36,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
     [Fact]
     public void RandomSeededNet5CompatMatchesSystemRandomBitForBitAcrossSeedsAndMethods()
     {
-        for (var s = 0; s < RandomTestSeeds.Length; s++)
-            AssertRandomParityForSeed(RandomTestSeeds[s]);
+        foreach (var seed in RandomTestSeeds)
+            AssertRandomParityForSeed(seed);
     }
 
     [Fact]
@@ -170,8 +171,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             new(double.NaN, double.NegativeInfinity)
         ];
 
-        for (var i = 0; i < values.Length; i++)
-            AssertComplexUnaryParity(values[i]);
+        foreach (var value in values)
+            AssertComplexUnaryParity(value);
 
         AssertComplexPairParity(new Complex(3.0, 4.0), new Complex(-1.5, 2.25));
         AssertComplexPairParity(new Complex(1e200, 1e200), new Complex(1e200, -1e200));
@@ -195,11 +196,11 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             -(BigInteger.One << 97) + 777
         ];
 
-        for (var i = 0; i < values.Length; i++)
+        foreach (var a in values)
         {
-            VerifyBigIntUnary(values[i]);
-            for (var j = 0; j < values.Length; j++)
-                VerifyBigIntPair(values[i], values[j]);
+            VerifyBigIntUnary(a);
+            foreach (var b in values)
+                VerifyBigIntPair(a, b);
         }
     }
 
@@ -394,6 +395,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         _ => type.Name
     };
 
+#pragma warning disable CA5394 // Testing deterministic System.Random parity against .NET.
     private static void AssertRandomParityForSeed(int seed)
     {
         var net1 = new Random(seed);
@@ -432,18 +434,17 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         for (var i = 0; i < netBytes.Length; i++)
             Assert.Equal(netBytes[i], c2cBytes[i]);
     }
+#pragma warning restore CA5394
 
     private static void VerifyDecimalAddSubMulEdgeCases()
     {
-        for (var i = 0; i < DecimalEdgePairs.Length; i++)
+        foreach (var a in DecimalEdgePairs)
         {
-            var a = DecimalEdgePairs[i];
             var pa = ParityDecimal.FromDecimal(a);
             AssertDecimalBitsEqual(-a, ParityDecimal.Neg(pa));
 
-            for (var j = 0; j < DecimalEdgePairs.Length; j++)
+            foreach (var b in DecimalEdgePairs)
             {
-                var b = DecimalEdgePairs[j];
                 var pb = ParityDecimal.FromDecimal(b);
                 Assert.Equal(decimal.Compare(a, b), ParityDecimal.Compare(pa, pb));
                 Assert.Equal(a == b, ParityDecimal.AreEqual(pa, pb));
@@ -503,9 +504,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             (1m, 0.3m), (decimal.MaxValue, 0.3m), (0m, 5m)
         ];
 
-        for (var i = 0; i < pairs.Length; i++)
+        foreach (var (a, b) in pairs)
         {
-            var (a, b) = pairs[i];
             var pa = ParityDecimal.FromDecimal(a);
             var pb = ParityDecimal.FromDecimal(b);
             var err = 0;
@@ -530,8 +530,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
     private static void VerifyDecimalRoundingAndConversions()
     {
         decimal[] roundCases = [2.5m, 3.5m, -2.5m, -3.5m, 1.225m, 1.235m, 1.2251m, -0.1m, 0.9m, -1.9m];
-        for (var i = 0; i < roundCases.Length; i++)
-            AssertDecimalRoundingCase(roundCases[i]);
+        foreach (var x in roundCases)
+            AssertDecimalRoundingCase(x);
 
         var convErr = 0;
         Assert.Equal(int.MinValue, ParityDecimal.ToInt32(ParityDecimal.FromInt32(int.MinValue), ref convErr, 1));
@@ -551,9 +551,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             123456789012344.5, 123456789012345.5, -123456789012344.5, -123456789012345.5,
             1.000000000000005, 1.0000000000000049, 5.000000000000001e-29
         ];
-        for (var i = 0; i < doubles.Length; i++)
+        foreach (var d in doubles)
         {
-            var d = doubles[i];
             var actual = ParityDecimal.FromDouble(d, ref convErr, 2);
             Assert.Equal(0, convErr);
             AssertDecimalBitsEqual((decimal)d, actual);
@@ -578,9 +577,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             decimal.MaxValue,
             -9.8765432109876543210987654321m
         ];
-        for (var i = 0; i < exactDoubleCases.Length; i++)
+        foreach (var dec in exactDoubleCases)
         {
-            var dec = exactDoubleCases[i];
             var expected = double.Parse(dec.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
             var actual = ParityDecimal.ToDouble(ParityDecimal.FromDecimal(dec));
             Assert.Equal(BitConverter.DoubleToInt64Bits(expected), BitConverter.DoubleToInt64Bits(actual));
@@ -618,9 +616,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
 
     private static void VerifyHalfConversionParity()
     {
-        for (var i = 0; i < HalfFloatSamples.Length; i++)
+        foreach (var f in HalfFloatSamples)
         {
-            var f = HalfFloatSamples[i];
             var expected = (Half)f;
             var actual = ParityHalf.FromSingle(f);
             if (Half.IsNaN(expected))
@@ -641,19 +638,19 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
     private static void VerifyHalfArithmeticParity()
     {
         Half[] ops = [(Half)0.5, (Half)1.25, (Half)(-2.5), (Half)0.0001, (Half)100.0];
-        for (var i = 0; i < ops.Length; i++)
+        foreach (var opA in ops)
         {
-            var a = new ParityHalf(BitConverter.HalfToUInt16Bits(ops[i]));
-            for (var j = 0; j < ops.Length; j++)
+            var a = new ParityHalf(BitConverter.HalfToUInt16Bits(opA));
+            foreach (var opB in ops)
             {
-                var b = new ParityHalf(BitConverter.HalfToUInt16Bits(ops[j]));
-                Assert.Equal(BitConverter.HalfToUInt16Bits(ops[i] + ops[j]), ParityHalf.Add(a, b).Bits);
-                Assert.Equal(BitConverter.HalfToUInt16Bits(ops[i] - ops[j]), ParityHalf.Sub(a, b).Bits);
-                Assert.Equal(BitConverter.HalfToUInt16Bits(ops[i] * ops[j]), ParityHalf.Mul(a, b).Bits);
-                Assert.Equal(BitConverter.HalfToUInt16Bits(ops[i] / ops[j]), ParityHalf.Div(a, b).Bits);
+                var b = new ParityHalf(BitConverter.HalfToUInt16Bits(opB));
+                Assert.Equal(BitConverter.HalfToUInt16Bits(opA + opB), ParityHalf.Add(a, b).Bits);
+                Assert.Equal(BitConverter.HalfToUInt16Bits(opA - opB), ParityHalf.Sub(a, b).Bits);
+                Assert.Equal(BitConverter.HalfToUInt16Bits(opA * opB), ParityHalf.Mul(a, b).Bits);
+                Assert.Equal(BitConverter.HalfToUInt16Bits(opA / opB), ParityHalf.Div(a, b).Bits);
             }
-            if (ops[i] >= Half.Zero)
-                Assert.Equal(BitConverter.HalfToUInt16Bits(Half.Sqrt(ops[i])), ParityHalf.Sqrt(a).Bits);
+            if (opA >= Half.Zero)
+                Assert.Equal(BitConverter.HalfToUInt16Bits(Half.Sqrt(opA)), ParityHalf.Sqrt(a).Bits);
         }
     }
 
@@ -667,9 +664,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             Int128.MinValue, Int128.MaxValue
         ];
 
-        for (var i = 0; i < values.Length; i++)
+        foreach (var a in values)
         {
-            var a = values[i];
             var pa = ParityI128.FromInt128(a);
             Assert.Equal(unchecked(-a), ParityI128.Neg(pa).ToInt128());
             Assert.Equal(a << 13, ParityI128.Shl(pa, 13).ToInt128());
@@ -678,8 +674,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             Assert.Equal(a >> 70, ParityI128.Shr(pa, 70).ToInt128());
             Assert.Equal(a >>> 13, ParityI128.Ushr(pa, 13).ToInt128());
 
-            for (var j = 0; j < values.Length; j++)
-                VerifyInt128Pair(a, values[j]);
+            foreach (var b in values)
+                VerifyInt128Pair(a, b);
         }
     }
 
@@ -718,12 +714,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
     private static void VerifyUInt128ArithmeticParity()
     {
         UInt128[] values = [UInt128.Zero, UInt128.One, new UInt128(0x1234UL, 0xFEDCBA9876543210UL), UInt128.MaxValue];
-        for (var i = 0; i < values.Length; i++)
+        foreach (var a in values)
         {
-            for (var j = 0; j < values.Length; j++)
+            foreach (var b in values)
             {
-                var a = values[i];
-                var b = values[j];
                 var pa = ParityU128.FromUInt128(a);
                 var pb = ParityU128.FromUInt128(b);
                 Assert.Equal(unchecked(a + b), ParityU128.Add(pa, pb).ToUInt128());
@@ -830,6 +824,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         Assert.Equal(unchecked((uint)bits[3]), actual.Flags);
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private struct ParityRandom
     {
         private readonly int[] seedArray;
@@ -948,8 +943,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
 
         public void NextBytes(byte[] buffer)
         {
-            for (var i = 0; i < buffer.Length; i++)
-                buffer[i] = (byte)(InternalSample() & 0xff);
+            foreach (ref var slot in buffer.AsSpan())
+                slot = (byte)(InternalSample() & 0xff);
         }
 
         private int InternalSample()
@@ -1001,6 +996,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly struct ParityDecimal(uint lo, uint mid, uint hi, uint flags)
     {
         public uint Lo { get; } = lo;
@@ -1481,10 +1477,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             for (var k = 0; k < count; k++)
             {
                 ulong carry = 0;
-                for (var i = 0; i < 6; i++)
+                foreach (ref var limb in a.AsSpan(0, 6))
                 {
-                    var cur = (a[i] * 10UL) + carry;
-                    a[i] = (uint)cur;
+                    var cur = (limb * 10UL) + carry;
+                    limb = (uint)cur;
                     carry = cur >> 32;
                 }
             }
@@ -1656,10 +1652,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         private static void Mul10U256(uint[] a)
         {
             ulong carry = 0;
-            for (var i = 0; i < 8; i++)
+            foreach (ref var limb in a.AsSpan(0, 8))
             {
-                var cur = (a[i] * 10UL) + carry;
-                a[i] = (uint)cur;
+                var cur = (limb * 10UL) + carry;
+                limb = (uint)cur;
                 carry = cur >> 32;
             }
         }
@@ -1744,6 +1740,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly struct ParityHalf(ushort bits)
     {
         public ushort Bits { get; } = bits;
@@ -1856,6 +1853,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly struct ParityU128(ulong hi, ulong lo)
     {
         public ulong Hi { get; } = hi;
@@ -1988,6 +1986,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly struct ParityI128(long hi, ulong lo)
     {
         public long Hi { get; } = hi;
@@ -2064,6 +2063,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly struct ParityComplex(double real, double imag)
     {
         public double Real { get; } = real;
@@ -2104,6 +2104,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly struct ParityBigInt(uint[] limbs, int length, int sign)
     {
         private static readonly uint[] OneLimb = [1u];
@@ -2317,10 +2318,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             for (var bit = (a.Length * 32) - 1; bit >= 0; bit--)
             {
                 var carry = (a.limbs[bit >> 5] >> (bit & 31)) & 1u;
-                for (var i = 0; i < rLen; i++)
+                foreach (ref var limb in rLimbs.AsSpan(0, rLen))
                 {
-                    var nextCarry = rLimbs[i] >> 31;
-                    rLimbs[i] = (rLimbs[i] << 1) | carry;
+                    var nextCarry = limb >> 31;
+                    limb = (limb << 1) | carry;
                     carry = nextCarry;
                 }
                 if (carry != 0u) rLimbs[rLen++] = carry;
@@ -2336,9 +2337,10 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
 
         private bool HasShiftedOutBits(int wordShift, int bitShift)
         {
-            for (var i = 0; i < wordShift && i < Length; i++)
+            var limit = Math.Min(wordShift, Length);
+            foreach (ref readonly var limb in limbs.AsSpan(0, limit))
             {
-                if (limbs[i] != 0u) return true;
+                if (limb != 0u) return true;
             }
             return bitShift != 0 && wordShift < Length && (limbs[wordShift] & ((1u << bitShift) - 1u)) != 0u;
         }
@@ -2363,10 +2365,11 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         private static void IncrementLimbs(uint[] arr)
         {
             ulong carry = 1;
-            for (var i = 0; i < arr.Length && carry != 0UL; i++)
+            foreach (ref var limb in arr.AsSpan())
             {
-                var cur = arr[i] + carry;
-                arr[i] = (uint)cur;
+                if (carry == 0UL) break;
+                var cur = limb + carry;
+                limb = (uint)cur;
                 carry = cur >> 32;
             }
         }
@@ -2445,6 +2448,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         }
     }
 
+    [StructLayout(LayoutKind.Auto)]
     private readonly struct ParityVec256Double(double e0, double e1, double e2, double e3)
     {
         private readonly double v0 = e0;
