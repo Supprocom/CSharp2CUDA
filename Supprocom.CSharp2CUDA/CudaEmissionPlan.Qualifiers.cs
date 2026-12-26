@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -14,10 +15,8 @@ internal sealed partial class CudaEmissionPlan
     internal const string RestrictAttributeName = "Supprocom.CSharp2CUDA.CudaRestrictAttribute";
     internal const string LaunchBoundsAttributeName = "Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute";
     internal const string MaxRegistersAttributeName = "Supprocom.CSharp2CUDA.CudaMaxRegistersAttribute";
-    internal const string GridConstantAttributeName = "Supprocom.CSharp2CUDA.CudaGridConstantAttribute";
     internal const string DeviceMemoryAttributeName = "Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute";
     internal const string ManagedAttributeName = "Supprocom.CSharp2CUDA.CudaManagedAttribute";
-    internal const string ConstantMemoryAttributeName = "Supprocom.CSharp2CUDA.CudaConstantMemoryAttribute";
     internal const string TileMemoryAttributeName = "Supprocom.CSharp2CUDA.CudaTileMemoryAttribute";
     internal const string NvPureAttributeName = "Supprocom.CSharp2CUDA.CudaNvPureAttribute";
     internal const string NvAbiAttributeName = "Supprocom.CSharp2CUDA.CudaNvAbiAttribute";
@@ -37,7 +36,9 @@ internal sealed partial class CudaEmissionPlan
     public bool IsGridConstantParameter(CudaFunctionPlan function, IParameterSymbol parameter) =>
         function.Kind == CudaFunctionKind.Global &&
         parameter.RefKind == RefKind.In &&
-        HasAttribute(parameter, GridConstantAttributeName);
+        !IsArrayViewType(parameter.Type) &&
+        parameter.Type is not IPointerTypeSymbol &&
+        parameter.Type.IsUnmanagedType;
 
     private bool HasDeviceVariableAttribute(SemanticModel model, FieldDeclarationSyntax syntax)
     {
@@ -69,7 +70,7 @@ internal sealed partial class CudaEmissionPlan
             attribute = managed;
             return true;
         }
-        if (GetAttribute(symbol, ConstantMemoryAttributeName) is { } constant)
+        if (GetAttribute(symbol, ConstantAttributeName) is { } constant)
         {
             kind = CudaDeviceVariableKind.ConstantMemory;
             attribute = constant;
@@ -106,7 +107,7 @@ internal sealed partial class CudaEmissionPlan
             CudaDeviceVariableKind.Device => DeviceMemoryAttributeName,
             CudaDeviceVariableKind.Managed => ManagedAttributeName,
             CudaDeviceVariableKind.TileMemory => TileMemoryAttributeName,
-            _ => ConstantMemoryAttributeName
+            _ => ConstantAttributeName
         };
         if (kind == CudaDeviceVariableKind.TileMemory)
             UsesTileHeader = true;
@@ -233,7 +234,7 @@ internal sealed partial class CudaEmissionPlan
         AttributeData attribute,
         IArrayTypeSymbol arrayType)
     {
-        if (!symbol.IsReadOnly)
+        if (kind != CudaDeviceVariableKind.ConstantMemory && !symbol.IsReadOnly)
         {
             ReportInvalidDeviceVariable(variable, symbol.Name, "array field must be static readonly");
             return;
@@ -244,7 +245,7 @@ internal sealed partial class CudaEmissionPlan
             return;
         }
 
-        var declaredLength = GetOptionalNamedInt(attribute, nameof(CudaDeviceMemoryAttribute.Length));
+        var declaredLength = GetOptionalNamedInt(attribute, "Length");
         if (declaredLength is <= 0)
         {
             ReportInvalidDeviceVariable(variable, symbol.Name, "Length must be positive");
@@ -710,11 +711,7 @@ internal sealed partial class CudaEmissionPlan
     private void ValidateRemainingQualifiers(CudaFunctionPlan function)
     {
         var symbol = function.Symbol;
-        if (function.Inlining is { } inlining &&
-            inlining is not CudaInlining.Never and not CudaInlining.Always and not CudaInlining.Hint)
-        {
-            ReportInvalidQualifier(function, $"unknown CudaInlining value '{(int)inlining}'");
-        }
+        ValidateInliningQualifiers(function, symbol);
         if (GetAttribute(symbol, NvPureAttributeName) is not null)
         {
             if (function.Kind != CudaFunctionKind.Device || function.IsExternal)
@@ -732,6 +729,90 @@ internal sealed partial class CudaEmissionPlan
                 function.IsMmaThroughput = true;
         }
         ValidateCutileHints(function, symbol);
+    }
+
+    private void ValidateInliningQualifiers(CudaFunctionPlan function, IMethodSymbol symbol)
+    {
+        var hasInlineHint = GetAttribute(symbol, InlineHintAttributeName) is not null;
+        var methodImpl = GetAttribute(symbol, MethodImplAttributeName);
+        if (hasInlineHint && (function.Kind == CudaFunctionKind.Global || function.IsExternal))
+        {
+            ReportInvalidQualifier(function, "CudaInlineHint can be used only on a [CudaDevice] method");
+            return;
+        }
+        if (!TryParseMethodImplInlining(function, methodImpl, out var hasNoInlining, out var hasAggressiveInlining))
+            return;
+        if ((hasNoInlining && hasAggressiveInlining) ||
+            (hasInlineHint && (hasNoInlining || hasAggressiveInlining)))
+        {
+            ReportInvalidQualifier(function, "conflicting inlining attributes");
+            return;
+        }
+        if ((hasNoInlining || hasAggressiveInlining) &&
+            (function.Kind == CudaFunctionKind.Global || function.IsExternal))
+        {
+            ReportInvalidQualifier(function, "MethodImpl inlining options can be used only on a [CudaDevice] method");
+            return;
+        }
+        function.Inlining = hasInlineHint
+            ? CudaDeviceInlining.InlineHint
+            : hasNoInlining
+                ? CudaDeviceInlining.NoInline
+                : hasAggressiveInlining
+                    ? CudaDeviceInlining.ForceInline
+                    : CudaDeviceInlining.None;
+    }
+
+    private bool TryParseMethodImplInlining(
+        CudaFunctionPlan function,
+        AttributeData? methodImpl,
+        out bool hasNoInlining,
+        out bool hasAggressiveInlining)
+    {
+        hasNoInlining = false;
+        hasAggressiveInlining = false;
+        if (methodImpl is null)
+            return true;
+        if (!TryReadMethodImplOptions(methodImpl, out var optionsValue))
+        {
+            ReportUnsupportedSyntax(function.Syntax.Node);
+            return false;
+        }
+        const int SupportedBits =
+            (int)MethodImplOptions.NoInlining |
+            (int)MethodImplOptions.AggressiveInlining |
+            (int)MethodImplOptions.NoOptimization |
+            (int)MethodImplOptions.AggressiveOptimization;
+        if ((optionsValue & ~SupportedBits) != 0)
+        {
+            ReportUnsupportedSyntax(function.Syntax.Node);
+            return false;
+        }
+        hasNoInlining = (optionsValue & (int)MethodImplOptions.NoInlining) != 0;
+        hasAggressiveInlining = (optionsValue & (int)MethodImplOptions.AggressiveInlining) != 0;
+        return true;
+    }
+
+    private static bool TryReadMethodImplOptions(AttributeData attribute, out int optionsValue)
+    {
+        optionsValue = 0;
+        if (attribute.NamedArguments.Length > 0)
+            return false;
+        if (attribute.ConstructorArguments.IsEmpty)
+            return true;
+        if (attribute.ConstructorArguments is not [{ Value: { } raw }])
+            return false;
+        switch (raw)
+        {
+            case int intValue:
+                optionsValue = intValue;
+                return true;
+            case short shortValue:
+                optionsValue = shortValue;
+                return true;
+            default:
+                return false;
+        }
     }
 
     private void ValidateCutileHints(CudaFunctionPlan function, IMethodSymbol symbol)
