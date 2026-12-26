@@ -4309,7 +4309,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidGridConstant,
-                syntax.GetLocation()));
+                syntax.GetLocation(),
+                syntax.Identifier.ValueText));
         }
 
         var isAbiBoundary = function.Kind == CudaFunctionKind.Global || function.IsExternal;

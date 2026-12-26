@@ -25,7 +25,7 @@ public sealed class CudaMarkedMethodSlice2BTests
 
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("//   execution: parallel", result.Source, StringComparison.Ordinal);
+        Assert.Contains("//   execution: runs on all threads", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("if (csharp2cuda_thread() != 0) return;", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_threads()", result.Source, StringComparison.Ordinal);

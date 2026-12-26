@@ -507,7 +507,7 @@ internal static class CudaMarkedMethodTranspiler
                     CudaDiagnostics.NoTranslation,
                     method.Syntax.ReturnType.GetLocation(),
                     $"{method.Symbol.ContainingType?.Name}.{method.Symbol.Name}",
-                    "returning a sequence from a helper method requires the Slice 2B memory allocator",
+                    "a helper method can't return a sequence",
                     "Allocate the array in the marked entry method and pass it into the helper"));
             }
         }
