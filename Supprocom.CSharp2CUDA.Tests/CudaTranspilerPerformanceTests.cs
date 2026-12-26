@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using Xunit;
 
@@ -29,16 +30,14 @@ public sealed class CudaTranspilerPerformanceTests
                 new CudaTranspilationOptions
                 {
                     TranspileAttributedClassesOnly = true,
-                    Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions { MaxMemoryEntries = 0 })
+                    Cache = new CudaTranspilationCache(maxMemoryEntries: 0)
                 });
             var cachedOptions = new CudaTranspilationOptions
             {
                 TranspileAttributedClassesOnly = true,
-                Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
-                {
-                    MaxMemoryEntries = 256,
-                    DiskCacheDirectory = cacheDirectory
-                })
+                Cache = new CudaTranspilationCache(
+                    maxMemoryEntries: 256,
+                    diskCacheDirectory: cacheDirectory)
             };
             var coldCached = CudaTranspiler.Transpile(compilation, cachedOptions);
             var warmCached = CudaTranspiler.Transpile(compilation, cachedOptions);
@@ -48,8 +47,8 @@ public sealed class CudaTranspilerPerformanceTests
             Assert.True(warmCached.Succeeded, FormatDiagnostics(warmCached));
             Assert.Equal(uncached.Source, coldCached.Source, StringComparer.Ordinal);
             Assert.Equal(uncached.Source, warmCached.Source, StringComparer.Ordinal);
-            Assert.Equal(uncached.SourceSha256, coldCached.SourceSha256, StringComparer.Ordinal);
-            Assert.Equal(uncached.SourceSha256, warmCached.SourceSha256, StringComparer.Ordinal);
+            Assert.Equal(Sha256Hex(uncached.Source), Sha256Hex(coldCached.Source), StringComparer.Ordinal);
+            Assert.Equal(Sha256Hex(uncached.Source), Sha256Hex(warmCached.Source), StringComparer.Ordinal);
             Assert.Equal(2, uncached.EntryPoints.Length);
             Assert.Equal(uncached.SourceMap.Length, warmCached.SourceMap.Length);
             for (var index = 0; index < 12; index++)
@@ -76,25 +75,24 @@ public sealed class CudaTranspilerPerformanceTests
             var options = new CudaTranspilationOptions
             {
                 TranspileAttributedClassesOnly = true,
-                Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
-                {
-                    MaxMemoryEntries = 256,
-                    DiskCacheDirectory = cacheDirectory
-                })
+                Cache = new CudaTranspilationCache(
+                    maxMemoryEntries: 256,
+                    diskCacheDirectory: cacheDirectory)
             };
 
-            var tasks = Enumerable.Range(0, 6)
-                .Select(_ => Task.Run(() => CudaTranspiler.Transpile(compilation, options)))
-                .ToArray();
+            var tasks = new Task<CudaTranspilationResult>[6];
+            for (var index = 0; index < tasks.Length; index++)
+                tasks[index] = Task.Run(() => CudaTranspiler.Transpile(compilation, options));
             var results = await Task.WhenAll(tasks).ConfigureAwait(true);
 
             var baseline = results[0];
             Assert.True(baseline.Succeeded, FormatDiagnostics(baseline));
+            var baselineHash = Sha256Hex(baseline.Source);
             foreach (var result in results)
             {
                 Assert.True(result.Succeeded, FormatDiagnostics(result));
                 Assert.Equal(baseline.Source, result.Source, StringComparer.Ordinal);
-                Assert.Equal(baseline.SourceSha256, result.SourceSha256, StringComparer.Ordinal);
+                Assert.Equal(baselineHash, Sha256Hex(result.Source), StringComparer.Ordinal);
             }
         }
         finally
@@ -146,7 +144,7 @@ public sealed class CudaTranspilerPerformanceTests
         Assert.Contains("my_cuda_abs(", first.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda_fp16.h>", first.Source, StringComparison.Ordinal);
         Assert.Equal(first.Source, second.Source, StringComparer.Ordinal);
-        Assert.Equal(first.SourceSha256, second.SourceSha256, StringComparer.Ordinal);
+        Assert.Equal(Sha256Hex(first.Source), Sha256Hex(second.Source), StringComparer.Ordinal);
     }
 
     private static string BuildMultiFunctionSource()
@@ -187,7 +185,7 @@ public sealed class CudaTranspilerPerformanceTests
     }
 
     private static string CreateTempCacheDirectory() =>
-        Path.Combine(Path.GetTempPath(), "csharp2cuda-perf-tests", Guid.NewGuid().ToString("N"));
+        Path.Combine(Path.GetTempPath(), "csharp2cuda-perf-tests", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture));
 
     private static void DeleteTempDirectory(string path)
     {
@@ -195,8 +193,20 @@ public sealed class CudaTranspilerPerformanceTests
             Directory.Delete(path, recursive: true);
     }
 
-    private static string FormatDiagnostics(CudaTranspilationResult result) =>
-        string.Join(
-            Environment.NewLine,
-            result.Diagnostics.Select(static diagnostic => diagnostic.GetMessage(CultureInfo.InvariantCulture)));
+    private static string Sha256Hex(string text) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    private static string FormatDiagnostics(CudaTranspilationResult result)
+    {
+        var builder = new StringBuilder();
+        var first = true;
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            if (!first)
+                builder.AppendLine();
+            builder.Append(diagnostic.GetMessage(CultureInfo.InvariantCulture));
+            first = false;
+        }
+        return builder.ToString();
+    }
 }
