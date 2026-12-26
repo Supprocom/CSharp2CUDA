@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -176,12 +177,11 @@ internal sealed partial class CudaOperationLowerer
         var args = new List<string>();
         if (CudaFunctionsMetadata.IsTileCat(cudaName))
         {
-            var axisParam = targetMethod.Parameters.FirstOrDefault(static p =>
-                string.Equals(p.Name, "axis", StringComparison.Ordinal)) ?? targetMethod.Parameters.LastOrDefault();
+            var axisParam = FindCatAxisParameter(targetMethod.Parameters);
             if (axisParam is not null)
             {
                 templateParamOrdinals.Add(axisParam.Ordinal);
-                var axisArg = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == axisParam.Ordinal)?.Value;
+                var axisArg = FindArgumentByOrdinal(invocation.Arguments, axisParam.Ordinal)?.Value;
                 args.Add(ReadFunctionsTemplateConstant(axisArg, axisParam, cudaName, location));
             }
             return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
@@ -204,7 +204,7 @@ internal sealed partial class CudaOperationLowerer
             if (!CudaFunctionsMetadata.IsTemplateArgumentParameter(parameter))
                 continue;
             templateParamOrdinals.Add(parameter.Ordinal);
-            var arg = invocation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal)?.Value;
+            var arg = FindArgumentByOrdinal(invocation.Arguments, parameter.Ordinal)?.Value;
             args.Add(ReadFunctionsTemplateConstant(arg, parameter, cudaName, location));
         }
         return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
@@ -276,7 +276,7 @@ internal sealed partial class CudaOperationLowerer
                 string.Equals(targetMethod.Name, "init", StringComparison.Ordinal));
         if (!isBarrierInit)
             return false;
-        if (!targetMethod.Parameters.Any(static p => p.Type.TypeKind == TypeKind.Delegate))
+        if (!HasDelegateParameter(targetMethod.Parameters))
             return false;
         diagnostics.Add(Diagnostic.Create(
             CudaDiagnostics.UnsupportedBarrierCompletion,
@@ -291,7 +291,7 @@ internal sealed partial class CudaOperationLowerer
         out bool valid)
     {
         plan.RequireSystemHeader("<cuda/pipeline>");
-        var stageArg = creation.Arguments.FirstOrDefault(static a => a.Parameter?.Ordinal == 0)?.Value;
+        var stageArg = FindArgumentByOrdinal(creation.Arguments, 0)?.Value;
         if (stageArg?.ConstantValue is { HasValue: true, Value: not null } constant &&
             TryGetPositiveStageCount(constant.Value, out var stages))
         {
@@ -332,9 +332,9 @@ internal sealed partial class CudaOperationLowerer
         bool isClusterLaunch)
     {
         var location = invocation.Syntax.GetLocation();
-        var ordered = invocation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var ordered = OrderArgumentsBySpan(invocation.Arguments);
         var kernelOrdinal = invocation.TargetMethod.Parameters.Length - 1;
-        var kernelArg = ordered.FirstOrDefault(item => item.Parameter?.Ordinal == kernelOrdinal);
+        var kernelArg = FindArgumentByOrdinal(ordered, kernelOrdinal);
         if (!TryResolveLaunchTarget(kernelArg?.Value, out var target, out var callInvocation))
         {
             ReportUnsupported(kernelArg?.Syntax ?? invocation.Syntax);
@@ -366,9 +366,12 @@ internal sealed partial class CudaOperationLowerer
                 location));
     }
 
-    private bool ValidateClusterLaunchDims(CudaFunctionPlan target, IArgumentOperation[] ordered, Location location)
+    private bool ValidateClusterLaunchDims(
+        CudaFunctionPlan target,
+        ImmutableArray<IArgumentOperation> ordered,
+        Location location)
     {
-        var clusterArg = ordered.FirstOrDefault(static item => item.Parameter?.Ordinal == 2)?.Value;
+        var clusterArg = FindArgumentByOrdinal(ordered, 2)?.Value;
         if (target.ClusterDims is { IsEmpty: false } dims &&
             TryReadConstantDim3(clusterArg, out var cx, out var cy, out var cz) &&
             cx == dims.X && cy == dims.Y && cz == dims.Z)
@@ -384,7 +387,7 @@ internal sealed partial class CudaOperationLowerer
     }
 
     private List<string> LowerLaunchConfig(
-        IArgumentOperation[] ordered,
+        ImmutableArray<IArgumentOperation> ordered,
         int kernelOrdinal,
         bool isClusterLaunch,
         List<OperandSlot> slotOperands,
@@ -413,7 +416,7 @@ internal sealed partial class CudaOperationLowerer
         var launchArgs = new List<string>();
         if (callInvocation is null)
             return launchArgs;
-        var launchOrdered = callInvocation.Arguments.OrderBy(static a => a.Syntax.SpanStart).ToArray();
+        var launchOrdered = OrderArgumentsBySpan(callInvocation.Arguments);
         var argSlots = new string?[target.Symbol.Parameters.Length];
         foreach (var argument in launchOrdered)
         {
@@ -443,8 +446,7 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerFunctionsTileLaunch(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
-        var kernelArg = invocation.Arguments.FirstOrDefault(item =>
-            item.Parameter?.Ordinal == invocation.TargetMethod.Parameters.Length - 1);
+        var kernelArg = FindArgumentByOrdinal(invocation.Arguments, invocation.TargetMethod.Parameters.Length - 1);
         var name = TryResolveLaunchTarget(kernelArg?.Value, out var target, out _)
             ? target.Symbol.Name
             : invocation.TargetMethod.Name;
@@ -498,7 +500,7 @@ internal sealed partial class CudaOperationLowerer
         }
         if (operation is not IObjectCreationOperation creation || creation.Initializer is not null)
             return false;
-        var ordered = creation.Arguments.OrderBy(static a => a.Parameter?.Ordinal ?? 0).ToArray();
+        var ordered = OrderArgumentsByOrdinal(creation.Arguments);
         if (ordered.Length is < 1 or > 3)
             return false;
         if (!TryReadConstantUInt(ordered[0].Value, out x))
@@ -527,7 +529,7 @@ internal sealed partial class CudaOperationLowerer
         IInvocationOperation invocation,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
-        var arg = invocation.Arguments.FirstOrDefault()?.Value;
+        var arg = invocation.Arguments.IsEmpty ? null : invocation.Arguments[0].Value;
         if (arg is null)
             return "nullptr";
         var code = Materialize(LowerOperation(arg), prefix).Code;
@@ -537,5 +539,108 @@ internal sealed partial class CudaOperationLowerer
         if (argType is not null && plan.IsArrayViewType(argType))
             return $"&(({code}).data)[0]";
         return $"&({code})";
+    }
+
+    private static IArgumentOperation? FindArgumentByOrdinal(ImmutableArray<IArgumentOperation> arguments, int ordinal)
+    {
+        foreach (var argument in arguments)
+        {
+            if (argument.Parameter?.Ordinal == ordinal)
+                return argument;
+        }
+        return null;
+    }
+
+    private static IParameterSymbol? FindCatAxisParameter(ImmutableArray<IParameterSymbol> parameters)
+    {
+        IParameterSymbol? last = null;
+        foreach (var parameter in parameters)
+        {
+            if (string.Equals(parameter.Name, "axis", StringComparison.Ordinal))
+                return parameter;
+            last = parameter;
+        }
+        return last;
+    }
+
+    private static bool HasDelegateParameter(ImmutableArray<IParameterSymbol> parameters)
+    {
+        foreach (var parameter in parameters)
+        {
+            if (parameter.Type.TypeKind == TypeKind.Delegate)
+                return true;
+        }
+        return false;
+    }
+
+    private static ImmutableArray<IArgumentOperation> OrderArgumentsBySpan(
+        ImmutableArray<IArgumentOperation> arguments,
+        bool excludeDefaultValues = false)
+    {
+        var count = 0;
+        var isSorted = true;
+        var previousSpan = int.MinValue;
+        foreach (var argument in arguments)
+        {
+            if (excludeDefaultValues && argument.ArgumentKind == ArgumentKind.DefaultValue)
+                continue;
+            count++;
+            var spanStart = argument.Syntax.SpanStart;
+            if (spanStart < previousSpan)
+                isSorted = false;
+            previousSpan = spanStart;
+        }
+        if (isSorted && count == arguments.Length)
+            return arguments;
+        if (count == 0)
+            return [];
+        var sorted = new IArgumentOperation[count];
+        var filled = 0;
+        foreach (var argument in arguments)
+        {
+            if (excludeDefaultValues && argument.ArgumentKind == ArgumentKind.DefaultValue)
+                continue;
+            var spanStart = argument.Syntax.SpanStart;
+            var insertAt = filled;
+            while (insertAt > 0 && sorted[insertAt - 1].Syntax.SpanStart > spanStart)
+            {
+                sorted[insertAt] = sorted[insertAt - 1];
+                insertAt--;
+            }
+            sorted[insertAt] = argument;
+            filled++;
+        }
+        return ImmutableCollectionsMarshal.AsImmutableArray(sorted);
+    }
+
+    private static ImmutableArray<IArgumentOperation> OrderArgumentsByOrdinal(
+        ImmutableArray<IArgumentOperation> arguments)
+    {
+        var isSorted = true;
+        var previousOrdinal = int.MinValue;
+        foreach (var argument in arguments)
+        {
+            var ordinal = argument.Parameter?.Ordinal ?? 0;
+            if (ordinal < previousOrdinal)
+                isSorted = false;
+            previousOrdinal = ordinal;
+        }
+        if (isSorted)
+            return arguments;
+        var sorted = new IArgumentOperation[arguments.Length];
+        var filled = 0;
+        foreach (var argument in arguments)
+        {
+            var ordinal = argument.Parameter?.Ordinal ?? 0;
+            var insertAt = filled;
+            while (insertAt > 0 && (sorted[insertAt - 1].Parameter?.Ordinal ?? 0) > ordinal)
+            {
+                sorted[insertAt] = sorted[insertAt - 1];
+                insertAt--;
+            }
+            sorted[insertAt] = argument;
+            filled++;
+        }
+        return ImmutableCollectionsMarshal.AsImmutableArray(sorted);
     }
 }

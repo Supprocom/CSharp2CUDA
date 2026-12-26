@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -122,11 +123,21 @@ internal sealed partial class CudaOperationLowerer
     private IFieldSymbol[] GetOrderedInstanceFields(INamedTypeSymbol type)
     {
         if (plan.TryGetStruct(type, out var structPlan))
-            return structPlan.Fields.Select(static field => field.Symbol).ToArray();
-        return type.GetMembers()
-            .OfType<IFieldSymbol>()
-            .Where(static field => !field.IsStatic && !field.IsConst)
-            .ToArray();
+        {
+            var planned = new IFieldSymbol[structPlan.Fields.Count];
+            var plannedIndex = 0;
+            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structPlan.Fields))
+                planned[plannedIndex++] = field.Symbol;
+            return planned;
+        }
+        var members = type.GetMembers();
+        var fields = new List<IFieldSymbol>(members.Length);
+        foreach (var member in members)
+        {
+            if (member is IFieldSymbol { IsStatic: false, IsConst: false } field)
+                fields.Add(field);
+        }
+        return [.. fields];
     }
 
     private bool TryLowerFunctionsValueCtor(
@@ -153,7 +164,7 @@ internal sealed partial class CudaOperationLowerer
             return true;
         }
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var ordered = creation.Arguments.OrderBy(static item => item.Syntax.SpanStart).ToArray();
+        var ordered = OrderArgumentsBySpan(creation.Arguments);
         var args = new string?[creation.Constructor?.Parameters.Length ?? ordered.Length];
         var slotOperands = new List<OperandSlot>();
         foreach (var argument in ordered)
@@ -171,7 +182,7 @@ internal sealed partial class CudaOperationLowerer
             slotOperands.Add(new OperandSlot(argument.Value, value));
             args[ordinal] = value;
         }
-        var finalArgs = args.Where(static item => item is not null).ToArray();
+        var finalArgs = CompactNonNull(args);
         result = new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(
@@ -181,6 +192,26 @@ internal sealed partial class CudaOperationLowerer
                 false,
                 location));
         return true;
+    }
+
+    private static string?[] CompactNonNull(string?[] items)
+    {
+        var count = 0;
+        foreach (var item in items)
+        {
+            if (item is not null)
+                count++;
+        }
+        if (count == items.Length)
+            return items;
+        var result = new string?[count];
+        var next = 0;
+        foreach (var item in items)
+        {
+            if (item is not null)
+                result[next++] = item;
+        }
+        return result;
     }
 
     private bool TryLowerFunctionsExtendedConversion(
@@ -204,8 +235,7 @@ internal sealed partial class CudaOperationLowerer
             return false;
         }
         if (explicitTarget is not null &&
-            method.ContainingType.OriginalDefinition.TypeParameters.Any(tp =>
-                string.Equals(tp.Name, explicitTarget, StringComparison.Ordinal)))
+            HasTypeParameterNamed(method.ContainingType.OriginalDefinition.TypeParameters, explicitTarget))
         {
             explicitTarget = null;
         }
@@ -307,7 +337,7 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerFunctionsNewArray(IInvocationOperation invocation, IMethodSymbol targetMethod)
     {
         var location = invocation.Syntax.GetLocation();
-        var countArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
+        var countArg = FindArgumentByOrdinal(invocation.Arguments, 0)?.Value;
         if (countArg is null)
         {
             ReportUnsupported(invocation.Syntax);
@@ -353,7 +383,7 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerFunctionsDeleteArray(IInvocationOperation invocation, IMethodSymbol targetMethod)
     {
         var location = invocation.Syntax.GetLocation();
-        var blockArg = invocation.Arguments.FirstOrDefault(static item => item.Parameter?.Ordinal == 0)?.Value;
+        var blockArg = FindArgumentByOrdinal(invocation.Arguments, 0)?.Value;
         if (blockArg is null)
         {
             ReportUnsupported(invocation.Syntax);
@@ -574,9 +604,7 @@ internal sealed partial class CudaOperationLowerer
         var bytes = Encoding.UTF8.GetBytes(literal.Token.ValueText);
         var arrayName = NewTemporaryName() + "_utf8";
         var arrayLength = bytes.Length == 0 ? 1 : bytes.Length;
-        var initializer = bytes.Length == 0
-            ? "{ 0 }"
-            : "{ " + string.Join(", ", bytes.Select(static b => $"0x{b:x2}")) + " }";
+        var initializer = FormatUtf8ByteInitializer(bytes);
         var byteArrayDecl = new CudaVariableDeclarationStatementIr(
             "static const unsigned char",
             $"{arrayName}[{arrayLength.ToString(CultureInfo.InvariantCulture)}]",
@@ -792,7 +820,7 @@ internal sealed partial class CudaOperationLowerer
             if (!CudaFunctionsMetadata.IsTemplateArgumentParameter(parameter))
                 continue;
             templateOrdinals.Add(parameter.Ordinal);
-            var arg = creation.Arguments.FirstOrDefault(a => a.Parameter?.Ordinal == parameter.Ordinal)?.Value;
+            var arg = FindArgumentByOrdinal(creation.Arguments, parameter.Ordinal)?.Value;
             templateArgs.Add(ReadFunctionsTemplateConstant(arg, parameter, cudaName, location, creation.Syntax));
         }
         return templateArgs.Count > 0 ? $"{cudaName}<{string.Join(", ", templateArgs)}>" : cudaName;
@@ -820,10 +848,11 @@ internal sealed partial class CudaOperationLowerer
             creation.Initializer is null)
         {
             var genericPrefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-            var genericArgs = creation.Arguments
-                .OrderBy(static a => a.Syntax.SpanStart)
-                .Select(a => Materialize(LowerOperation(a.Value), genericPrefix).Code)
-                .ToArray();
+            var orderedGenericArgs = OrderArgumentsBySpan(creation.Arguments);
+            var genericArgs = new string[orderedGenericArgs.Length];
+            var nextGenericArg = 0;
+            foreach (var argument in orderedGenericArgs)
+                genericArgs[nextGenericArg++] = Materialize(LowerOperation(argument.Value), genericPrefix).Code;
             var genericType = FormatType(structure, false, location);
             result = new CudaExpressionIr(
                 genericPrefix.ToImmutable(),
@@ -869,9 +898,7 @@ internal sealed partial class CudaOperationLowerer
     {
         var args = new List<string>();
         var slotOperands = new List<OperandSlot>();
-        foreach (var argument in creation.Arguments
-                     .Where(static a => a.ArgumentKind != ArgumentKind.DefaultValue)
-                     .OrderBy(static a => a.Syntax.SpanStart))
+        foreach (var argument in OrderArgumentsBySpan(creation.Arguments, excludeDefaultValues: true))
         {
             if (argument.Parameter is { } param && templateOrdinals.Contains(param.Ordinal))
                 continue;
@@ -888,5 +915,33 @@ internal sealed partial class CudaOperationLowerer
             args.Add(value);
         }
         return args;
+    }
+
+    private static bool HasTypeParameterNamed(ImmutableArray<ITypeParameterSymbol> typeParameters, string name)
+    {
+        foreach (var typeParameter in typeParameters)
+        {
+            if (string.Equals(typeParameter.Name, name, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static string FormatUtf8ByteInitializer(byte[] bytes)
+    {
+        if (bytes.Length == 0)
+            return "{ 0 }";
+        const string hex = "0123456789abcdef";
+        var builder = new StringBuilder(bytes.Length * 6 + 2);
+        builder.Append("{ ");
+        for (var index = 0; index < bytes.Length; index++)
+        {
+            if (index > 0)
+                builder.Append(", ");
+            var value = bytes[index];
+            builder.Append("0x").Append(hex[value >> 4]).Append(hex[value & 0xF]);
+        }
+        builder.Append(" }");
+        return builder.ToString();
     }
 }
