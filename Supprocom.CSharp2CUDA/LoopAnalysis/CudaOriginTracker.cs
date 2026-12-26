@@ -4,15 +4,18 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Supprocom.CSharp2CUDA.LoopAnalysis;
 
 /// <summary>
-/// Tracks storage origins (local allocations, parameters, spans, and swap pairs such as <c>(now, next) = (next, now)</c>)
-/// so alias analysis can prove distinctness without relying on flow-insensitive name equality.
+/// Tracks storage origins (local allocations, parameters, spans, swaps, and escapes) fail-closed so alias
+/// and non-escape proofs never rely on stale or overwritten local origins.
 /// </summary>
 internal sealed class CudaOriginTracker
 {
     private readonly Dictionary<ISymbol, CudaStorageOrigin> _origins = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, HashSet<ISymbol>> _swapPartners = new(SymbolEqualityComparer.Default);
     private readonly HashSet<ISymbol> _nonSwappedReassignments = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ISymbol> _mutatedInMethod = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IOperation> _swapAssignmentOps = [];
+    private readonly HashSet<ISymbol> _swapTempSymbols = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<int> _escapedAllocationIds = [];
     private int _nextAllocationId = 1;
     private int _nextSwapGroupId = 1;
 
@@ -20,22 +23,32 @@ internal sealed class CudaOriginTracker
     {
         var tracker = new CudaOriginTracker();
         tracker.RegisterParameters(method);
-        tracker.ScanBody(methodBody, insideLoopDepth: 0);
+        tracker.CollectSwapsAndMutations(methodBody);
+        tracker.ScanOrigins(methodBody, insideLoopDepth: 0);
+        tracker.ScanEscapes(methodBody, insideLoopDepth: 0);
         tracker.AssignSwapGroups();
         return tracker;
     }
+
+    public bool IsSymbolMutatedInMethod(ISymbol? symbol) =>
+        symbol is not null && _mutatedInMethod.Contains(symbol);
 
     public CudaStorageOrigin Resolve(ISymbol symbol, bool allocatedInsideCurrentLoop)
     {
         if (_origins.TryGetValue(symbol, out var existing))
         {
-            if (allocatedInsideCurrentLoop && existing.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop)
-                return existing with { Kind = CudaStorageOriginKind.LocalAllocationInsideLoop };
-            return existing;
+            var isEscaped = existing.IsEscaped ||
+                (existing.AllocationId != 0 && _escapedAllocationIds.Contains(existing.AllocationId));
+            var kind = allocatedInsideCurrentLoop &&
+                existing.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop &&
+                !isEscaped
+                ? CudaStorageOriginKind.LocalAllocationInsideLoop
+                : existing.Kind;
+            return existing with { Kind = kind, IsEscaped = isEscaped };
         }
 
         var type = GetSymbolType(symbol);
-        var kind = symbol switch
+        var defaultKind = symbol switch
         {
             IParameterSymbol p => ClassifyParameterKind(p.Type),
             IFieldSymbol => CudaStorageOriginKind.FieldOrStatic,
@@ -44,15 +57,8 @@ internal sealed class CudaOriginTracker
         };
 
         return new CudaStorageOrigin(
-            kind,
-            symbol,
-            GetElementType(type),
-            IsSpanType(type),
-            IsMultiDimensionalArray(type),
-            0,
-            null,
-            null,
-            null);
+            defaultKind, symbol, GetElementType(type), IsSpanType(type),
+            IsMultiDimensionalArray(type), 0, null, null, null, IsEscaped: false);
     }
 
     public static bool CanOriginsAlias(CudaStorageOrigin a, CudaStorageOrigin b)
@@ -63,7 +69,8 @@ internal sealed class CudaOriginTracker
             return false;
         }
 
-        if (a.SwapGroupId is not null && a.SwapGroupId == b.SwapGroupId &&
+        if (!a.IsEscaped && !b.IsEscaped &&
+            a.SwapGroupId is not null && a.SwapGroupId == b.SwapGroupId &&
             !SymbolEqualityComparer.Default.Equals(a.RootSymbol, b.RootSymbol))
         {
             return false;
@@ -72,14 +79,26 @@ internal sealed class CudaOriginTracker
         if (a.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop &&
             b.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop)
         {
-            return a.AllocationId != 0 && a.AllocationId == b.AllocationId;
+            if (a.AllocationId != 0 && a.AllocationId == b.AllocationId)
+                return true;
+            return a.IsEscaped && b.IsEscaped;
         }
 
-        if (a.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop ||
-            b.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop)
+        if (a.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop)
+            return a.IsEscaped;
+        if (b.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop)
+            return b.IsEscaped;
+
+        // Spans can alias across element types via MemoryMarshal.Cast or AsBytes.
+        if (a.IsSpanView || b.IsSpanView ||
+            a.Kind == CudaStorageOriginKind.SpanParameter ||
+            b.Kind == CudaStorageOriginKind.SpanParameter)
         {
-            return false;
+            return true;
         }
+
+        if (a.Kind == CudaStorageOriginKind.Unknown || b.Kind == CudaStorageOriginKind.Unknown)
+            return true;
 
         return AreElementTypesCompatible(a.ElementType, b.ElementType);
     }
@@ -122,103 +141,244 @@ internal sealed class CudaOriginTracker
         foreach (var parameter in method.Parameters)
         {
             _origins[parameter] = new CudaStorageOrigin(
-                ClassifyParameterKind(parameter.Type),
-                parameter,
-                GetElementType(parameter.Type),
-                IsSpanType(parameter.Type),
-                IsMultiDimensionalArray(parameter.Type),
-                0,
-                null,
-                null,
-                null);
+                ClassifyParameterKind(parameter.Type), parameter, GetElementType(parameter.Type),
+                IsSpanType(parameter.Type), IsMultiDimensionalArray(parameter.Type),
+                0, null, null, null, IsEscaped: false);
         }
     }
 
-    private void ScanBody(IOperation operation, int insideLoopDepth)
+    private void CollectSwapsAndMutations(IOperation methodBody)
+    {
+        foreach (var block in methodBody.DescendantsAndSelf().OfType<IBlockOperation>())
+            RecordTempVariableSwaps(block, methodBody);
+
+        foreach (var node in methodBody.DescendantsAndSelf())
+        {
+            if (node is ISimpleAssignmentOperation assign)
+            {
+                if (_swapAssignmentOps.Contains(assign))
+                    continue;
+                if (TryRecordTupleSwap(assign.Target, assign.Value))
+                {
+                    _swapAssignmentOps.Add(assign);
+                    continue;
+                }
+
+                MarkNonSwappedTarget(assign.Target);
+            }
+            else if (node is IDeconstructionAssignmentOperation deconstruct)
+            {
+                if (TryRecordTupleSwap(deconstruct.Target, deconstruct.Value))
+                {
+                    _swapAssignmentOps.Add(deconstruct);
+                    continue;
+                }
+
+                MarkNonSwappedTarget(deconstruct.Target);
+            }
+            else if (node is ICompoundAssignmentOperation compound)
+            {
+                MarkNonSwappedTarget(compound.Target);
+            }
+            else if (node is IIncrementOrDecrementOperation incDec)
+            {
+                MarkNonSwappedTarget(incDec.Target);
+            }
+            else if (node is IArgumentOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out } arg)
+            {
+                MarkNonSwappedTarget(arg.Value);
+            }
+        }
+    }
+
+    private void MarkNonSwappedTarget(IOperation target)
+    {
+        if (target is ITupleOperation tuple)
+        {
+            foreach (var elem in tuple.Elements)
+                MarkNonSwappedTarget(elem);
+            return;
+        }
+
+        if (CudaLoopIndexAnalysis.TryGetRootSymbol(target) is { } sym)
+        {
+            _mutatedInMethod.Add(sym);
+            _nonSwappedReassignments.Add(sym);
+        }
+    }
+
+    private void ScanOrigins(IOperation operation, int insideLoopDepth)
     {
         if (operation is IVariableDeclaratorOperation declarator &&
             declarator.Initializer?.Value is { } initValue)
         {
-            RecordAssignment(declarator.Symbol, initValue, insideLoopDepth);
+            RecordDeclarationOrAssignment(declarator.Symbol, initValue, insideLoopDepth);
         }
-        else if (operation is ISimpleAssignmentOperation assignment)
+        else if (operation is ISimpleAssignmentOperation assignment &&
+                 !_swapAssignmentOps.Contains(assignment) &&
+                 CudaLoopIndexAnalysis.TryGetRootSymbol(assignment.Target) is ILocalSymbol local)
         {
-            if (!_swapAssignmentOps.Contains(assignment) && !TryRecordTupleSwap(assignment))
-            {
-                var targetSymbol = CudaLoopIndexAnalysis.TryGetRootSymbol(assignment.Target);
-                if (targetSymbol is ILocalSymbol local)
-                    RecordAssignment(local, assignment.Value, insideLoopDepth);
-            }
-        }
-        else if (operation is IBlockOperation block)
-        {
-            RecordTempVariableSwaps(block);
+            RecordDeclarationOrAssignment(local, assignment.Value, insideLoopDepth);
         }
 
         var nextDepth = operation is ILoopOperation ? insideLoopDepth + 1 : insideLoopDepth;
         foreach (var child in operation.ChildOperations)
-            ScanBody(child, nextDepth);
+            ScanOrigins(child, nextDepth);
     }
 
-    private void RecordAssignment(ISymbol target, IOperation rawValue, int insideLoopDepth)
+    private void RecordDeclarationOrAssignment(ISymbol target, IOperation rawValue, int insideLoopDepth)
     {
+        if (_nonSwappedReassignments.Contains(target))
+        {
+            _origins[target] = UnknownOrigin(target);
+            return;
+        }
+
         var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
         if (IsFreshAllocation(value, out var lengthSymbol, out var lengthConst))
         {
-            if (_origins.TryGetValue(target, out var prev) &&
-                prev.Kind is not CudaStorageOriginKind.LocalAllocationOutsideLoop and not CudaStorageOriginKind.LocalAllocationInsideLoop)
-            {
-                _nonSwappedReassignments.Add(target);
-                return;
-            }
-
-            if (_origins.ContainsKey(target))
-            {
-                _nonSwappedReassignments.Add(target);
-                return;
-            }
-
             var kind = insideLoopDepth > 0
                 ? CudaStorageOriginKind.LocalAllocationInsideLoop
                 : CudaStorageOriginKind.LocalAllocationOutsideLoop;
             var type = GetSymbolType(target) ?? value.Type;
             _origins[target] = new CudaStorageOrigin(
-                kind,
-                target,
-                GetElementType(type),
-                IsSpanType(type),
-                IsMultiDimensionalArray(type),
-                _nextAllocationId++,
-                null,
-                lengthSymbol,
-                lengthConst);
+                kind, target, GetElementType(type), IsSpanType(type),
+                IsMultiDimensionalArray(type), _nextAllocationId++, null, lengthSymbol, lengthConst);
             return;
         }
 
-        if (TryTraceViewSource(value) is { } sourceSymbol)
+        if (TryTraceViewSource(value, out var preservesLength) is { } sourceSymbol)
         {
-            if (_origins.ContainsKey(target))
-            {
-                _nonSwappedReassignments.Add(target);
-                return;
-            }
-
             var sourceOrigin = Resolve(sourceSymbol, insideLoopDepth > 0);
+            var targetType = GetSymbolType(target);
             _origins[target] = sourceOrigin with
             {
-                IsSpanView = sourceOrigin.IsSpanView || IsSpanType(GetSymbolType(target))
+                IsSpanView = sourceOrigin.IsSpanView || IsSpanType(targetType),
+                KnownLengthSymbol = preservesLength ? sourceOrigin.KnownLengthSymbol : null,
+                KnownLengthConstant = preservesLength ? sourceOrigin.KnownLengthConstant : null
             };
             return;
         }
 
-        if (_origins.ContainsKey(target))
-            _nonSwappedReassignments.Add(target);
+        _origins[target] = UnknownOrigin(target);
     }
 
-    private bool TryRecordTupleSwap(ISimpleAssignmentOperation assignment)
+    private void ScanEscapes(IOperation operation, int insideLoopDepth)
     {
-        if (assignment.Target is not ITupleOperation { Elements: [var t0Op, var t1Op] } ||
-            assignment.Value is not ITupleOperation { Elements: [var v0Op, var v1Op] })
+        switch (operation)
+        {
+            case ISimpleAssignmentOperation assign:
+                CheckAssignmentEscape(assign.Target, assign.Value);
+                break;
+            case IDeconstructionAssignmentOperation deconstruct:
+                CheckAssignmentEscape(deconstruct.Target, deconstruct.Value);
+                break;
+            case IVariableDeclaratorOperation decl when decl.Initializer?.Value is { } initVal:
+                CheckValueEscapeIfNonPlainView(initVal);
+                break;
+            case IObjectCreationOperation created:
+                foreach (var arg in created.Arguments)
+                    MarkValueEscaped(arg.Value);
+                if (created.Initializer is not null)
+                {
+                    foreach (var init in created.Initializer.Initializers)
+                        MarkValueEscaped(init);
+                }
+
+                break;
+            case IInvocationOperation inv:
+                CheckInvocationEscape(inv);
+                break;
+            case IThrowOperation throwOp when throwOp.Exception is not null:
+                MarkValueEscaped(throwOp.Exception);
+                break;
+            case IReturnOperation ret when insideLoopDepth > 0 && ret.ReturnedValue is not null:
+                MarkValueEscaped(ret.ReturnedValue);
+                break;
+        }
+
+        var nextDepth = operation is ILoopOperation ? insideLoopDepth + 1 : insideLoopDepth;
+        foreach (var child in operation.ChildOperations)
+            ScanEscapes(child, nextDepth);
+    }
+
+    private void CheckAssignmentEscape(IOperation rawTarget, IOperation rawValue)
+    {
+        var target = CudaLoopIndexAnalysis.UnwrapConversion(rawTarget);
+        var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
+        if (target is ITupleOperation targetTuple && value is ITupleOperation valueTuple)
+        {
+            var count = Math.Min(targetTuple.Elements.Length, valueTuple.Elements.Length);
+            for (var i = 0; i < count; i++)
+                CheckAssignmentEscape(targetTuple.Elements[i], valueTuple.Elements[i]);
+            return;
+        }
+
+        if (target is IFieldReferenceOperation or IPropertyReferenceOperation or IArrayElementReferenceOperation ||
+            target is IParameterReferenceOperation { Parameter.RefKind: RefKind.Ref or RefKind.Out })
+        {
+            MarkValueEscaped(value);
+        }
+        else if (target is ILocalReferenceOperation local && local.Local.IsRef)
+        {
+            MarkValueEscaped(value);
+        }
+        else
+        {
+            CheckValueEscapeIfNonPlainView(value);
+        }
+    }
+
+    private void CheckValueEscapeIfNonPlainView(IOperation rawValue)
+    {
+        var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
+        if (value is IInvocationOperation inv &&
+            inv.TargetMethod.Name is "AsMemory" or "Cast" or "AsBytes")
+        {
+            if (inv.Instance is not null)
+                MarkValueEscaped(inv.Instance);
+            foreach (var arg in inv.Arguments)
+                MarkValueEscaped(arg.Value);
+        }
+    }
+
+    private void CheckInvocationEscape(IInvocationOperation inv)
+    {
+        if (IsNonEscapingViewMethod(inv.TargetMethod))
+            return;
+
+        if (inv.TargetMethod.ContainingType?.SpecialType == SpecialType.System_Array &&
+            string.Equals(inv.TargetMethod.Name, "GetLength", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (CudaLoopBodyCollector.IsKnownPureMethod(inv.TargetMethod))
+            return;
+
+        foreach (var arg in inv.Arguments)
+            MarkValueEscaped(arg.Value);
+    }
+
+    private void MarkValueEscaped(IOperation rawValue)
+    {
+        var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
+        var root = CudaLoopIndexAnalysis.TryGetRootSymbol(value);
+        if (root is null && TryTraceViewSource(value, out _) is { } viewRoot)
+            root = viewRoot;
+        if (root is null)
+            return;
+
+        if (_origins.TryGetValue(root, out var origin) && origin.AllocationId != 0)
+            _escapedAllocationIds.Add(origin.AllocationId);
+    }
+
+    private bool TryRecordTupleSwap(IOperation rawTarget, IOperation rawValue)
+    {
+        var target = CudaLoopIndexAnalysis.UnwrapConversion(rawTarget);
+        var value = CudaLoopIndexAnalysis.UnwrapConversion(rawValue);
+        if (target is not ITupleOperation { Elements: [var t0Op, var t1Op] } ||
+            value is not ITupleOperation { Elements: [var v0Op, var v1Op] })
         {
             return false;
         }
@@ -239,7 +399,7 @@ internal sealed class CudaOriginTracker
         return true;
     }
 
-    private void RecordTempVariableSwaps(IBlockOperation block)
+    private void RecordTempVariableSwaps(IBlockOperation block, IOperation methodBody)
     {
         var ops = block.Operations;
         for (var i = 0; i + 2 < ops.Length; i++)
@@ -257,10 +417,22 @@ internal sealed class CudaOriginTracker
                     _swapAssignmentOps.Add(swap1);
                 if (ops[i + 2] is IExpressionStatementOperation { Operation: ISimpleAssignmentOperation swap2 })
                     _swapAssignmentOps.Add(swap2);
-                _nonSwappedReassignments.Remove(first);
-                _nonSwappedReassignments.Remove(second);
+                if (CountLocalReferences(methodBody, temp) == 1)
+                    _swapTempSymbols.Add(temp);
             }
         }
+    }
+
+    private static int CountLocalReferences(IOperation methodBody, ISymbol symbol)
+    {
+        var count = 0;
+        foreach (var node in methodBody.DescendantsAndSelf())
+        {
+            if (node is ILocalReferenceOperation local && SymbolEqualityComparer.Default.Equals(local.Local, symbol))
+                count++;
+        }
+
+        return count;
     }
 
     private void RegisterSwapPair(ISymbol first, ISymbol second)
@@ -283,35 +455,71 @@ internal sealed class CudaOriginTracker
 
     private void AssignSwapGroups()
     {
+        var allocRefCounts = new Dictionary<int, int>();
+        foreach (var (symbol, origin) in _origins)
+        {
+            if (origin.AllocationId != 0 && !_swapTempSymbols.Contains(symbol))
+                allocRefCounts[origin.AllocationId] = allocRefCounts.GetValueOrDefault(origin.AllocationId) + 1;
+        }
+
         foreach (var (symbol, partners) in _swapPartners)
         {
             if (partners.Count != 1 || _nonSwappedReassignments.Contains(symbol))
                 continue;
 
             var partner = partners.First();
-            if (_nonSwappedReassignments.Contains(partner))
-                continue;
-
-            if (!_origins.TryGetValue(symbol, out var firstOrigin) ||
-                !_origins.TryGetValue(partner, out var secondOrigin))
+            if (_nonSwappedReassignments.Contains(partner) ||
+                !_swapPartners.TryGetValue(partner, out var reverse) || reverse.Count != 1)
             {
                 continue;
             }
 
-            if (firstOrigin.Kind != CudaStorageOriginKind.LocalAllocationOutsideLoop ||
-                secondOrigin.Kind != CudaStorageOriginKind.LocalAllocationOutsideLoop ||
-                firstOrigin.AllocationId == secondOrigin.AllocationId)
+            if (!_origins.TryGetValue(symbol, out var first) ||
+                !_origins.TryGetValue(partner, out var second))
             {
                 continue;
             }
 
-            if (firstOrigin.SwapGroupId is not null || secondOrigin.SwapGroupId is not null)
+            if (!IsEligibleSwapPair(first, second, allocRefCounts))
                 continue;
 
             var groupId = _nextSwapGroupId++;
-            _origins[symbol] = firstOrigin with { SwapGroupId = groupId };
-            _origins[partner] = secondOrigin with { SwapGroupId = groupId };
+            _origins[symbol] = first with { SwapGroupId = groupId };
+            _origins[partner] = second with { SwapGroupId = groupId };
         }
+
+        // Any symbol in a disqualified swap may alias either side across loop iterations.
+        foreach (var symbol in _swapPartners.Keys)
+        {
+            if (_origins.TryGetValue(symbol, out var origin) && origin.SwapGroupId is null)
+            {
+                if (origin.AllocationId != 0)
+                    _escapedAllocationIds.Add(origin.AllocationId);
+                _origins[symbol] = UnknownOrigin(symbol);
+            }
+        }
+    }
+
+    private bool IsEligibleSwapPair(
+        CudaStorageOrigin first,
+        CudaStorageOrigin second,
+        IReadOnlyDictionary<int, int> allocRefCounts) =>
+        first.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop &&
+        second.Kind == CudaStorageOriginKind.LocalAllocationOutsideLoop &&
+        first.AllocationId != 0 && second.AllocationId != 0 &&
+        first.AllocationId != second.AllocationId &&
+        first.SwapGroupId is null && second.SwapGroupId is null &&
+        !_escapedAllocationIds.Contains(first.AllocationId) &&
+        !_escapedAllocationIds.Contains(second.AllocationId) &&
+        allocRefCounts.GetValueOrDefault(first.AllocationId) == 1 &&
+        allocRefCounts.GetValueOrDefault(second.AllocationId) == 1;
+
+    private static CudaStorageOrigin UnknownOrigin(ISymbol symbol)
+    {
+        var type = GetSymbolType(symbol);
+        return new CudaStorageOrigin(
+            CudaStorageOriginKind.Unknown, symbol, GetElementType(type),
+            IsSpanType(type), IsMultiDimensionalArray(type), 0, null, null, null, IsEscaped: true);
     }
 
     private static bool TryGetTempInit(IOperation op, out ISymbol temp, out ISymbol source)
@@ -371,29 +579,20 @@ internal sealed class CudaOriginTracker
             return true;
         }
 
-        if (value is IObjectCreationOperation objectCreation && IsListType(objectCreation.Type))
-            return true;
-
-        if (value is ICollectionExpressionOperation)
-            return true;
-
-        return false;
+        return value is IObjectCreationOperation obj && IsListType(obj.Type) ||
+            value is ICollectionExpressionOperation;
     }
 
-    private static ISymbol? TryExtractArrayLengthSource(IOperation dim)
-    {
-        if (dim is IPropertyReferenceOperation prop &&
-            (string.Equals(prop.Property.Name, "Length", StringComparison.Ordinal) ||
-             string.Equals(prop.Property.Name, "Count", StringComparison.Ordinal)))
-        {
-            return CudaLoopIndexAnalysis.TryGetRootSymbol(prop.Instance);
-        }
+    private static ISymbol? TryExtractArrayLengthSource(IOperation dim) =>
+        dim is IPropertyReferenceOperation prop &&
+        (string.Equals(prop.Property.Name, "Length", StringComparison.Ordinal) ||
+         string.Equals(prop.Property.Name, "Count", StringComparison.Ordinal))
+            ? CudaLoopIndexAnalysis.TryGetRootSymbol(prop.Instance)
+            : null;
 
-        return null;
-    }
-
-    private static ISymbol? TryTraceViewSource(IOperation value)
+    private static ISymbol? TryTraceViewSource(IOperation value, out bool preservesLength)
     {
+        preservesLength = true;
         if (CudaLoopIndexAnalysis.TryGetRootSymbol(value) is { } direct)
         {
             var type = GetSymbolType(direct);
@@ -401,24 +600,34 @@ internal sealed class CudaOriginTracker
                 return direct;
         }
 
-        if (value is IInvocationOperation inv &&
-            string.Equals(inv.TargetMethod.Name, "AsSpan", StringComparison.Ordinal))
+        if (value is IInvocationOperation inv && IsNonEscapingViewMethod(inv.TargetMethod))
         {
-            if (inv.Instance is not null)
+            if (string.Equals(inv.TargetMethod.Name, "Slice", StringComparison.Ordinal) && inv.Instance is not null)
+            {
+                preservesLength = false;
                 return CudaLoopIndexAnalysis.TryGetRootSymbol(inv.Instance);
-            if (inv.Arguments.Length > 0)
-                return CudaLoopIndexAnalysis.TryGetRootSymbol(inv.Arguments[0].Value);
-        }
+            }
 
-        if (value is IInvocationOperation slice &&
-            string.Equals(slice.TargetMethod.Name, "Slice", StringComparison.Ordinal) &&
-            slice.Instance is not null)
-        {
-            return CudaLoopIndexAnalysis.TryGetRootSymbol(slice.Instance);
+            if (string.Equals(inv.TargetMethod.Name, "AsSpan", StringComparison.Ordinal))
+            {
+                preservesLength = inv.Instance is not null
+                    ? inv.Arguments.Length == 0
+                    : inv.Arguments.Length == 1;
+                if (inv.Instance is not null)
+                    return CudaLoopIndexAnalysis.TryGetRootSymbol(inv.Instance);
+                if (inv.Arguments.Length > 0)
+                    return CudaLoopIndexAnalysis.TryGetRootSymbol(inv.Arguments[0].Value);
+            }
         }
 
         return null;
     }
+
+    private static bool IsNonEscapingViewMethod(IMethodSymbol method) =>
+        method.Name is "AsSpan" or "Slice" &&
+        (method.ContainingType?.SpecialType == SpecialType.System_Array ||
+         string.Equals(method.ContainingType?.ToDisplayString(), "System.MemoryExtensions", StringComparison.Ordinal) ||
+         IsSpanType(method.ContainingType));
 
     private static CudaStorageOriginKind ClassifyParameterKind(ITypeSymbol type)
     {
@@ -431,16 +640,10 @@ internal sealed class CudaOriginTracker
         return CudaStorageOriginKind.Unknown;
     }
 
-    private static bool AreElementTypesCompatible(ITypeSymbol? a, ITypeSymbol? b)
-    {
-        if (a is null || b is null)
-            return true;
-
-        if (SymbolEqualityComparer.Default.Equals(a, b))
-            return true;
-
-        return !a.IsValueType && !b.IsValueType;
-    }
+    private static bool AreElementTypesCompatible(ITypeSymbol? a, ITypeSymbol? b) =>
+        a is null || b is null ||
+        SymbolEqualityComparer.Default.Equals(a, b) ||
+        (!a.IsValueType && !b.IsValueType);
 
     private static ITypeSymbol? GetSymbolType(ISymbol symbol) => symbol switch
     {

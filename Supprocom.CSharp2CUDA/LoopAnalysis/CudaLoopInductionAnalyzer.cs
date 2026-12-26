@@ -26,11 +26,12 @@ internal static class CudaLoopInductionAnalyzer
     public static CudaLoopInductionInfo TryAnalyzeForHeader(
         IForLoopOperation forLoop,
         IMethodSymbol containingMethod,
-        IReadOnlyList<ISymbol> emptyMutated) =>
+        IReadOnlySet<ISymbol> mutatedSymbols,
+        IReadOnlyList<ISymbol> listMutatedTargets) =>
         AnalyzeFor(
             forLoop,
-            new HashSet<ISymbol>(emptyMutated, SymbolEqualityComparer.Default),
-            [],
+            mutatedSymbols,
+            listMutatedTargets,
             new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default));
 
     private static CudaLoopInductionInfo AnalyzeFor(
@@ -66,7 +67,7 @@ internal static class CudaLoopInductionAnalyzer
             boundKind, stepDirection, startConstant, boundConstant, boundSymbol, startText, boundText,
             stepConstant, HasUnitStep: stepConstant is 1 or -1, hasInvariantBounds, hasInvariantStep,
             mutatesLimit, mutatedLimitName, mutatedLimitLine, inductionMutated,
-            CudaLoopCollectionKind.None, null, null);
+            CudaLoopCollectionKind.None, null, null, startOp, boundOp);
     }
 
     private static (long? Constant, string? Text) ExtractStartInfo(IOperation? startOp)
@@ -291,8 +292,9 @@ internal static class CudaLoopInductionAnalyzer
             return true;
         }
 
+        // Non-constant steps may be zero or negative, so direction cannot be proven.
         stepConstant = null;
-        direction = sign > 0 ? CudaLoopStepDirection.Ascending : CudaLoopStepDirection.Descending;
+        direction = CudaLoopStepDirection.Unknown;
         return true;
     }
 

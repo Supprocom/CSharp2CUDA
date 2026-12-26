@@ -11,4 +11,6 @@ internal sealed record CudaCallAccess(
     bool MayThrow,
     bool MayWriteCallerVisibleState,
     ImmutableArray<ISymbol> WrittenSymbols,
-    ImmutableArray<ISymbol> Arguments);
+    ImmutableArray<ISymbol> Arguments,
+    bool WritesScalarOrGlobal = false,
+    bool WritesNonInjectiveParam = false);

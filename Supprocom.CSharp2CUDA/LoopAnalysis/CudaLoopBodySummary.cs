@@ -29,9 +29,19 @@ internal sealed class CudaLoopBodySummary
 
     public List<ILoopOperation> DirectChildLoops { get; } = [];
 
+    public List<CudaUnresolvedAccess> UnresolvedAccesses { get; } = [];
+
+    public Dictionary<ILoopOperation, int> DirectChildLoopSeq { get; } = [];
+
+    public HashSet<ILoopOperation> UnconditionalDirectChildLoops { get; } = [];
+
+    public Dictionary<ILoopOperation, HashSet<ISymbol>> DirectChildLoopWrittenArrays { get; } = [];
+
     public Dictionary<ISymbol, int> FirstMutationLine { get; } = new(SymbolEqualityComparer.Default);
 
     public HashSet<ILabelSymbol> LabelsInLoop { get; } = new(SymbolEqualityComparer.Default);
+
+    public bool HasUnresolvedMemoryWrite => UnresolvedAccesses.Any(static a => a.IsWrite);
 
     public bool HasBreak { get; set; }
 

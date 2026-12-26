@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Semantics;
 using RoslynCompilation = Microsoft.CodeAnalysis.Compilation;
 
 namespace Supprocom.CSharp2CUDA.LoopAnalysis;
@@ -23,10 +23,13 @@ internal sealed class CudaLoopBodyCollector
     private readonly HashSet<ISymbol> _innerInductionVars;
     private readonly CudaLoopBodySummary _summary = new();
     private readonly HashSet<ISymbol> _definitelyWritten = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ILocalSymbol, IOperation> _refLocalTargets = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ILocalSymbol> _unresolvedRefLocals = new(SymbolEqualityComparer.Default);
     private int _nestedLoopDepth;
     private int _nestedSwitchDepth;
     private int _conditionDepth;
     private int _nestedFunctionDepth;
+    private int _sequenceIndex;
 
     private CudaLoopBodyCollector(
         ILoopOperation loop,
@@ -80,6 +83,7 @@ internal sealed class CudaLoopBodyCollector
 
     private void PreScanBody(IOperation body)
     {
+        CollectRefLocalTargets(FindMethodRoot(body));
         foreach (var node in body.DescendantsAndSelf())
         {
             switch (node)
@@ -92,6 +96,9 @@ internal sealed class CudaLoopBodyCollector
                     break;
                 case ISimpleAssignmentOperation assign:
                     RecordMutatedSymbol(assign.Target);
+                    break;
+                case IDeconstructionAssignmentOperation deconstruct:
+                    RecordMutatedSymbol(deconstruct.Target);
                     break;
                 case ICompoundAssignmentOperation compound:
                     RecordMutatedSymbol(compound.Target);
@@ -113,6 +120,46 @@ internal sealed class CudaLoopBodyCollector
                     }
 
                     break;
+            }
+        }
+    }
+
+    private static IOperation FindMethodRoot(IOperation body)
+    {
+        var current = body;
+        while (current.Parent is not null && current.Parent is not IMethodBodyOperation and not IConstructorBodyOperation and not ILocalFunctionOperation)
+            current = current.Parent;
+        return current;
+    }
+
+    private void CollectRefLocalTargets(IOperation root)
+    {
+        var assignedRefLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        foreach (var node in root.DescendantsAndSelf())
+        {
+            if (node is ISimpleAssignmentOperation { IsRef: true, Target: ILocalReferenceOperation refTarget })
+                assignedRefLocals.Add(refTarget.Local);
+        }
+
+        foreach (var decl in root.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
+        {
+            if (!decl.Symbol.IsRef)
+                continue;
+            if (assignedRefLocals.Contains(decl.Symbol) || decl.Initializer?.Value is null)
+            {
+                _unresolvedRefLocals.Add(decl.Symbol);
+                continue;
+            }
+
+            var target = CudaLoopIndexAnalysis.UnwrapConversion(decl.Initializer.Value);
+            if (target is IArrayElementReferenceOperation or IPropertyReferenceOperation { Property.IsIndexer: true }
+                or ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation)
+            {
+                _refLocalTargets[decl.Symbol] = target;
+            }
+            else
+            {
+                _unresolvedRefLocals.Add(decl.Symbol);
             }
         }
     }
@@ -260,7 +307,13 @@ internal sealed class CudaLoopBodyCollector
     private void VisitChildLoop(ILoopOperation childLoop)
     {
         if (_nestedLoopDepth == 0)
+        {
             _summary.DirectChildLoops.Add(childLoop);
+            _summary.DirectChildLoopSeq[childLoop] = _sequenceIndex++;
+            if (_conditionDepth == 0)
+                _summary.UnconditionalDirectChildLoops.Add(childLoop);
+            _summary.DirectChildLoopWrittenArrays[childLoop] = CollectUnconditionalArrayWrites(childLoop.Body);
+        }
 
         var before = new HashSet<ISymbol>(_definitelyWritten, SymbolEqualityComparer.Default);
         _nestedLoopDepth++;
@@ -294,6 +347,29 @@ internal sealed class CudaLoopBodyCollector
         _nestedLoopDepth--;
         _definitelyWritten.Clear();
         _definitelyWritten.UnionWith(before);
+    }
+
+    private static HashSet<ISymbol> CollectUnconditionalArrayWrites(IOperation body)
+    {
+        var result = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var statements = body is IBlockOperation block ? block.Operations : [body];
+        foreach (var stmt in statements)
+        {
+            if (stmt is IConditionalOperation or ISwitchOperation or ITryOperation or IBranchOperation or IReturnOperation or IThrowOperation)
+                return [];
+            if (stmt is not IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assign })
+                continue;
+            var root = assign.Target switch
+            {
+                IArrayElementReferenceOperation arr => CudaLoopIndexAnalysis.TryGetRootSymbol(arr.ArrayReference),
+                IPropertyReferenceOperation prop when prop.Property.IsIndexer => CudaLoopIndexAnalysis.TryGetRootSymbol(prop.Instance),
+                _ => null
+            };
+            if (root is not null)
+                result.Add(root);
+        }
+
+        return result;
     }
 
     private void VisitBranch(IBranchOperation branch)
@@ -336,7 +412,11 @@ internal sealed class CudaLoopBodyCollector
             GetLine(throwOp),
             "explicit throw",
             IsLimitComputable: false));
-        VisitExpression(throwOp.Exception);
+        if (throwOp.Exception is not null)
+        {
+            VisitExpression(throwOp.Exception);
+            MarkIfLocalArrayEscapes(throwOp.Exception);
+        }
     }
 
     private void VisitVariableDeclaration(IVariableDeclarationOperation decl)
@@ -366,6 +446,10 @@ internal sealed class CudaLoopBodyCollector
             case ISimpleAssignmentOperation assign:
                 VisitSimpleAssignment(assign);
                 return;
+            case IDeconstructionAssignmentOperation deconstruct:
+                VisitExpression(deconstruct.Value);
+                VisitAssignmentTarget(deconstruct.Target, deconstruct.Value, isCompound: false);
+                return;
             case ICompoundAssignmentOperation compound:
                 VisitCompoundAssignment(compound);
                 return;
@@ -389,12 +473,20 @@ internal sealed class CudaLoopBodyCollector
                 VisitFieldReference(fieldRef, isWrite: false, isReadAndWrite: false);
                 return;
             case ILocalReferenceOperation localRef:
-                RecordScalarAccess(localRef.Local, GetLine(localRef), isRead: true, isWrite: false);
+                VisitLocalReference(localRef, isWrite: false, isReadAndWrite: false);
                 return;
             case IParameterReferenceOperation paramRef:
                 RecordScalarAccess(paramRef.Parameter, GetLine(paramRef), isRead: true, isWrite: false);
                 return;
             default:
+                if (CudaStorageAnalysis.IsPointerIndirection(operation) || CudaStorageAnalysis.IsPointerElement(operation))
+                {
+                    foreach (var child in operation.ChildOperations)
+                        VisitExpression(child);
+                    _summary.UnresolvedAccesses.Add(new CudaUnresolvedAccess(GetLine(operation), operation.Syntax.ToString(), IsWrite: false, _sequenceIndex++));
+                    return;
+                }
+
                 VisitExpressionOther(operation);
                 return;
         }
@@ -482,11 +574,24 @@ internal sealed class CudaLoopBodyCollector
 
     private void VisitAssignmentTarget(IOperation target, IOperation? value, bool isCompound)
     {
+        if (CudaStorageAnalysis.IsPointerIndirection(target) || CudaStorageAnalysis.IsPointerElement(target))
+        {
+            foreach (var child in target.ChildOperations)
+                VisitExpression(child);
+            _summary.UnresolvedAccesses.Add(new CudaUnresolvedAccess(GetLine(target), target.Syntax.ToString(), IsWrite: true, _sequenceIndex++));
+            return;
+        }
+
         switch (target)
         {
             case ITupleOperation tuple:
-                foreach (var element in tuple.Elements)
-                    VisitAssignmentTarget(element, null, isCompound);
+                var valueTuple = value is null ? null : CudaLoopIndexAnalysis.UnwrapConversion(value) as ITupleOperation;
+                for (var i = 0; i < tuple.Elements.Length; i++)
+                {
+                    var elemVal = valueTuple is not null && i < valueTuple.Elements.Length ? valueTuple.Elements[i] : null;
+                    VisitAssignmentTarget(tuple.Elements[i], elemVal, isCompound);
+                }
+
                 return;
             case IArrayElementReferenceOperation arrayRef:
                 VisitArrayAccess(arrayRef, isWrite: true, isReadAndWrite: isCompound);
@@ -504,8 +609,8 @@ internal sealed class CudaLoopBodyCollector
                     MarkIfLocalArrayEscapes(value);
                 return;
             case ILocalReferenceOperation localRef:
-                RecordScalarAccess(localRef.Local, GetLine(localRef), isRead: isCompound, isWrite: true, isCompound: isCompound);
-                if (value is not null && !_summary.DeclaredInsideLoop.Contains(localRef.Local))
+                VisitLocalReference(localRef, isWrite: true, isReadAndWrite: isCompound);
+                if (value is not null && (!_summary.DeclaredInsideLoop.Contains(localRef.Local) || localRef.Local.IsRef))
                     MarkIfLocalArrayEscapes(value);
                 return;
             case IParameterReferenceOperation paramRef:
@@ -595,6 +700,43 @@ internal sealed class CudaLoopBodyCollector
         }
     }
 
+    private void VisitLocalReference(ILocalReferenceOperation localRef, bool isWrite, bool isReadAndWrite)
+    {
+        if (!localRef.Local.IsRef)
+        {
+            RecordScalarAccess(localRef.Local, GetLine(localRef), isRead: !isWrite || isReadAndWrite, isWrite: isWrite, isCompound: isReadAndWrite);
+            return;
+        }
+
+        if (_unresolvedRefLocals.Contains(localRef.Local) || !_refLocalTargets.TryGetValue(localRef.Local, out var target))
+        {
+            _summary.UnresolvedAccesses.Add(new CudaUnresolvedAccess(GetLine(localRef), localRef.Syntax.ToString(), IsWrite: isWrite, _sequenceIndex++));
+            return;
+        }
+
+        switch (target)
+        {
+            case IArrayElementReferenceOperation arr:
+                VisitArrayAccess(arr, isWrite, isReadAndWrite);
+                break;
+            case IPropertyReferenceOperation prop when prop.Property.IsIndexer:
+                VisitPropertyReference(prop, isWrite, isReadAndWrite);
+                break;
+            case ILocalReferenceOperation innerLocal:
+                RecordScalarAccess(innerLocal.Local, GetLine(localRef), isRead: !isWrite || isReadAndWrite, isWrite: isWrite, isCompound: isReadAndWrite);
+                break;
+            case IParameterReferenceOperation innerParam:
+                RecordScalarAccess(innerParam.Parameter, GetLine(localRef), isRead: !isWrite || isReadAndWrite, isWrite: isWrite, isCompound: isReadAndWrite);
+                break;
+            case IFieldReferenceOperation innerField:
+                VisitFieldReference(innerField, isWrite, isReadAndWrite);
+                break;
+            default:
+                _summary.UnresolvedAccesses.Add(new CudaUnresolvedAccess(GetLine(localRef), localRef.Syntax.ToString(), IsWrite: isWrite, _sequenceIndex++));
+                break;
+        }
+    }
+
     private void VisitArrayAccess(IArrayElementReferenceOperation arrayRef, bool isWrite, bool isReadAndWrite)
     {
         foreach (var indexOp in arrayRef.Indices)
@@ -604,6 +746,7 @@ internal sealed class CudaLoopBodyCollector
         if (baseSymbol is null)
         {
             VisitExpression(arrayRef.ArrayReference);
+            RecordUnresolvedIndexedAccess(arrayRef, isWrite);
             return;
         }
 
@@ -613,15 +756,8 @@ internal sealed class CudaLoopBodyCollector
             .ToImmutableArray();
 
         var access = new CudaMemoryAccess(
-            baseSymbol,
-            origin,
-            isWrite,
-            isReadAndWrite,
-            _conditionDepth > 0,
-            indices,
-            GetLine(arrayRef),
-            arrayRef.Syntax.ToString(),
-            arrayRef);
+            baseSymbol, origin, isWrite, isReadAndWrite, _conditionDepth > 0,
+            indices, GetLine(arrayRef), arrayRef.Syntax.ToString(), arrayRef, _sequenceIndex++);
         _summary.MemoryAccesses.Add(access);
         RecordBoundsExceptionIfNeeded(access);
     }
@@ -644,6 +780,7 @@ internal sealed class CudaLoopBodyCollector
         if (baseSymbol is null)
         {
             VisitExpression(propRef.Instance);
+            RecordUnresolvedIndexedAccess(propRef, isWrite);
             return;
         }
 
@@ -653,17 +790,21 @@ internal sealed class CudaLoopBodyCollector
             .ToImmutableArray();
 
         var access = new CudaMemoryAccess(
-            baseSymbol,
-            origin,
-            isWrite,
-            isReadAndWrite,
-            _conditionDepth > 0,
-            indices,
-            GetLine(propRef),
-            propRef.Syntax.ToString(),
-            propRef);
+            baseSymbol, origin, isWrite, isReadAndWrite, _conditionDepth > 0,
+            indices, GetLine(propRef), propRef.Syntax.ToString(), propRef, _sequenceIndex++);
         _summary.MemoryAccesses.Add(access);
         RecordBoundsExceptionIfNeeded(access);
+    }
+
+    private void RecordUnresolvedIndexedAccess(IOperation op, bool isWrite)
+    {
+        var line = GetLine(op);
+        _summary.UnresolvedAccesses.Add(new CudaUnresolvedAccess(line, op.Syntax.ToString(), isWrite, _sequenceIndex++));
+        _summary.ExceptionSources.Add(new CudaExceptionSource(
+            _conditionDepth > 0 ? CudaExceptionSourceKind.ConditionalBoundsCheck : CudaExceptionSourceKind.IndirectBoundsCheck,
+            line,
+            $"bounds check on '{op.Syntax}'",
+            IsLimitComputable: false));
     }
 
     private void VisitFieldReference(IFieldReferenceOperation fieldRef, bool isWrite, bool isReadAndWrite)
@@ -674,7 +815,7 @@ internal sealed class CudaLoopBodyCollector
         if (fieldRef.Instance is not null && fieldRef.Instance is not IInstanceReferenceOperation)
         {
             var root = CudaLoopIndexAnalysis.TryGetRootSymbol(fieldRef.Instance);
-            if (root is ILocalSymbol local && _summary.DeclaredInsideLoop.Contains(local) && local.Type.IsValueType)
+            if (root is ILocalSymbol { IsRef: false } local && _summary.DeclaredInsideLoop.Contains(local) && local.Type.IsValueType)
                 return;
 
             VisitExpression(fieldRef.Instance);
@@ -738,8 +879,22 @@ internal sealed class CudaLoopBodyCollector
 
     private bool TryHandleSpecialCall(IMethodSymbol method, int line)
     {
+        if (IsInterlockedMethod(method) && method.Name is "MemoryBarrier" or "MemoryBarrierProcessWide")
+            return false;
+
         if (!IsListMutatingCall(method) && !IsInterlockedMethod(method) && !IsKnownPureMethod(method))
             return false;
+
+        if (string.Equals(method.ContainingType?.Name, "Math", StringComparison.Ordinal) &&
+            string.Equals(method.Name, "DivRem", StringComparison.Ordinal))
+        {
+            _summary.ExceptionSources.Add(new CudaExceptionSource(
+                CudaExceptionSourceKind.DivisionOrRemainder,
+                line,
+                "Math.DivRem division or overflow",
+                IsLimitComputable: false));
+            return true;
+        }
 
         if (string.Equals(method.ContainingType?.Name, "Math", StringComparison.Ordinal) &&
             string.Equals(method.Name, "Abs", StringComparison.Ordinal) &&
@@ -759,11 +914,18 @@ internal sealed class CudaLoopBodyCollector
     private void VisitObjectCreation(IObjectCreationOperation objCreation)
     {
         foreach (var arg in objCreation.Arguments)
+        {
             VisitExpression(arg.Value);
+            MarkIfLocalArrayEscapes(arg.Value);
+        }
+
         if (objCreation.Initializer is not null)
         {
             foreach (var init in objCreation.Initializer.Initializers)
+            {
                 VisitExpression(init);
+                MarkIfLocalArrayEscapes(init);
+            }
         }
     }
 
@@ -843,6 +1005,12 @@ internal sealed class CudaLoopBodyCollector
         if (access.IsConditional || access.Indices.Length != 1)
             return false;
 
+        if (_summary.MutatedSymbols.Contains(access.BaseSymbol) ||
+            _summary.ListMutatedTargets.Contains(access.BaseSymbol, SymbolEqualityComparer.Default))
+        {
+            return false;
+        }
+
         var index = access.Indices[0];
         if (index.Kind != CudaLoopIndexKind.Affine || index.Multiplier != 1 || index.Offset != 0)
             return false;
@@ -850,8 +1018,9 @@ internal sealed class CudaLoopBodyCollector
         if (_loop is not IForLoopOperation forLoop)
             return false;
 
-        var induction = CudaLoopInductionAnalyzer.TryAnalyzeForHeader(forLoop, _containingMethod, []);
-        if (!induction.IsCanonical || induction.StartConstant != 0 ||
+        var induction = CudaLoopInductionAnalyzer.TryAnalyzeForHeader(
+            forLoop, _containingMethod, _summary.MutatedSymbols, _summary.ListMutatedTargets);
+        if (!induction.IsCanonical || !induction.HasUnitStep || induction.StartConstant != 0 ||
             induction.BoundKind != CudaLoopBoundKind.LessThan || induction.StepDirection != CudaLoopStepDirection.Ascending)
         {
             return false;
@@ -869,7 +1038,10 @@ internal sealed class CudaLoopBodyCollector
         if (access.Origin.Kind is CudaStorageOriginKind.LocalAllocationOutsideLoop or CudaStorageOriginKind.LocalAllocationInsideLoop)
         {
             if (induction.BoundSymbol is not null &&
-                SymbolEqualityComparer.Default.Equals(access.Origin.KnownLengthSymbol, induction.BoundSymbol))
+                access.Origin.KnownLengthSymbol is not null &&
+                SymbolEqualityComparer.Default.Equals(access.Origin.KnownLengthSymbol, induction.BoundSymbol) &&
+                !_originTracker.IsSymbolMutatedInMethod(access.Origin.KnownLengthSymbol) &&
+                !_summary.MutatedSymbols.Contains(access.Origin.KnownLengthSymbol))
             {
                 return true;
             }

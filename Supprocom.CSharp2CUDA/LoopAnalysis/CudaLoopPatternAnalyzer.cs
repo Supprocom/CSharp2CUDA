@@ -36,13 +36,12 @@ internal static class CudaLoopPatternAnalyzer
         CudaLoopInductionInfo induction,
         CudaLoopBodySummary summary,
         CudaOriginTracker originTracker,
-        IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> loopBoundsByVar)
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar)
     {
         var rewrites = ImmutableArray.CreateBuilder<CudaLoopRewriteMatch>();
         var statements = FlattenStatements(loop.Body);
 
-        DetectLoopFission(statements, induction, summary, outerInductionVars, loopBoundsByVar, rewrites);
+        DetectLoopFission(statements, induction, summary, loopRangesByVar, rewrites);
         DetectScratchPrivatization(loop, methodBody, induction, summary, originTracker, rewrites);
         DetectConditionalWrites(loop.Body, rewrites);
 
@@ -189,7 +188,7 @@ internal static class CudaLoopPatternAnalyzer
         bool isInsideParallelOuterLoop,
         ImmutableArray<CudaKnownPatternMatch>.Builder matches)
     {
-        var readCounts = CountSymbolReferencesOutsideUpdate(statements);
+        var readCounts = CountSymbolReferencesOutsideUpdate(statements, out var updateCounts);
         foreach (ref var stmt in CollectionsMarshal.AsSpan(statements))
         {
             var inner = UnwrapPossibleIfSingleBody(stmt, out _);
@@ -199,6 +198,8 @@ internal static class CudaLoopPatternAnalyzer
             if (TryMatchScalarAccumulation(inner, out var target, out var rhs, out var opKind, out var isChecked, out var line))
             {
                 if (target is null || summary.DeclaredInsideLoop.Contains(target))
+                    continue;
+                if (updateCounts.GetValueOrDefault(target) != 1)
                     continue;
                 if (rhs is not null && ReferencesSymbol(rhs, target))
                     continue;
@@ -455,12 +456,16 @@ internal static class CudaLoopPatternAnalyzer
         List<IOperation> statements,
         CudaLoopInductionInfo induction,
         CudaLoopBodySummary summary,
-        IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> loopBoundsByVar,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar,
         ImmutableArray<CudaLoopRewriteMatch>.Builder rewrites)
     {
-        if (statements.Count < 2 || summary.HasBreak || summary.HasReturn || summary.HasGotoOutOfLoop)
+        if (statements.Count < 2 || summary.HasBreak || summary.HasReturn || summary.HasGotoOutOfLoop ||
+            summary.HasThrow || summary.HasTryCatchInsideLoop || summary.HasUnresolvedMemoryWrite ||
+            summary.RandomAccesses.Count > 0 || summary.Calls.Any(static c => !c.IsAnalyzedPure) ||
+            summary.ExceptionSources.Any(static e => !e.IsLimitComputable))
+        {
             return;
+        }
 
         var carriedScalars = summary.Scalars.Values
             .Where(static s => s.HasWrite && (s.ReadBeforeWrite || s.IsRefOrOutParameter || s.IsFieldOrStatic))
@@ -469,6 +474,7 @@ internal static class CudaLoopPatternAnalyzer
         if (carriedScalars.Count == 0)
             return;
 
+        var taintedLocals = ComputeTaintedLocals(statements, carriedScalars);
         int? firstIndependentWriteIndex = null;
         string? writeArrayName = null;
         for (var i = 0; i < statements.Count; i++)
@@ -497,15 +503,64 @@ internal static class CudaLoopPatternAnalyzer
             if (targetOp is IArrayElementReferenceOperation or IPropertyReferenceOperation { Property.IsIndexer: true })
             {
                 var access = summary.MemoryAccesses.FirstOrDefault(a => ReferenceEquals(a.Operation, targetOp));
-                var readsCarried = valueOp is not null && carriedScalars.Any(s => ReferencesSymbol(valueOp, s));
-                if (access is not null && !readsCarried &&
-                    CudaLoopIndexAnalysis.IsWriteInjective(access.Indices, induction.VariableSymbol, outerInductionVars, loopBoundsByVar))
+                var readsTainted = valueOp is not null && taintedLocals.Any(s => ReferencesSymbol(valueOp, s));
+                if (access is not null && !readsTainted &&
+                    IsSelfIndependentWrite(access, summary) &&
+                    CudaLoopIndexAnalysis.IsWriteInjective(access.Indices, induction.VariableSymbol, loopRangesByVar))
                 {
                     firstIndependentWriteIndex ??= i;
                     writeArrayName ??= access.BaseSymbol.Name;
                 }
             }
         }
+    }
+
+    private static HashSet<ISymbol> ComputeTaintedLocals(List<IOperation> statements, HashSet<ISymbol> carriedScalars)
+    {
+        var tainted = new HashSet<ISymbol>(carriedScalars, SymbolEqualityComparer.Default);
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            foreach (ref var stmt in CollectionsMarshal.AsSpan(statements))
+            {
+                foreach (var node in stmt.DescendantsAndSelf())
+                {
+                    if (node is IVariableDeclaratorOperation { Initializer.Value: { } init } decl &&
+                        tainted.Any(t => ReferencesSymbol(init, t)) &&
+                        tainted.Add(decl.Symbol))
+                    {
+                        changed = true;
+                    }
+                    else if (node is ISimpleAssignmentOperation assign &&
+                             CudaLoopIndexAnalysis.TryGetRootSymbol(assign.Target) is ILocalSymbol local &&
+                             tainted.Any(t => ReferencesSymbol(assign.Value, t)) &&
+                             tainted.Add(local))
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        return tainted;
+    }
+
+    private static bool IsSelfIndependentWrite(CudaMemoryAccess write, CudaLoopBodySummary summary)
+    {
+        foreach (ref var other in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
+        {
+            if (ReferenceEquals(write, other) ||
+                !SymbolEqualityComparer.Default.Equals(write.BaseSymbol, other.BaseSymbol))
+            {
+                continue;
+            }
+
+            if (!CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, other.Indices))
+                return false;
+        }
+
+        return true;
     }
 
     private static bool TryUnwrapFissionStatement(
@@ -550,46 +605,40 @@ internal static class CudaLoopPatternAnalyzer
         var candidateSymbols = summary.MemoryAccesses
             .Select(static a => a.BaseSymbol)
             .Distinct(SymbolEqualityComparer.Default)
-            .Where(s => originTracker.Resolve(s, summary.DeclaredInsideLoop.Contains(s)).Kind ==
-                CudaStorageOriginKind.LocalAllocationOutsideLoop);
+            .Where(s => originTracker.Resolve(s, summary.DeclaredInsideLoop.Contains(s)) is
+            { Kind: CudaStorageOriginKind.LocalAllocationOutsideLoop, IsEscaped: false });
 
         foreach (var scratch in candidateSymbols)
         {
             var accesses = summary.MemoryAccesses
                 .Where(a => SymbolEqualityComparer.Default.Equals(a.BaseSymbol, scratch))
-                .OrderBy(static a => a.SourceLine)
+                .OrderBy(static a => a.SequenceIndex)
                 .ToList();
-            if (accesses.Count < 2)
+            if (accesses.Count < 2 || CudaLoopAnalyzer.IsSymbolReadOutsideLoop(scratch, loop, methodBody))
                 continue;
 
-            if (CudaLoopAnalyzer.IsSymbolReadOutsideLoop(scratch, loop, methodBody))
+            var firstRead = accesses.FirstOrDefault(static a => !a.IsWrite);
+            if (firstRead is null || !accesses[0].IsWrite || accesses[0].IsReadAndWrite)
                 continue;
 
-            var firstWriteLine = accesses.FirstOrDefault(static a => a.IsWrite)?.SourceLine;
-            var firstReadLine = accesses.FirstOrDefault(static a => !a.IsWrite)?.SourceLine;
-            if (firstWriteLine is null || firstReadLine is null)
-                continue;
+            var fillLoop = summary.DirectChildLoops.FirstOrDefault(child =>
+                summary.UnconditionalDirectChildLoops.Contains(child) &&
+                summary.DirectChildLoopWrittenArrays.TryGetValue(child, out var written) &&
+                written.Contains(scratch) &&
+                summary.DirectChildLoopSeq.GetValueOrDefault(child, int.MaxValue) < firstRead.SequenceIndex);
 
-            var innerFillLoop = summary.DirectChildLoops.FirstOrDefault(child =>
-                child.Body.DescendantsAndSelf().Any(node =>
-                    node is IArrayElementReferenceOperation arr &&
-                    SymbolEqualityComparer.Default.Equals(CudaLoopIndexAnalysis.TryGetRootSymbol(arr.ArrayReference), scratch)));
-            var firstAccessIsWrite = accesses[0].IsWrite && !accesses[0].IsReadAndWrite &&
-                (!accesses[0].IsConditional || innerFillLoop is not null);
-            if (!firstAccessIsWrite)
-                continue;
-            if (innerFillLoop is null && firstWriteLine > firstReadLine)
-                continue;
+            var directOverwriteCoversAllReads = !accesses[0].IsConditional &&
+                accesses.Where(static a => !a.IsWrite).All(read =>
+                    accesses.Any(write => write.IsWrite && !write.IsReadAndWrite && !write.IsConditional &&
+                        write.SequenceIndex < read.SequenceIndex &&
+                        CudaLoopIndexAnalysis.AreProvablyIdentical(write.Indices, read.Indices)));
 
-            if (innerFillLoop is not null &&
-                CudaLoopBodyCollector.GetLine(innerFillLoop) > firstReadLine)
-            {
+            if (fillLoop is null && !directOverwriteCoversAllReads)
                 continue;
-            }
 
             rewrites.Add(new CudaLoopRewriteMatch(
                 CudaLoopRewriteKind.ScratchPrivatization,
-                firstWriteLine.Value,
+                accesses[0].SourceLine,
                 scratch.Name,
                 induction.VariableName,
                 null,
@@ -603,17 +652,16 @@ internal static class CudaLoopPatternAnalyzer
     {
         foreach (var assign in body.DescendantsAndSelf().OfType<ISimpleAssignmentOperation>())
         {
-            if (assign.Target is not IArrayElementReferenceOperation and not IPropertyReferenceOperation { Property.IsIndexer: true })
+            if (!IsBuiltInPureIndexedPlace(assign.Target))
                 continue;
 
             if (CudaLoopIndexAnalysis.UnwrapConversion(assign.Value) is not IConditionalOperation { WhenFalse: { } whenFalse } ternary)
                 continue;
 
-            var targetText = assign.Target.Syntax.ToString();
-            var trueText = CudaLoopIndexAnalysis.UnwrapConversion(ternary.WhenTrue).Syntax.ToString();
-            var falseText = CudaLoopIndexAnalysis.UnwrapConversion(whenFalse).Syntax.ToString();
-            if (!string.Equals(targetText, trueText, StringComparison.Ordinal) &&
-                !string.Equals(targetText, falseText, StringComparison.Ordinal))
+            var trueExpr = CudaLoopIndexAnalysis.UnwrapConversion(ternary.WhenTrue);
+            var falseExpr = CudaLoopIndexAnalysis.UnwrapConversion(whenFalse);
+            if (!ArePureEquivalentPlaces(assign.Target, trueExpr) &&
+                !ArePureEquivalentPlaces(assign.Target, falseExpr))
             {
                 continue;
             }
@@ -622,7 +670,7 @@ internal static class CudaLoopPatternAnalyzer
                 ? CudaLoopIndexAnalysis.TryGetRootSymbol(arr.ArrayReference)?.Name
                 : assign.Target is IPropertyReferenceOperation prop
                     ? CudaLoopIndexAnalysis.TryGetRootSymbol(prop.Instance)?.Name
-                    : targetText;
+                    : assign.Target.Syntax.ToString();
 
             rewrites.Add(new CudaLoopRewriteMatch(
                 CudaLoopRewriteKind.ConditionalWrite,
@@ -630,8 +678,107 @@ internal static class CudaLoopPatternAnalyzer
                 targetBase,
                 null,
                 null,
-                $"Assignment '{assign.Syntax}' keeps '{targetText}' unchanged on one branch and can become a conditional write."));
+                $"Assignment '{assign.Syntax}' keeps '{assign.Target.Syntax}' unchanged on one branch and can become a conditional write."));
         }
+    }
+
+    private static bool IsBuiltInPureIndexedPlace(IOperation op)
+    {
+        if (op is IArrayElementReferenceOperation arr)
+            return arr.Indices.All(IsSideEffectFreeExpression);
+
+        if (op is IPropertyReferenceOperation { Property.IsIndexer: true } prop)
+        {
+            var type = prop.Instance?.Type;
+            var builtIn = CudaOriginTracker.IsSpanType(type) || CudaOriginTracker.IsListType(type) ||
+                type?.SpecialType == SpecialType.System_String;
+            return builtIn && prop.Arguments.All(static a => IsSideEffectFreeExpression(a.Value));
+        }
+
+        return false;
+    }
+
+    private static bool ArePureEquivalentPlaces(IOperation left, IOperation right)
+    {
+        if (left is IArrayElementReferenceOperation la && right is IArrayElementReferenceOperation ra)
+        {
+            var ls = CudaLoopIndexAnalysis.TryGetRootSymbol(la.ArrayReference);
+            var rs = CudaLoopIndexAnalysis.TryGetRootSymbol(ra.ArrayReference);
+            return ls is not null && SymbolEqualityComparer.Default.Equals(ls, rs) &&
+                la.Indices.Length == ra.Indices.Length &&
+                IndicesEquivalent(la.Indices, ra.Indices);
+        }
+
+        if (left is IPropertyReferenceOperation { Property.IsIndexer: true } lp &&
+            right is IPropertyReferenceOperation { Property.IsIndexer: true } rp)
+        {
+            var ls = CudaLoopIndexAnalysis.TryGetRootSymbol(lp.Instance);
+            var rs = CudaLoopIndexAnalysis.TryGetRootSymbol(rp.Instance);
+            return ls is not null && SymbolEqualityComparer.Default.Equals(ls, rs) &&
+                lp.Arguments.Length == rp.Arguments.Length &&
+                IndicesEquivalent(lp.Arguments.Select(static a => a.Value).ToImmutableArray(),
+                    rp.Arguments.Select(static a => a.Value).ToImmutableArray());
+        }
+
+        return false;
+    }
+
+    private static bool IndicesEquivalent(ImmutableArray<IOperation> left, ImmutableArray<IOperation> right)
+    {
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (!ArePureExpressionsEqual(left[i], right[i]))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool ArePureExpressionsEqual(IOperation rawA, IOperation rawB)
+    {
+        var a = CudaLoopIndexAnalysis.UnwrapConversion(rawA);
+        var b = CudaLoopIndexAnalysis.UnwrapConversion(rawB);
+        if (!IsSideEffectFreeExpression(a) || !IsSideEffectFreeExpression(b))
+            return false;
+
+        if (CudaLoopIndexAnalysis.TryGetConstantInt64(a, out var ca) &&
+            CudaLoopIndexAnalysis.TryGetConstantInt64(b, out var cb))
+        {
+            return ca == cb;
+        }
+
+        var sa = CudaLoopIndexAnalysis.TryGetRootSymbol(a);
+        var sb = CudaLoopIndexAnalysis.TryGetRootSymbol(b);
+        if (sa is not null && sb is not null)
+            return SymbolEqualityComparer.Default.Equals(sa, sb);
+
+        if (a is IBinaryOperation ba && b is IBinaryOperation bb && ba.OperatorKind == bb.OperatorKind)
+        {
+            return ArePureExpressionsEqual(ba.LeftOperand, bb.LeftOperand) &&
+                ArePureExpressionsEqual(ba.RightOperand, bb.RightOperand);
+        }
+
+        return false;
+    }
+
+    private static bool IsSideEffectFreeExpression(IOperation rawOp)
+    {
+        foreach (var node in rawOp.DescendantsAndSelf())
+        {
+            if (node is IInvocationOperation or IAssignmentOperation or IIncrementOrDecrementOperation or
+                IObjectCreationOperation or IThrowOperation)
+            {
+                return false;
+            }
+
+            if (node is IPropertyReferenceOperation prop && !prop.Property.IsIndexer &&
+                prop.Property.Name is not ("Length" or "LongLength" or "Count" or "Rank"))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool CanFuseLoops(
@@ -642,6 +789,21 @@ internal static class CudaLoopPatternAnalyzer
         out string sharedArrayName)
     {
         sharedArrayName = string.Empty;
+        if (!AreFusionHeadersCompatible(first, firstSummary, second, secondSummary))
+            return false;
+
+        if (HasCrossLoopScalarOrEffectConflict(firstSummary, secondSummary))
+            return false;
+
+        return CheckFusionMemoryPairs(first, firstSummary, second, secondSummary, out sharedArrayName);
+    }
+
+    private static bool AreFusionHeadersCompatible(
+        CudaLoopInductionInfo first,
+        CudaLoopBodySummary firstSummary,
+        CudaLoopInductionInfo second,
+        CudaLoopBodySummary secondSummary)
+    {
         if (!first.IsCanonical || !second.IsCanonical ||
             first.VariableSymbol is null || second.VariableSymbol is null)
         {
@@ -659,27 +821,72 @@ internal static class CudaLoopPatternAnalyzer
 
         var boundsMatch = (first.BoundConstant is not null && first.BoundConstant == second.BoundConstant) ||
             string.Equals(first.BoundText, second.BoundText, StringComparison.Ordinal);
-        if (!boundsMatch)
-            return false;
+        return boundsMatch &&
+            !firstSummary.HasBreak && !firstSummary.HasReturn && !firstSummary.HasGotoOutOfLoop &&
+            !secondSummary.HasBreak && !secondSummary.HasReturn && !secondSummary.HasGotoOutOfLoop;
+    }
 
-        if (firstSummary.HasBreak || firstSummary.HasReturn || firstSummary.HasGotoOutOfLoop ||
-            secondSummary.HasBreak || secondSummary.HasReturn || secondSummary.HasGotoOutOfLoop)
+    private static bool HasCrossLoopScalarOrEffectConflict(
+        CudaLoopBodySummary firstSummary,
+        CudaLoopBodySummary secondSummary)
+    {
+        if (firstSummary.HasUnresolvedMemoryWrite || secondSummary.HasUnresolvedMemoryWrite ||
+            firstSummary.HasThrow || secondSummary.HasThrow ||
+            firstSummary.HasTryCatchInsideLoop || secondSummary.HasTryCatchInsideLoop ||
+            firstSummary.RandomAccesses.Count > 0 || secondSummary.RandomAccesses.Count > 0 ||
+            firstSummary.ListMutatedTargets.Count > 0 || secondSummary.ListMutatedTargets.Count > 0 ||
+            firstSummary.Calls.Any(static c => !c.IsAnalyzedPure) ||
+            secondSummary.Calls.Any(static c => !c.IsAnalyzedPure))
         {
-            return false;
+            return true;
         }
 
-        var firstWrites = firstSummary.MemoryAccesses.Where(static a => a.IsWrite).ToList();
-        var sharedFound = false;
-        foreach (ref var write in CollectionsMarshal.AsSpan(firstWrites))
+        foreach (var (sym, s1) in firstSummary.Scalars)
         {
-            foreach (ref var read in CollectionsMarshal.AsSpan(secondSummary.MemoryAccesses))
+            if (secondSummary.Scalars.TryGetValue(sym, out var s2) && (s1.HasWrite || s2.HasWrite))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool CheckFusionMemoryPairs(
+        CudaLoopInductionInfo first,
+        CudaLoopBodySummary firstSummary,
+        CudaLoopInductionInfo second,
+        CudaLoopBodySummary secondSummary,
+        out string sharedArrayName)
+    {
+        sharedArrayName = string.Empty;
+        var sharedFound = false;
+
+        foreach (ref var a1 in CollectionsMarshal.AsSpan(firstSummary.MemoryAccesses))
+        {
+            foreach (ref var a2 in CollectionsMarshal.AsSpan(secondSummary.MemoryAccesses))
             {
-                if (!SymbolEqualityComparer.Default.Equals(write.BaseSymbol, read.BaseSymbol))
+                if (!a1.IsWrite && !a2.IsWrite)
                     continue;
-                sharedFound = true;
-                sharedArrayName = write.BaseSymbol.Name;
-                if (CudaLoopIndexAnalysis.ReadsLaterStep(
-                        write.Indices, read.Indices, first.VariableSymbol, second.VariableSymbol, first.StepDirection))
+
+                var sameStorage = SymbolEqualityComparer.Default.Equals(a1.BaseSymbol, a2.BaseSymbol);
+                var mayAlias = sameStorage || CudaOriginTracker.CanOriginsAlias(a1.Origin, a2.Origin);
+                if (!mayAlias)
+                    continue;
+
+                if (sameStorage)
+                {
+                    sharedFound = true;
+                    sharedArrayName = a1.BaseSymbol.Name;
+                }
+
+                // Check RAW (first writes, second reads), WAW (both write), and WAR (first reads, second writes).
+                if (a1.IsWrite && CudaLoopIndexAnalysis.ReadsLaterStep(
+                        a1.Indices, a2.Indices, first.VariableSymbol!, second.VariableSymbol!, first.StepDirection))
+                {
+                    return false;
+                }
+
+                if (a2.IsWrite && CudaLoopIndexAnalysis.ReadsLaterStep(
+                        a2.Indices, a1.Indices, second.VariableSymbol!, first.VariableSymbol!, first.StepDirection))
                 {
                     return false;
                 }
@@ -755,9 +962,12 @@ internal static class CudaLoopPatternAnalyzer
         return false;
     }
 
-    private static Dictionary<ISymbol, int> CountSymbolReferencesOutsideUpdate(List<IOperation> statements)
+    private static Dictionary<ISymbol, int> CountSymbolReferencesOutsideUpdate(
+        List<IOperation> statements,
+        out Dictionary<ISymbol, int> updateCounts)
     {
         var counts = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
+        updateCounts = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
         foreach (ref var stmt in CollectionsMarshal.AsSpan(statements))
         {
             var inner = UnwrapPossibleIfSingleBody(stmt, out var cond);
@@ -769,6 +979,7 @@ internal static class CudaLoopPatternAnalyzer
 
             if (TryMatchScalarAccumulation(inner, out var target, out var rhs, out _, out _, out _) && target is not null)
             {
+                updateCounts[target] = updateCounts.GetValueOrDefault(target) + 1;
                 if (rhs is not null)
                     CountReads(rhs, counts);
                 continue;

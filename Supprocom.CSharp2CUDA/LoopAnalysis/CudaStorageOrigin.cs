@@ -11,4 +11,5 @@ internal sealed record CudaStorageOrigin(
     int AllocationId,
     int? SwapGroupId,
     ISymbol? KnownLengthSymbol,
-    long? KnownLengthConstant);
+    long? KnownLengthConstant,
+    bool IsEscaped = false);

@@ -12,4 +12,5 @@ internal sealed record CudaMemoryAccess(
     ImmutableArray<CudaLoopIndexExpression> Indices,
     int SourceLine,
     string SyntaxText,
-    IOperation Operation);
+    IOperation Operation,
+    int SequenceIndex = 0);

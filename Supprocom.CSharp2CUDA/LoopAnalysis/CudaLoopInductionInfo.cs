@@ -26,4 +26,6 @@ internal sealed record CudaLoopInductionInfo(
     bool IsInductionVariableMutated,
     CudaLoopCollectionKind CollectionKind,
     ISymbol? CollectionSymbol,
-    string? CollectionName);
+    string? CollectionName,
+    IOperation? StartOperation = null,
+    IOperation? BoundOperation = null);

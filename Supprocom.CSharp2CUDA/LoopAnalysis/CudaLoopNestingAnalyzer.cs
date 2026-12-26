@@ -151,7 +151,7 @@ internal static class CudaLoopNestingAnalyzer
             return null;
         }
 
-        if (!IsSafeToInterchange(inner.Induction, innerSummary))
+        if (!IsSafeToInterchange(inner, innerSummary))
             return null;
 
         return new CudaLoopInterchangeHint(
@@ -162,10 +162,23 @@ internal static class CudaLoopNestingAnalyzer
             Reason: $"Swapping outer '{outer.Induction.VariableName}' and inner '{inner.Induction.VariableName}' removes cooperative waits between outer steps.");
     }
 
-    private static bool IsSafeToInterchange(CudaLoopInductionInfo innerInduction, CudaLoopBodySummary innerSummary)
+    private static bool IsSafeToInterchange(CudaLoopInfo inner, CudaLoopBodySummary innerSummary)
     {
-        if (innerInduction.VariableSymbol is null)
+        if (inner.Induction.VariableSymbol is null || inner.ExceptionRound != CudaExceptionRoundKind.None)
             return false;
+
+        if (innerSummary.HasBreak || innerSummary.HasReturn || innerSummary.HasGotoOutOfLoop ||
+            innerSummary.HasThrow || innerSummary.HasTryCatchInsideLoop || innerSummary.HasUnresolvedMemoryWrite ||
+            innerSummary.RandomAccesses.Count > 0 || innerSummary.ListMutatedTargets.Count > 0)
+        {
+            return false;
+        }
+
+        if (innerSummary.Scalars.Values.Any(static s => s.HasWrite) ||
+            innerSummary.Calls.Any(static c => !c.IsAnalyzedPure))
+        {
+            return false;
+        }
 
         var writes = innerSummary.MemoryAccesses.Where(static a => a.IsWrite).ToList();
         if (writes.Count == 0)
@@ -196,9 +209,24 @@ internal static class CudaLoopNestingAnalyzer
     {
         if (outerVar is null)
             return false;
-        if (SymbolEqualityComparer.Default.Equals(inner.BoundSymbol, outerVar))
+        if (ReferencesVariable(inner.StartOperation, outerVar) || ReferencesVariable(inner.BoundOperation, outerVar))
             return true;
-        return inner.BoundText is not null &&
-            string.Equals(inner.BoundText, outerVar.Name, StringComparison.Ordinal);
+        return SymbolEqualityComparer.Default.Equals(inner.BoundSymbol, outerVar);
+    }
+
+    private static bool ReferencesVariable(IOperation? root, ISymbol target)
+    {
+        if (root is null)
+            return false;
+
+        foreach (var node in root.DescendantsAndSelf())
+        {
+            if (node is ILocalReferenceOperation local && SymbolEqualityComparer.Default.Equals(local.Local, target))
+                return true;
+            if (node is IParameterReferenceOperation param && SymbolEqualityComparer.Default.Equals(param.Parameter, target))
+                return true;
+        }
+
+        return false;
     }
 }

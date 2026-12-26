@@ -240,10 +240,10 @@ public sealed class CudaLoopAnalysisTests
                 return now;
             }
 
-            public static void Interchangeable(double[] a, int n, int steps)
+            public static void Interchangeable(double[] a, int steps)
             {
                 for (int t = 0; t < steps; t++)
-                    for (int i = 0; i < n; i++)
+                    for (int i = 0; i < a.Length; i++)
                         a[i] = a[i] * 2 + t;
             }
         }
@@ -618,6 +618,384 @@ public sealed class CudaLoopAnalysisTests
             {
                 for (int i = 0; i < src.Length; i++)
                     last = src[i];
+            }
+        }
+        """;
+
+    private const string ReviewBlockersSource = """
+        using System;
+        using System.Threading;
+
+        namespace Sample;
+
+        public sealed class Box
+        {
+            public double[] Data = [];
+        }
+
+        public static class ReviewBlockers
+        {
+            private static double[]? s_leaked;
+            private static int[] s_arr = new int[8];
+            private static int[]? s_leakedInt;
+
+            public static void ReassignLocalToParam(double[] dst, int n)
+            {
+                var a = new double[n];
+                a = dst;
+                for (int i = 1; i < n; i++)
+                    a[i] = dst[i - 1];
+            }
+
+            public static void PreLoopStaticEscape(double[] dst, int n)
+            {
+                var map = new double[n];
+                s_leaked = map;
+                for (int i = 1; i < n; i++)
+                    map[i] = dst[i - 1];
+            }
+
+            public static double[] ReassignBeforeTempSwap(int n, int steps)
+            {
+                var now = new double[n];
+                var next = new double[n];
+                now = next;
+                for (int t = 0; t < steps; t++)
+                {
+                    for (int i = 1; i < n - 1; i++)
+                        next[i] = now[i - 1];
+                    var old = now;
+                    now = next;
+                    next = old;
+                }
+                return now;
+            }
+
+            public static double[] AliasBeforeTupleSwap(int n, int steps)
+            {
+                var now = new double[n];
+                var next = new double[n];
+                var alias = now;
+                for (int t = 0; t < steps; t++)
+                {
+                    for (int i = 1; i < n - 1; i++)
+                        next[i] = alias[i - 1];
+                    (now, next) = (next, now);
+                }
+                return now;
+            }
+
+            public static void CrossTypeSpanAliasing(Span<byte> dst, ReadOnlySpan<double> src)
+            {
+                for (int i = 0; i < dst.Length; i++)
+                    dst[i] = (byte)src[i];
+            }
+
+            public static void HelperWritesViaAlias(int[] dst)
+            {
+                for (int i = 0; i < dst.Length; i++)
+                    WriteViaAlias(dst, i);
+            }
+
+            private static void WriteViaAlias(int[] a, int i)
+            {
+                var b = a;
+                b[0] = i;
+            }
+
+            public static int HelperWritesRefParam(int[] vals)
+            {
+                int s = 0;
+                for (int i = 0; i < vals.Length; i++)
+                    Inc(ref s);
+                return s;
+            }
+
+            private static void Inc(ref int s) => s++;
+
+            public static int[] HelperSpanIndexerThrows(int[] vals)
+            {
+                var map = new int[vals.Length];
+                ReadOnlySpan<int> view = vals;
+                for (int i = 0; i < vals.Length; i++)
+                    map[i] = ReadSpan(vals, i);
+                return map;
+            }
+
+            private static int ReadSpan(ReadOnlySpan<int> s, int i) => s[i];
+
+            public static void HelperWritesStaticArray(int[] vals)
+            {
+                for (int i = 0; i < vals.Length; i++)
+                    WriteStaticArr(i);
+            }
+
+            private static void WriteStaticArr(int i) => s_arr[0] = i;
+
+            public static void MathDivRemInLoop(int[] dst, int[] vals)
+            {
+                for (int i = 0; i < vals.Length; i++)
+                    dst[i] = Math.DivRem(100, vals[i], out _);
+            }
+
+            public static void MemoryBarrierInLoop(int[] dst)
+            {
+                for (int i = 0; i < dst.Length; i++)
+                {
+                    Interlocked.MemoryBarrier();
+                    dst[i] = i;
+                }
+            }
+
+            public static void RefLocalToArray(double[] dst)
+            {
+                for (int i = 1; i < dst.Length; i++)
+                {
+                    ref double cur = ref dst[i];
+                    cur = dst[i - 1] + 1;
+                }
+            }
+
+            public static double RefLocalToScalar(double[] v)
+            {
+                double sum = 0;
+                for (int i = 0; i < v.Length; i++)
+                {
+                    ref double s = ref sum;
+                    s += v[i];
+                }
+                return sum;
+            }
+
+            public static unsafe void PointerWriteInLoop(double* p, double[] a)
+            {
+                for (int i = 0; i < a.Length; i++)
+                    *p += a[i];
+            }
+
+            public static void FieldHostedArrayWrite(Box box)
+            {
+                for (int i = 1; i < box.Data.Length; i++)
+                    box.Data[i] = box.Data[i - 1];
+            }
+
+            public static void JaggedArrayWrite(int[][] a, int j)
+            {
+                for (int i = 0; i < a.Length; i++)
+                    a[i][j] = 1;
+            }
+
+            public static void SpanSliceLengthNotCopied(int[] arr)
+            {
+                var s = arr.AsSpan(1);
+                for (int i = 0; i < arr.Length; i++)
+                    s[i] = 1;
+            }
+
+            public static void MutatedArrayLocalInBounds(int[] a, int[] shortArr, int[] dst)
+            {
+                for (int i = 0; i < a.Length; i++)
+                {
+                    a = shortArr;
+                    dst[i] = a[i];
+                }
+            }
+
+            public static void HugeStepOverflowNotInBounds(int[] arr)
+            {
+                for (int i = 0; i < arr.Length; i += 1_500_000_000)
+                    arr[i] = 1;
+            }
+
+            public static void NonConstantStepNotAscending(int[] dst, int n, int step)
+            {
+                for (int i = 0; i < n; i += step)
+                    dst[i] = i;
+            }
+
+            public static void SameArrayDirectWriteIndirectRead(int[] a, int[] idx)
+            {
+                for (int i = 0; i < a.Length; i++)
+                    a[i] = a[idx[i]] + 1;
+            }
+
+            public static double MixedSumAndProduct(double[] values)
+            {
+                double total = 0;
+                for (int i = 0; i < values.Length; i++)
+                {
+                    total += values[i];
+                    total *= 0.9;
+                }
+                return total;
+            }
+
+            public static void RowMajorInclusiveBound(int[] map, int size)
+            {
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x <= size; x++)
+                        map[y * size + x] = 1;
+            }
+
+            public static void RowMajorNegativeStart(int[] map, int size)
+            {
+                for (int y = 0; y < size; y++)
+                    for (int x = -1; x < size; x++)
+                        map[y * size + x] = 1;
+            }
+
+            public static void RowMajorNonSquareUnchecked(int[] map, int h, int w, int stride)
+            {
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                        map[y * stride + x] = 1;
+            }
+
+            public static void PreLoopStaticEscapeException(int[] vals)
+            {
+                var map = new int[vals.Length];
+                s_leakedInt = map;
+                for (int i = 0; i < vals.Length; i++)
+                    map[i] = 100 / vals[i];
+            }
+
+            public static int[] CatchReadsSpanAlias(int[] vals)
+            {
+                var map = new int[vals.Length];
+                var view = map.AsSpan();
+                try
+                {
+                    for (int i = 0; i < vals.Length; i++)
+                        map[i] = 100 / vals[i];
+                }
+                catch
+                {
+                    view[0] = -1;
+                }
+                return map;
+            }
+
+            public static void TupleEscapeInLoop(int[] vals)
+            {
+                var map = new int[vals.Length];
+                int dummy;
+                for (int i = 0; i < vals.Length; i++)
+                {
+                    (s_leakedInt, dummy) = (map, i);
+                    map[i] = 100 / vals[i] + dummy;
+                }
+            }
+
+            public static void FusionNegativeWar(int[] a, int[] b, int n)
+            {
+                for (int i = 0; i < n; i++)
+                    b[i] = a[i + 1];
+                for (int i = 0; i < n; i++)
+                    a[i] = i;
+            }
+
+            public static void FusionNegativeScalarDep(int[] a, int[] b, int n)
+            {
+                int s = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    a[i] = i;
+                    s += i;
+                }
+                for (int i = 0; i < n; i++)
+                    b[i] = a[i] + s;
+            }
+
+            public static int FissionNegativeTaintedTemp(int[] a, int n)
+            {
+                int s = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    var t = s;
+                    a[i] = t;
+                    s += i;
+                }
+                return s;
+            }
+
+            public static void ScratchNegativeSameLineReadBeforeWrite(double[] dst, int n, int k)
+            {
+                var scratch = new double[k];
+                for (int i = 0; i < n; i++)
+                {
+                    dst[i] = scratch[0]; scratch[0] = i;
+                }
+            }
+
+            public static void ScratchNegativeReadOnlyInnerLoop(double[] dst, int n, int k)
+            {
+                var scratch = new double[k];
+                for (int i = 0; i < n; i++)
+                {
+                    for (int j = 0; j < k; j++)
+                        dst[i] += scratch[j];
+                    scratch[0] = 1;
+                }
+            }
+
+            public static void ScratchNegativeConditionalFill(double[] dst, int n, int k, bool cond)
+            {
+                var scratch = new double[k];
+                for (int i = 0; i < n; i++)
+                {
+                    if (cond)
+                    {
+                        for (int j = 0; j < k; j++)
+                            scratch[j] = i;
+                    }
+                    dst[i] = scratch[0];
+                }
+            }
+
+            private static int NextIdx() => 0;
+
+            public static void ConditionalWriteNegativeSideEffectIndex(double[] a, double t)
+            {
+                for (int i = 0; i < a.Length; i++)
+                    a[NextIdx()] = a[NextIdx()] > t ? t : a[NextIdx()];
+            }
+
+            public static void TriangularBound(double[,] r, int n)
+            {
+                for (int i = 0; i < n; i++)
+                    for (int j = 0; j < n - i; j++)
+                        r[i, j] = 1;
+            }
+
+            public static void TriangularStart(double[,] r, int n)
+            {
+                for (int i = 0; i < n; i++)
+                    for (int j = i; j < n; j++)
+                        r[i, j] = 1;
+            }
+
+            public static void InterchangeNegativeExceptionRound(double[] a, int n, int steps)
+            {
+                for (int t = 0; t < steps; t++)
+                    for (int i = 0; i < n; i++)
+                        a[i] = a[i] * 2 + t;
+            }
+
+            public static void InterchangeNegativeScalarWrite(double[] a, int steps, ref int s)
+            {
+                for (int t = 0; t < steps; t++)
+                    for (int i = 0; i < a.Length; i++)
+                    {
+                        a[i] = a[i] * 2 + t;
+                        s += 1;
+                    }
+            }
+
+            public static void InterchangeNegativeSharedRng(double[] a, int steps, Random rng)
+            {
+                for (int t = 0; t < steps; t++)
+                    for (int i = 0; i < a.Length; i++)
+                        a[i] = a[i] + rng.Next();
             }
         }
         """;
@@ -1062,7 +1440,9 @@ public sealed class CudaLoopAnalysisTests
             var tLoop = Only(result.TopLevelLoops);
             var iLoop = Only(tLoop.ChildLoops);
             Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, tLoop.Verdict);
-            Assert.Equal(CudaLoopVerdict.ProvenIndependent, iLoop.Verdict);
+            Assert.True(
+                iLoop.Verdict == CudaLoopVerdict.ProvenIndependent,
+                $"{methodName}: verdict={iLoop.Verdict}, reasons={string.Join(" | ", iLoop.Reasons.Select(static r => $"{r.Kind}:{r.Message}"))}");
             Assert.Equal(CudaLoopExecutionMode.Parallel, iLoop.ExecutionMode);
             Assert.True(tLoop.Nesting.RequiresCooperativeWait);
             Assert.True(result.NeedsCooperativeKernel);
@@ -1176,6 +1556,86 @@ public sealed class CudaLoopAnalysisTests
         Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, Only(Analyze(RewritesSource, "InstanceFieldWrite").TopLevelLoops).Verdict);
     }
 
+
+    [Fact]
+    public void Blocker1OriginTrackerCounterexamples()
+    {
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "ReassignLocalToParam").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "PreLoopStaticEscape").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Only(Analyze(ReviewBlockersSource, "ReassignBeforeTempSwap").TopLevelLoops).ChildLoops).Verdict);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Only(Analyze(ReviewBlockersSource, "AliasBeforeTupleSwap").TopLevelLoops).ChildLoops).Verdict);
+        var crossSpan = Only(Analyze(ReviewBlockersSource, "CrossTypeSpanAliasing").TopLevelLoops);
+        Assert.Equal(CudaLoopVerdict.PossibleNotProven, crossSpan.Verdict);
+        Assert.Contains(crossSpan.Reasons, static r => r.Kind == CudaLoopReasonKind.SpanMayOverlap);
+    }
+
+    [Fact]
+    public void Blocker2HelperInspectorCounterexamples()
+    {
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "HelperWritesViaAlias").TopLevelLoops).Verdict);
+        var incAny = Only(Analyze(ReviewBlockersSource, "HelperWritesRefParam", [new("i", CudaLoopOrderKind.Any)]).TopLevelLoops);
+        Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, incAny.Verdict);
+        Assert.Equal(CudaLoopDiagnosticKind.Cs2Cuda054OverrideConflict, incAny.DiagnosticKind);
+        Assert.Equal(CudaExceptionRoundKind.OneRoundNonEscapingWrites, Only(Analyze(ReviewBlockersSource, "HelperSpanIndexerThrows").TopLevelLoops).ExceptionRound);
+        Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, Only(Analyze(ReviewBlockersSource, "HelperWritesStaticArray").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaExceptionRoundKind.None, Only(Analyze(ReviewBlockersSource, "MathDivRemInLoop").TopLevelLoops).ExceptionRound);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "MemoryBarrierInLoop").TopLevelLoops).Verdict);
+    }
+
+    [Fact]
+    public void Blocker3RefPointerJaggedBoundsCounterexamples()
+    {
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "RefLocalToArray").TopLevelLoops).Verdict);
+        Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, Only(Analyze(ReviewBlockersSource, "RefLocalToScalar").TopLevelLoops).Verdict);
+        Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, Only(Analyze(ReviewBlockersSource, "PointerWriteInLoop").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "FieldHostedArrayWrite").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "JaggedArrayWrite").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaExceptionRoundKind.None, Only(Analyze(ReviewBlockersSource, "SpanSliceLengthNotCopied").TopLevelLoops).ExceptionRound);
+        Assert.NotEqual(CudaExceptionRoundKind.None, Only(Analyze(ReviewBlockersSource, "MutatedArrayLocalInBounds").TopLevelLoops).ExceptionRound);
+        Assert.NotEqual(CudaExceptionRoundKind.None, Only(Analyze(ReviewBlockersSource, "HugeStepOverflowNotInBounds").TopLevelLoops).ExceptionRound);
+        Assert.False(Only(Analyze(ReviewBlockersSource, "NonConstantStepNotAscending").TopLevelLoops).Induction.IsCanonical);
+    }
+
+    [Fact]
+    public void Blocker4DependenceAndRowMajorCounterexamples()
+    {
+        Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, Only(Analyze(ReviewBlockersSource, "SameArrayDirectWriteIndirectRead").TopLevelLoops).Verdict);
+        var mixedAny = Only(Analyze(ReviewBlockersSource, "MixedSumAndProduct", [new("i", CudaLoopOrderKind.Any)]).TopLevelLoops);
+        Assert.Equal(CudaLoopDiagnosticKind.Cs2Cuda054OverrideConflict, mixedAny.DiagnosticKind);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "RowMajorInclusiveBound").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "RowMajorNegativeStart").TopLevelLoops).Verdict);
+        Assert.NotEqual(CudaLoopVerdict.ProvenIndependent, Only(Analyze(ReviewBlockersSource, "RowMajorNonSquareUnchecked").TopLevelLoops).Verdict);
+    }
+
+    [Fact]
+    public void Blocker5ExceptionEscapeCounterexamples()
+    {
+        Assert.NotEqual(CudaExceptionRoundKind.OneRoundNonEscapingWrites, Only(Analyze(ReviewBlockersSource, "PreLoopStaticEscapeException").TopLevelLoops).ExceptionRound);
+        Assert.NotEqual(CudaExceptionRoundKind.OneRoundNonEscapingWrites, Only(Analyze(ReviewBlockersSource, "CatchReadsSpanAlias").TopLevelLoops).ExceptionRound);
+        Assert.NotEqual(CudaExceptionRoundKind.OneRoundNonEscapingWrites, Only(Analyze(ReviewBlockersSource, "TupleEscapeInLoop").TopLevelLoops).ExceptionRound);
+    }
+
+    [Fact]
+    public void Blocker6PatternRewriteCounterexamples()
+    {
+        Assert.DoesNotContain(Analyze(ReviewBlockersSource, "FusionNegativeWar").CrossLoopRewrites, static r => r.Kind == CudaLoopRewriteKind.LoopFusion);
+        Assert.DoesNotContain(Analyze(ReviewBlockersSource, "FusionNegativeScalarDep").CrossLoopRewrites, static r => r.Kind == CudaLoopRewriteKind.LoopFusion);
+        Assert.DoesNotContain(Only(Analyze(ReviewBlockersSource, "FissionNegativeTaintedTemp").TopLevelLoops).Rewrites, static r => r.Kind == CudaLoopRewriteKind.LoopFission);
+        Assert.DoesNotContain(Only(Analyze(ReviewBlockersSource, "ScratchNegativeSameLineReadBeforeWrite").TopLevelLoops).Rewrites, static r => r.Kind == CudaLoopRewriteKind.ScratchPrivatization);
+        Assert.DoesNotContain(Only(Analyze(ReviewBlockersSource, "ScratchNegativeReadOnlyInnerLoop").TopLevelLoops).Rewrites, static r => r.Kind == CudaLoopRewriteKind.ScratchPrivatization);
+        Assert.DoesNotContain(Only(Analyze(ReviewBlockersSource, "ScratchNegativeConditionalFill").TopLevelLoops).Rewrites, static r => r.Kind == CudaLoopRewriteKind.ScratchPrivatization);
+        Assert.DoesNotContain(Only(Analyze(ReviewBlockersSource, "ConditionalWriteNegativeSideEffectIndex").TopLevelLoops).Rewrites, static r => r.Kind == CudaLoopRewriteKind.ConditionalWrite);
+    }
+
+    [Fact]
+    public void Blockers7And8NestingAndInterchangeCounterexamples()
+    {
+        Assert.DoesNotContain("j", Only(Analyze(ReviewBlockersSource, "TriangularBound").TopLevelLoops).Nesting.CollapsibleChain, StringComparer.Ordinal);
+        Assert.DoesNotContain("j", Only(Analyze(ReviewBlockersSource, "TriangularStart").TopLevelLoops).Nesting.CollapsibleChain, StringComparer.Ordinal);
+        Assert.Null(Only(Analyze(ReviewBlockersSource, "InterchangeNegativeExceptionRound").TopLevelLoops).Nesting.InterchangeHint);
+        Assert.Null(Only(Analyze(ReviewBlockersSource, "InterchangeNegativeScalarWrite").TopLevelLoops).Nesting.InterchangeHint);
+        Assert.Null(Only(Analyze(ReviewBlockersSource, "InterchangeNegativeSharedRng").TopLevelLoops).Nesting.InterchangeHint);
+    }
 
     private static T Only<T>(ImmutableArray<T> items)
     {

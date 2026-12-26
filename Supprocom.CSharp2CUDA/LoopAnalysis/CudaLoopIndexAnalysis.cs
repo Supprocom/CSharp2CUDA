@@ -101,9 +101,8 @@ internal static class CudaLoopIndexAnalysis
         if (IsInvariantExpression(index, currentInductionVar, outerInductionVars, mutatedInLoop))
         {
             var invSymbol = TryGetRootSymbol(index);
-            var key = invSymbol?.Name ?? text;
             return new CudaLoopIndexExpression(
-                CudaLoopIndexKind.Invariant, invSymbol, 0, 0, null, null, null, key, [], text);
+                CudaLoopIndexKind.Invariant, invSymbol, 0, 0, null, null, null, invSymbol?.Name, [], text);
         }
 
         return new CudaLoopIndexExpression(
@@ -129,8 +128,7 @@ internal static class CudaLoopIndexAnalysis
     public static bool IsWriteInjective(
         ImmutableArray<CudaLoopIndexExpression> indices,
         ISymbol? inductionVar,
-        IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> loopBoundsByVar)
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar)
     {
         if (inductionVar is null || indices.Length == 0)
             return false;
@@ -145,7 +143,7 @@ internal static class CudaLoopIndexAnalysis
             }
 
             if (index.Kind == CudaLoopIndexKind.RowMajor &&
-                IsRowMajorInjective(index, inductionVar, outerInductionVars, loopBoundsByVar))
+                IsRowMajorInjective(index, inductionVar, loopRangesByVar))
             {
                 return true;
             }
@@ -237,7 +235,8 @@ internal static class CudaLoopIndexAnalysis
         return a.Kind switch
         {
             CudaLoopIndexKind.Constant => a.ConstantValue == b.ConstantValue,
-            CudaLoopIndexKind.Invariant => string.Equals(a.InvariantKey, b.InvariantKey, StringComparison.Ordinal) &&
+            CudaLoopIndexKind.Invariant => a.InvariantKey is not null &&
+                string.Equals(a.InvariantKey, b.InvariantKey, StringComparison.Ordinal) &&
                 (a.InductionVariable is null || SymbolEqualityComparer.Default.Equals(a.InductionVariable, b.InductionVariable)),
             CudaLoopIndexKind.Affine => SymbolEqualityComparer.Default.Equals(a.InductionVariable, b.InductionVariable) &&
                 a.Multiplier == b.Multiplier &&
@@ -253,26 +252,36 @@ internal static class CudaLoopIndexAnalysis
     private static bool IsRowMajorInjective(
         CudaLoopIndexExpression index,
         ISymbol inductionVar,
-        IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> loopBoundsByVar)
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar)
     {
-        if (SymbolEqualityComparer.Default.Equals(index.SecondaryVariable, inductionVar))
-            return true;
-
-        if (!SymbolEqualityComparer.Default.Equals(index.InductionVariable, inductionVar))
+        if (index.InductionVariable is null || index.SecondaryVariable is null || index.StrideSymbol is null)
             return false;
 
-        if (index.SecondaryVariable is null || index.StrideSymbol is null)
-            return false;
-
-        if (loopBoundsByVar.TryGetValue(index.SecondaryVariable, out var innerBound) &&
-            SymbolEqualityComparer.Default.Equals(innerBound, index.StrideSymbol))
+        if (!loopRangesByVar.TryGetValue(index.InductionVariable, out var outerRange) ||
+            !loopRangesByVar.TryGetValue(index.SecondaryVariable, out var innerRange))
         {
-            return true;
+            return false;
         }
 
-        return outerInductionVars.Contains(index.InductionVariable, SymbolEqualityComparer.Default);
+        if (!IsZeroBasedExclusiveUnitRange(outerRange) || !IsZeroBasedExclusiveUnitRange(innerRange))
+            return false;
+
+        if (!SymbolEqualityComparer.Default.Equals(innerRange.BoundSymbol, index.StrideSymbol))
+            return false;
+
+        var overflowSafe = index.IsWide64Bit ||
+            SymbolEqualityComparer.Default.Equals(outerRange.BoundSymbol, index.StrideSymbol);
+        if (!overflowSafe)
+            return false;
+
+        return SymbolEqualityComparer.Default.Equals(index.SecondaryVariable, inductionVar) ||
+            SymbolEqualityComparer.Default.Equals(index.InductionVariable, inductionVar);
     }
+
+    private static bool IsZeroBasedExclusiveUnitRange(CudaLoopRangeInfo range) =>
+        range.StartConstant == 0 &&
+        range.BoundKind == CudaLoopBoundKind.LessThan &&
+        range.StepConstant == 1;
 
     private static bool IsOuterOrInvariant(
         CudaLoopIndexExpression read,
@@ -336,8 +345,9 @@ internal static class CudaLoopIndexAnalysis
         if (rowVar is null || stride is null || SymbolEqualityComparer.Default.Equals(rowVar, addendSymbol))
             return false;
 
+        var isWide64 = mul.Type?.SpecialType is SpecialType.System_Int64 or SpecialType.System_UInt64;
         result = new CudaLoopIndexExpression(
-            CudaLoopIndexKind.RowMajor, rowVar, 1, 0, addendSymbol, stride, null, null, [], text);
+            CudaLoopIndexKind.RowMajor, rowVar, 1, 0, addendSymbol, stride, null, null, [], text, isWide64);
         return true;
     }
 

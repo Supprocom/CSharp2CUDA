@@ -111,7 +111,7 @@ internal static class CudaLoopAnalyzer
         var allLoopOps = methodBody.DescendantsAndSelf().OfType<ILoopOperation>().ToList();
         var loopVarCounts = CountLoopVariableNames(allLoopOps, method);
         var duplicateConflicts = FindDuplicateConflicts(requests, loopVarCounts);
-        var boundsByVar = BuildBoundsByVar(allLoopOps, method);
+        var rangesByVar = BuildRangesByVar(allLoopOps, method);
         var loopData = new Dictionary<ILoopOperation, (CudaLoopInductionInfo Induction, CudaLoopBodySummary Summary)>();
         var summariesByOp = new Dictionary<ILoopOperation, CudaLoopBodySummary>();
         var topLevelOps = CollectTopLevelLoops(methodBody);
@@ -126,7 +126,7 @@ internal static class CudaLoopAnalyzer
                 compilation,
                 originTracker,
                 [],
-                boundsByVar,
+                rangesByVar,
                 requests,
                 loopVarCounts,
                 loopData,
@@ -165,7 +165,7 @@ internal static class CudaLoopAnalyzer
         RoslynCompilation compilation,
         CudaOriginTracker originTracker,
         ImmutableArray<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> boundsByVar,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> rangesByVar,
         IReadOnlyList<CudaLoopOrderRequest> requests,
         IReadOnlyDictionary<string, int> loopVarCounts,
         IDictionary<ILoopOperation, (CudaLoopInductionInfo Induction, CudaLoopBodySummary Summary)> loopData,
@@ -191,10 +191,10 @@ internal static class CudaLoopAnalyzer
 
         var childInfos = AnalyzeChildLoops(
             summary.DirectChildLoops, method, methodBody, compilation, originTracker,
-            nextOuter, boundsByVar, requests, loopVarCounts, loopData, summariesByOp);
+            nextOuter, rangesByVar, requests, loopVarCounts, loopData, summariesByOp);
 
         return EvaluateLoopInfo(
-            loop, methodBody, originTracker, outerInductionVars, scopeVars, boundsByVar,
+            loop, methodBody, originTracker, outerInductionVars, scopeVars, rangesByVar,
             induction, summary, requestedOrder, hasDuplicate, hasDuplicateConflict, childInfos);
     }
 
@@ -204,7 +204,7 @@ internal static class CudaLoopAnalyzer
         CudaOriginTracker originTracker,
         ImmutableArray<ISymbol> outerInductionVars,
         ImmutableArray<ISymbol> scopeVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> boundsByVar,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> rangesByVar,
         CudaLoopInductionInfo induction,
         CudaLoopBodySummary summary,
         CudaLoopOrderKind requestedOrder,
@@ -214,13 +214,12 @@ internal static class CudaLoopAnalyzer
     {
         var patterns = CudaLoopPatternAnalyzer.DetectPatterns(loop, induction, summary, isInsideParallelOuterLoop: false);
         var rewrites = CudaLoopPatternAnalyzer.DetectLoopLocalRewrites(
-            loop, methodBody, induction, summary, originTracker, scopeVars, boundsByVar);
+            loop, methodBody, induction, summary, originTracker, rangesByVar);
         var dependence = CudaLoopDependenceAnalyzer.Analyze(
             induction,
             summary,
-            originTracker,
             outerInductionVars,
-            boundsByVar,
+            rangesByVar,
             patterns,
             requestedOrder,
             hasDuplicateConflict,
@@ -261,7 +260,7 @@ internal static class CudaLoopAnalyzer
         RoslynCompilation compilation,
         CudaOriginTracker originTracker,
         ImmutableArray<ISymbol> nextOuter,
-        IReadOnlyDictionary<ISymbol, ISymbol?> boundsByVar,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> rangesByVar,
         IReadOnlyList<CudaLoopOrderRequest> requests,
         IReadOnlyDictionary<string, int> loopVarCounts,
         IDictionary<ILoopOperation, (CudaLoopInductionInfo Induction, CudaLoopBodySummary Summary)> loopData,
@@ -277,7 +276,7 @@ internal static class CudaLoopAnalyzer
                 compilation,
                 originTracker,
                 nextOuter,
-                boundsByVar,
+                rangesByVar,
                 requests,
                 loopVarCounts,
                 loopData,
@@ -320,14 +319,14 @@ internal static class CudaLoopAnalyzer
         return result.ToImmutable();
     }
 
-    private static Dictionary<ISymbol, ISymbol?> BuildBoundsByVar(List<ILoopOperation> loops, IMethodSymbol method)
+    private static Dictionary<ISymbol, CudaLoopRangeInfo> BuildRangesByVar(List<ILoopOperation> loops, IMethodSymbol method)
     {
-        var map = new Dictionary<ISymbol, ISymbol?>(SymbolEqualityComparer.Default);
+        var map = new Dictionary<ISymbol, CudaLoopRangeInfo>(SymbolEqualityComparer.Default);
         foreach (ref var loop in CollectionsMarshal.AsSpan(loops))
         {
             var ind = TryGetHeaderInduction(loop, method);
             if (ind.VariableSymbol is not null && !map.ContainsKey(ind.VariableSymbol))
-                map[ind.VariableSymbol] = ind.BoundSymbol;
+                map[ind.VariableSymbol] = new CudaLoopRangeInfo(ind.StartConstant, ind.BoundKind, ind.StepConstant, ind.BoundSymbol);
         }
 
         return map;

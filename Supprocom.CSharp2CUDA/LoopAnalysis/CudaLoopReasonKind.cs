@@ -16,5 +16,6 @@ internal enum CudaLoopReasonKind
     UnanalyzedCall = 11,
     SelfArrayDependence = 12,
     NonCanonicalLoop = 13,
-    DuplicateLoopVariable = 14
+    DuplicateLoopVariable = 14,
+    UnresolvedMemoryAccess = 15
 }

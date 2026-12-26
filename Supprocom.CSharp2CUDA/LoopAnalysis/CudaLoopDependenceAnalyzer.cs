@@ -9,9 +9,8 @@ internal static class CudaLoopDependenceAnalyzer
     public static CudaLoopDependenceResult Analyze(
         CudaLoopInductionInfo induction,
         CudaLoopBodySummary summary,
-        CudaOriginTracker originTracker,
         IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> loopBoundsByVar,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar,
         ImmutableArray<CudaKnownPatternMatch> patterns,
         CudaLoopOrderKind requestedOrder,
         bool hasDuplicateVariableConflict,
@@ -22,7 +21,8 @@ internal static class CudaLoopDependenceAnalyzer
         CheckInductionAndExits(induction, summary, reasons);
         CheckRandomAccesses(summary, reasons);
         CheckScalarDependencies(induction, summary, reasons);
-        CheckMemoryAccesses(induction, summary, outerInductionVars, loopBoundsByVar, reasons);
+        CheckMemoryAccesses(induction, summary, outerInductionVars, loopRangesByVar, reasons);
+        CheckUnresolvedAccesses(induction, summary, reasons);
         CheckCalls(summary, reasons);
 
         var reasonList = reasons.ToImmutable();
@@ -226,19 +226,34 @@ internal static class CudaLoopDependenceAnalyzer
             return false;
 
         var fpSumSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var fpSumCounts = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
+        var disqualifiedSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
         foreach (var pattern in patterns)
         {
+            if (pattern.TargetSymbol is null)
+                continue;
+
             if (pattern.Kind is CudaKnownPatternKind.FloatingPointSum or
                 CudaKnownPatternKind.FloatingPointDotProduct or
-                CudaKnownPatternKind.FloatingPointRunningTotal &&
-                pattern.TargetSymbol is not null)
+                CudaKnownPatternKind.FloatingPointRunningTotal)
             {
                 fpSumSymbols.Add(pattern.TargetSymbol);
+                fpSumCounts[pattern.TargetSymbol] = fpSumCounts.GetValueOrDefault(pattern.TargetSymbol) + 1;
+            }
+            else if (pattern.Kind == CudaKnownPatternKind.FloatingPointProduct)
+            {
+                disqualifiedSymbols.Add(pattern.TargetSymbol);
             }
         }
 
         if (fpSumSymbols.Count == 0)
             return false;
+
+        foreach (var sym in fpSumSymbols)
+        {
+            if (disqualifiedSymbols.Contains(sym) || fpSumCounts.GetValueOrDefault(sym) != 1)
+                return false;
+        }
 
         var hasOtherDependency = false;
         foreach (var reason in reasons)
@@ -436,7 +451,7 @@ internal static class CudaLoopDependenceAnalyzer
         CudaLoopInductionInfo induction,
         CudaLoopBodySummary summary,
         IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> loopBoundsByVar,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar,
         ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
     {
         var loopVar = induction.VariableName ?? "<loop>";
@@ -447,7 +462,7 @@ internal static class CudaLoopDependenceAnalyzer
             if (write.Origin.Kind == CudaStorageOriginKind.LocalAllocationInsideLoop)
                 continue;
 
-            CheckSingleWriteInjectivity(induction, loopVar, write, outerInductionVars, loopBoundsByVar, reasons);
+            CheckSingleWriteInjectivity(induction, loopVar, write, loopRangesByVar, reasons);
 
             foreach (ref var other in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
             {
@@ -483,11 +498,10 @@ internal static class CudaLoopDependenceAnalyzer
         CudaLoopInductionInfo induction,
         string loopVar,
         CudaMemoryAccess write,
-        IReadOnlyCollection<ISymbol> outerInductionVars,
-        IReadOnlyDictionary<ISymbol, ISymbol?> loopBoundsByVar,
+        IReadOnlyDictionary<ISymbol, CudaLoopRangeInfo> loopRangesByVar,
         ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
     {
-        if (CudaLoopIndexAnalysis.IsWriteInjective(write.Indices, induction.VariableSymbol, outerInductionVars, loopBoundsByVar))
+        if (CudaLoopIndexAnalysis.IsWriteInjective(write.Indices, induction.VariableSymbol, loopRangesByVar))
             return;
 
         var indirectIndex = write.Indices.FirstOrDefault(static i => i.Kind == CudaLoopIndexKind.Indirect);
@@ -549,19 +563,13 @@ internal static class CudaLoopDependenceAnalyzer
             return;
         }
 
-        if (write.Indices.Any(static i => i.Kind == CudaLoopIndexKind.Indirect) ||
-            other.Indices.Any(static i => i.Kind == CudaLoopIndexKind.Indirect))
-        {
-            return;
-        }
-
         reasons.Add(new CudaLoopDependencyReason(
             CudaLoopReasonKind.SelfArrayDependence,
             CudaLoopVerdict.LoopCarriedDependency,
             [write.BaseSymbol],
             [write.BaseSymbol.Name],
             other.SourceLine,
-            $"The loop over '{loopVar}' runs in order, because '{write.BaseSymbol.Name}' is accessed at different indices across steps (line {other.SourceLine}).",
+            $"The loop over '{loopVar}' runs in order, because '{write.BaseSymbol.Name}' is accessed at different or indirect indices across steps (line {other.SourceLine}).",
             $"Write to a separate output buffer instead of reading and writing '{write.BaseSymbol.Name}' at different indices."));
     }
 
@@ -598,6 +606,28 @@ internal static class CudaLoopDependenceAnalyzer
             $"Use separate buffers for '{write.BaseSymbol.Name}' and '{other.BaseSymbol.Name}', or add [CudaLoop(\"{loopVar}\", CudaLoopOrder.Any)]."));
     }
 
+    private static void CheckUnresolvedAccesses(
+        CudaLoopInductionInfo induction,
+        CudaLoopBodySummary summary,
+        ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
+    {
+        var loopVar = induction.VariableName ?? "<loop>";
+        foreach (ref var access in CollectionsMarshal.AsSpan(summary.UnresolvedAccesses))
+        {
+            if (!access.IsWrite)
+                continue;
+
+            reasons.Add(new CudaLoopDependencyReason(
+                CudaLoopReasonKind.UnresolvedMemoryAccess,
+                CudaLoopVerdict.LoopCarriedDependency,
+                [],
+                [access.SyntaxText],
+                access.SourceLine,
+                $"The loop over '{loopVar}' runs in order, because '{access.SyntaxText}' (line {access.SourceLine}) writes through an unresolved reference, pointer, field array, or jagged array.",
+                $"Write directly to a uniquely indexed local or parameter array instead of '{access.SyntaxText}'."));
+        }
+    }
+
     private static void CheckCalls(
         CudaLoopBodySummary summary,
         ImmutableArray<CudaLoopDependencyReason>.Builder reasons)
@@ -606,6 +636,20 @@ internal static class CudaLoopDependenceAnalyzer
         {
             if (call.IsAnalyzedPure)
                 continue;
+
+            var conflictsWithBody = false;
+            foreach (var written in call.WrittenSymbols)
+            {
+                if (summary.MemoryAccesses.Any(a => SymbolEqualityComparer.Default.Equals(a.BaseSymbol, written)))
+                {
+                    conflictsWithBody = true;
+                    break;
+                }
+            }
+
+            var contribution = (call.WritesScalarOrGlobal || conflictsWithBody)
+                ? CudaLoopVerdict.LoopCarriedDependency
+                : CudaLoopVerdict.PossibleNotProven;
 
             var writtenList = call.WrittenSymbols.Length > 0
                 ? string.Join(", ", call.WrittenSymbols.Select(static s => $"'{s.Name}'"))
@@ -619,7 +663,7 @@ internal static class CudaLoopDependenceAnalyzer
 
             reasons.Add(new CudaLoopDependencyReason(
                 CudaLoopReasonKind.UnanalyzedCall,
-                CudaLoopVerdict.PossibleNotProven,
+                contribution,
                 symbols.ToImmutable(),
                 names.ToImmutable(),
                 call.SourceLine,

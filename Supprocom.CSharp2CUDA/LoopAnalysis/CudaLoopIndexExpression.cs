@@ -13,7 +13,8 @@ internal sealed record CudaLoopIndexExpression(
     long? ConstantValue,
     string? InvariantKey,
     ImmutableArray<ISymbol> IndirectSources,
-    string Text)
+    string Text,
+    bool IsWide64Bit = false)
 {
     public bool ReferencesVariable(ISymbol? variable) =>
         variable is not null &&

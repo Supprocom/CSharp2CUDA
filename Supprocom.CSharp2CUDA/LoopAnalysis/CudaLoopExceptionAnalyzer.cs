@@ -27,7 +27,7 @@ internal static class CudaLoopExceptionAnalyzer
         var hasUnanalyzedEffectfulCall = summary.Calls.Any(static c => !c.IsAnalyzedPure && c.MayWriteCallerVisibleState);
         var hasCarriedNonFpDependency = HasCarriedStateOrExit(verdict, summary, reasons);
 
-        if (hasUnanalyzedEffectfulCall || summary.HasTryCatchInsideLoop)
+        if (hasUnanalyzedEffectfulCall || summary.HasTryCatchInsideLoop || summary.HasUnresolvedMemoryWrite)
             return CudaExceptionRoundKind.SequentialRequired;
 
         if (hasCarriedNonFpDependency && HasAnyWrites(summary))
@@ -48,21 +48,16 @@ internal static class CudaLoopExceptionAnalyzer
     private static bool HasCarriedStateOrExit(
         CudaLoopVerdict verdict,
         CudaLoopBodySummary summary,
-        ImmutableArray<CudaLoopDependencyReason> reasons)
-    {
-        if (verdict != CudaLoopVerdict.LoopCarriedDependency)
-            return false;
-
-        if (summary.HasBreak || summary.HasReturn || summary.HasGotoOutOfLoop)
-            return true;
-
-        return reasons.Any(static r => r.VerdictContribution == CudaLoopVerdict.LoopCarriedDependency);
-    }
+        ImmutableArray<CudaLoopDependencyReason> reasons) =>
+        verdict == CudaLoopVerdict.LoopCarriedDependency &&
+        (summary.HasBreak || summary.HasReturn || summary.HasGotoOutOfLoop ||
+         reasons.Any(static r => r.VerdictContribution == CudaLoopVerdict.LoopCarriedDependency));
 
     private static bool HasAnyWrites(CudaLoopBodySummary summary) =>
         summary.MemoryAccesses.Any(static a => a.IsWrite) ||
         summary.Scalars.Values.Any(static s => s.HasWrite) ||
-        summary.ListMutatedTargets.Count > 0;
+        summary.ListMutatedTargets.Count > 0 ||
+        summary.HasUnresolvedMemoryWrite;
 
     private static bool WritesOnlyNonEscapingLocalArrays(
         ILoopOperation loop,
@@ -73,13 +68,15 @@ internal static class CudaLoopExceptionAnalyzer
         if (summary.Scalars.Values.Any(static s => s.HasWrite && (s.IsRefOrOutParameter || s.IsFieldOrStatic || s.IsLiveOutAfterLoop)))
             return false;
 
-        if (summary.ListMutatedTargets.Count > 0)
+        if (summary.ListMutatedTargets.Count > 0 || summary.HasUnresolvedMemoryWrite)
             return false;
 
         var escapedInSet = new HashSet<ISymbol>(summary.EscapedLocalArrays, SymbolEqualityComparer.Default);
-        var enclosingHandlerReads = CollectEnclosingCatchFinallyReads(loop, methodBody);
-        var wroteAtLeastOneLocal = false;
+        CollectEnclosingHandlerTargets(loop, methodBody, originTracker, out var handlerSymbols, out var handlerAllocIds, out var handlerHasImpureCall);
+        if (handlerHasImpureCall)
+            return false;
 
+        var wroteAtLeastOneLocal = false;
         foreach (ref var write in CollectionsMarshal.AsSpan(summary.MemoryAccesses))
         {
             if (!write.IsWrite)
@@ -89,7 +86,10 @@ internal static class CudaLoopExceptionAnalyzer
             if (origin.Kind is not CudaStorageOriginKind.LocalAllocationOutsideLoop and not CudaStorageOriginKind.LocalAllocationInsideLoop)
                 return false;
 
-            if (escapedInSet.Contains(write.BaseSymbol) || enclosingHandlerReads.Contains(write.BaseSymbol))
+            if (origin.IsEscaped || escapedInSet.Contains(write.BaseSymbol) || handlerSymbols.Contains(write.BaseSymbol))
+                return false;
+
+            if (origin.AllocationId != 0 && handlerAllocIds.Contains(origin.AllocationId))
                 return false;
 
             wroteAtLeastOneLocal = true;
@@ -98,9 +98,18 @@ internal static class CudaLoopExceptionAnalyzer
         return wroteAtLeastOneLocal || !HasAnyWrites(summary);
     }
 
-    private static HashSet<ISymbol> CollectEnclosingCatchFinallyReads(ILoopOperation loop, IOperation methodBody)
+    private static void CollectEnclosingHandlerTargets(
+        ILoopOperation loop,
+        IOperation methodBody,
+        CudaOriginTracker originTracker,
+        out HashSet<ISymbol> handlerSymbols,
+        out HashSet<int> handlerAllocIds,
+        out bool handlerHasImpureCall)
     {
-        var result = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        handlerSymbols = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        handlerAllocIds = [];
+        handlerHasImpureCall = false;
+
         for (var current = loop.Parent; current is not null && !ReferenceEquals(current, methodBody.Parent); current = current.Parent)
         {
             if (current is not ITryOperation tryOp)
@@ -108,25 +117,36 @@ internal static class CudaLoopExceptionAnalyzer
 
             foreach (var clause in tryOp.Catches)
             {
-                CollectReadSymbols(clause.Filter, result);
-                CollectReadSymbols(clause.Handler, result);
+                CollectHandlerOps(clause.Filter, originTracker, handlerSymbols, handlerAllocIds, ref handlerHasImpureCall);
+                CollectHandlerOps(clause.Handler, originTracker, handlerSymbols, handlerAllocIds, ref handlerHasImpureCall);
             }
 
-            CollectReadSymbols(tryOp.Finally, result);
+            CollectHandlerOps(tryOp.Finally, originTracker, handlerSymbols, handlerAllocIds, ref handlerHasImpureCall);
         }
-
-        return result;
     }
 
-    private static void CollectReadSymbols(IOperation? root, HashSet<ISymbol> target)
+    private static void CollectHandlerOps(
+        IOperation? root,
+        CudaOriginTracker originTracker,
+        HashSet<ISymbol> symbols,
+        HashSet<int> allocIds,
+        ref bool hasImpureCall)
     {
         if (root is null)
             return;
 
         foreach (var node in root.DescendantsAndSelf())
         {
-            if (CudaLoopIndexAnalysis.TryGetRootSymbol(node) is { } symbol)
-                target.Add(symbol);
+            if (node is IInvocationOperation inv && !CudaLoopBodyCollector.IsKnownPureMethod(inv.TargetMethod))
+                hasImpureCall = true;
+
+            if (CudaLoopIndexAnalysis.TryGetRootSymbol(node) is not { } symbol)
+                continue;
+
+            symbols.Add(symbol);
+            var origin = originTracker.Resolve(symbol, allocatedInsideCurrentLoop: false);
+            if (origin.AllocationId != 0)
+                allocIds.Add(origin.AllocationId);
         }
     }
 }
