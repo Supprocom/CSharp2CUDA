@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Emission;
 
@@ -48,15 +49,12 @@ internal sealed class CudaModuleEmitter(
         }
         foreach (var function in prototypes)
             sections.Add(EmitFunctionPrototype(function));
-        foreach (var function in functions)
-            sections.Add(EmitFunction(function));
+        EmitFunctions(sections, functions);
 
         // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
         AddHelpersAndHeaders(sections, functions, structures);
 
-        var source = string.Join(
-            options.NewLine + options.NewLine,
-            sections.Select(static section => section.Source));
+        var source = JoinSections(sections);
         var sourceMap = CombineSourceMaps(sections);
         var entryPoints = plan.Functions
             .Where(static function => function.Kind == CudaFunctionKind.Global)
@@ -462,16 +460,49 @@ internal sealed class CudaModuleEmitter(
         return CreateMappedSection(output.ToString(), function.Syntax.GetLocation());
     }
 
-    private CudaModuleSection EmitFunction(CudaFunctionPlan function)
+    private void EmitFunctions(List<CudaModuleSection> sections, CudaFunctionPlan[] functions)
+    {
+        if (functions.Length == 0)
+            return;
+        if (functions.Length < 4)
+        {
+            foreach (var function in functions)
+                sections.Add(EmitFunction(function));
+            return;
+        }
+
+        // Emit headers sequentially (touches plan and signature cache), then emit bodies in parallel.
+        var headers = new CudaModuleSection[functions.Length];
+        for (var index = 0; index < functions.Length; index++)
+            headers[index] = EmitFunctionHeaderSection(functions[index]);
+
+        var bodies = new CudaBodyEmission[functions.Length];
+        Parallel.For(0, functions.Length, index =>
+            bodies[index] = TranslateBody(functions[index]));
+
+        for (var index = 0; index < functions.Length; index++)
+            sections.Add(CombineFunctionSection(headers[index], bodies[index]));
+    }
+
+    private CudaModuleSection EmitFunction(CudaFunctionPlan function) =>
+        CombineFunctionSection(EmitFunctionHeaderSection(function), TranslateBody(function));
+
+    private CudaModuleSection EmitFunctionHeaderSection(CudaFunctionPlan function)
     {
         using var output = CreateWriter();
         EmitFunctionHeader(output, function);
         output.WriteLine();
-        var header = CreateMappedSection(
+        return CreateMappedSection(
             output.ToString(),
             function.Syntax.GetLocation());
-        var body = TranslateBody(function);
-        var sourceMap = ImmutableArray.CreateBuilder<CudaSourceMapEntry>();
+    }
+
+    private static CudaModuleSection CombineFunctionSection(
+        CudaModuleSection header,
+        CudaBodyEmission body)
+    {
+        var sourceMap = ImmutableArray.CreateBuilder<CudaSourceMapEntry>(
+            header.SourceMap.Length + body.SourceMap.Length);
         sourceMap.AddRange(header.SourceMap);
         var bodyLineOffset = CountLinesBeforeNextText(header.Source);
         foreach (var entry in body.SourceMap)
@@ -484,6 +515,24 @@ internal sealed class CudaModuleEmitter(
         return new CudaModuleSection(
             header.Source + body.Source,
             sourceMap.ToImmutable());
+    }
+
+    private string JoinSections(List<CudaModuleSection> sections)
+    {
+        if (sections.Count == 0)
+            return string.Empty;
+        var separator = options.NewLine + options.NewLine;
+        var totalLength = separator.Length * (sections.Count - 1);
+        foreach (ref readonly var section in CollectionsMarshal.AsSpan(sections))
+            totalLength += section.Source.Length;
+        var builder = new StringBuilder(totalLength);
+        for (var index = 0; index < sections.Count; index++)
+        {
+            if (index > 0)
+                builder.Append(separator);
+            builder.Append(sections[index].Source);
+        }
+        return builder.ToString();
     }
 
     private static string EmitDeviceVariable(CudaDeviceVariablePlan variable)
@@ -787,7 +836,7 @@ internal sealed class CudaModuleEmitter(
 
     private static int CountLinesBeforeNextText(string text) => CountNewLines(text);
 
-    private static int CountNewLines(string text) => text.Count(static character => character == '\n');
+    private static int CountNewLines(string text) => text.AsSpan().Count('\n');
 
     private StringWriter CreateWriter() => new() { NewLine = options.NewLine };
 

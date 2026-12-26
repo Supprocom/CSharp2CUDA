@@ -60,6 +60,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
             }
 
             var entireProject = GetBoolean(globalOptions, EntireProjectProperty);
+            var designTimeBuild = GetBoolean(globalOptions, DesignTimeBuildProperty);
             if (!CudaBuildProperties.TryCreateOptions(
                     globalOptions,
                     GetProperty(globalOptions, SourceRootProperty),
@@ -74,6 +75,9 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            if (designTimeBuild && options!.Cache is { Options.DiskCacheDirectory: not null })
+                options = WithReadOnlyDiskCache(options);
+
             ReportUnusedProjectOutputPath(context, globalOptions, entireProject);
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
                 return;
@@ -83,7 +87,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 compilation,
                 options!,
                 entireProject,
-                GetBoolean(globalOptions, DesignTimeBuildProperty));
+                designTimeBuild);
         }
         catch (Exception exception)
         {
@@ -92,6 +96,30 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 Location.None,
                 exception.Message));
         }
+    }
+
+    private static CudaTranspilationOptions WithReadOnlyDiskCache(CudaTranspilationOptions options)
+    {
+        var cache = options.Cache!;
+        return new CudaTranspilationOptions
+        {
+            SourceRoot = options.SourceRoot,
+            NewLine = options.NewLine,
+            EmitLineDirectives = options.EmitLineDirectives,
+            MaxInlineArrayLength = options.MaxInlineArrayLength,
+            RequireExternalDefinitions = options.RequireExternalDefinitions,
+            RequireExactMathOptions = options.RequireExactMathOptions,
+            RuntimeParameters = options.RuntimeParameters,
+            Specializations = options.Specializations,
+            EntryPointNames = options.EntryPointNames,
+            TranspileAttributedClassesOnly = options.TranspileAttributedClassesOnly,
+            Cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
+            {
+                MaxMemoryEntries = cache.Options.MaxMemoryEntries,
+                DiskCacheDirectory = cache.Options.DiskCacheDirectory,
+                ReadOnlyDiskCache = true
+            })
+        };
     }
 
     private static void ReportUnusedProjectOutputPath(
@@ -117,13 +145,30 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
         bool entireProject,
         bool designTimeBuild)
     {
+        var before = options.Cache?.GetStatistics();
         var result = CudaTranspiler.Transpile(
             compilation,
             options);
+        var reportedCacheUnavailable = false;
         foreach (var diagnostic in result.Diagnostics)
         {
+            if (string.Equals(diagnostic.Id, CudaDiagnostics.CacheUnavailable.Id, StringComparison.Ordinal))
+                reportedCacheUnavailable = true;
             if (diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal))
                 context.ReportDiagnostic(diagnostic);
+        }
+        if (!reportedCacheUnavailable && options.Cache is { } cache && before is not null)
+        {
+            var after = cache.GetStatistics();
+            if (after.DiskReadErrors > before.DiskReadErrors ||
+                after.DiskWriteErrors > before.DiskWriteErrors)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.CacheUnavailable,
+                    Location.None,
+                    cache.Options.DiskCacheDirectory ?? string.Empty,
+                    cache.LastDiskError ?? "I/O error"));
+            }
         }
         if (designTimeBuild || !result.Succeeded || string.IsNullOrEmpty(result.Source))
             return;

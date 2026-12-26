@@ -1,0 +1,226 @@
+using System.Text;
+using Xunit;
+
+namespace Supprocom.CSharp2CUDA.Tool.Tests;
+
+public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
+{
+    [Fact]
+    public async Task TranspileWritesIncrementallyAndPopulatesDiskCache()
+    {
+        var project = CreateMarkedProject("[TranspileToCUDA]");
+        var sourceFile = Path.Combine(Path.GetDirectoryName(project)!, "Algorithm.cs");
+        var outputFile = Path.Combine(TestRoot, "out", "kernels.cu");
+        var cacheDir = Path.Combine(TestRoot, "cache");
+
+        var first = await RunAsync(
+            "transpile",
+            "--project",
+            project,
+            "--output",
+            outputFile,
+            "--cache-dir",
+            cacheDir).ConfigureAwait(true);
+
+        Assert.Equal(0, first.ExitCode);
+        Assert.Contains("Generated CUDA source:", first.Output, StringComparison.Ordinal);
+        Assert.True(File.Exists(outputFile));
+        Assert.Contains("= 1;", File.ReadAllText(outputFile), StringComparison.Ordinal);
+        Assert.True(Directory.Exists(cacheDir));
+        Assert.True(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories).Any());
+
+        var sentinelTime = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(outputFile, sentinelTime);
+
+        var second = await RunAsync(
+            "transpile",
+            "--project",
+            project,
+            "--output",
+            outputFile,
+            "--cache-dir",
+            cacheDir).ConfigureAwait(true);
+
+        Assert.Equal(0, second.ExitCode);
+        Assert.Contains("CUDA output up to date:", second.Output, StringComparison.Ordinal);
+        Assert.Equal(sentinelTime, File.GetLastWriteTimeUtc(outputFile));
+
+        var updatedSource = File.ReadAllText(sourceFile)
+            .Replace("values[Cuda.ThreadIdx.X] = 1;", "values[Cuda.ThreadIdx.X] = 2;", StringComparison.Ordinal);
+        File.WriteAllText(sourceFile, updatedSource, new UTF8Encoding(false));
+
+        var third = await RunAsync(
+            "transpile",
+            "--project",
+            project,
+            "--output",
+            outputFile,
+            "--cache-dir",
+            cacheDir).ConfigureAwait(true);
+
+        Assert.Equal(0, third.ExitCode);
+        Assert.Contains("Generated CUDA source:", third.Output, StringComparison.Ordinal);
+        Assert.NotEqual(sentinelTime, File.GetLastWriteTimeUtc(outputFile));
+        Assert.Contains("= 2;", File.ReadAllText(outputFile), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CheckWithCacheDirSucceeds()
+    {
+        var project = CreateMarkedProject("[TranspileToCUDA]");
+        var cacheDir = Path.Combine(TestRoot, "check-cache");
+
+        var cached = await RunAsync(
+            "check",
+            "--project",
+            project,
+            "--method",
+            "Algorithms.Arithmetic.Twice(int)",
+            "--cache-dir",
+            cacheDir).ConfigureAwait(true);
+
+        Assert.Equal(0, cached.ExitCode);
+        Assert.Contains("elementwise   Compatible", cached.Output, StringComparison.Ordinal);
+        Assert.Contains("single-thread Compatible", cached.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnwritableCacheDirWarnsOnceAndSucceeds()
+    {
+        var project = CreateMarkedProject("[TranspileToCUDA]");
+        var outputFile = Path.Combine(TestRoot, "out", "kernels.cu");
+        var blockedCachePath = Path.Combine(TestRoot, "not-a-directory");
+        File.WriteAllText(blockedCachePath, "blocker", new UTF8Encoding(false));
+
+        var result = await RunAsync(
+            "transpile",
+            "--project",
+            project,
+            "--output",
+            outputFile,
+            "--cache-dir",
+            blockedCachePath).ConfigureAwait(true);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(File.Exists(outputFile));
+        var warningLines = result.Error
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var expectedPrefix = $"CS2CUDA074: The cache directory '{Path.GetFullPath(blockedCachePath)}' cannot be used: ";
+        Assert.Equal(1, warningLines.Count(line => line.StartsWith(expectedPrefix, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task TranspileHonorsMsBuildTranspilerProperties()
+    {
+        var directory = Path.Combine(TestRoot, "props-project");
+        Directory.CreateDirectory(directory);
+        var projectPath = Path.Combine(directory, "Props.csproj");
+        var outputFile = Path.Combine(TestRoot, "props-out", "layout.cu");
+        File.WriteAllText(
+            projectPath,
+            """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net10.0</TargetFramework>
+                <Nullable>enable</Nullable>
+                <ImplicitUsings>enable</ImplicitUsings>
+                <SupprocomCSharp2CUDANewLine>crlf</SupprocomCSharp2CUDANewLine>
+                <SupprocomCSharp2CUDASpecializations>Demo.Layout.Rows=int:64</SupprocomCSharp2CUDASpecializations>
+                <SupprocomCSharp2CUDAEntryPointNames>Demo.Layout.Run(int*)=renamed_kernel</SupprocomCSharp2CUDAEntryPointNames>
+              </PropertyGroup>
+            </Project>
+            """ + "\n",
+            new UTF8Encoding(false));
+        File.WriteAllText(
+            Path.Combine(directory, "Layout.cs"),
+            """
+            using Supprocom.CSharp2CUDA;
+
+            namespace Demo;
+
+            [TranspileToCUDA]
+            public static unsafe class Layout
+            {
+                [CudaParameter] public static int Rows = 128;
+
+                [CudaGlobal]
+                public static void Run(int* output) { output[0] = Rows; }
+            }
+            """ + "\n",
+            new UTF8Encoding(false));
+
+        var result = await RunAsync(
+            "transpile",
+            "--project",
+            projectPath,
+            "--output",
+            outputFile).ConfigureAwait(true);
+
+        Assert.Equal(0, result.ExitCode);
+        var emitted = File.ReadAllText(outputFile);
+        Assert.Contains("\r\n", emitted, StringComparison.Ordinal);
+        Assert.Contains("= 64);", emitted, StringComparison.Ordinal);
+        Assert.DoesNotContain("= 128);", emitted, StringComparison.Ordinal);
+        Assert.Contains("renamed_kernel(", emitted, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TranspileUntranslatableProjectReturnsOneAndKeepsExistingFile()
+    {
+        var project = CreateProject("""
+            using System;
+            using Supprocom.CSharp2CUDA;
+
+            namespace Algorithms;
+
+            public static class InvalidKernel
+            {
+                [TranspileToCUDA]
+                public static double Eval(double x) => Math.Exp(x);
+            }
+            """);
+        var outputFile = Path.Combine(TestRoot, "existing.cu");
+        File.WriteAllText(outputFile, "KEEP ME", new UTF8Encoding(false));
+
+        var result = await RunAsync(
+            "transpile",
+            "--project",
+            project,
+            "--output",
+            outputFile).ConfigureAwait(true);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.NotEmpty(result.Error);
+        Assert.Equal("KEEP ME", File.ReadAllText(outputFile), StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public async Task TranspileMissingProjectReturnsTwo()
+    {
+        var result = await RunAsync(
+            "transpile",
+            "--project",
+            Path.Combine(TestRoot, "Missing.csproj"),
+            "--output",
+            Path.Combine(TestRoot, "out.cu")).ConfigureAwait(true);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("CS2CUDA101", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task NoCacheFlagIsRejectedWithCs2Cuda100()
+    {
+        var result = await RunAsync(
+            "transpile",
+            "--project",
+            Path.Combine(TestRoot, "Missing.csproj"),
+            "--output",
+            Path.Combine(TestRoot, "out.cu"),
+            "--no-cache").ConfigureAwait(true);
+
+        Assert.Equal(2, result.ExitCode);
+        Assert.Contains("CS2CUDA100", result.Error, StringComparison.Ordinal);
+    }
+}

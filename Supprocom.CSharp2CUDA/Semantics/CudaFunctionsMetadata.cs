@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -17,20 +18,55 @@ internal static partial class CudaFunctionsMetadata
     internal const string CULongTypeName = "System.Runtime.InteropServices.CULong";
     internal const string HalfTypeName = "System.Half";
 
+    private sealed class CachedSymbolInfo
+    {
+        public int CudaNameState; // 0 = unknown, 1 = absent, 2 = present
+        public string CudaName = string.Empty;
+        public int InFunctionsNamespaceState; // 0 = unknown, 1 = false, 2 = true
+    }
+
+    private static readonly ConditionalWeakTable<ISymbol, CachedSymbolInfo> SymbolInfoCache = new();
+
     public static bool TryGetCudaName(ISymbol? symbol, out string name)
     {
-        name = string.Empty;
         if (symbol is null)
+        {
+            name = string.Empty;
             return false;
+        }
+        var cached = SymbolInfoCache.GetValue(symbol, static _ => new CachedSymbolInfo());
+        var state = Volatile.Read(ref cached.CudaNameState);
+        if (state == 0)
+        {
+            if (TryReadCudaNameAttribute(symbol, out var found))
+            {
+                cached.CudaName = found;
+                Volatile.Write(ref cached.CudaNameState, 2);
+                state = 2;
+            }
+            else
+            {
+                Volatile.Write(ref cached.CudaNameState, 1);
+                state = 1;
+            }
+        }
+        name = state == 2 ? cached.CudaName : string.Empty;
+        return state == 2;
+    }
+
+    private static bool TryReadCudaNameAttribute(ISymbol symbol, out string name)
+    {
         foreach (var attribute in symbol.GetAttributes())
         {
-            if (string.Equals(attribute.AttributeClass?.ToDisplayString(), CudaNameAttributeName, StringComparison.Ordinal) &&
+            if (attribute.AttributeClass is { Name: "CudaNameAttribute", Arity: 0, ContainingType: null } attributeClass &&
+                IsFunctionsNamespaceSymbol(attributeClass.ContainingNamespace) &&
                 attribute.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: string value }])
             {
                 name = value;
                 return true;
             }
         }
+        name = string.Empty;
         return false;
     }
 
@@ -46,23 +82,59 @@ internal static partial class CudaFunctionsMetadata
         return true;
     }
 
-    public static bool IsInFunctionsNamespace(ISymbol? symbol) =>
-        symbol is not null &&
-        string.Equals(symbol.ContainingNamespace?.ToDisplayString(), Namespace, StringComparison.Ordinal);
+    public static bool IsInFunctionsNamespace(ISymbol? symbol)
+    {
+        if (symbol is null)
+            return false;
+        var cached = SymbolInfoCache.GetValue(symbol, static _ => new CachedSymbolInfo());
+        var state = Volatile.Read(ref cached.InFunctionsNamespaceState);
+        if (state != 0)
+            return state == 2;
+        var isMatch = IsFunctionsNamespaceSymbol(symbol.ContainingNamespace);
+        Volatile.Write(ref cached.InFunctionsNamespaceState, isMatch ? 2 : 1);
+        return isMatch;
+    }
+
+    private static bool IsFunctionsNamespaceSymbol(INamespaceSymbol? ns) =>
+        IsNamespacePath(ns, "Functions", "CSharp2CUDA", "Supprocom");
+
+    private static bool IsNamespacePath(
+        INamespaceSymbol? ns,
+        string leaf,
+        string? middle = null,
+        string? root = null)
+    {
+        if (ns is null || !string.Equals(ns.Name, leaf, StringComparison.Ordinal))
+            return false;
+        var current = ns.ContainingNamespace;
+        if (middle is not null)
+        {
+            if (current is null || !string.Equals(current.Name, middle, StringComparison.Ordinal))
+                return false;
+            current = current.ContainingNamespace;
+        }
+        if (root is not null)
+        {
+            if (current is null || !string.Equals(current.Name, root, StringComparison.Ordinal))
+                return false;
+            current = current.ContainingNamespace;
+        }
+        return current is { IsGlobalNamespace: true };
+    }
 
     public static bool IsCLong(ITypeSymbol? type) =>
-        type is INamedTypeSymbol &&
-        string.Equals(type.ToDisplayString(), CLongTypeName, StringComparison.Ordinal);
+        type is INamedTypeSymbol { Name: "CLong", Arity: 0, ContainingType: null } named &&
+        IsNamespacePath(named.ContainingNamespace, "InteropServices", "Runtime", "System");
 
     public static bool IsCULong(ITypeSymbol? type) =>
-        type is INamedTypeSymbol &&
-        string.Equals(type.ToDisplayString(), CULongTypeName, StringComparison.Ordinal);
+        type is INamedTypeSymbol { Name: "CULong", Arity: 0, ContainingType: null } named &&
+        IsNamespacePath(named.ContainingNamespace, "InteropServices", "Runtime", "System");
 
     public static bool IsCLongOrCULong(ITypeSymbol? type) => IsCLong(type) || IsCULong(type);
 
     public static bool IsHalf(ITypeSymbol? type) =>
-        type is INamedTypeSymbol &&
-        string.Equals(type.ToDisplayString(), HalfTypeName, StringComparison.Ordinal);
+        type is INamedTypeSymbol { Name: "Half", Arity: 0, ContainingType: null } named &&
+        IsNamespacePath(named.ContainingNamespace, "System");
 
     public static bool IsNativeInt(ITypeSymbol? type) =>
         type is { IsNativeIntegerType: true, SpecialType: SpecialType.System_IntPtr };

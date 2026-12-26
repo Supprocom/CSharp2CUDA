@@ -18,6 +18,7 @@ internal static class CudaBuildProperties
     internal const string RuntimeParametersName = "SupprocomCSharp2CUDARuntimeParameters";
     internal const string SpecializationsName = "SupprocomCSharp2CUDASpecializations";
     internal const string EntryPointNamesName = "SupprocomCSharp2CUDAEntryPointNames";
+    internal const string CacheDirectoryName = "SupprocomCSharp2CUDACacheDirectory";
 
     private const string Prefix = "build_property.";
 
@@ -40,7 +41,8 @@ internal static class CudaBuildProperties
             !TryParseBoolean(RequireExactMathOptionsName, Read(properties, RequireExactMathOptionsName), out var requireExactMath, out error) ||
             !TryParseRuntimeParameters(Read(properties, RuntimeParametersName), out var runtimeParameters, out error) ||
             !TryParseSpecializations(Read(properties, SpecializationsName), out var specializations, out error) ||
-            !TryParseEntryPointNames(Read(properties, EntryPointNamesName), out var entryPointNames, out error))
+            !TryParseEntryPointNames(Read(properties, EntryPointNamesName), out var entryPointNames, out error) ||
+            !TryParseCacheDirectory(Read(properties, CacheDirectoryName), sourceRoot, out var cache, out error))
         {
             return false;
         }
@@ -57,7 +59,8 @@ internal static class CudaBuildProperties
             RuntimeParameters = runtimeParameters,
             Specializations = specializations,
             EntryPointNames = entryPointNames,
-            TranspileAttributedClassesOnly = transpileAttributedClassesOnly
+            TranspileAttributedClassesOnly = transpileAttributedClassesOnly,
+            Cache = cache
         };
         error = null;
         return true;
@@ -216,6 +219,37 @@ internal static class CudaBuildProperties
         }
 
         return true;
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("MicrosoftCodeAnalysisCorrectness", "RS1035:Do not use APIs banned for analyzers", Justification = "Resolves the opt-in MSBuild-configured disk cache path for transpilation caching.")]
+    public static bool TryParseCacheDirectory(
+        string? value,
+        string? sourceRoot,
+        out CudaTranspilationCache? cache,
+        out string? error)
+    {
+        cache = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(value))
+            return true;
+        var trimmed = value.Trim();
+        try
+        {
+            var combined = !Path.IsPathFullyQualified(trimmed) && !string.IsNullOrWhiteSpace(sourceRoot)
+                ? Path.Combine(sourceRoot, trimmed)
+                : trimmed;
+            cache = new CudaTranspilationCache(new CudaTranspilationCacheOptions
+            {
+                DiskCacheDirectory = Path.GetFullPath(combined)
+            });
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            error = Describe(CacheDirectoryName, trimmed, exception.Message);
+            return false;
+        }
     }
 
     private static bool TryParseTypedValue(string type, string text, out object? value, out string? reason)

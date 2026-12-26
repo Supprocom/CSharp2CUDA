@@ -31,8 +31,22 @@ internal sealed record CudaProjectModel(
     ImmutableArray<CudaProjectItem> ProjectReferences,
     ImmutableArray<CudaProjectItem> AdditionalFiles,
     ImmutableArray<CudaProjectItem> AnalyzerFiles,
-    ImmutableArray<string> LeftOut)
+    ImmutableArray<string> LeftOut,
+    ImmutableDictionary<string, string> TranspilerProperties)
 {
+    private static readonly string[] TranspilerPropertyNames =
+    [
+        "SupprocomCSharp2CUDANewLine",
+        "SupprocomCSharp2CUDAEmitLineDirectives",
+        "SupprocomCSharp2CUDAMaxInlineArrayLength",
+        "SupprocomCSharp2CUDARequireExternalDefinitions",
+        "SupprocomCSharp2CUDARequireExactMathOptions",
+        "SupprocomCSharp2CUDARuntimeParameters",
+        "SupprocomCSharp2CUDASpecializations",
+        "SupprocomCSharp2CUDAEntryPointNames",
+        "SupprocomCSharp2CUDACacheDirectory"
+    ];
+
     public static CudaProjectModel Load(string projectPath)
     {
         var projectDirectory = Path.GetDirectoryName(projectPath)!;
@@ -79,7 +93,8 @@ internal sealed record CudaProjectModel(
                 GetItems(project, "ProjectReference", projectDirectory),
                 GetItems(project, "AdditionalFiles", projectDirectory),
                 analyzerFiles,
-                leftOut.ToImmutableArray());
+                leftOut.ToImmutableArray(),
+                ReadTranspilerProperties(project));
         }
         finally
         {
@@ -226,6 +241,19 @@ internal sealed record CudaProjectModel(
 
     private static string FirstNonempty(string value, string fallback) =>
         string.IsNullOrWhiteSpace(value) ? fallback : value;
+
+    private static ImmutableDictionary<string, string> ReadTranspilerProperties(
+        Microsoft.Build.Evaluation.Project project)
+    {
+        var builder = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in TranspilerPropertyNames)
+        {
+            var value = project.GetPropertyValue(name);
+            if (!string.IsNullOrWhiteSpace(value))
+                builder[name] = value;
+        }
+        return builder.ToImmutable();
+    }
 
     private static StringComparer PathComparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
