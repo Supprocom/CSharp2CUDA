@@ -19,7 +19,7 @@
     <PackageReleaseNotes>Translator:
 - Non-declaration span or array creations that reuse memory and escape a loop iteration (such as params Span&lt;T&gt; or params ReadOnlySpan&lt;T&gt; arguments returned from a loop) are now refused with CS2CUDA033 instead of emitting loop-local storage that escapes the iteration.
 - Pointer ordering operators (&lt;, &lt;=, &gt;, &gt;=) are now refused with CS2CUDA005 when either operand is proven null (including default(T*), (T*)null, and integer-zero casts such as (int*)0, (int*)0L, (int*)0u, (int*)0UL, and (int*)(nint)0) or when the two operands are proven to refer to distinct allocations. Same-allocation and caller-supplied pointer comparisons remain accepted.
-- Supprocom.CSharp2CUDA.Emulation interop fixes:
+- Supprocom.CSharp2CUDA.Functions interop fixes:
   - __builtin_assume_aligned now separates read-only pointer slots from pointers to read-only elements and preserves pointer-to-pointer const qualifiers on ref locals (including ref int* locals).
   - Scoped CudaAtomicRef&lt;T&gt; values now preserve their thread scope across local copy initializers, and reassignment, unknown-scope initializers, or passing a non-default-scoped value to a helper parameter (by value, in, ref, or out) are refused with CS2CUDA005.
   - Omitted optional parameters on generic [CudaName] calls now emit their compile-time default values with matching casts (and type{} with required headers for value-type defaults, never nullptr).

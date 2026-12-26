@@ -120,11 +120,11 @@ External names and layouts are ABI commitments. Device-internal tuples,
 record structs, array/span views, and reference parameters cannot
 cross this boundary.
 
-## Supprocom.CSharp2CUDA.Emulation interop
+## Supprocom.CSharp2CUDA.Functions interop
 
-CSharp2CUDA recognizes `Supprocom.CSharp2CUDA.Emulation` members purely from
+CSharp2CUDA recognizes `Supprocom.CSharp2CUDA.Functions` members purely from
 their metadata (`[CudaName]` and namespace), with no assembly dependency on the
-emulation package and no compiler flags emitted (class-level `[CudaName("-ftz=...")]`
+functions package and no compiler flags emitted (class-level `[CudaName("-ftz=...")]`
 attributes on `CudaFloat` and `CudaFloatFtz` are ignored). Built-in vector types,
 `dim3`, `CLong`/`CULong` (`long`/`unsigned long`), `nint`/`nuint`
 (`ptrdiff_t`/`size_t`), `Half`/`Half2`, `BFloat16`/`BFloat16x2`,

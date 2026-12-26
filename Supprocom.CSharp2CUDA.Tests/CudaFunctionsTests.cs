@@ -2,12 +2,12 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Supprocom.CSharp2CUDA.Emulation members are recognized purely from [CudaName] and namespace metadata.
-// Zero reference to Supprocom.CSharp2CUDA.Emulation; zero compiler flags emitted.
-// Translations/CudaEmulationTests.txt holds the C# and expected CUDA body of every translated case.
-public sealed class CudaEmulationTests
+// Supprocom.CSharp2CUDA.Functions members are recognized purely from [CudaName] and namespace metadata.
+// Zero reference to Supprocom.CSharp2CUDA.Functions; zero compiler flags emitted.
+// Translations/CudaFunctionsTests.txt holds the C# and expected CUDA body of every translated case.
+public sealed class CudaFunctionsTests
 {
-    private const string Pairs = nameof(CudaEmulationTests);
+    private const string Pairs = nameof(CudaFunctionsTests);
 
     private const string HalfHeader = "#include <cuda_fp16.h>";
     private const string BFloat16Header = "#include <cuda_bf16.h>";
@@ -18,9 +18,9 @@ public sealed class CudaEmulationTests
         using System.Runtime.CompilerServices;
         using System.Runtime.InteropServices;
         using Supprocom.CSharp2CUDA;
-        using Supprocom.CSharp2CUDA.Emulation;
+        using Supprocom.CSharp2CUDA.Functions;
 
-        namespace Supprocom.CSharp2CUDA.Emulation
+        namespace Supprocom.CSharp2CUDA.Functions
         {
             [AttributeUsage(AttributeTargets.Method | AttributeTargets.Property | AttributeTargets.Field | AttributeTargets.Struct | AttributeTargets.Class, Inherited = false)]
             public sealed class CudaNameAttribute(string name) : Attribute
@@ -344,6 +344,56 @@ public sealed class CudaEmulationTests
     }
 
     [Fact]
+    public void TranslatesFunctionsNamespacePopcAndFloat4()
+    {
+        var source = """
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using Supprocom.CSharp2CUDA.Functions;
+
+            namespace Supprocom.CSharp2CUDA.Functions
+            {
+                [AttributeUsage(AttributeTargets.Method | AttributeTargets.Struct, Inherited = false)]
+                public sealed class CudaNameAttribute(string name) : Attribute
+                {
+                    public string Name { get; } = name;
+                }
+
+                [CudaName("float4")]
+                public struct float4
+                {
+                    public float x;
+                    public float y;
+                    public float z;
+                    public float w;
+                }
+
+                public static class CudaCalls
+                {
+                    [CudaName("__popc")] public static int __popc(uint x) => 0;
+                }
+            }
+
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(uint* bits, float4* outp)
+                {
+                    int c = CudaCalls.__popc(bits[0]);
+                    float4 v = new float4 { x = c, y = 1f, z = 2f, w = 3f };
+                    outp[0] = v;
+                }
+            }
+            """;
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain("struct float4", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__popc(((unsigned int)(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("float4*", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RefusesAtomicRefAsGlobalParameter()
     {
         var source = ModuleSource("""
@@ -544,7 +594,7 @@ public sealed class CudaEmulationTests
     [InlineData("readonly_nv_atomic_store", "int v = 1; CudaCalls.__nv_atomic_store(ref ro[0], ref v, CudaCalls.__NV_ATOMIC_RELEASE, CudaCalls.__NV_THREAD_SCOPE_DEVICE);", "CS2CUDA031")]
     [InlineData("readonly_nv_atomic_cex_n", "int e = 0; _ = CudaCalls.__nv_atomic_compare_exchange_n(ref ro[0], ref e, 1, false, CudaCalls.__NV_ATOMIC_SEQ_CST, CudaCalls.__NV_ATOMIC_SEQ_CST, CudaCalls.__NV_THREAD_SCOPE_DEVICE);", "CS2CUDA031")]
     [InlineData("readonly_atomic_ref", "var a = new CudaAtomicRef<int>(ref ro[0]); _ = a.load();", "CS2CUDA031")]
-    public void RefusesInvalidEmulationUsage(string caseName, string body, string diagnosticId)
+    public void RefusesInvalidFunctionsUsage(string caseName, string body, string diagnosticId)
     {
         var source = ModuleSource($$"""
             [StructLayout(LayoutKind.Sequential)]

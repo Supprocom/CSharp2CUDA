@@ -33,12 +33,12 @@ internal enum CudaCallKind
     FillView,
     CopyView,
     TryCopyView,
-    EmulationCall,
-    EmulationLaunch,
-    EmulationShared,
-    EmulationSharedArray,
-    EmulationSharedDynamic,
-    EmulationVolatileLoad,
-    EmulationVolatileStore,
-    EmulationAtomicRefMethod
+    FunctionsCall,
+    FunctionsLaunch,
+    FunctionsShared,
+    FunctionsSharedArray,
+    FunctionsSharedDynamic,
+    FunctionsVolatileLoad,
+    FunctionsVolatileStore,
+    FunctionsAtomicRefMethod
 }
