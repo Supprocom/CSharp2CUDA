@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -10,6 +11,14 @@ namespace Supprocom.CSharp2CUDA;
 
 public static class CudaTranspiler
 {
+    private const int MaxCachedReferences = 1024;
+    private const int MaxCachedSyntaxTrees = 512;
+    private const int MaxCachedBaseCompilations = 16;
+
+    private static readonly ConcurrentDictionary<ReferenceFileKey, MetadataReference> ReferenceCache = new();
+    private static readonly BoundedCache<SyntaxTreeKey, SyntaxTree> SyntaxTreeCache = new(MaxCachedSyntaxTrees);
+    private static readonly BoundedCache<BaseCompilationKey, CSharpCompilation> BaseCompilationCache = new(MaxCachedBaseCompilations);
+
     private static readonly Lazy<ImmutableArray<MetadataReference>> DefaultReferences =
         new(CreateDefaultReferences, LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -36,15 +45,11 @@ public static class CudaTranspiler
 
         var paths = ResolveSourcePaths(sourcePaths);
         var parseOptions = CreateParseOptions(compilationOptions);
-        var syntaxTrees = paths.Select(path =>
-        {
-            using var stream = File.OpenRead(path);
-            var text = SourceText.From(
-                stream,
-                encoding: null,
-                checksumAlgorithm: SourceHashAlgorithm.Sha256);
-            return CSharpSyntaxTree.ParseText(text, parseOptions, path);
-        });
+        var parseOptionsKey = CudaTranspilationCacheKey.ComputeParseOptionsKey(parseOptions);
+        var syntaxTrees = new SyntaxTree[paths.Count];
+        var index = 0;
+        foreach (ref readonly var path in CollectionsMarshal.AsSpan(paths))
+            syntaxTrees[index++] = ParseCachedFile(path, parseOptions, parseOptionsKey);
 
         return TranspileSyntaxTrees(syntaxTrees, compilationOptions, options);
     }
@@ -87,11 +92,52 @@ public static class CudaTranspiler
             throw new ArgumentException("At least one C# source is required.", nameof(sources));
 
         var parseOptions = CreateParseOptions(compilationOptions);
-        var syntaxTrees = validated.Select(source => CSharpSyntaxTree.ParseText(
-            SourceText.From(source.Text, Encoding.UTF8, SourceHashAlgorithm.Sha256),
-            parseOptions,
-            source.Path));
+        var parseOptionsKey = CudaTranspilationCacheKey.ComputeParseOptionsKey(parseOptions);
+        var syntaxTrees = new SyntaxTree[validated.Count];
+        var index = 0;
+        foreach (ref readonly var source in CollectionsMarshal.AsSpan(validated))
+            syntaxTrees[index++] = ParseCachedSource(source, parseOptions, parseOptionsKey);
         return TranspileSyntaxTrees(syntaxTrees, compilationOptions, options);
+    }
+
+    private static SyntaxTree ParseCachedFile(
+        string path,
+        CSharpParseOptions parseOptions,
+        string parseOptionsKey)
+    {
+        using var stream = File.OpenRead(path);
+        var text = SourceText.From(
+            stream,
+            encoding: null,
+            checksumAlgorithm: SourceHashAlgorithm.Sha256);
+        var key = new SyntaxTreeKey(
+            CudaTranspilationCacheKey.ComputeSourceTextSha256(text),
+            path,
+            text.Encoding?.WebName ?? string.Empty,
+            parseOptionsKey);
+        if (SyntaxTreeCache.TryGet(key, out var cached))
+            return cached;
+        var parsed = CSharpSyntaxTree.ParseText(text, parseOptions, path);
+        SyntaxTreeCache.Set(key, parsed);
+        return parsed;
+    }
+
+    private static SyntaxTree ParseCachedSource(
+        CudaSourceText source,
+        CSharpParseOptions parseOptions,
+        string parseOptionsKey)
+    {
+        var text = SourceText.From(source.Text, Encoding.UTF8, SourceHashAlgorithm.Sha256);
+        var key = new SyntaxTreeKey(
+            CudaTranspilationCacheKey.ComputeSourceTextSha256(text),
+            source.Path,
+            Encoding.UTF8.WebName,
+            parseOptionsKey);
+        if (SyntaxTreeCache.TryGet(key, out var cached))
+            return cached;
+        var parsed = CSharpSyntaxTree.ParseText(text, parseOptions, source.Path);
+        SyntaxTreeCache.Set(key, parsed);
+        return parsed;
     }
 
     private static CudaTranspilationResult TranspileSyntaxTrees(
@@ -100,21 +146,41 @@ public static class CudaTranspiler
         CudaTranspilationOptions? options)
     {
         var references = CreateReferences(compilationOptions);
-        var compilation = CSharpCompilation.Create(
+        var roslynOptions = new CSharpCompilationOptions(
+            compilationOptions.OutputKind,
+            optimizationLevel: compilationOptions.Optimize
+                ? OptimizationLevel.Release
+                : OptimizationLevel.Debug,
+            checkOverflow: compilationOptions.CheckOverflow,
+            allowUnsafe: compilationOptions.AllowUnsafe,
+            nullableContextOptions: ParseNullableContext(compilationOptions.Nullable),
+            mainTypeName: compilationOptions.MainTypeName);
+        var baseCompilation = GetOrCreateBaseCompilation(
             compilationOptions.AssemblyName,
-            syntaxTrees,
             references,
-            new CSharpCompilationOptions(
-                compilationOptions.OutputKind,
-                optimizationLevel: compilationOptions.Optimize
-                    ? OptimizationLevel.Release
-                    : OptimizationLevel.Debug,
-                checkOverflow: compilationOptions.CheckOverflow,
-                allowUnsafe: compilationOptions.AllowUnsafe,
-                nullableContextOptions: ParseNullableContext(compilationOptions.Nullable),
-                mainTypeName: compilationOptions.MainTypeName));
+            roslynOptions);
+        var compilation = baseCompilation.AddSyntaxTrees(syntaxTrees);
 
         return Transpile(compilation, options);
+    }
+
+    private static CSharpCompilation GetOrCreateBaseCompilation(
+        string assemblyName,
+        ImmutableArray<MetadataReference> references,
+        CSharpCompilationOptions roslynOptions)
+    {
+        if (CudaTranspilationCacheKey.TryComputeReferencesKey(references, out var referencesKey))
+        {
+            var key = new BaseCompilationKey(
+                CudaTranspilationCacheKey.ComputeCompilationOptionsKey(assemblyName, roslynOptions),
+                referencesKey);
+            if (BaseCompilationCache.TryGet(key, out var cached))
+                return cached;
+            var created = CSharpCompilation.Create(assemblyName, syntaxTrees: null, references, roslynOptions);
+            BaseCompilationCache.Set(key, created);
+            return created;
+        }
+        return CSharpCompilation.Create(assemblyName, syntaxTrees: null, references, roslynOptions);
     }
 
     private static List<string> ResolveSourcePaths(IEnumerable<string> sourcePaths)
@@ -173,6 +239,70 @@ public static class CudaTranspiler
         options ??= new CudaTranspilationOptions();
         ValidateOptions(options);
 
+        var cacheOptions = options.Cache;
+        var cacheEnabled = cacheOptions is null ||
+            cacheOptions.SharedCache is not null ||
+            cacheOptions.EnableMemoryCache ||
+            cacheOptions.DiskCacheDirectory is not null;
+        var cacheKey = string.Empty;
+        var hasKey = cacheEnabled &&
+            CudaTranspilationCacheKey.TryCompute(compilation, options, out cacheKey);
+        if (hasKey && TryGetCachedResult(cacheOptions, cacheKey, compilation.SyntaxTrees, out var cachedResult))
+            return cachedResult;
+
+        var result = TranspileUncached(compilation, options);
+        if (hasKey && result.Succeeded)
+            StoreCachedResult(cacheOptions, cacheKey, result, compilation.SyntaxTrees);
+        return result;
+    }
+
+    private static bool TryGetCachedResult(
+        CudaTranspilationCacheOptions? cacheOptions,
+        string key,
+        ImmutableArray<SyntaxTree> trees,
+        out CudaTranspilationResult result)
+    {
+        if (cacheOptions is null)
+            return CudaTranspilationCache.Default.TryGet(key, trees, out result);
+        if (cacheOptions.SharedCache is { } shared)
+            return shared.TryGet(key, trees, out result);
+        return CudaTranspilationCache.Default.TryGet(
+            key,
+            trees,
+            cacheOptions.EnableMemoryCache,
+            cacheOptions.DiskCacheDirectory,
+            out result);
+    }
+
+    private static void StoreCachedResult(
+        CudaTranspilationCacheOptions? cacheOptions,
+        string key,
+        CudaTranspilationResult result,
+        ImmutableArray<SyntaxTree> trees)
+    {
+        if (cacheOptions is null)
+        {
+            CudaTranspilationCache.Default.Store(key, result, trees);
+            return;
+        }
+        if (cacheOptions.SharedCache is { } shared)
+        {
+            shared.Store(key, result, trees);
+            return;
+        }
+        CudaTranspilationCache.Default.Store(
+            key,
+            result,
+            trees,
+            cacheOptions.EnableMemoryCache,
+            cacheOptions.DiskCacheDirectory,
+            cacheOptions.ReadOnlyDiskCache);
+    }
+
+    private static CudaTranspilationResult TranspileUncached(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options)
+    {
         var diagnostics = compilation.GetDiagnostics().ToBuilder();
         if (compilation.Options.CheckOverflow)
         {
@@ -350,6 +480,23 @@ public static class CudaTranspiler
             throw new ArgumentException(
                 "MaxInlineArrayLength must be greater than zero.",
                 nameof(options));
+        }
+        if (options.Cache is { } cache)
+        {
+            if (cache.EnableMemoryCache && cache.MaxMemoryEntries <= 0)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(options),
+                    cache.MaxMemoryEntries,
+                    "MaxMemoryEntries must be greater than zero when EnableMemoryCache is true.");
+            }
+            if (cache.DiskCacheDirectory is not null &&
+                string.IsNullOrWhiteSpace(cache.DiskCacheDirectory))
+            {
+                throw new ArgumentException(
+                    "DiskCacheDirectory must not be empty or whitespace when specified.",
+                    nameof(options));
+            }
         }
     }
 
@@ -614,10 +761,10 @@ public static class CudaTranspiler
             {
                 continue;
             }
-            references[path] = MetadataReference.CreateFromFile(path);
+            references[path] = GetCachedReference(path);
         }
 
-        references[productPath] = MetadataReference.CreateFromFile(productPath);
+        references[productPath] = GetCachedReference(productPath);
         return references.Values.ToImmutableArray();
     }
 
@@ -636,14 +783,93 @@ public static class CudaTranspiler
                             ? StringComparison.OrdinalIgnoreCase
                             : StringComparison.Ordinal))
                 {
-                    references[path] = MetadataReference.CreateFromFile(path);
+                    references[path] = GetCachedReference(path);
                 }
             }
         }
 
         var assemblyPath = typeof(TranspileToCUDAAttribute).Assembly.Location;
-        references[assemblyPath] = MetadataReference.CreateFromFile(assemblyPath);
+        references[assemblyPath] = GetCachedReference(assemblyPath);
         return references.Values.ToImmutableArray();
+    }
+
+    private static MetadataReference GetCachedReference(string fullPath)
+    {
+        var info = new FileInfo(fullPath);
+        if (!info.Exists)
+            throw new FileNotFoundException("The metadata reference does not exist.", fullPath);
+
+        var key = new ReferenceFileKey(fullPath, info.Length, info.LastWriteTimeUtc.Ticks);
+        if (ReferenceCache.TryGetValue(key, out var cached))
+            return cached;
+
+        var created = MetadataReference.CreateFromFile(fullPath);
+        if (ReferenceCache.Count >= MaxCachedReferences)
+            ReferenceCache.Clear();
+        return ReferenceCache.GetOrAdd(key, created);
+    }
+
+    private readonly record struct ReferenceFileKey(
+        string Path,
+        long Length,
+        long LastWriteTimeUtcTicks);
+
+    private readonly record struct SyntaxTreeKey(
+        string ContentSha256,
+        string Path,
+        string EncodingName,
+        string ParseOptionsKey);
+
+    private readonly record struct BaseCompilationKey(
+        string CompilationOptionsKey,
+        string ReferencesKey);
+
+    private sealed class BoundedCache<TKey, TValue>(int maxEntries)
+        where TKey : notnull
+    {
+        private readonly Lock gate = new();
+        private readonly Dictionary<TKey, LinkedListNode<CacheItem>> entries = [];
+        private readonly LinkedList<CacheItem> lruOrder = new();
+
+        public bool TryGet(TKey key, out TValue value)
+        {
+            lock (gate)
+            {
+                if (entries.TryGetValue(key, out var node))
+                {
+                    lruOrder.Remove(node);
+                    lruOrder.AddFirst(node);
+                    value = node.Value.Value;
+                    return true;
+                }
+            }
+            value = default!;
+            return false;
+        }
+
+        public void Set(TKey key, TValue value)
+        {
+            lock (gate)
+            {
+                if (entries.TryGetValue(key, out var existing))
+                {
+                    existing.Value = new CacheItem(key, value);
+                    lruOrder.Remove(existing);
+                    lruOrder.AddFirst(existing);
+                    return;
+                }
+                while (entries.Count >= maxEntries && lruOrder.Last is { } oldest)
+                {
+                    lruOrder.RemoveLast();
+                    _ = entries.Remove(oldest.Value.Key);
+                }
+                var node = new LinkedListNode<CacheItem>(new CacheItem(key, value));
+                lruOrder.AddFirst(node);
+                entries[key] = node;
+            }
+        }
+
+        private readonly record struct CacheItem(TKey Key, TValue Value);
     }
 
     private sealed record TranslationUnitSelection(

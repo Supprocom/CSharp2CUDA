@@ -291,3 +291,44 @@ Supprocom.CSharp2CUDA.CudaTileMemoryAttribute
 Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.CudaTileMemoryAttribute() -> void
 Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.Length.get -> int
 Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.Length.set -> void
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.Cache.get -> Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions?
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.Cache.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.CudaTranspilationCacheOptions() -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.EnableMemoryCache.get -> bool
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.EnableMemoryCache.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.MaxMemoryEntries.get -> int
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.MaxMemoryEntries.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.DiskCacheDirectory.get -> string?
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.DiskCacheDirectory.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.ReadOnlyDiskCache.get -> bool
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.ReadOnlyDiskCache.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.SharedCache.get -> Supprocom.CSharp2CUDA.CudaTranspilationCache?
+Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions.SharedCache.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.<Clone>$() -> Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics!
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.CudaTranspilationCacheStatistics(long MemoryHits, long DiskHits, long Misses, long DiskReadErrors, long DiskWriteErrors, long CorruptEntriesRejected) -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.MemoryHits.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.MemoryHits.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskHits.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskHits.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Misses.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Misses.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskReadErrors.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskReadErrors.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskWriteErrors.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskWriteErrors.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.CorruptEntriesRejected.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.CorruptEntriesRejected.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Deconstruct(out long MemoryHits, out long DiskHits, out long Misses, out long DiskReadErrors, out long DiskWriteErrors, out long CorruptEntriesRejected) -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Equals(Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? other) -> bool
+override Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Equals(object? obj) -> bool
+override Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.GetHashCode() -> int
+override Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.ToString() -> string!
+static Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.operator !=(Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? left, Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? right) -> bool
+static Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.operator ==(Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? left, Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? right) -> bool
+Supprocom.CSharp2CUDA.CudaTranspilationCache
+Supprocom.CSharp2CUDA.CudaTranspilationCache.CudaTranspilationCache(Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions? options = null) -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCache.Options.get -> Supprocom.CSharp2CUDA.CudaTranspilationCacheOptions!
+Supprocom.CSharp2CUDA.CudaTranspilationCache.GetStatistics() -> Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics!
+Supprocom.CSharp2CUDA.CudaTranspilationCache.Clear() -> void
