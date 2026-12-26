@@ -574,11 +574,11 @@ public sealed class CudaMarkedMethodSlice2BTests
     }
 
     [Fact]
-    public void NestedThreadZeroFallbackEmitsSingleGuardAndJumpsToBarrier()
+    public void FindWithReturnInLoopForcesSingleThread()
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
-            public static class NestedFallbackSample
+            public static class EarlyReturnSample
             {
                 [TranspileToCUDA]
                 public static int Find(int[] a, int[] b, int n)
@@ -600,10 +600,149 @@ public sealed class CudaMarkedMethodSlice2BTests
 
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("goto c2c_t0_end_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("c2c_t0_has_ret_", result.Source, StringComparison.Ordinal);
-        var guardCount = result.Source.Split("if (csharp2cuda_thread() == 0)", StringSplitOptions.None).Length - 1;
+        Assert.Contains("if (csharp2cuda_thread() != 0) return;", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_t0_has_ret_", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NestedThreadZeroFallbackWithoutReturnEmitsSingleGuardAndWait()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class NestedFallbackSample
+            {
+                [TranspileToCUDA]
+                public static void AccumulateAndAdd(int[] a, int[] b, int n)
+                {
+                    int acc = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        for (int j = 0; j < n; j++)
+                            acc += a[j];
+                    }
+                    for (int i = 0; i < n; i++)
+                        b[i] = a[i] + acc;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        var guardCount = result.Source
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Split('\n')
+            .Count(static line => string.Equals(line.Trim(), "if (csharp2cuda_thread() == 0)", StringComparison.Ordinal));
         Assert.Equal(1, guardCount);
+        Assert.Contains("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_t0_has_ret_", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ContinueInsideParallelLoopFallsBackToThreadZero()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class ContinueTwoRoundSample
+            {
+                [TranspileToCUDA]
+                [CudaLoop("i", CudaLoopOrder.Any)]
+                public static void DivideMasked(int[] skip, int[] src, int[] den, int[] dst, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (skip[i] != 0)
+                            continue;
+                        dst[i] = src[i] / den[i];
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("if (csharp2cuda_thread() == 0)", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Phase 1: agree on earliest failing step", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_cap_end_", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EarlyReturnInLimitLoopForcesSingleThreadWithoutFalseThrow()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class LimitEarlyReturnSample
+            {
+                [TranspileToCUDA]
+                public static void CopyUntil(int[] src, int[] dst, int n, bool stop)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (stop)
+                            return;
+                        dst[i] = src[i];
+                    }
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("if (csharp2cuda_thread() != 0) return;", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_has_fail_", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ConditionalArenaAllocInCooperativeKernelSkipsBlockOnOom()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class ConditionalArenaOomSample
+            {
+                [TranspileToCUDA]
+                public static void Run(int[] src, int[] dst, int n, bool flag)
+                {
+                    if (flag)
+                    {
+                        int[] tmp = new int[n];
+                        tmp[0] = 42;
+                    }
+                    for (int i = 0; i < n; i++)
+                        dst[i] = src[i];
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("goto c2c_oom_end_1;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("c2c_oom_end_1: ;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThrowingHelperInTwoRoundLoopFallsBackToThreadZero()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class ThrowingHelperLoopSample
+            {
+                [TranspileToCUDA]
+                [CudaLoop("i", CudaLoopOrder.Any)]
+                public static void Run(int[] num, int[] den, int[] dst, int n)
+                {
+                    for (int i = 0; i < n; i++)
+                        dst[i] = Div(num[i], den[i]);
+                }
+
+                private static int Div(int a, int b) => a / b;
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("if (csharp2cuda_thread() == 0)", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Phase 1: agree on earliest failing step", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

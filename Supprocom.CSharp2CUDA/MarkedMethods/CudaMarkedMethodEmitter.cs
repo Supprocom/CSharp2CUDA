@@ -371,8 +371,13 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         switch (statement)
         {
             case BlockSyntax block:
+                var oomSlot = new BlockOomSlot();
+                state.BlockOomFrames.Push(oomSlot);
                 state.Body.Append(indent).Append('{').Append(nl);
                 EmitStatements(block.Statements, state, indent + "    ");
+                state.BlockOomFrames.Pop();
+                if (oomSlot.Label is not null)
+                    state.Body.Append(indent).Append("    ").Append(oomSlot.Label).Append(": ;").Append(nl);
                 state.Body.Append(indent).Append('}').Append(nl);
                 break;
             case LockStatementSyntax lockStmt:
@@ -536,7 +541,16 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             }
             else
             {
-                state.Body.Append(indent).Append("if (").Append(arrName).Append(" == nullptr) csharp2cuda_throw(error, ").Append(oomCode).Append(");").Append(nl);
+                if (state.BlockOomFrames.Count > 0)
+                {
+                    var oomSlot = state.BlockOomFrames.Peek();
+                    oomSlot.Label ??= state.NextTemp("c2c_oom_end");
+                    state.Body.Append(indent).Append("if (").Append(arrName).Append(" == nullptr) { csharp2cuda_throw(error, ").Append(oomCode).Append("); goto ").Append(oomSlot.Label).Append("; }").Append(nl);
+                }
+                else
+                {
+                    state.Body.Append(indent).Append("if (").Append(arrName).Append(" == nullptr) csharp2cuda_throw(error, ").Append(oomCode).Append(");").Append(nl);
+                }
             }
         }
         else
@@ -771,9 +785,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             }
             if (state.ThreadZeroExitLabel is { } t0Label && state.Method.NeedsCooperativeKernel)
             {
-                if (state.ThreadZeroReturnValueVar is not null)
-                    state.Body.Append(indent).Append(state.ThreadZeroReturnValueVar).Append(" = ").Append(lowered).Append(';').Append(nl);
-                state.Body.Append(indent).Append(state.ThreadZeroHasReturnVar).Append(" = true;").Append(nl);
                 state.Body.Append(indent).Append("goto ").Append(t0Label).Append(';').Append(nl);
                 return;
             }
@@ -796,8 +807,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (state.ThreadZeroExitLabel is { } t0Label && state.Method.NeedsCooperativeKernel)
         {
-            if (state.ThreadZeroHasReturnVar is not null)
-                state.Body.Append(indent).Append(state.ThreadZeroHasReturnVar).Append(" = true;").Append(nl);
             state.Body.Append(indent).Append("goto ").Append(t0Label).Append(';').Append(nl);
             return;
         }
@@ -1696,7 +1705,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string LowerArrayHelper(IMethodSymbol method, InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
-        var arrExpr = invocation.ArgumentList.Arguments[0].Expression;
+        var arrExpr = UnwrapParens(invocation.ArgumentList.Arguments[0].Expression);
         var arr = LowerExpression(arrExpr, state, pre);
         var arrSym = state.Method.Model.GetSymbolInfo(arrExpr).Symbol;
         var skipWrite = state.SkipNonLocalWrites && (arrSym is null || !state.LocalArrays.Contains(arrSym));
@@ -1904,6 +1913,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         public HashSet<ISymbol> LocalLists { get; } = new(SymbolEqualityComparer.Default);
         public HashSet<ISymbol> LocalArrays { get; } = new(SymbolEqualityComparer.Default);
         public Stack<TryFrame> TryFrames { get; } = new();
+        public Stack<BlockOomSlot> BlockOomFrames { get; } = new();
         public bool InDryRun { get; set; }
         public bool InCaptureWinningError { get; set; }
         public bool SkipNonLocalWrites => InDryRun || InCaptureWinningError;
@@ -1914,8 +1924,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         public int ControlDepth { get; set; }
         public int BranchDepth { get; set; }
         public string? ThreadZeroExitLabel { get; set; }
-        public string? ThreadZeroReturnValueVar { get; set; }
-        public string? ThreadZeroHasReturnVar { get; set; }
         public string? CaptureExitLabel { get; set; }
         public string StepExpr { get; set; } = "0";
 

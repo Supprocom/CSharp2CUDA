@@ -61,6 +61,8 @@ internal static class CudaMarkedLoopAdapter
                         continue;
                     if (PropagateFlag(callee.UsesError, method.UsesError, v => method.UsesError = v))
                         changed = true;
+                    if (PropagateFlag(callee.ForceSingleThread, method.ForceSingleThread, v => method.ForceSingleThread = v))
+                        changed = true;
                     if (PropagateFlag(callee.UsesMinError, method.UsesMinError, v => method.UsesMinError = v))
                         changed = true;
                     if (PropagateFlag(callee.UsesWait, method.UsesWait, v => method.UsesWait = v))
@@ -73,6 +75,14 @@ internal static class CudaMarkedLoopAdapter
 
         foreach (var method in context.Methods.Values)
         {
+            if (method.ForceSingleThread)
+            {
+                method.HasParallelLoops = false;
+                method.NeedsCooperativeKernel = false;
+                method.UsesWait = false;
+                method.UsesMinError = false;
+                continue;
+            }
             if (method.UsesWait)
                 context.UsesWait = true;
             if (method.UsesMinError)
@@ -121,6 +131,8 @@ internal static class CudaMarkedLoopAdapter
 
     public static bool BodyRequiresThreadZeroFallback(StatementSyntax body, MarkedMethodPlan method, MarkedContext context)
     {
+        if (HasUnenclosedBreakOrContinue(body))
+            return true;
         foreach (var node in body.DescendantNodes())
         {
             switch (node)
@@ -147,6 +159,9 @@ internal static class CudaMarkedLoopAdapter
             {
                 case ThrowStatementSyntax:
                 case TryStatementSyntax:
+                case ReturnStatementSyntax:
+                case BreakStatementSyntax:
+                case ContinueStatementSyntax:
                 case ObjectCreationExpressionSyntax:
                 case ArrayCreationExpressionSyntax:
                 case ImplicitArrayCreationExpressionSyntax:
@@ -189,7 +204,8 @@ internal static class CudaMarkedLoopAdapter
                 return true;
             }
             if (cur is BinaryExpressionSyntax bin &&
-                bin.Kind() is SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression)
+                (bin.Kind() is SyntaxKind.LogicalAndExpression or SyntaxKind.LogicalOrExpression ||
+                 bin.IsKind(SyntaxKind.CoalesceExpression)))
             {
                 return true;
             }
@@ -227,6 +243,11 @@ internal static class CudaMarkedLoopAdapter
         {
             if (syntax is not ForStatementSyntax forStmt)
                 continue;
+            if (!loopInfo.Nesting.IsInsideParallelOuterLoop &&
+                forStmt.Statement.DescendantNodes().OfType<ReturnStatementSyntax>().Any())
+            {
+                method.ForceSingleThread = true;
+            }
             PredictSingleLoopFlags(forStmt, loopInfo, method, context);
         }
     }
@@ -398,7 +419,43 @@ internal static class CudaMarkedLoopAdapter
         if (CudaMarkedMethodTranspiler.IsNullableType(type))
             return true;
         return type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } &&
-               !type.ContainingNamespace.ToDisplayString().StartsWith("System", StringComparison.Ordinal);
+               !(type.ContainingNamespace?.ToDisplayString().StartsWith("System", StringComparison.Ordinal) ?? false);
+    }
+
+    private static bool HasUnenclosedBreakOrContinue(StatementSyntax body)
+    {
+        foreach (var node in body.DescendantNodes())
+        {
+            if (node is ContinueStatementSyntax cont && !IsEnclosedByLoop(cont, body))
+                return true;
+            if (node is BreakStatementSyntax brk && !IsEnclosedByLoopOrSwitch(brk, body))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsEnclosedByLoop(SyntaxNode node, SyntaxNode stopAt)
+    {
+        var cur = node.Parent;
+        while (cur is not null && !ReferenceEquals(cur, stopAt))
+        {
+            if (cur is ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax)
+                return true;
+            cur = cur.Parent;
+        }
+        return false;
+    }
+
+    private static bool IsEnclosedByLoopOrSwitch(SyntaxNode node, SyntaxNode stopAt)
+    {
+        var cur = node.Parent;
+        while (cur is not null && !ReferenceEquals(cur, stopAt))
+        {
+            if (cur is ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax or SwitchStatementSyntax)
+                return true;
+            cur = cur.Parent;
+        }
+        return false;
     }
 
     private static bool IsEffectfulOrArenaInvocation(InvocationExpressionSyntax inv, MarkedMethodPlan method, MarkedContext context)
@@ -408,7 +465,7 @@ internal static class CudaMarkedLoopAdapter
         if (string.Equals(sym.ContainingType?.ToDisplayString(), "System.Threading.Interlocked", StringComparison.Ordinal))
             return true;
         if (context.Methods.TryGetValue(sym, out var callee) &&
-            (callee.WritesAnyStatic || callee.WrittenParamIndices.Count > 0 || callee.UsesMemoryArena))
+            (callee.WritesAnyStatic || callee.WrittenParamIndices.Count > 0 || callee.UsesMemoryArena || callee.UsesError))
         {
             return true;
         }

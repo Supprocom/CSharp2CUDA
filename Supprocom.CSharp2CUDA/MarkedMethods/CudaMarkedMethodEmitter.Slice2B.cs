@@ -10,6 +10,11 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 internal sealed partial class CudaMarkedMethodEmitter
 {
+    private sealed class BlockOomSlot
+    {
+        public string? Label { get; set; }
+    }
+
     private sealed record TryFrame(
         string CatchLabel,
         string FinallyLabel,
@@ -26,7 +31,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         foreach (ref readonly var pending in CollectionsMarshal.AsSpan(context.PendingCatches))
         {
             var matching = context.Errors
-                .Where(e => IsExceptionAssignableTo(e.ExceptionName, pending.CaughtFullName, pending.CaughtName))
+                .Where(e => IsExceptionAssignableTo(e.ExceptionName, pending.CaughtFullName))
                 .Select(e => $"{pending.ErrorVar} == {e.Code}")
                 .ToList();
             replacements.Add((pending.Placeholder, matching.Count > 0 ? string.Join(" || ", matching) : "false"));
@@ -41,21 +46,15 @@ internal sealed partial class CudaMarkedMethodEmitter
         }
     }
 
-    private static bool IsExceptionAssignableTo(string thrownName, string caughtFullName, string caughtName)
+    private static bool IsExceptionAssignableTo(string thrownName, string caughtFullName)
     {
-        if (string.Equals(caughtFullName, "System.Exception", StringComparison.Ordinal) ||
-            string.Equals(caughtName, "Exception", StringComparison.Ordinal))
-        {
+        if (string.Equals(caughtFullName, "System.Exception", StringComparison.Ordinal))
             return true;
-        }
         var current = thrownName;
         while (current is not null)
         {
-            if (string.Equals(current, caughtName, StringComparison.Ordinal) ||
-                string.Equals($"System.{current}", caughtFullName, StringComparison.Ordinal))
-            {
+            if (string.Equals($"System.{current}", caughtFullName, StringComparison.Ordinal))
                 return true;
-            }
             current = GetStandardExceptionBase(current);
         }
         return false;
@@ -74,6 +73,11 @@ internal sealed partial class CudaMarkedMethodEmitter
 
     private void EmitParallelOrStructuredFor(ForStatementSyntax forStmt, CudaLoopInfo loopInfo, EmitState state, string indent)
     {
+        if (state.Method.ForceSingleThread)
+        {
+            EmitPlainForStatement(forStmt, state, indent);
+            return;
+        }
         if (loopInfo.ExecutionMode is CudaLoopExecutionMode.SequentialQuiet or CudaLoopExecutionMode.SequentialWithFinding)
         {
             if (state.Method.HasParallelLoops && !loopInfo.Nesting.IsInsideParallelOuterLoop && !loopInfo.Nesting.RequiresCooperativeWait)
@@ -109,22 +113,10 @@ internal sealed partial class CudaMarkedMethodEmitter
         }
         var isCoop = state.Method.NeedsCooperativeKernel;
         var exitLabel = isCoop ? state.NextTemp("c2c_t0_end") : null;
-        var needsRet = isCoop && !state.Method.IsEntryPoint && state.Method.ReturnKind != MarkedReturnKind.Void;
-        var retVar = needsRet ? state.NextTemp("c2c_t0_ret") : null;
-        var hasRetVar = isCoop ? state.NextTemp("c2c_t0_has_ret") : null;
-        if (retVar is not null)
-            state.Body.Append(indent).Append(FormatType(state.Method.Symbol.ReturnType)).Append(' ').Append(retVar).Append(" = {};").Append(nl);
-        if (hasRetVar is not null)
-            state.Body.Append(indent).Append("bool ").Append(hasRetVar).Append(" = false;").Append(nl);
-
         var prevInside = state.InsideThreadZeroFallback;
         var prevLabel = state.ThreadZeroExitLabel;
-        var prevRet = state.ThreadZeroReturnValueVar;
-        var prevHasRet = state.ThreadZeroHasReturnVar;
         state.InsideThreadZeroFallback = true;
         state.ThreadZeroExitLabel = exitLabel;
-        state.ThreadZeroReturnValueVar = retVar;
-        state.ThreadZeroHasReturnVar = hasRetVar;
 
         state.Body.Append(indent).Append("if (csharp2cuda_thread() == 0)").Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
@@ -135,31 +127,12 @@ internal sealed partial class CudaMarkedMethodEmitter
 
         state.InsideThreadZeroFallback = prevInside;
         state.ThreadZeroExitLabel = prevLabel;
-        state.ThreadZeroReturnValueVar = prevRet;
-        state.ThreadZeroHasReturnVar = prevHasRet;
         if (isCoop)
-            EmitThreadZeroExit(retVar, hasRetVar!, state, indent);
-    }
-
-    private void EmitThreadZeroExit(string? retVar, string hasRetVar, EmitState state, string indent)
-    {
-        state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
-        if (state.Method.UsesError)
-            EmitErrorExitIfSet(state, indent);
-        if (state.TryFrames.Count > 0)
         {
-            var outer = state.TryFrames.Peek();
-            state.Body.Append(indent).Append("if (").Append(hasRetVar).Append(") { ");
-            if (retVar is not null)
-                state.Body.Append(outer.ReturnValueVar).Append(" = ").Append(retVar).Append("; ");
-            state.Body.Append(outer.HasReturnVar).Append(" = true; goto ").Append(outer.FinallyLabel).Append("; }").Append(nl);
-            return;
+            state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
+            if (state.Method.UsesError)
+                EmitErrorExitIfSet(state, indent);
         }
-        state.Body.Append(indent).Append("if (").Append(hasRetVar).Append(") ");
-        if (retVar is not null)
-            state.Body.Append("return ").Append(retVar).Append(';').Append(nl);
-        else
-            state.Body.Append("return;").Append(nl);
     }
 
     private bool EmitSingleParallelFor(ForStatementSyntax forStmt, CudaLoopInfo loopInfo, EmitState state, string indent)
@@ -498,10 +471,17 @@ internal sealed partial class CudaMarkedMethodEmitter
         EmitThreadStridedLoop(forStmt.Statement, loopSym, varName, state.NextTemp("c2c_step"), startTemp, execEnd, stepExpr, state, indent);
         if (state.Method.NeedsCooperativeKernel)
             state.Body.Append(indent).Append("csharp2cuda_wait();").Append(nl);
-        var prevStep = state.StepExpr;
-        state.StepExpr = failStep;
-        state.Body.Append(indent).Append("if (").Append(failFlag).Append(") ").Append(BuildErrorActionStatement(state, failCode)).Append(nl);
-        state.StepExpr = prevStep;
+        if (state.TryFrames.Count > 0)
+        {
+            var prevStep = state.StepExpr;
+            state.StepExpr = failStep;
+            state.Body.Append(indent).Append("if (").Append(failFlag).Append(") ").Append(BuildErrorActionStatement(state, failCode)).Append(nl);
+            state.StepExpr = prevStep;
+        }
+        else
+        {
+            state.Body.Append(indent).Append("if (").Append(failFlag).Append(") { if (csharp2cuda_thread() == 0) csharp2cuda_throw(error, ").Append(failCode).Append(", ").Append(failStep).Append("); ").Append(ErrorReturnStatement(state)).Append(" }").Append(nl);
+        }
     }
 
     private bool TryCollectZeroOffsetUnitStep1DArrays(
@@ -845,7 +825,6 @@ internal sealed partial class CudaMarkedMethodEmitter
         {
             var caughtTypeSymbol = state.Method.Model.GetTypeInfo(clause.Declaration.Type).Type;
             var caughtFullName = caughtTypeSymbol?.ToDisplayString() ?? "System.Exception";
-            var caughtName = caughtTypeSymbol?.Name ?? "Exception";
             if (string.Equals(caughtFullName, "System.Exception", StringComparison.Ordinal))
             {
                 cond = $"{errVar} != 0";
@@ -853,7 +832,7 @@ internal sealed partial class CudaMarkedMethodEmitter
             else
             {
                 var placeholder = $"/*C2C_CATCH_{context.PendingCatches.Count}*/";
-                context.PendingCatches.Add(new PendingCatch(placeholder, errVar, caughtFullName, caughtName));
+                context.PendingCatches.Add(new PendingCatch(placeholder, errVar, caughtFullName));
                 cond = placeholder;
             }
         }

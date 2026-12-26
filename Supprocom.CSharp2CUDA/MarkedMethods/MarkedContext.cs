@@ -65,8 +65,7 @@ internal sealed class MarkedContext(
     internal sealed record PendingCatch(
         string Placeholder,
         string ErrorVar,
-        string CaughtFullName,
-        string CaughtName);
+        string CaughtFullName);
 
     internal sealed class MarkedMethodPlan(
         IMethodSymbol symbol,
@@ -96,6 +95,7 @@ internal sealed class MarkedContext(
         public CudaLoopAnalysisResult? LoopAnalysis { get; set; }
         public Dictionary<SyntaxNode, CudaLoopInfo> LoopsBySyntax { get; } = [];
         public bool HasParallelLoops { get; set; }
+        public bool ForceSingleThread { get; set; }
         public bool NeedsCooperativeKernel { get; set; }
         public bool UsesWait { get; set; }
         public bool UsesMinError { get; set; }
