@@ -322,10 +322,12 @@ public sealed class CudaFunctionsLayoutTests
         AssertError(nonConstCond, "CS2CUDA072");
 
         var nonConstMsg = Transpile("""
+            private static string Msg = "msg";
+
             [CudaDevice]
-            static void Run(string msg)
+            static void Run()
             {
-                CudaCalls.static_assert(true, msg);
+                CudaCalls.static_assert(true, Msg);
             }
             """);
         AssertError(nonConstMsg, "CS2CUDA071");
