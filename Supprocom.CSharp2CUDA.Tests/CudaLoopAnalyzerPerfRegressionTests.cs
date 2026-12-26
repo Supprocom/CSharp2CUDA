@@ -255,8 +255,7 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
             }
         }
         Assert.NotNull(methodSyntax);
-        var methodSymbol = model.GetDeclaredSymbol(methodSyntax);
-        Assert.NotNull(methodSymbol);
+        var methodSymbol = Assert.IsAssignableFrom<IMethodSymbol>(model.GetDeclaredSymbol(methodSyntax));
         return CudaLoopAnalyzer.AnalyzeMethod(methodSymbol, model, orderRequests);
     }
 }
