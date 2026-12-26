@@ -221,8 +221,10 @@ public sealed class CudaDeviceVariableTests
             .ToArray();
         Assert.True(atomicLines.Length == 1);
         var atomicLine = atomicLines[0];
-        Assert.Contains("&(G)", atomicLine, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_temp", result.Source, StringComparison.Ordinal);
+        var atomicCall = atomicLine[atomicLine.IndexOf("atomicAdd(", StringComparison.Ordinal)..];
+        Assert.Contains("&(G)", atomicCall, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_temp", atomicCall, StringComparison.Ordinal);
+        Assert.DoesNotContain("= G;", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -452,5 +454,27 @@ public sealed class CudaDeviceVariableTests
         _ = CudaEmissionPlan.Create(compilation, [unit], [], new CudaTranspilationOptions(), diagnostics);
         Assert.Contains(diagnostics, static diagnostic =>
             string.Equals(diagnostic.Id, "CS2CUDA069", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ConstantMemoryStructPointerFieldElementWriteIsAllowed()
+    {
+        var result = TranspileModule("""
+            public struct Params
+            {
+                public int* Ptr;
+            }
+
+            [CudaConstantMemory]
+            private static readonly Params C;
+
+            [CudaGlobal(Name = "k")]
+            public static void K()
+            {
+                C.Ptr[0] = 5;
+            }
+            """);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.DoesNotContain(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA031", StringComparison.Ordinal));
     }
 }

@@ -215,7 +215,8 @@ internal sealed partial class CudaOperationLowerer
         IFieldReferenceOperation { Instance: { } instance } field when
             !CudaStorageAnalysis.IsPointerMember(field) &&
             instance.Type is not IPointerTypeSymbol => FindConstantMemoryField(instance),
-        IArrayElementReferenceOperation element => FindConstantMemoryField(element.ArrayReference),
+        IArrayElementReferenceOperation element when element.ArrayReference.Type is not IPointerTypeSymbol =>
+            FindConstantMemoryField(element.ArrayReference),
         IImplicitIndexerReferenceOperation { Instance: { } instance } => FindConstantMemoryField(instance),
         IInlineArrayAccessOperation inlineArray => FindConstantMemoryField(inlineArray.Instance),
         IPropertyReferenceOperation { Instance: { } instance } => FindConstantMemoryField(instance),
