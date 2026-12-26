@@ -603,7 +603,7 @@ internal static partial class CudaFunctionsMetadata
         argument.Parent is IInvocationOperation invocation &&
         TryGetMethodCallPlan(invocation.TargetMethod, out var plan) &&
         IsAnyFunctionsLaunch(plan.Kind) &&
-        argument.Parameter?.Ordinal == invocation.TargetMethod.Parameters.Length - 1;
+        argument.Parameter?.Ordinal == FindLaunchKernelParameterOrdinal(invocation.TargetMethod);
 
     public static bool IsFunctionsDelegateArgument(IDelegateCreationOperation creation) =>
         creation.Parent is IArgumentOperation argument &&

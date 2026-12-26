@@ -333,7 +333,7 @@ internal sealed partial class CudaOperationLowerer
     {
         var location = invocation.Syntax.GetLocation();
         var ordered = OrderArgumentsBySpan(invocation.Arguments);
-        var kernelOrdinal = invocation.TargetMethod.Parameters.Length - 1;
+        var kernelOrdinal = CudaFunctionsMetadata.FindLaunchKernelParameterOrdinal(invocation.TargetMethod);
         var kernelArg = FindArgumentByOrdinal(ordered, kernelOrdinal);
         if (!TryResolveLaunchTarget(kernelArg?.Value, out var target, out var callInvocation))
         {
@@ -393,17 +393,23 @@ internal sealed partial class CudaOperationLowerer
         List<OperandSlot> slotOperands,
         ImmutableArray<CudaStatementIr>.Builder prefix)
     {
-        var configList = new List<string>();
+        var configSlots = new List<(int Ordinal, string Code)>();
         foreach (var argument in ordered)
         {
             var ordinal = argument.Parameter?.Ordinal ?? 0;
-            if (ordinal >= kernelOrdinal || (isClusterLaunch && ordinal == 2))
+            if (ordinal == kernelOrdinal || (isClusterLaunch && ordinal == 2))
+                continue;
+            if (isClusterLaunch && ordinal > kernelOrdinal && argument.ArgumentKind == ArgumentKind.DefaultValue)
                 continue;
             PinEarlierOperands(slotOperands, argument.Value, prefix);
             var value = Materialize(LowerOperation(argument.Value), prefix).Code;
             slotOperands.Add(new OperandSlot(argument.Value, value));
-            configList.Add($"({value})");
+            configSlots.Add((ordinal, $"({value})"));
         }
+        configSlots.Sort(static (left, right) => left.Ordinal.CompareTo(right.Ordinal));
+        var configList = new List<string>(configSlots.Count);
+        foreach (ref readonly var slot in CollectionsMarshal.AsSpan(configSlots))
+            configList.Add(slot.Code);
         return configList;
     }
 
@@ -446,7 +452,9 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerFunctionsTileLaunch(IInvocationOperation invocation)
     {
         var location = invocation.Syntax.GetLocation();
-        var kernelArg = FindArgumentByOrdinal(invocation.Arguments, invocation.TargetMethod.Parameters.Length - 1);
+        var kernelArg = FindArgumentByOrdinal(
+            invocation.Arguments,
+            CudaFunctionsMetadata.FindLaunchKernelParameterOrdinal(invocation.TargetMethod));
         var name = TryResolveLaunchTarget(kernelArg?.Value, out var target, out _)
             ? target.Symbol.Name
             : invocation.TargetMethod.Name;

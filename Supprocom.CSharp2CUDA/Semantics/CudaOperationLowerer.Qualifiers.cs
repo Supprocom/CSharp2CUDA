@@ -8,6 +8,13 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed partial class CudaOperationLowerer
 {
+    private const string InvalidUnrollPlacementMessage =
+        "Cuda.Unroll must stand directly before a loop, once";
+    private const string InvalidUnrollCountMessage =
+        "Cuda.Unroll takes no argument or a constant of 1 or more";
+    private const string InvalidAnyOrderMessage =
+        "Cuda.AnyOrder works only in a method with [TranspileToCUDA]";
+
     private readonly record struct PendingUnroll(CudaUnrollPragma? Pragma, Location Location);
 
     private CudaFunctionBodyIr LowerAsmBody(CudaAsmPlan asm)
@@ -136,7 +143,7 @@ internal sealed partial class CudaOperationLowerer
             {
                 if (pending is not null)
                 {
-                    ReportInvalidUnroll(statement.GetLocation());
+                    ReportInvalidUnroll(statement.GetLocation(), InvalidUnrollPlacementMessage);
                     pending = new PendingUnroll(null, statement.GetLocation());
                 }
                 else
@@ -153,7 +160,7 @@ internal sealed partial class CudaOperationLowerer
                     result.Add(LowerStatementWithUnroll(statement, directive.Pragma));
                 else
                 {
-                    ReportInvalidUnroll(directive.Location);
+                    ReportInvalidUnroll(directive.Location, InvalidUnrollPlacementMessage);
                     result.Add(LowerStatement(statement));
                 }
                 continue;
@@ -162,7 +169,7 @@ internal sealed partial class CudaOperationLowerer
             result.Add(LowerStatement(statement));
         }
         if (pending is { } dangling)
-            ReportInvalidUnroll(dangling.Location);
+            ReportInvalidUnroll(dangling.Location, InvalidUnrollPlacementMessage);
         return result.ToImmutable();
     }
 
@@ -204,13 +211,13 @@ internal sealed partial class CudaOperationLowerer
         if (invocation.Arguments.Length == 1 &&
             syntax.ArgumentList.Arguments.Count == 1 &&
             plan.TryGetCompileTimeInt(syntax.ArgumentList.Arguments[0].Expression, semanticModel, out var count) &&
-            count >= 0)
+            count >= 1)
         {
             parsed = new PendingUnroll(new CudaUnrollPragma(count), statement.GetLocation());
             return true;
         }
 
-        ReportInvalidUnroll(statement.GetLocation());
+        ReportInvalidUnroll(statement.GetLocation(), InvalidUnrollCountMessage);
         parsed = new PendingUnroll(null, statement.GetLocation());
         return true;
     }
@@ -218,14 +225,18 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerUnrollOrStorage(IInvocationOperation invocation, CudaCallKind kind)
     {
         if (kind == CudaCallKind.Unroll)
-            ReportInvalidUnroll(invocation.Syntax.GetLocation());
+            ReportInvalidUnroll(invocation.Syntax.GetLocation(), InvalidUnrollPlacementMessage);
         else
             ReportUnsupported(invocation.Syntax);
         return InvalidExpression(invocation.Syntax.GetLocation());
     }
 
-    private void ReportInvalidUnroll(Location location) =>
-        diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidUnroll, location));
+    private bool IsCudaAnyOrderMethod(IMethodSymbol method) =>
+        plan.IsCudaType(method.ContainingType) &&
+        string.Equals(method.Name, "AnyOrder", StringComparison.Ordinal);
+
+    private void ReportInvalidUnroll(Location location, string message) =>
+        diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidUnroll, location, message));
 
     private IFieldSymbol? FindConstantMemoryField(IOperation target) => target switch
     {
@@ -233,8 +244,9 @@ internal sealed partial class CudaOperationLowerer
         IConversionOperation { Conversion.IsIdentity: true } conversion =>
             FindConstantMemoryField(conversion.Operand),
         IFieldReferenceOperation field when field.Field.IsStatic &&
-            plan.TryGetDeviceVariable(field.Field, out var variable) &&
-            variable.Kind == CudaDeviceVariableKind.ConstantMemory => field.Field,
+            ((plan.TryGetDeviceVariable(field.Field, out var variable) &&
+              variable.Kind == CudaDeviceVariableKind.ConstantMemory) ||
+             plan.TryGetConstantArray(field.Field, out _)) => field.Field,
         IFieldReferenceOperation { Instance: { } instance } field when
             !CudaStorageAnalysis.IsPointerMember(field) &&
             instance.Type is not IPointerTypeSymbol => FindConstantMemoryField(instance),

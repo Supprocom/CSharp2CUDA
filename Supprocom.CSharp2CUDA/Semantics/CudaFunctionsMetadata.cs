@@ -319,12 +319,22 @@ internal static partial class CudaFunctionsMetadata
         return true;
     }
 
+    public static int FindLaunchKernelParameterOrdinal(IMethodSymbol method)
+    {
+        foreach (var parameter in method.Parameters)
+        {
+            if (parameter.Type.TypeKind == TypeKind.Delegate)
+                return parameter.Ordinal;
+        }
+        return method.Parameters.Length - 1;
+    }
+
     public static bool IsLaunchKernelArgument(IDelegateCreationOperation creation) =>
         creation.Parent is IArgumentOperation argument &&
         argument.Parent is IInvocationOperation invocation &&
         TryGetMethodCallPlan(invocation.TargetMethod, out var plan) &&
-        plan.Kind == CudaCallKind.FunctionsLaunch &&
-        argument.Parameter?.Ordinal == invocation.TargetMethod.Parameters.Length - 1;
+        IsAnyFunctionsLaunch(plan.Kind) &&
+        argument.Parameter?.Ordinal == FindLaunchKernelParameterOrdinal(invocation.TargetMethod);
 
     public static bool IsReadOnlyLoad(string cudaName) =>
         cudaName is "__ldg" or "__ldcg" or "__ldca" or "__ldcs" or "__ldlu" or "__ldcv";
@@ -412,31 +422,36 @@ internal static partial class CudaFunctionsMetadata
         CudaCallKind.FunctionsNewArray or
         CudaCallKind.FunctionsDeleteArray;
 
-    private static CudaCallKind? ClassifyCallKind(IMethodSymbol method, string cudaName) => cudaName switch
+    private static CudaCallKind? ClassifyCallKind(IMethodSymbol method, string cudaName)
     {
-        "<<<grid, block, sharedBytes>>>" => CudaCallKind.FunctionsLaunch,
-        "<<<grid, block, sharedBytes, stream>>>" => CudaCallKind.FunctionsLaunch,
-        "cudaLaunchAttributeClusterDimension" => CudaCallKind.FunctionsClusterLaunch,
-        "<<<grid, 1>>>" => CudaCallKind.FunctionsTileLaunch,
-        "__shared__" when string.Equals(method.Name, "shared", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsShared,
-        "__shared__" when string.Equals(method.Name, "sharedArray", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsSharedArray,
-        "extern __shared__" when string.Equals(method.Name, "sharedDynamic", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsSharedDynamic,
-        "volatile" when string.Equals(method.Name, "volatileLoad", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsVolatileLoad,
-        "volatile" when string.Equals(method.Name, "volatileStore", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsVolatileStore,
-        "new" when string.Equals(method.Name, "new_array", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsNewArray,
-        "delete[]" when string.Equals(method.Name, "delete_array", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsDeleteArray,
-        "&" when string.Equals(method.Name, "make_ptr", StringComparison.Ordinal) =>
-            CudaCallKind.FunctionsCall,
-        _ when IsValidCudaName(cudaName) => CudaCallKind.FunctionsCall,
-        _ => null
-    };
+        if (string.Equals(method.Name, "launchCluster", StringComparison.Ordinal))
+            return CudaCallKind.FunctionsClusterLaunch;
+        return cudaName switch
+        {
+            "<<<grid, block, sharedBytes>>>" => CudaCallKind.FunctionsLaunch,
+            "<<<grid, block, sharedBytes, stream>>>" => CudaCallKind.FunctionsLaunch,
+            "cudaLaunchAttributeClusterDimension" => CudaCallKind.FunctionsClusterLaunch,
+            "<<<grid, 1>>>" => CudaCallKind.FunctionsTileLaunch,
+            "__shared__" when string.Equals(method.Name, "shared", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsShared,
+            "__shared__" when string.Equals(method.Name, "sharedArray", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsSharedArray,
+            "extern __shared__" when string.Equals(method.Name, "sharedDynamic", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsSharedDynamic,
+            "volatile" when string.Equals(method.Name, "volatileLoad", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsVolatileLoad,
+            "volatile" when string.Equals(method.Name, "volatileStore", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsVolatileStore,
+            "new" when string.Equals(method.Name, "new_array", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsNewArray,
+            "delete[]" when string.Equals(method.Name, "delete_array", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsDeleteArray,
+            "&" when string.Equals(method.Name, "make_ptr", StringComparison.Ordinal) =>
+                CudaCallKind.FunctionsCall,
+            _ when IsValidCudaName(cudaName) => CudaCallKind.FunctionsCall,
+            _ => null
+        };
+    }
 
     private static bool IsIdentifierStart(char ch) =>
         ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '_';

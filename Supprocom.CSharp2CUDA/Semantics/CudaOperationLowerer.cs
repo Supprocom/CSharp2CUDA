@@ -1420,9 +1420,9 @@ internal sealed partial class CudaOperationLowerer(
                 field.Syntax.GetLocation(),
                 CudaViewMutability.ReadOnly);
         }
-        return parameter.Mode == CudaParameterMode.Baked
+        return parameter.BakedLiteral is not null
             ? ValueExpression(new CudaValueIr(
-                parameter.BakedLiteral!,
+                parameter.BakedLiteral,
                 field.Field.Type,
                 CudaEffectIr.None,
                 true,
@@ -1602,7 +1602,7 @@ internal sealed partial class CudaOperationLowerer(
         var name = captured ? capture.EmittedName : plan.GetIdentifier(parameter.Parameter);
         var code = captured
             ? capture.ByReference ? $"*({name})" : name
-            : parameter.Parameter.RefKind == RefKind.None || plan.IsGridConstantParameter(function, parameter.Parameter)
+            : parameter.Parameter.RefKind == RefKind.None || IsGridConstantParameter(function, parameter.Parameter)
                 ? name
                 : $"*({name})";
         return ReferenceExpression(
@@ -1668,13 +1668,14 @@ internal sealed partial class CudaOperationLowerer(
             property.Property is { Name: "Length", ContainingType.SpecialType: SpecialType.System_Array } &&
             TryGetParameterField(property.Instance) is { IsArray: true } lengthParameter)
         {
+            var isBaked = lengthParameter.BakedLiteral is not null;
             return ValueExpression(new CudaValueIr(
-                lengthParameter.Mode == CudaParameterMode.Baked
+                isBaked
                     ? lengthParameter.ArrayLength.ToString(CultureInfo.InvariantCulture)
                     : lengthParameter.LengthName,
                 property.Type,
                 CudaEffectIr.None,
-                lengthParameter.Mode == CudaParameterMode.Baked,
+                isBaked,
                 property.Syntax.GetLocation()));
         }
         if (plan.TryGetProperty(property.Property, out var propertyPlan))
@@ -2191,6 +2192,11 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ? anonymous.Symbol
             : plan.InvokedMethod(invocation, function);
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
+        if (IsCudaAnyOrderMethod(targetMethod))
+        {
+            ReportInvalidUnroll(invocation.Syntax.GetLocation(), InvalidAnyOrderMessage);
+            return InvalidExpression(invocation.Syntax.GetLocation());
+        }
         if (TryLowerConstevalInvocation(invocation, targetMethod, out var constevalInvocation))
             return constevalInvocation;
         if (TryLowerRecordMemberInvocation(invocation, targetMethod, out var recordInvocation))
@@ -2531,7 +2537,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var name = plan.GetIdentifier(capture.Symbol);
         var sourceIsReference = capture.Symbol switch
         {
-            IParameterSymbol parameter => parameter.RefKind != RefKind.None && !plan.IsGridConstantParameter(function, parameter),
+            IParameterSymbol parameter => parameter.RefKind != RefKind.None && !IsGridConstantParameter(function, parameter),
             ILocalSymbol local => local.RefKind != RefKind.None,
             _ => false
         };
@@ -2696,7 +2702,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
         // A baked parameter has no storage: an in argument takes a temporary, as any other value does.
         // An in argument of a misaligned member is a copy where the callee cannot tell; elsewhere it is refused.
-        if (parameterField?.Mode != CudaParameterMode.Baked &&
+        if (parameterField?.BakedLiteral is null &&
             (IsVariable(operation) || IsFieldOfFreshValue(operation)) &&
             !(parameter.RefKind == RefKind.In && IsMisaligned(operation) &&
                 parameter.ContainingSymbol is IMethodSymbol callee && CopyKeepsValue(operation, callee)))
@@ -6330,12 +6336,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         };
     }
 
+    private static bool IsGridConstantParameter(CudaFunctionPlan function, IParameterSymbol parameter) =>
+        function.Kind == CudaFunctionKind.Global && parameter.RefKind == RefKind.In;
+
     private CudaPlaceIr LowerVariablePlace(IOperation reference, ISymbol symbol, RefKind refKind)
     {
         var captured = function.TryGetCapture(symbol, out var capture);
         var name = captured ? capture.EmittedName : plan.GetIdentifier(symbol);
         var isGridConstant = symbol is IParameterSymbol parameter &&
-            plan.IsGridConstantParameter(function, parameter);
+            IsGridConstantParameter(function, parameter);
         var indirect = captured
             ? capture.ByReference
             : refKind != RefKind.None && !isGridConstant;
