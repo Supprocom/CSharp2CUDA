@@ -579,8 +579,7 @@ public sealed class CudaFunctionsPatch3To5EdgeTests
                 [CudaGlobal(Name = "bad_printf")]
                 public static void Run(int x)
                 {
-                    string fmt = x > 0 ? "a=%d\n" : "b=%d\n";
-                    CudaCalls.printf(fmt, x);
+                    CudaCalls.printf(x > 0 ? "%d\n" : "%u\n", x);
                 }
             }
             """);
@@ -790,11 +789,13 @@ public sealed class CudaFunctionsPatch3To5EdgeTests
     private static string FormatDiagnostics(ImmutableArray<Diagnostic> diagnostics)
     {
         var builder = new StringBuilder();
-        for (var i = 0; i < diagnostics.Length; i++)
+        var first = true;
+        foreach (var diagnostic in diagnostics)
         {
-            if (i > 0)
+            if (!first)
                 builder.AppendLine();
-            builder.Append(diagnostics[i].ToString());
+            builder.Append(diagnostic.ToString());
+            first = false;
         }
         return builder.ToString();
     }

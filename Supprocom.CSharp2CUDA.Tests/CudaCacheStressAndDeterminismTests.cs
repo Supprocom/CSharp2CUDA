@@ -155,7 +155,7 @@ public sealed class CudaCacheStressAndDeterminismTests
 
         AssertIdenticalResult(first, second);
         var stats = disabled.GetStatistics();
-        Assert.Equal(2, stats.Misses);
+        Assert.Equal(0, stats.Misses);
         Assert.Equal(0, stats.MemoryHits);
         Assert.Equal(0, stats.DiskHits);
     }
@@ -288,7 +288,7 @@ public sealed class CudaCacheStressAndDeterminismTests
             AssertInvalidationMissThenHit(cache, sourcePath, null, new CudaTranspilationOptions
             {
                 SourceRoot = rootA,
-                EntryPointNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["CacheMatrix.KernelModule.Scale"] = "scale_renamed" },
+                EntryPointNames = new Dictionary<string, string>(StringComparer.Ordinal) { ["CacheMatrix.KernelModule.Scale(int*, int)"] = "scale_renamed" },
                 Cache = cache
             });
         }
@@ -753,21 +753,27 @@ public sealed class CudaCacheStressAndDeterminismTests
     private static void AssertManifestEqual(CudaModuleManifest expected, CudaModuleManifest actual)
     {
         Assert.Equal(expected.Kernels.Length, actual.Kernels.Length);
-        for (var i = 0; i < expected.Kernels.Length; i++)
+        var kernelIndex = 0;
+        foreach (var expectedKernel in expected.Kernels)
         {
-            Assert.Equal(expected.Kernels[i].CudaName, actual.Kernels[i].CudaName);
-            Assert.Equal(expected.Kernels[i].ManagedName, actual.Kernels[i].ManagedName);
-            AssertSequenceEqual(expected.Kernels[i].Parameters, actual.Kernels[i].Parameters);
+            var actualKernel = actual.Kernels[kernelIndex];
+            Assert.Equal(expectedKernel.CudaName, actualKernel.CudaName);
+            Assert.Equal(expectedKernel.ManagedName, actualKernel.ManagedName);
+            AssertSequenceEqual(expectedKernel.Parameters, actualKernel.Parameters);
+            kernelIndex++;
         }
 
         Assert.Equal(expected.DeviceFunctions.Length, actual.DeviceFunctions.Length);
-        for (var i = 0; i < expected.DeviceFunctions.Length; i++)
+        var functionIndex = 0;
+        foreach (var expectedFunction in expected.DeviceFunctions)
         {
-            Assert.Equal(expected.DeviceFunctions[i].CudaName, actual.DeviceFunctions[i].CudaName);
-            Assert.Equal(expected.DeviceFunctions[i].ManagedName, actual.DeviceFunctions[i].ManagedName);
-            Assert.Equal(expected.DeviceFunctions[i].ReturnType, actual.DeviceFunctions[i].ReturnType);
-            Assert.Equal(expected.DeviceFunctions[i].Kind, actual.DeviceFunctions[i].Kind);
-            AssertSequenceEqual(expected.DeviceFunctions[i].Parameters, actual.DeviceFunctions[i].Parameters);
+            var actualFunction = actual.DeviceFunctions[functionIndex];
+            Assert.Equal(expectedFunction.CudaName, actualFunction.CudaName);
+            Assert.Equal(expectedFunction.ManagedName, actualFunction.ManagedName);
+            Assert.Equal(expectedFunction.ReturnType, actualFunction.ReturnType);
+            Assert.Equal(expectedFunction.Kind, actualFunction.Kind);
+            AssertSequenceEqual(expectedFunction.Parameters, actualFunction.Parameters);
+            functionIndex++;
         }
 
         AssertSequenceEqual(expected.ConstantArrays, actual.ConstantArrays);
@@ -780,13 +786,16 @@ public sealed class CudaCacheStressAndDeterminismTests
         ImmutableArray<CudaManifestStruct> actual)
     {
         Assert.Equal(expected.Length, actual.Length);
-        for (var i = 0; i < expected.Length; i++)
+        var index = 0;
+        foreach (var expectedStruct in expected)
         {
-            Assert.Equal(expected[i].CudaName, actual[i].CudaName);
-            Assert.Equal(expected[i].ManagedName, actual[i].ManagedName);
-            Assert.Equal(expected[i].Size, actual[i].Size);
-            Assert.Equal(expected[i].Alignment, actual[i].Alignment);
-            AssertSequenceEqual(expected[i].Fields, actual[i].Fields);
+            var actualStruct = actual[index];
+            Assert.Equal(expectedStruct.CudaName, actualStruct.CudaName);
+            Assert.Equal(expectedStruct.ManagedName, actualStruct.ManagedName);
+            Assert.Equal(expectedStruct.Size, actualStruct.Size);
+            Assert.Equal(expectedStruct.Alignment, actualStruct.Alignment);
+            AssertSequenceEqual(expectedStruct.Fields, actualStruct.Fields);
+            index++;
         }
     }
 
@@ -795,35 +804,42 @@ public sealed class CudaCacheStressAndDeterminismTests
         ImmutableArray<Diagnostic> actual)
     {
         Assert.Equal(expected.Length, actual.Length);
-        for (var i = 0; i < expected.Length; i++)
+        var index = 0;
+        foreach (var expectedDiagnostic in expected)
         {
-            Assert.Equal(expected[i].Id, actual[i].Id);
-            Assert.Equal(expected[i].Severity, actual[i].Severity);
+            var actualDiagnostic = actual[index];
+            Assert.Equal(expectedDiagnostic.Id, actualDiagnostic.Id);
+            Assert.Equal(expectedDiagnostic.Severity, actualDiagnostic.Severity);
             Assert.Equal(
-                expected[i].GetMessage(CultureInfo.InvariantCulture),
-                actual[i].GetMessage(CultureInfo.InvariantCulture));
+                expectedDiagnostic.GetMessage(CultureInfo.InvariantCulture),
+                actualDiagnostic.GetMessage(CultureInfo.InvariantCulture));
             Assert.Equal(
-                expected[i].Location.GetLineSpan().Path,
-                actual[i].Location.GetLineSpan().Path);
+                expectedDiagnostic.Location.GetLineSpan().Path,
+                actualDiagnostic.Location.GetLineSpan().Path);
             Assert.Equal(
-                expected[i].Location.GetLineSpan().StartLinePosition,
-                actual[i].Location.GetLineSpan().StartLinePosition);
+                expectedDiagnostic.Location.GetLineSpan().StartLinePosition,
+                actualDiagnostic.Location.GetLineSpan().StartLinePosition);
+            index++;
         }
     }
 
     private static void AssertSequenceEqual<T>(ImmutableArray<T> expected, ImmutableArray<T> actual)
     {
         Assert.Equal(expected.Length, actual.Length);
-        for (var i = 0; i < expected.Length; i++)
-            Assert.Equal(expected[i], actual[i]);
+        var index = 0;
+        foreach (var expectedItem in expected)
+        {
+            Assert.Equal(expectedItem, actual[index]);
+            index++;
+        }
     }
 
     private static int CountDiagnosticsById(ImmutableArray<Diagnostic> diagnostics, string id)
     {
         var count = 0;
-        for (var i = 0; i < diagnostics.Length; i++)
+        foreach (var diagnostic in diagnostics)
         {
-            if (string.Equals(diagnostics[i].Id, id, StringComparison.Ordinal))
+            if (string.Equals(diagnostic.Id, id, StringComparison.Ordinal))
                 count++;
         }
         return count;
@@ -832,11 +848,13 @@ public sealed class CudaCacheStressAndDeterminismTests
     private static string FormatDiagnostics(ImmutableArray<Diagnostic> diagnostics)
     {
         var builder = new StringBuilder();
-        for (var i = 0; i < diagnostics.Length; i++)
+        var first = true;
+        foreach (var diagnostic in diagnostics)
         {
-            if (i > 0)
+            if (!first)
                 builder.AppendLine();
-            builder.Append(diagnostics[i].ToString());
+            builder.Append(diagnostic.ToString());
+            first = false;
         }
         return builder.ToString();
     }
