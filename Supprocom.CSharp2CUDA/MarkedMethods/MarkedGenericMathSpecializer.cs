@@ -238,7 +238,7 @@ internal static class MarkedGenericMathSpecializer
     public static ITypeSymbol SubstituteType(
         ITypeSymbol type,
         ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol> typeMap,
-        Compilation compilation)
+        Microsoft.CodeAnalysis.Compilation compilation)
     {
         if (typeMap.Count == 0)
             return type;
@@ -259,7 +259,7 @@ internal static class MarkedGenericMathSpecializer
     private static ITypeSymbol SubstituteNamedGenericType(
         INamedTypeSymbol named,
         ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol> typeMap,
-        Compilation compilation)
+        Microsoft.CodeAnalysis.Compilation compilation)
     {
         var changed = false;
         var args = new ITypeSymbol[named.TypeArguments.Length];
@@ -506,7 +506,7 @@ internal static class MarkedGenericMathSpecializer
     private static IMethodSymbol? ConstructClosedMethod(
         IMethodSymbol called,
         ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol> activeTypeMap,
-        Compilation compilation)
+        Microsoft.CodeAnalysis.Compilation compilation)
     {
         var subArgs = new ITypeSymbol[called.TypeArguments.Length];
         var i = 0;
@@ -540,7 +540,7 @@ internal static class MarkedGenericMathSpecializer
     private static ImmutableArray<MarkedParam> BuildSubstitutedParameters(
         IMethodSymbol original,
         ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol> typeMap,
-        Compilation compilation)
+        Microsoft.CodeAnalysis.Compilation compilation)
     {
         var builder = ImmutableArray.CreateBuilder<MarkedParam>(original.Parameters.Length);
         foreach (var param in original.Parameters)
@@ -551,7 +551,7 @@ internal static class MarkedGenericMathSpecializer
     private static MarkedParam CreateSubstitutedParam(
         IParameterSymbol param,
         ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol> typeMap,
-        Compilation compilation)
+        Microsoft.CodeAnalysis.Compilation compilation)
     {
         var concrete = SubstituteType(param.Type, typeMap, compilation);
         if (param.RefKind is RefKind.Ref or RefKind.Out && !CudaMarkedMethodTranspiler.IsSequenceType(concrete, out _))
