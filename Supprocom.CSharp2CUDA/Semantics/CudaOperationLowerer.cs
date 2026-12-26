@@ -942,9 +942,11 @@ internal sealed partial class CudaOperationLowerer(
         var collectionName = NewTemporaryName();
         collectionNames[syntax] = collectionName;
         var accessPrefix = collectionName;
-        if (isReference && collectionOperation is not null && IsVariable(collectionOperation))
+        if (collectionOperation is not null && IsVariable(collectionOperation))
         {
-            if (!isReadOnlyReference && IsReadOnlyPlace(collectionOperation))
+            var isReadOnlySource = IsReadOnlyPlace(collectionOperation) ||
+                CudaStorageAnalysis.IsConstInCuda(collectionOperation, function);
+            if (isReference && !isReadOnlyReference && isReadOnlySource)
             {
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.ViewEscape,
@@ -953,7 +955,8 @@ internal sealed partial class CudaOperationLowerer(
             }
             var place = LowerPlace(collectionOperation);
             initializers.AddRange(place.Prefix);
-            var pointerType = (isReadOnlyReference ? "const " : string.Empty) +
+            var pointerIsConst = !isReference || isReadOnlyReference || isReadOnlySource;
+            var pointerType = (pointerIsConst ? "const " : string.Empty) +
                 FormatType(collectionType, false, syntax.Expression.GetLocation()) + "*";
             initializers.Add(new CudaVariableDeclarationStatementIr(
                 pointerType,
@@ -2658,7 +2661,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaExpressionIr LowerUnsafeSizeOf(IInvocationOperation invocation, IMethodSymbol targetMethod)
     {
         var type = ResolveType(targetMethod.TypeArguments[0]);
-        if (type is null)
+        if (type is null || type.IsReferenceType || plan.IsArrayViewType(type) || !type.IsUnmanagedType)
             return UnsupportedExpression(invocation);
         return ValueExpression(new CudaValueIr(
             $"((int)sizeof({FormatType(type, false, invocation.Syntax.GetLocation())}))",

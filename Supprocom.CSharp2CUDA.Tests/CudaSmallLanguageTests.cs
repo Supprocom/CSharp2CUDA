@@ -287,4 +287,32 @@ public sealed class CudaSmallLanguageTests
     [MemberData(nameof(Cases))]
     public void MatchesReferenceAndCudaPair(string name, int a, int b, long expected, string body) =>
         CudaLanguageTestHarness.AssertProven(name, a, b, expected, body);
+
+    [Fact]
+    public void InlineArrayForEachReadsLiveVariableMutations()
+    {
+        var source = CudaLanguageTestHarness.WrapModule("""
+            [System.Runtime.CompilerServices.InlineArray(3)] struct A3 { int e; }
+            [CudaDevice]
+            static long Run()
+            {
+                var a = new A3();
+                a[0] = 1;
+                a[1] = 2;
+                a[2] = 3;
+                int sum = 0;
+                foreach (var x in a)
+                {
+                    sum = sum * 10 + x;
+                    a[1] = 9;
+                }
+                return sum;
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("const A3* ", result.Source, StringComparison.Ordinal);
+        Assert.Contains("&(a)", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("A3 csharp2cuda_temp_0 = a;", result.Source, StringComparison.Ordinal);
+    }
 }

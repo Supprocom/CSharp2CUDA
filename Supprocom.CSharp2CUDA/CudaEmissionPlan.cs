@@ -1044,9 +1044,25 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     public bool RequiresAbiLayout(CudaStructPlan structure) =>
         IsKernelAbiType(structure.Symbol);
 
-    public static bool IsUnionStruct(CudaStructPlan structure) =>
-        structure.Layout is { IsExplicit: true, Fields.Length: > 0 } layout &&
-        layout.Fields.All(static field => field.Offset == 0 && field.Member.InlineArrayLength == 0);
+    public static bool IsUnionStruct(CudaStructPlan structure)
+    {
+        if (structure.Layout is not { IsExplicit: true, Fields.Length: > 0 } layout ||
+            layout.Fields.Any(static field => field.Offset != 0 || field.Member.InlineArrayLength != 0))
+        {
+            return false;
+        }
+        var maxSize = 0;
+        var maxAlignment = 1;
+        foreach (var field in layout.Fields)
+        {
+            if (field.Size > maxSize)
+                maxSize = field.Size;
+            if (field.Alignment > maxAlignment)
+                maxAlignment = field.Alignment;
+        }
+        var naturalSize = (maxSize + maxAlignment - 1) / maxAlignment * maxAlignment;
+        return layout.Size == naturalSize && layout.Alignment == maxAlignment;
+    }
 
     public bool TryGetExplicitFieldLayout(
         IFieldSymbol field,
@@ -1205,12 +1221,17 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                     RegisterStruct(unit.Model, record, structures);
                     break;
                 case MethodDeclarationSyntax method:
-                    if (method.TypeParameterList is null && HasCudaFunctionContract(unit.Model, method))
+                    if ((method.TypeParameterList is null ||
+                         (unit.Model.GetDeclaredSymbol(method) is { } methodSymbol &&
+                          HasAttribute(methodSymbol, GlobalAttributeName))) &&
+                        HasCudaFunctionContract(unit.Model, method))
+                    {
                         RegisterFunction(
                             unit.Model,
                             CudaFunctionSource.Create(method),
                             functions,
                             isInferred: false);
+                    }
                     break;
                 case FieldDeclarationSyntax field:
                     if (HasDeviceVariableAttribute(unit.Model, field))
@@ -2098,19 +2119,21 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         functions.Add(function);
         functionPlans[symbol] = function;
 
+        var valueNames = new Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)>(StringComparer.Ordinal);
+        var labelNames = new Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)>(StringComparer.Ordinal);
         foreach (var parameter in symbol.Parameters)
         {
             var parameterSyntax = syntax.ParameterList.Parameters[parameter.Ordinal];
-            var parameterName = RegisterIdentifier(
-                parameter,
-                parameterSyntax.Identifier.ValueText,
-                parameterSyntax.Identifier.GetLocation());
+            var rawName = parameterSyntax.Identifier.ValueText;
+            var parameterLocation = parameterSyntax.Identifier.GetLocation();
+            var parameterName = RegisterIdentifier(parameter, rawName, parameterLocation);
+            RecordFunctionIdentifier(valueNames, parameter, rawName, parameterName, parameterLocation);
             identifierNames[definitionSymbol.Parameters[parameter.Ordinal]] = parameterName;
         }
 
         if (!external && !function.HasAsmAttribute && syntax.Body is not null)
         {
-            RegisterBodyDeclarations(syntax, model, function);
+            RegisterBodyDeclarations(syntax, model, function, valueNames, labelNames);
         }
 
         if (!external)
@@ -2121,10 +2144,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             {
                 if (model.GetDeclaredSymbol(designation) is ILocalSymbol local)
                 {
-                    RegisterIdentifier(
-                        local,
-                        designation.Identifier.ValueText,
-                        designation.Identifier.GetLocation());
+                    var rawName = designation.Identifier.ValueText;
+                    var designationLocation = designation.Identifier.GetLocation();
+                    var emitted = RegisterIdentifier(local, rawName, designationLocation);
+                    RecordFunctionIdentifier(valueNames, local, rawName, emitted, designationLocation);
                 }
             }
         }
@@ -2133,25 +2156,61 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     // A nested local function is planned on its own; its locals are not registered a second time for the enclosing one.
     private static bool IsOfSameFunction(SyntaxNode node) => node is not LocalFunctionStatementSyntax;
 
+    private void RecordFunctionIdentifier(
+        Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)> map,
+        ISymbol symbol,
+        string rawName,
+        string emittedName,
+        Location location)
+    {
+        if (string.Equals(emittedName, "csharp2cuda_invalid_identifier", StringComparison.Ordinal))
+            return;
+        var mangled = !string.Equals(rawName, emittedName, StringComparison.Ordinal);
+        if (map.TryGetValue(emittedName, out var prior))
+        {
+            if (!SymbolEqualityComparer.Default.Equals(prior.Symbol, symbol) && (prior.Mangled || mangled))
+                ReportCollision(emittedName, location, prior.Location);
+            return;
+        }
+        map[emittedName] = (symbol, location, mangled);
+    }
+
     private void RegisterBodyDeclarations(
         CudaFunctionSource syntax,
         SemanticModel model,
-        CudaFunctionPlan function)
+        CudaFunctionPlan function,
+        Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)> valueNames,
+        Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)> labelNames)
     {
         foreach (var variable in syntax.Body!.DescendantNodes(IsOfSameFunction).OfType<VariableDeclaratorSyntax>())
         {
             if (model.GetDeclaredSymbol(variable) is ILocalSymbol local)
-                RegisterIdentifier(local, variable.Identifier.ValueText, variable.Identifier.GetLocation());
+            {
+                var rawName = variable.Identifier.ValueText;
+                var variableLocation = variable.Identifier.GetLocation();
+                var emitted = RegisterIdentifier(local, rawName, variableLocation);
+                RecordFunctionIdentifier(valueNames, local, rawName, emitted, variableLocation);
+            }
         }
         foreach (var loop in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<ForEachStatementSyntax>())
         {
             if (model.GetDeclaredSymbol(loop) is ILocalSymbol local)
-                RegisterIdentifier(local, loop.Identifier.ValueText, loop.Identifier.GetLocation());
+            {
+                var rawName = loop.Identifier.ValueText;
+                var loopLocation = loop.Identifier.GetLocation();
+                var emitted = RegisterIdentifier(local, rawName, loopLocation);
+                RecordFunctionIdentifier(valueNames, local, rawName, emitted, loopLocation);
+            }
         }
         foreach (var labeled in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<LabeledStatementSyntax>())
         {
             if (model.GetDeclaredSymbol(labeled) is ILabelSymbol label)
-                RegisterIdentifier(label, labeled.Identifier.ValueText, labeled.Identifier.GetLocation());
+            {
+                var rawName = labeled.Identifier.ValueText;
+                var labelLocation = labeled.Identifier.GetLocation();
+                var emitted = RegisterIdentifier(label, rawName, labelLocation);
+                RecordFunctionIdentifier(labelNames, label, rawName, emitted, labelLocation);
+            }
         }
         foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                      .OfType<LocalDeclarationStatementSyntax>())

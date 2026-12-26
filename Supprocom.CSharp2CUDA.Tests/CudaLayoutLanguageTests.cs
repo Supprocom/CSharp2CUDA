@@ -126,4 +126,28 @@ public sealed class CudaLayoutLanguageTests
     [MemberData(nameof(Cases))]
     public void MatchesReferenceAndCudaPair(string name, int a, int b, long expected, string body) =>
         CudaLanguageTestHarness.AssertProven(name, a, b, expected, body);
+
+    [Fact]
+    public void ExplicitSizeUnionFallsBackToByteStorage()
+    {
+        var source = CudaLanguageTestHarness.WrapModule("""
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 16)]
+            struct BigUnion
+            {
+                [System.Runtime.InteropServices.FieldOffset(0)] public float F;
+                [System.Runtime.InteropServices.FieldOffset(0)] public uint I;
+            }
+            [CudaDevice]
+            static long Run()
+            {
+                var u = new BigUnion();
+                u.F = 1f;
+                return System.Runtime.CompilerServices.Unsafe.SizeOf<BigUnion>() + u.I;
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("unsigned char csharp2cuda_storage[16];", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("union alignas(4) BigUnion", result.Source, StringComparison.Ordinal);
+    }
 }

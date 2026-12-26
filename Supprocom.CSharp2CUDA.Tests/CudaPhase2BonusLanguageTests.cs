@@ -259,4 +259,89 @@ public sealed class CudaPhase2BonusLanguageTests
             """);
         Assert.False(result.Succeeded);
     }
+
+    [Fact]
+    public void UnsafeByteOffsetOnUnrelatedRefParamsIsRefused()
+    {
+        var result = Transpile("""
+            [CudaDevice]
+            static long Bad(ref int a, ref int b) =>
+                (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref a, ref b);
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Fact]
+    public void UnsafeByteOffsetOnSpanAndScalarRefParamIsRefused()
+    {
+        var result = Transpile("""
+            [CudaDevice]
+            static long Bad(System.Span<int> s, ref int x) =>
+                (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref s[0], ref x);
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Fact]
+    public void UnsafeByteOffsetOnSameSpanParamWithPureIndicesSucceeds()
+    {
+        var result = AssertSucceeded("""
+            [CudaDevice]
+            static long Good(System.Span<int> s) =>
+                (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref s[1], ref s[3]);
+            """);
+        Assert.Contains("(const char*)", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OpenGenericGlobalKernelOnModuleIsRefused()
+    {
+        var result = Transpile("""
+            [CudaGlobal] public static void K<T>(T x) { }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA029");
+    }
+
+    [Fact]
+    public void UnicodeIdentifierCollidingWithMangledAsciiLocalIsRefused()
+    {
+        var result = Transpile("""
+            [CudaDevice]
+            static int Bad()
+            {
+                int ŝ = 5;
+                int cs2cu_x015d = 6;
+                return ŝ + cs2cu_x015d;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA011");
+    }
+
+    [Fact]
+    public void UnsafeSizeOfManagedArrayIsRefused()
+    {
+        var result = Transpile("""
+            [CudaDevice]
+            static int Bad() => System.Runtime.CompilerServices.Unsafe.SizeOf<int[]>();
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Fact]
+    public void CompareToEdgeCasesVerifyNaNOrderNegativeZeroAndNarrowBounds()
+    {
+        var result = AssertSucceeded("""
+            [CudaDevice]
+            static int Run(float f, double d, short s)
+            {
+                return f.CompareTo(float.NaN)
+                    + double.NaN.CompareTo(d)
+                    + (-0.0).CompareTo(0.0)
+                    + short.MinValue.CompareTo(short.MaxValue)
+                    + s.CompareTo(short.MinValue);
+            }
+            """);
+        Assert.Contains("isnan", result.Source, StringComparison.Ordinal);
+        Assert.Contains("((int)(", result.Source, StringComparison.Ordinal);
+    }
 }

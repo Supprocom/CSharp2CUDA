@@ -1247,12 +1247,13 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
         if (kind == CudaCallKind.UnsafeByteOffset && operands.Count >= 2)
         {
+            CheckSameArray(operands[0].Value, operands[1].Value, invocation.Syntax);
+            CheckPointerOrdering(operands[0].Value, operands[1].Value, invocation.Syntax);
+            if (!HasProvenSameByteOffsetOrigin(invocation, operands[0].Value, operands[1].Value))
+                Report(invocation.Syntax);
             var distance = operands[0].Value.Union(operands[1].Value);
             if (!ArrayMarks(operands[0].Value).IsEmpty && !ArrayMarks(operands[1].Value).IsEmpty)
-            {
-                CheckSameArray(operands[0].Value, operands[1].Value, invocation.Syntax);
                 distance = WithoutArrayMarks(distance);
-            }
             result = distance
                 .Select(item => !IsOwn(item.To.Object) ? item : item with { To = item.To with { Distance = true } })
                 .ToImmutableHashSet();
@@ -1265,6 +1266,103 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
         result = Nothing;
         return false;
+    }
+
+    private bool HasProvenSameByteOffsetOrigin(
+        IInvocationOperation invocation,
+        ImmutableHashSet<Entry> origin,
+        ImmutableHashSet<Entry> target)
+    {
+        var leftObjects = origin
+            .Where(item => !IsMark(item.To.Object))
+            .Select(static item => item.To.Object)
+            .ToHashSet();
+        var rightObjects = target
+            .Where(item => !IsMark(item.To.Object))
+            .Select(static item => item.To.Object)
+            .ToHashSet();
+        if (leftObjects.Count == 1 &&
+            rightObjects.Count == 1 &&
+            leftObjects.SetEquals(rightObjects) &&
+            !leftObjects.Contains(Elsewhere))
+        {
+            return true;
+        }
+        return invocation.Arguments.Length == 2 &&
+            IsSameSimpleBase(invocation.Arguments[0].Value, invocation.Arguments[1].Value);
+    }
+
+    private static bool IsSameSimpleBase(IOperation origin, IOperation target)
+    {
+        origin = UnwrapParentheses(origin);
+        target = UnwrapParentheses(target);
+        if (origin is IParameterReferenceOperation leftParam &&
+            target is IParameterReferenceOperation rightParam)
+        {
+            return SymbolEqualityComparer.Default.Equals(leftParam.Parameter, rightParam.Parameter);
+        }
+        if (origin is ILocalReferenceOperation leftLocal &&
+            target is ILocalReferenceOperation rightLocal)
+        {
+            return SymbolEqualityComparer.Default.Equals(leftLocal.Local, rightLocal.Local);
+        }
+        return TryGetIndexedBase(origin, out var leftBase, out var leftIndex) &&
+            TryGetIndexedBase(target, out var rightBase, out var rightIndex) &&
+            SymbolEqualityComparer.Default.Equals(leftBase, rightBase) &&
+            IsSideEffectFreeIndex(leftIndex) &&
+            IsSideEffectFreeIndex(rightIndex);
+    }
+
+    private static bool TryGetIndexedBase(
+        IOperation operation,
+        out IParameterSymbol parameter,
+        out IOperation index)
+    {
+        parameter = null!;
+        index = null!;
+        IOperation? instance;
+        switch (operation)
+        {
+            case IPropertyReferenceOperation { Property.IsIndexer: true, Arguments: [var arg] } property:
+                instance = property.Instance;
+                index = arg.Value;
+                break;
+            case IArrayElementReferenceOperation { Indices: [var elementIndex] } element:
+                instance = element.ArrayReference;
+                index = elementIndex;
+                break;
+            case IInlineArrayAccessOperation inlineArray:
+                instance = inlineArray.Instance;
+                index = inlineArray.Argument;
+                break;
+            default:
+                return false;
+        }
+        if (instance is null)
+            return false;
+        instance = UnwrapParentheses(instance);
+        if (instance is not IParameterReferenceOperation { Parameter.RefKind: RefKind.None } paramRef)
+            return false;
+        parameter = paramRef.Parameter;
+        return true;
+    }
+
+    private static bool IsSideEffectFreeIndex(IOperation index)
+    {
+        while (index is IParenthesizedOperation or IConversionOperation { OperatorMethod: null })
+        {
+            index = index is IParenthesizedOperation parenthesized
+                ? parenthesized.Operand
+                : ((IConversionOperation)index).Operand;
+        }
+        return index is ILiteralOperation or ILocalReferenceOperation or IParameterReferenceOperation;
+    }
+
+    private static IOperation UnwrapParentheses(IOperation operation)
+    {
+        while (operation is IParenthesizedOperation parenthesized)
+            operation = parenthesized.Operand;
+        return operation;
     }
 
     // Copying, filling and clearing a view, a volatile store, and a writable view over a pointer.
