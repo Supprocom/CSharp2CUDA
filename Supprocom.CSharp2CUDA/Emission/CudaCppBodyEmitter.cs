@@ -16,6 +16,11 @@ internal sealed class CudaCppBodyEmitter(
     private readonly Stack<LoopEmissionContext> loops = [];
     private int indentation;
     private int generatedLine = 1;
+    private int lineStart;
+    // The C# line of the statement being written, and the line the preprocessor gives the next generated line.
+    private (string Path, int Line)? current;
+    private (string Path, int Line)? assumed;
+    private readonly List<(string Path, int Line)> unmapped = [];
 
     public CudaBodyEmission Emit(CudaFunctionBodyIr body)
     {
@@ -27,6 +32,7 @@ internal sealed class CudaCppBodyEmitter(
 
     private void EmitStatement(CudaStatementIr statement)
     {
+        var enclosing = current;
         if (statement is not CudaStatementGroupIr)
             EmitLocation(statement.Location);
         switch (statement)
@@ -81,6 +87,8 @@ internal sealed class CudaCppBodyEmitter(
                 throw new InvalidOperationException(
                     $"Unknown CUDA statement IR '{statement.GetType().Name}'.");
         }
+        // What the enclosing statement writes after this one, such as a closing brace, is its own again.
+        current = enclosing;
     }
 
     private void EmitControlTransfer(CudaStatementIr statement)
@@ -361,6 +369,7 @@ internal sealed class CudaCppBodyEmitter(
         WriteLine();
         WriteIndentedLine("{");
         indentation++;
+        var switchLine = current;
         foreach (var section in selection.Sections)
         {
             EmitLocation(section.Location);
@@ -371,6 +380,7 @@ internal sealed class CudaCppBodyEmitter(
                 EmitStatement(statement);
             indentation--;
         }
+        current = switchLine;
         indentation--;
         WriteIndentedLine("}");
     }
@@ -437,26 +447,34 @@ internal sealed class CudaCppBodyEmitter(
         if (mapped is null)
             return;
 
-        if (emitLineDirectives)
-        {
-            output.Append("#line ")
-                .Append(mapped.SourceLine.ToString(CultureInfo.InvariantCulture))
-                .Append(" \"")
-                .Append(CudaSourcePathMapper.EscapeDirectivePath(mapped.SourcePath))
-                .Append('"');
-            WriteLine();
-        }
-
-        sourceMap.Add(new CudaSourceMapEntry(
-            mapped.SourcePath,
-            mapped.SourceLine,
-            generatedLine));
+        current = (mapped.SourcePath, mapped.SourceLine);
+        unmapped.Add((mapped.SourcePath, mapped.SourceLine));
     }
 
     private void WriteLine(string text = "")
     {
         output.Append(text).Append(newLine);
+        if (emitLineDirectives && current is { } wanted)
+        {
+            if (assumed != wanted)
+            {
+                var directive = "#line " + wanted.Line.ToString(CultureInfo.InvariantCulture) +
+                    " \"" + CudaSourcePathMapper.EscapeDirectivePath(wanted.Path) + "\"" + newLine;
+                output.Insert(lineStart, directive);
+                generatedLine++;
+            }
+            assumed = (wanted.Path, wanted.Line + 1);
+        }
+        else if (assumed is { } counted)
+        {
+            assumed = (counted.Path, counted.Line + 1);
+        }
+
+        foreach (var (path, line) in unmapped)
+            sourceMap.Add(new CudaSourceMapEntry(path, line, generatedLine));
+        unmapped.Clear();
         generatedLine++;
+        lineStart = output.Length;
     }
 
     private sealed class LoopEmissionContext(string? label)

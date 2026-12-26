@@ -16,6 +16,11 @@ available for supported `int`, `uint`, `long`, and `ulong` locations. Use
 `Cuda.ThreadFence()` for device publication and `Cuda.ThreadFenceSystem()`
 before publishing a mapped-host checkpoint.
 
+An atomic needs global or shared memory. The translator follows each address
+through variables, pointer arithmetic, spans, members and calls, and refuses
+with `CS2CUDA005` an atomic that can reach a thread's own memory on any path:
+`stackalloc`, a local variable or array, or a parameter passed by value.
+
 Mapped-memory polling uses the typed `Cuda.VolatileLoad` and
 `Cuda.VolatileStore` methods. Their offsets count bytes. `Cuda.NanoSleep` can
 back off a polling loop, and `Cuda.GlobalTimer()` reads `%globaltimer` as an
@@ -112,7 +117,7 @@ link must include its producer unit. Deep read-only pointer-to-pointer
 parameters emit the corresponding nested `const` qualifiers.
 
 External names and layouts are ABI commitments. Device-internal tuples,
-positional record structs, array/span views, and reference parameters cannot
+record structs, array/span views, and reference parameters cannot
 cross this boundary.
 
 ## Runtime responsibility
@@ -124,4 +129,4 @@ with the host application and its CUDA runtime binding.
 
 See the exact public signatures in
 [`Cuda.cs`](../Supprocom.CSharp2CUDA/Cuda.cs) and declaration attributes in
-[`CudaAttributes.cs`](../Supprocom.CSharp2CUDA/CudaAttributes.cs).
+the `Cuda*Attribute.cs` files next to it.

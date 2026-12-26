@@ -1,4 +1,6 @@
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -160,6 +162,153 @@ public sealed class CudaSourceMappingTests
         Assert.Equal(first.EntryPoints.ToArray(), second.EntryPoints.ToArray());
         Assert.Equal(first.SourceMap.ToArray(), second.SourceMap.ToArray());
     }
+
+    [Fact]
+    public void TranspileMapsEveryGeneratedLineOfAStatementToThatStatement()
+    {
+        var result = CudaTestCompiler.Transpile(StatementKernel);
+        Assert.True(result.Succeeded, FormatDiagnostics(result));
+
+#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
+        var method = CSharpSyntaxTree.ParseText(StatementKernel).GetRoot()
+            .DescendantNodes().OfType<MethodDeclarationSyntax>().Single();
+#pragma warning restore HLQ005
+        var statements = method.Body!.DescendantNodesAndSelf()
+            .Where(static node => node is StatementSyntax or SwitchSectionSyntax)
+            .Select(static node => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1)
+            .ToHashSet();
+        var sourceLines = StatementKernel.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+
+        var generated = result.Source.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var effective = new int[generated.Length];
+        var next = 0;
+        for (var index = 0; index < generated.Length; index++)
+        {
+            if (generated[index].StartsWith("#line ", StringComparison.Ordinal))
+                next = int.Parse(generated[index].Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture);
+            else
+                effective[index] = next++;
+        }
+
+        var header = Array.FindLastIndex(generated, static line => line.Contains("k_lines(", StringComparison.Ordinal));
+        var start = Array.IndexOf(generated, "{", header);
+        Assert.True(header >= 0 && start > header, result.Source);
+        for (var index = start; index < generated.Length; index++)
+        {
+            if (generated[index].Length == 0 || generated[index].StartsWith("#line ", StringComparison.Ordinal))
+                continue;
+            Assert.True(
+                statements.Contains(effective[index]),
+                $"'{generated[index]}' is reported as line {effective[index]}, where no statement starts.\n{result.Source}");
+            // Each marker stands in exactly one statement: a generated line that has it must be reported as that line.
+            foreach (var marker in new[] { "101", "202", "303", "404", "505", "606", "707" })
+            {
+                if (generated[index].Contains(marker, StringComparison.Ordinal))
+                    Assert.Contains(marker, sourceLines[effective[index] - 1], StringComparison.Ordinal);
+            }
+        }
+
+        // The conditional expression becomes several lines, and all of them belong to its statement.
+        var conditional = Array.FindIndex(sourceLines, static line => line.Contains("202", StringComparison.Ordinal)) + 1;
+        Assert.True(Enumerable.Range(start, generated.Length - start)
+            .Count(index => effective[index] == conditional && !generated[index].StartsWith("#line ", StringComparison.Ordinal)) >= 3);
+        Assert.All(result.SourceMap, entry =>
+            Assert.False(generated[entry.GeneratedLine - 1].StartsWith("#line ", StringComparison.Ordinal)));
+    }
+
+    // The empty lines make a line that drifts past its statement fall where no statement starts.
+    private const string StatementKernel = """
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        internal static unsafe class LineModule
+        {
+            [CudaConstant]
+            private static readonly int[] Table = [10, 20, 30, 40];
+
+            [CudaGlobal(Name = "k_lines")]
+            private static void Lines(int* r, int n)
+            {
+                int a = r[0] + 101;
+
+
+
+                int b = n > 0 ? a++ + 202 : a-- - 202;
+
+
+
+                int c = Table[a & 3] + Table[b & 3] + 303;
+
+
+
+                if (a > 404 && b++ > 404)
+
+
+
+                {
+                    r[1] = c + 404;
+
+
+
+                }
+
+
+
+                for (int i = 0; i < n; i++)
+
+
+
+                    r[2] += i + 505;
+
+
+
+                switch (a)
+
+
+
+                {
+                    case 606:
+                        r[3] = b + 606;
+
+
+
+                        break;
+
+
+
+                    default:
+                        r[3] = c;
+
+
+
+                        break;
+
+
+
+                }
+
+
+
+                while (a++ < 707)
+
+
+
+                    b += a + 707;
+
+
+
+                do
+
+
+
+                    b--;
+
+
+
+                while (b > 808);
+            }
+        }
+        """;
 
     private const string MinimalKernel = """
         using Supprocom.CSharp2CUDA;

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Xml.Linq;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Locator;
@@ -132,21 +133,16 @@ internal static class CudaProjectLoader
                 "The .NET SDK restore process did not start.");
         }
 
+        // A signal ends this process without cancelling the token; the restore must not outlive it.
+        using var interrupted = PosixSignalRegistration.Create(
+            PosixSignal.SIGINT,
+            _ => TryStop(process));
+        using var terminated = PosixSignalRegistration.Create(
+            PosixSignal.SIGTERM,
+            _ => TryStop(process));
         var standardOutput = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var standardError = process.StandardError.ReadToEndAsync(cancellationToken);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        try
-        {
-            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            TryStop(process);
-            throw new ToolException(
-                "CS2CUDA102",
-                "The .NET SDK restore did not finish within two minutes.");
-        }
+        await WaitForExitOrKillAsync(process, cancellationToken).ConfigureAwait(false);
         var output = await standardOutput.ConfigureAwait(false);
         var error = await standardError.ConfigureAwait(false);
         if (process.ExitCode != 0)
@@ -156,6 +152,19 @@ internal static class CudaProjectLoader
             throw new ToolException(
                 "CS2CUDA102",
                 $"The source project restore failed: {detail}");
+        }
+    }
+
+    internal static async Task WaitForExitOrKillAsync(Process process, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            TryStop(process);
+            throw;
         }
     }
 

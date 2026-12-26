@@ -216,9 +216,9 @@ public sealed class CudaOutputIdentityTests
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         var counter = One(result.Manifest.Structs);
         Assert.Equal("Counter", counter.CudaName);
-        Assert.Null(counter.Size);
-        Assert.Null(counter.Alignment);
-        Assert.All(counter.Fields, static field => Assert.Null(field.Offset));
+        Assert.Equal(4, counter.Size);
+        Assert.Equal(4, counter.Alignment);
+        Assert.Equal(0, One(counter.Fields).Offset);
         Assert.DoesNotContain("static_assert(sizeof(Counter)", result.Source, StringComparison.Ordinal);
         AssertManifestMatchesSource(result);
     }

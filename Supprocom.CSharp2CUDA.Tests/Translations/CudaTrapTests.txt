@@ -1,0 +1,1237 @@
+The C# of each case is the kernel of TrapModule in the frame below.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+{{declaration}}
+
+[TranspileToCUDA]
+public static unsafe class TrapModule
+{
+{{kernel}}
+}
+
+=== case span_read
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; result[0] = values[left[0]];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    int csharp2cuda_temp_6 = (left)[0];
+    int csharp2cuda_temp_7 = (values)[csharp2cuda_temp_6];
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
+}
+
+=== case span_write
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; values[left[0]] = 5; result[0] = values[0] + values[3];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int* csharp2cuda_temp_6 = &((values)[csharp2cuda_temp_5]);
+    (*(csharp2cuda_temp_6) = 5);
+    int* csharp2cuda_temp_7 = &((result)[0]);
+    int csharp2cuda_temp_8 = (values)[0];
+    int csharp2cuda_temp_9 = (values)[3];
+    (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(csharp2cuda_temp_8, csharp2cuda_temp_9));
+}
+
+=== case span_compound
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; values[left[0]] += 5; result[0] = values[0] + values[3];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int* csharp2cuda_temp_6 = &((values)[csharp2cuda_temp_5]);
+    int csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_i32_add(csharp2cuda_temp_7, 5));
+    int* csharp2cuda_temp_8 = &((result)[0]);
+    int csharp2cuda_temp_9 = (values)[0];
+    int csharp2cuda_temp_10 = (values)[3];
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_temp_9, csharp2cuda_temp_10));
+}
+
+=== case span_from_end
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; result[0] = values[^left[0]];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    int csharp2cuda_temp_6 = (left)[0];
+    int csharp2cuda_temp_7 = (values).get_length();
+    int csharp2cuda_temp_8 = (values)[csharp2cuda_index_from_end(csharp2cuda_temp_7, csharp2cuda_temp_6)];
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_8);
+}
+
+=== case readonly_span_read
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> cells = stackalloc int[4]; cells[0] = 10; cells[1] = 11; cells[2] = 12; cells[3] = 13; ReadOnlySpan<int> values = cells; result[0] = values[left[0]];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> cells(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((cells)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((cells)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((cells)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((cells)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    csharp2cuda_readonly_array_view<int> values = cells;
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    int csharp2cuda_temp_6 = (left)[0];
+    int csharp2cuda_temp_7 = (values)[csharp2cuda_temp_6];
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
+}
+
+=== case readonly_span_from_end
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> cells = stackalloc int[4]; cells[0] = 10; cells[1] = 11; cells[2] = 12; cells[3] = 13; ReadOnlySpan<int> values = cells; result[0] = values[^left[0]];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> cells(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((cells)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((cells)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((cells)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((cells)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    csharp2cuda_readonly_array_view<int> values = cells;
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    int csharp2cuda_temp_6 = (left)[0];
+    int csharp2cuda_temp_7 = (values).get_length();
+    int csharp2cuda_temp_8 = (values)[csharp2cuda_index_from_end(csharp2cuda_temp_7, csharp2cuda_temp_6)];
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_8);
+}
+
+=== case array_read
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] values = new int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; result[0] = values[left[0]];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    int csharp2cuda_temp_6 = (left)[0];
+    int csharp2cuda_temp_7 = (values)[csharp2cuda_temp_6];
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
+}
+
+=== case array_write
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] values = new int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; values[left[0]] = 5; result[0] = values[0] + values[3];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int* csharp2cuda_temp_6 = &((values)[csharp2cuda_temp_5]);
+    (*(csharp2cuda_temp_6) = 5);
+    int* csharp2cuda_temp_7 = &((result)[0]);
+    int csharp2cuda_temp_8 = (values)[0];
+    int csharp2cuda_temp_9 = (values)[3];
+    (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(csharp2cuda_temp_8, csharp2cuda_temp_9));
+}
+
+=== case array_compound
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] values = new int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; values[left[0]] += 5; result[0] = values[0] + values[3];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int* csharp2cuda_temp_6 = &((values)[csharp2cuda_temp_5]);
+    int csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_6) = csharp2cuda_i32_add(csharp2cuda_temp_7, 5));
+    int* csharp2cuda_temp_8 = &((result)[0]);
+    int csharp2cuda_temp_9 = (values)[0];
+    int csharp2cuda_temp_10 = (values)[3];
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_temp_9, csharp2cuda_temp_10));
+}
+
+=== case array_from_end
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] values = new int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; result[0] = values[^left[0]];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int* csharp2cuda_temp_5 = &((result)[0]);
+    int csharp2cuda_temp_6 = (left)[0];
+    int csharp2cuda_temp_7 = (values).get_length();
+    int csharp2cuda_temp_8 = (values)[csharp2cuda_index_from_end(csharp2cuda_temp_7, csharp2cuda_temp_6)];
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_8);
+}
+
+=== case index_evaluated_once
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; int i = left[0]; values[i++] += 5; result[0] = values[left[0]] * 100 + i;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int i = (left)[0];
+    int* csharp2cuda_temp_5 = &(i);
+    int csharp2cuda_temp_6 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_5));
+    int* csharp2cuda_temp_7 = &((values)[csharp2cuda_temp_6]);
+    int csharp2cuda_temp_8 = *(csharp2cuda_temp_7);
+    (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(csharp2cuda_temp_8, 5));
+    int* csharp2cuda_temp_9 = &((result)[0]);
+    int csharp2cuda_temp_10 = (left)[0];
+    int csharp2cuda_temp_11 = (values)[csharp2cuda_temp_10];
+    (*(csharp2cuda_temp_9) = csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_11, 100), i));
+}
+
+=== case index_before_value
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; int i = left[0]; values[i++] = i * 10; result[0] = values[left[0]] * 100 + i;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int i = (left)[0];
+    int* csharp2cuda_temp_5 = &(i);
+    int csharp2cuda_temp_6 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_5));
+    int* csharp2cuda_temp_7 = &((values)[csharp2cuda_temp_6]);
+    (*(csharp2cuda_temp_7) = csharp2cuda_i32_mul(i, 10));
+    int* csharp2cuda_temp_8 = &((result)[0]);
+    int csharp2cuda_temp_9 = (left)[0];
+    int csharp2cuda_temp_10 = (values)[csharp2cuda_temp_9];
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_10, 100), i));
+}
+
+=== case int_divide
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = left[0] / right[0];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    int csharp2cuda_temp_2 = (right)[0];
+    int csharp2cuda_temp_3 = csharp2cuda_i32_div(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case uint_divide
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(uint* left, uint* right, uint* result)
+{
+    result[0] = left[0] / right[0];
+}
+--- CUDA
+extern "C" __global__ void k(unsigned int* left, unsigned int* right, unsigned int* result);
+
+extern "C" __global__ void k(unsigned int* left, unsigned int* right, unsigned int* result)
+{
+    unsigned int* csharp2cuda_temp_0 = &((result)[0]);
+    unsigned int csharp2cuda_temp_1 = (left)[0];
+    unsigned int csharp2cuda_temp_2 = (right)[0];
+    unsigned int csharp2cuda_temp_3 = csharp2cuda_u32_div(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case long_divide
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(long* left, long* right, long* result)
+{
+    result[0] = left[0] / right[0];
+}
+--- CUDA
+extern "C" __global__ void k(long long* left, long long* right, long long* result);
+
+extern "C" __global__ void k(long long* left, long long* right, long long* result)
+{
+    long long* csharp2cuda_temp_0 = &((result)[0]);
+    long long csharp2cuda_temp_1 = (left)[0];
+    long long csharp2cuda_temp_2 = (right)[0];
+    long long csharp2cuda_temp_3 = csharp2cuda_i64_div(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case ulong_divide
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(ulong* left, ulong* right, ulong* result)
+{
+    result[0] = left[0] / right[0];
+}
+--- CUDA
+extern "C" __global__ void k(unsigned long long* left, unsigned long long* right, unsigned long long* result);
+
+extern "C" __global__ void k(unsigned long long* left, unsigned long long* right, unsigned long long* result)
+{
+    unsigned long long* csharp2cuda_temp_0 = &((result)[0]);
+    unsigned long long csharp2cuda_temp_1 = (left)[0];
+    unsigned long long csharp2cuda_temp_2 = (right)[0];
+    unsigned long long csharp2cuda_temp_3 = csharp2cuda_u64_div(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case byte_divide
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    byte a = (byte)left[0]; byte b = (byte)right[0]; result[0] = a / b;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0 = (left)[0];
+    unsigned char a = ((unsigned char)(csharp2cuda_temp_0));
+    int csharp2cuda_temp_1 = (right)[0];
+    unsigned char b = ((unsigned char)(csharp2cuda_temp_1));
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int csharp2cuda_temp_3 = csharp2cuda_i32_div(((int)(a)), ((int)(b)));
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+}
+
+=== case short_divide
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    short a = (short)left[0]; short b = (short)right[0]; result[0] = a / b;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0 = (left)[0];
+    short a = csharp2cuda_i16_from_bits(csharp2cuda_temp_0);
+    int csharp2cuda_temp_1 = (right)[0];
+    short b = csharp2cuda_i16_from_bits(csharp2cuda_temp_1);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int csharp2cuda_temp_3 = csharp2cuda_i32_div(((int)(a)), ((int)(b)));
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+}
+
+=== case int_divide_assign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int a = left[0]; a /= right[0]; result[0] = a;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int a = (left)[0];
+    int* csharp2cuda_temp_0 = &(a);
+    int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    int csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_i32_div(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = a);
+}
+
+=== case uint_divide_assign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(uint* left, uint* right, uint* result)
+{
+    uint a = left[0]; a /= right[0]; result[0] = a;
+}
+--- CUDA
+extern "C" __global__ void k(unsigned int* left, unsigned int* right, unsigned int* result);
+
+extern "C" __global__ void k(unsigned int* left, unsigned int* right, unsigned int* result)
+{
+    unsigned int a = (left)[0];
+    unsigned int* csharp2cuda_temp_0 = &(a);
+    unsigned int csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_u32_div(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    unsigned int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = a);
+}
+
+=== case long_divide_assign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(long* left, long* right, long* result)
+{
+    long a = left[0]; a /= right[0]; result[0] = a;
+}
+--- CUDA
+extern "C" __global__ void k(long long* left, long long* right, long long* result);
+
+extern "C" __global__ void k(long long* left, long long* right, long long* result)
+{
+    long long a = (left)[0];
+    long long* csharp2cuda_temp_0 = &(a);
+    long long csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    long long csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_i64_div(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    long long* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = a);
+}
+
+=== case ulong_divide_assign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(ulong* left, ulong* right, ulong* result)
+{
+    ulong a = left[0]; a /= right[0]; result[0] = a;
+}
+--- CUDA
+extern "C" __global__ void k(unsigned long long* left, unsigned long long* right, unsigned long long* result);
+
+extern "C" __global__ void k(unsigned long long* left, unsigned long long* right, unsigned long long* result)
+{
+    unsigned long long a = (left)[0];
+    unsigned long long* csharp2cuda_temp_0 = &(a);
+    unsigned long long csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+    unsigned long long csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_u64_div(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    unsigned long long* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = a);
+}
+
+=== case short_divide_assign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    short a = (short)left[0]; short b = (short)right[0]; a /= b; result[0] = a;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0 = (left)[0];
+    short a = csharp2cuda_i16_from_bits(csharp2cuda_temp_0);
+    int csharp2cuda_temp_1 = (right)[0];
+    short b = csharp2cuda_i16_from_bits(csharp2cuda_temp_1);
+    short* csharp2cuda_temp_2 = &(a);
+    short csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_2) = csharp2cuda_i16_from_bits(csharp2cuda_i32_div(csharp2cuda_temp_3, ((int)(b)))));
+    int* csharp2cuda_temp_4 = &((result)[0]);
+    (*(csharp2cuda_temp_4) = ((int)(a)));
+}
+
+=== case divisor_evaluated_once
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int n = right[0]; int q = left[0] / n++; result[0] = q * 1000 + n;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int n = (right)[0];
+    int csharp2cuda_temp_0 = (left)[0];
+    int* csharp2cuda_temp_1 = &(n);
+    int csharp2cuda_temp_2 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+    int q = csharp2cuda_i32_div(csharp2cuda_temp_0, csharp2cuda_temp_2);
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(q, 1000), n));
+}
+
+=== case slice_start
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; Span<int> part = values.Slice(left[0]); result[0] = part.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    csharp2cuda_array_view<int> part = (values).slice(csharp2cuda_temp_5);
+    int* csharp2cuda_temp_6 = &((result)[0]);
+    int csharp2cuda_temp_7 = (part).get_length();
+    (*(csharp2cuda_temp_6) = csharp2cuda_temp_7);
+}
+
+=== case slice_start_count
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; Span<int> part = values.Slice(left[0], right[0]); result[0] = part.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int csharp2cuda_temp_6 = (right)[0];
+    csharp2cuda_array_view<int> part = (values).slice(csharp2cuda_temp_5, csharp2cuda_temp_6);
+    int* csharp2cuda_temp_7 = &((result)[0]);
+    int csharp2cuda_temp_8 = (part).get_length();
+    (*(csharp2cuda_temp_7) = csharp2cuda_temp_8);
+}
+
+=== case readonly_slice
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> cells = stackalloc int[4]; cells[0] = 10; cells[1] = 11; cells[2] = 12; cells[3] = 13; ReadOnlySpan<int> values = cells; ReadOnlySpan<int> part = values.Slice(left[0], right[0]); result[0] = part.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> cells(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((cells)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((cells)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((cells)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((cells)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    csharp2cuda_readonly_array_view<int> values = cells;
+    int csharp2cuda_temp_5 = (left)[0];
+    int csharp2cuda_temp_6 = (right)[0];
+    csharp2cuda_readonly_array_view<int> part = (values).slice(csharp2cuda_temp_5, csharp2cuda_temp_6);
+    int* csharp2cuda_temp_7 = &((result)[0]);
+    int csharp2cuda_temp_8 = (part).get_length();
+    (*(csharp2cuda_temp_7) = csharp2cuda_temp_8);
+}
+
+=== case as_span_start
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] values = new int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; Span<int> part = values.AsSpan(left[0]); result[0] = part.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    csharp2cuda_array_view<int> part = (values).as_span().slice(csharp2cuda_temp_5);
+    int* csharp2cuda_temp_6 = &((result)[0]);
+    int csharp2cuda_temp_7 = (part).get_length();
+    (*(csharp2cuda_temp_6) = csharp2cuda_temp_7);
+}
+
+=== case as_span_start_count
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] values = new int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; Span<int> part = values.AsSpan(left[0], right[0]); result[0] = part.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int csharp2cuda_temp_6 = (right)[0];
+    csharp2cuda_array_view<int> part = (values).as_span().slice(csharp2cuda_temp_5, csharp2cuda_temp_6);
+    int* csharp2cuda_temp_7 = &((result)[0]);
+    int csharp2cuda_temp_8 = (part).get_length();
+    (*(csharp2cuda_temp_7) = csharp2cuda_temp_8);
+}
+
+=== case span_range
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; Span<int> part = values[left[0]..right[0]]; result[0] = part.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int csharp2cuda_temp_6 = (right)[0];
+    int csharp2cuda_temp_7 = (values).get_length();
+    csharp2cuda_array_view<int> part = (values).slice(csharp2cuda_temp_5, (csharp2cuda_temp_6) - (csharp2cuda_temp_5));
+    int* csharp2cuda_temp_8 = &((result)[0]);
+    int csharp2cuda_temp_9 = (part).get_length();
+    (*(csharp2cuda_temp_8) = csharp2cuda_temp_9);
+}
+
+=== case array_range
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] values = new int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; int[] part = values[left[0]..right[0]]; result[0] = part.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    int csharp2cuda_temp_6 = (right)[0];
+    int csharp2cuda_temp_7 = (values).get_length();
+    int csharp2cuda_temp_8_range_storage[1024];
+    csharp2cuda_array_view<int> part = csharp2cuda_copy_array((values).slice(csharp2cuda_temp_5, (csharp2cuda_temp_6) - (csharp2cuda_temp_5)), csharp2cuda_temp_8_range_storage, 1024);
+    int* csharp2cuda_temp_9 = &((result)[0]);
+    int csharp2cuda_temp_10 = (part).get_length();
+    (*(csharp2cuda_temp_9) = csharp2cuda_temp_10);
+}
+
+=== case copy_to
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    Span<int> values = stackalloc int[4]; values[0] = 10; values[1] = 11; values[2] = 12; values[3] = 13; Span<int> source = values.Slice(0, left[0]); Span<int> target = values.Slice(0, right[0]); source.CopyTo(target); result[0] = target.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> values(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((values)[0]);
+    (*(csharp2cuda_temp_1) = 10);
+    int* csharp2cuda_temp_2 = &((values)[1]);
+    (*(csharp2cuda_temp_2) = 11);
+    int* csharp2cuda_temp_3 = &((values)[2]);
+    (*(csharp2cuda_temp_3) = 12);
+    int* csharp2cuda_temp_4 = &((values)[3]);
+    (*(csharp2cuda_temp_4) = 13);
+    int csharp2cuda_temp_5 = (left)[0];
+    csharp2cuda_array_view<int> source = (values).slice(0, csharp2cuda_temp_5);
+    int csharp2cuda_temp_6 = (right)[0];
+    csharp2cuda_array_view<int> target = (values).slice(0, csharp2cuda_temp_6);
+    (source).copy_to(target);
+    int* csharp2cuda_temp_7 = &((result)[0]);
+    int csharp2cuda_temp_8 = (target).get_length();
+    (*(csharp2cuda_temp_7) = csharp2cuda_temp_8);
+}
+
+=== case null_array_read
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] cells = new int[4]; cells[1] = 7; int[] values = null; if (left[0] != 0) values = cells; result[0] = values[1];
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> cells(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((cells)[1]);
+    (*(csharp2cuda_temp_1) = 7);
+    csharp2cuda_array_view<int> values = csharp2cuda_array_view<int>(nullptr, 0, true);
+    int csharp2cuda_temp_2 = (left)[0];
+    if (((csharp2cuda_temp_2) != (0)))
+    {
+        csharp2cuda_array_view<int>* csharp2cuda_temp_3 = &(values);
+        (*(csharp2cuda_temp_3) = cells);
+    }
+    int* csharp2cuda_temp_4 = &((result)[0]);
+    int csharp2cuda_temp_5 = (values)[1];
+    (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
+}
+
+=== case null_array_length
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int[] cells = new int[4]; int[] values = null; if (left[0] != 0) values = cells; result[0] = values.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> cells(csharp2cuda_temp_0_storage, 4, false);
+    csharp2cuda_array_view<int> values = csharp2cuda_array_view<int>(nullptr, 0, true);
+    int csharp2cuda_temp_1 = (left)[0];
+    if (((csharp2cuda_temp_1) != (0)))
+    {
+        csharp2cuda_array_view<int>* csharp2cuda_temp_2 = &(values);
+        (*(csharp2cuda_temp_2) = cells);
+    }
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    int csharp2cuda_temp_4 = (values).get_length();
+    (*(csharp2cuda_temp_3) = csharp2cuda_temp_4);
+}
+
+=== case span_from_pointer
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int* cells = stackalloc int[4]; Span<int> values = new Span<int>(cells, left[0]); result[0] = values.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    int* cells = csharp2cuda_temp_0_storage;
+    int csharp2cuda_temp_1 = (left)[0];
+    csharp2cuda_array_view<int> values = csharp2cuda_array_view<int>((int*)(((void*)(cells))), csharp2cuda_temp_1);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int csharp2cuda_temp_3 = (values).get_length();
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+}
+
+=== case readonly_span_from_pointer
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    int* cells = stackalloc int[4]; ReadOnlySpan<int> values = new ReadOnlySpan<int>(cells, left[0]); result[0] = values.Length;
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    int* cells = csharp2cuda_temp_0_storage;
+    int csharp2cuda_temp_1 = (left)[0];
+    csharp2cuda_readonly_array_view<int> values = csharp2cuda_readonly_array_view<int>((int*)(((void*)(cells))), csharp2cuda_temp_1);
+    int* csharp2cuda_temp_2 = &((result)[0]);
+    int csharp2cuda_temp_3 = (values).get_length();
+    (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+}
+
+=== case sbyte_abs
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = Math.Abs((sbyte)left[0]);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    (*(csharp2cuda_temp_0) = ((int)(csharp2cuda_integral_abs(csharp2cuda_i8_from_bits(csharp2cuda_temp_1)))));
+}
+
+=== case short_abs
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = Math.Abs((short)left[0]);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    (*(csharp2cuda_temp_0) = ((int)(csharp2cuda_integral_abs(csharp2cuda_i16_from_bits(csharp2cuda_temp_1)))));
+}
+
+=== case int_abs
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = Math.Abs(left[0]);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_integral_abs(csharp2cuda_temp_1));
+}
+
+=== case long_abs
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(long* left, long* right, long* result)
+{
+    result[0] = Math.Abs(left[0]);
+}
+--- CUDA
+extern "C" __global__ void k(long long* left, long long* right, long long* result);
+
+extern "C" __global__ void k(long long* left, long long* right, long long* result)
+{
+    long long* csharp2cuda_temp_0 = &((result)[0]);
+    long long csharp2cuda_temp_1 = (left)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_integral_abs(csharp2cuda_temp_1));
+}
+
+=== case int_clamp
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = Math.Clamp(2, left[0], right[0]);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    int csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_integral_clamp(2, csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case uint_clamp
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(uint* left, uint* right, uint* result)
+{
+    result[0] = Math.Clamp(2u, left[0], right[0]);
+}
+--- CUDA
+extern "C" __global__ void k(unsigned int* left, unsigned int* right, unsigned int* result);
+
+extern "C" __global__ void k(unsigned int* left, unsigned int* right, unsigned int* result)
+{
+    unsigned int* csharp2cuda_temp_0 = &((result)[0]);
+    unsigned int csharp2cuda_temp_1 = (left)[0];
+    unsigned int csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_integral_clamp(2u, csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case long_clamp
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(long* left, long* right, long* result)
+{
+    result[0] = Math.Clamp(2L, left[0], right[0]);
+}
+--- CUDA
+extern "C" __global__ void k(long long* left, long long* right, long long* result);
+
+extern "C" __global__ void k(long long* left, long long* right, long long* result)
+{
+    long long* csharp2cuda_temp_0 = &((result)[0]);
+    long long csharp2cuda_temp_1 = (left)[0];
+    long long csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_integral_clamp(2LL, csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case double_clamp
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = (int)Math.Clamp(2.0, (double)left[0], (double)right[0]);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    int csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_f64_to_i32(csharp2cuda_f64_clamp(2.0, ((double)(csharp2cuda_temp_1)), ((double)(csharp2cuda_temp_2)))));
+}
+
+=== case float_clamp
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = (int)Math.Clamp(2.0f, (float)left[0], (float)right[0]);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    int csharp2cuda_temp_2 = (right)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_f64_to_i32(csharp2cuda_f32_clamp(2.0f, ((float)(csharp2cuda_temp_1)), ((float)(csharp2cuda_temp_2)))));
+}
+
+=== case double_sign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    double value = left[0] == 0 ? double.NaN : left[0]; result[0] = Math.Sign(value);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0 = (left)[0];
+    double csharp2cuda_temp_1;
+    if (((csharp2cuda_temp_0) == (0)))
+    {
+        csharp2cuda_temp_1 = __longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull));
+    }
+    else
+    {
+        int csharp2cuda_temp_2 = (left)[0];
+        csharp2cuda_temp_1 = ((double)(csharp2cuda_temp_2));
+    }
+    double value = csharp2cuda_temp_1;
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = csharp2cuda_f64_sign(value));
+}
+
+=== case float_sign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    float value = left[0] == 0 ? float.NaN : left[0]; result[0] = Math.Sign(value);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0 = (left)[0];
+    float csharp2cuda_temp_1;
+    if (((csharp2cuda_temp_0) == (0)))
+    {
+        csharp2cuda_temp_1 = __int_as_float(csharp2cuda_i32_from_bits(0xffc00000u));
+    }
+    else
+    {
+        int csharp2cuda_temp_2 = (left)[0];
+        csharp2cuda_temp_1 = ((float)(csharp2cuda_temp_2));
+    }
+    float value = csharp2cuda_temp_1;
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = csharp2cuda_f32_sign(value));
+}
+
+=== case mathf_sign
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    float value = left[0] == 0 ? float.NaN : left[0]; result[0] = MathF.Sign(value);
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int csharp2cuda_temp_0 = (left)[0];
+    float csharp2cuda_temp_1;
+    if (((csharp2cuda_temp_0) == (0)))
+    {
+        csharp2cuda_temp_1 = __int_as_float(csharp2cuda_i32_from_bits(0xffc00000u));
+    }
+    else
+    {
+        int csharp2cuda_temp_2 = (left)[0];
+        csharp2cuda_temp_1 = ((float)(csharp2cuda_temp_2));
+    }
+    float value = csharp2cuda_temp_1;
+    int* csharp2cuda_temp_3 = &((result)[0]);
+    (*(csharp2cuda_temp_3) = csharp2cuda_f32_sign(value));
+}
+
+=== case switch_expression
+--- C#
+[CudaGlobal(Name = "k")]
+public static void K(int* left, int* right, int* result)
+{
+    result[0] = left[0] switch { 1 => 10, 2 => 20 };
+}
+--- CUDA
+extern "C" __global__ void k(int* left, int* right, int* result);
+
+extern "C" __global__ void k(int* left, int* right, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (left)[0];
+    int csharp2cuda_temp_2;
+    switch (csharp2cuda_temp_1)
+    {
+        case 1:
+            csharp2cuda_temp_2 = 10;
+            break;
+        case 2:
+            csharp2cuda_temp_2 = 20;
+            break;
+        default:
+            asm volatile("trap;");
+    }
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_2);
+}

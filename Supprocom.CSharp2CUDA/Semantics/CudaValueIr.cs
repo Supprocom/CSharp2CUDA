@@ -12,7 +12,6 @@ internal sealed record CudaValueIr(
 {
     public CudaViewMutability ViewMutability { get; init; }
 
-    // True when Type is a pointer whose pointee lives in read-only storage, so a declaration
-    // that holds this value must be a pointer to const.
+    // The value is a pointer to const.
     public bool PointsToReadOnly { get; init; }
 }

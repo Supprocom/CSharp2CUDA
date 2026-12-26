@@ -5,7 +5,6 @@
   <Project Path="Supprocom.CSharp2CUDA.PackageTests.Verify/Supprocom.CSharp2CUDA.PackageTests.Verify.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.Build/Supprocom.CSharp2CUDA.Build.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.Compiler/Supprocom.CSharp2CUDA.Compiler.csproj" />
-  <Project Path="Supprocom.CSharp2CUDA.Tests.CudaChild/Supprocom.CSharp2CUDA.Tests.CudaChild.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.ParityHarness/Supprocom.CSharp2CUDA.ParityHarness.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.ParityHarness.Child/Supprocom.CSharp2CUDA.ParityHarness.Child.csproj" />
   <Project Path="Supprocom.CSharp2CUDA.ParityHarness.Tests/Supprocom.CSharp2CUDA.ParityHarness.Tests.csproj" />

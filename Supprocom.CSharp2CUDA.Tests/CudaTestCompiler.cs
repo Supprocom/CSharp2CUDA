@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
+using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -13,6 +14,22 @@ internal static class CudaTestCompiler
 
     private static readonly Lazy<ImmutableArray<MetadataReference>> References =
         new(CreateReferences, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    // A refusal proves nothing about the translator when the body does not compile as C#. xunit cuts off a printed
+    // collection, so the message carries every diagnostic, the errors first.
+    public static void AssertRefused(CudaTranspilationResult result, string? id = null)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        var all = string.Join(
+            Environment.NewLine,
+            result.Diagnostics.OrderByDescending(static item => item.Severity).Select(static item => item.ToString()));
+        Assert.False(result.Succeeded, all + Environment.NewLine + result.Source);
+        var compiles = !result.Diagnostics.Any(static item =>
+            item.Severity == DiagnosticSeverity.Error && !item.Id.StartsWith("CS2CUDA", StringComparison.Ordinal));
+        Assert.True(compiles, all);
+        var reported = id is null || result.Diagnostics.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal));
+        Assert.True(reported, all);
+    }
 
     public static CudaTranspilationResult Transpile(
         string source,

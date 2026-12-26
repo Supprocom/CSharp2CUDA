@@ -121,45 +121,6 @@ public sealed class CudaConversionParityTests
         (ulong)(long)(uint)x, (ulong)(long)x, (ulong)x,
     ];
 
-    // ---- GPU parity (Category Gpu; the Supervisor runs it) ----
-
-    [CudaFact]
-    [Trait("Category", "Gpu")]
-    public void GpuFloatingPointToIntegerConversionsMatchTheCpuBitForBit()
-    {
-        var result = CudaTestCompiler.Transpile(ConversionKernelSource);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-
-        using var runtime = CudaTestRuntime.Create(result.Source);
-        var doubles = DoubleInputs();
-        var floats = FloatInputs();
-        var doubleInput = runtime.Allocate<double>(doubles);
-        var floatInput = runtime.Allocate<float>(floats);
-        var doubleOutput = runtime.Allocate<ulong>(new ulong[doubles.Length * 9]);
-        var floatOutput = runtime.Allocate<ulong>(new ulong[floats.Length * 9]);
-        try
-        {
-            runtime.Launch("convert_f64", 1, 1, 0, doubleInput, (ulong)doubles.Length, doubleOutput);
-            runtime.Launch("convert_f32", 1, 1, 0, floatInput, (ulong)floats.Length, floatOutput);
-
-            var gpuDouble = runtime.Read<ulong>(doubleOutput, doubles.Length * 9);
-            var gpuFloat = runtime.Read<ulong>(floatOutput, floats.Length * 9);
-            var failures = new List<string>();
-            for (var index = 0; index < doubles.Length; index++)
-                Compare("double", doubles[index].ToString("R", CultureInfo.InvariantCulture), Cpu(doubles[index]), gpuDouble.AsSpan(index * 9, 9), failures);
-            for (var index = 0; index < floats.Length; index++)
-                Compare("float", floats[index].ToString("R", CultureInfo.InvariantCulture), Cpu(floats[index]), gpuFloat.AsSpan(index * 9, 9), failures);
-            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
-        }
-        finally
-        {
-            runtime.Free(floatOutput);
-            runtime.Free(doubleOutput);
-            runtime.Free(floatInput);
-            runtime.Free(doubleInput);
-        }
-    }
-
     private static void Compare(
         string source,
         string input,
@@ -499,93 +460,6 @@ public sealed class CudaConversionParityTests
         Assert.DoesNotContain("#error", withoutGuard.Source, StringComparison.Ordinal);
         // The guard section is followed by the section separator, a blank line.
         Assert.Equal(withGuard.Source.Replace(Guard + "\n\n", string.Empty, StringComparison.Ordinal), withoutGuard.Source);
-    }
-
-    // ---- B7 trap (Category Gpu; child process) ----
-
-    private const string TrapKernelSource = """
-        using Supprocom.CSharp2CUDA;
-
-        [TranspileToCUDA]
-        internal static unsafe class DivisionKernels
-        {
-            // The dividend is read from memory so that it is a run-time value: the buffer is zero.
-            [CudaGlobal(Name = "i32_rem")]
-            private static void I32Rem(int* data, int divisor)
-            {
-                int dividend = (int)(0x80000000u | (uint)data[1]);
-                data[0] = (dividend % divisor) + 5;
-            }
-
-            [CudaGlobal(Name = "i32_div")]
-            private static void I32Div(int* data, int divisor)
-            {
-                int dividend = (int)(0x80000000u | (uint)data[1]);
-                data[0] = (dividend / divisor) + 5;
-            }
-
-            [CudaGlobal(Name = "i64_rem")]
-            private static void I64Rem(long* data, long divisor)
-            {
-                long dividend = (long)(0x8000000000000000ul | (ulong)data[1]);
-                data[0] = (dividend % divisor) + 5;
-            }
-
-            [CudaGlobal(Name = "i64_div")]
-            private static void I64Div(long* data, long divisor)
-            {
-                long dividend = (long)(0x8000000000000000ul | (ulong)data[1]);
-                data[0] = (dividend / divisor) + 5;
-            }
-        }
-        """;
-
-    [CudaTheory]
-    [Trait("Category", "Gpu")]
-    [InlineData("i32_rem", 0, 5)]
-    [InlineData("i32_div", 0, int.MinValue + 5)]
-    [InlineData("i64_rem", 0, 5)]
-    [InlineData("i64_div", 1, int.MinValue)]
-    public async Task MinValueByMinusOneTrapsTheLaunchAndMinValueByOneDoesNot(string kernel, int readIndex, int expected)
-    {
-        var result = CudaTestCompiler.Transpile(TrapKernelSource);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-
-        // A device trap poisons the process that hits it, so the launch runs in a child.
-        var childAssembly = Path.Combine(AppContext.BaseDirectory, "Supprocom.CSharp2CUDA.Tests.CudaChild.dll");
-        var processPath = Environment.ProcessPath;
-        var host = Path.GetFileNameWithoutExtension(processPath) is "dotnet" ? processPath! : "dotnet";
-        var startInfo = new ProcessStartInfo(host)
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        startInfo.ArgumentList.Add("exec");
-        startInfo.ArgumentList.Add(childAssembly);
-        startInfo.ArgumentList.Add(kernel);
-        startInfo.ArgumentList.Add("64");
-        startInfo.ArgumentList.Add("1");
-        startInfo.ArgumentList.Add(ulong.MaxValue.ToString(CultureInfo.InvariantCulture));
-        startInfo.ArgumentList.Add(readIndex.ToString(CultureInfo.InvariantCulture));
-
-        using var child = Process.Start(startInfo)!;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        await child.StandardInput.WriteAsync(result.Source.AsMemory(), timeout.Token).ConfigureAwait(false);
-        child.StandardInput.Close();
-        var output = child.StandardOutput.ReadToEndAsync(timeout.Token);
-        var error = child.StandardError.ReadToEndAsync(timeout.Token);
-        await child.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-        var lines = (await output.ConfigureAwait(false)).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        var errorText = await error.ConfigureAwait(false);
-        Assert.True(
-            child.ExitCode == 0,
-            string.Create(CultureInfo.InvariantCulture, $"Child exited with {child.ExitCode}: {errorText}"));
-        Assert.Equal(2, lines.Length);
-        Assert.Equal(string.Create(CultureInfo.InvariantCulture, $"inrange ok {expected}"), lines[0]);
-        Assert.StartsWith("outofrange error ", lines[1], StringComparison.Ordinal);
     }
 
     private const string MinimalSource = """

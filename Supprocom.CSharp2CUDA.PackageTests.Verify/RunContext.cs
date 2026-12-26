@@ -114,7 +114,52 @@ internal sealed class RunContext
         return File.WriteAllTextAsync(NuGetConfigPath, string.Join('\n', lines));
     }
 
-    public string[] RestoreArguments(string project, string[] extra)
+    public (ProcessRunner Runner, string PackagesRoot) CreateIsolatedRunner(string caseName)
+    {
+        var caseRoot = Path.Combine(RunRoot, caseName);
+        var packagesRoot = Path.Combine(caseRoot, "packages");
+        var temp = Path.Combine(caseRoot, "temp");
+        var dotnetHome = Path.Combine(caseRoot, "dotnet-home");
+        var httpCache = Path.Combine(caseRoot, "nuget-http-cache");
+        foreach (var directory in new[] { packagesRoot, temp, dotnetHome, httpCache })
+            Directory.CreateDirectory(directory);
+        var runner = new ProcessRunner(
+            EvidenceRoot,
+            [
+                ("DOTNET_CLI_HOME", dotnetHome),
+                ("NUGET_PACKAGES", packagesRoot),
+                ("NUGET_HTTP_CACHE_PATH", httpCache),
+                ("TEMP", temp),
+                ("TMP", temp),
+                ("TMPDIR", temp)
+            ],
+            WorkingDirectory.Length == 0 ? null : WorkingDirectory);
+        return (runner, packagesRoot);
+    }
+
+    public static async Task AssertCandidatePackageAsync(
+        string caseName,
+        string version,
+        string expectedHash,
+        string packagesRoot)
+    {
+        var restored = Path.Combine(
+            packagesRoot,
+            "supprocom.csharp2cuda",
+            version,
+            $"supprocom.csharp2cuda.{version}.nupkg");
+        Check.That(File.Exists(restored), caseName, "The restored candidate package is missing.");
+        var actualHash = await FileHash.Sha256Async(restored).ConfigureAwait(false);
+        Check.That(
+            string.Equals(actualHash, expectedHash, StringComparison.Ordinal),
+            caseName,
+            "The restored package is not the candidate package.");
+    }
+
+    public string[] RestoreArguments(string project, string[] extra) =>
+        RestoreArguments(project, extra, PackagesRoot);
+
+    public string[] RestoreArguments(string project, string[] extra, string packagesRoot)
     {
         return
         [
@@ -123,7 +168,7 @@ internal sealed class RunContext
             "--configfile",
             NuGetConfigPath,
             "--packages",
-            PackagesRoot,
+            packagesRoot,
             "--force",
             "--no-cache",
             .. extra

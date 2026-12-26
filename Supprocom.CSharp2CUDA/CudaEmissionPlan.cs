@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -95,6 +96,7 @@ internal sealed class CudaEmissionPlan
     private readonly CudaTranspilationOptions options;
     private readonly ImmutableArray<Diagnostic>.Builder diagnostics;
     private readonly CudaSymbolCatalog symbols;
+    private readonly HashSet<string> dotNetHelpers = new(StringComparer.Ordinal);
     private readonly Dictionary<ISymbol, string> identifierNames =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IMethodSymbol, CudaFunctionPlan> functionPlans =
@@ -122,6 +124,7 @@ internal sealed class CudaEmissionPlan
     private readonly HashSet<IParameterSymbol> writableViewParameters =
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<string> reportedTypes = new(StringComparer.Ordinal);
+    private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
 
     private CudaEmissionPlan(
         CSharpCompilation compilation,
@@ -137,7 +140,7 @@ internal sealed class CudaEmissionPlan
         symbols = new CudaSymbolCatalog(compilation);
         Units = units.Select(unit => new CudaUnitPlan(
             unit,
-            compilation.GetSemanticModel(unit.SyntaxTree, ignoreAccessibility: true)))
+            GetSemanticModel(unit)))
             .ToImmutableArray();
     }
 
@@ -158,6 +161,11 @@ internal sealed class CudaEmissionPlan
 
     public bool UsesGlobalTimer { get; private set; }
 
+    private bool usesAtomics;
+    private bool usesReadOnly;
+
+    public bool UsesDotNetHelper(string name) => dotNetHelpers.Contains(name);
+
     public static CudaEmissionPlan Create(
         CSharpCompilation compilation,
         IReadOnlyList<ClassDeclarationSyntax> units,
@@ -170,8 +178,17 @@ internal sealed class CudaEmissionPlan
         return plan;
     }
 
-    public SemanticModel GetSemanticModel(SyntaxNode node) =>
-        compilation.GetSemanticModel(node.SyntaxTree, ignoreAccessibility: true);
+    // One model for each file: a model keeps what it has bound, a new one binds the whole member again.
+    public SemanticModel GetSemanticModel(SyntaxNode node)
+    {
+        if (!semanticModels.TryGetValue(node.SyntaxTree, out var model))
+        {
+            model = compilation.GetSemanticModel(node.SyntaxTree, ignoreAccessibility: true);
+            semanticModels.Add(node.SyntaxTree, model);
+        }
+
+        return model;
+    }
 
     public string GetIdentifier(ISymbol symbol) =>
         identifierNames.TryGetValue(symbol, out var name) ? name : symbol.Name;
@@ -342,11 +359,34 @@ internal sealed class CudaEmissionPlan
         _ => 0
     };
 
+    private ImmutableArray<string?> GetOverloadCasts(CudaFunctionPlan function)
+    {
+        if (Functions.Count(other => string.Equals(other.EmittedName, function.EmittedName, StringComparison.Ordinal)) < 2)
+            return default;
+        var casts = ImmutableArray.CreateBuilder<string?>();
+        if (function.HasInstance)
+            casts.Add(null);
+        foreach (var parameter in function.Symbol.Parameters)
+        {
+            var type = parameter.Type;
+            var scalar = type.TypeKind == TypeKind.Enum ||
+                type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_UInt64 or
+                    SpecialType.System_Single or SpecialType.System_Double;
+            casts.Add(parameter.RefKind == RefKind.None && scalar
+                ? FormatType(type, false, function.Syntax.Identifier.GetLocation())
+                : null);
+        }
+        return casts.ToImmutable();
+    }
+
     public CudaCallPlan? GetCallPlan(IMethodSymbol method)
     {
         method = NormalizeMethod(method);
         if (functionPlans.TryGetValue(method, out var function))
-            return new CudaCallPlan(CudaCallKind.PlannedFunction, function.EmittedName);
+            return new CudaCallPlan(CudaCallKind.PlannedFunction, function.EmittedName)
+            {
+                Casts = GetOverloadCasts(function)
+            };
 
         if (symbols.CudaLogMethod is not null && SymbolEqualityComparer.Default.Equals(
                 method.OriginalDefinition,
@@ -392,8 +432,23 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         return symbols.TryGetRuntimeMethod(method, out var mappedName)
-            ? new CudaCallPlan(CudaCallKind.Direct, mappedName)
+            ? GetRuntimeCallPlan(mappedName)
             : null;
+    }
+
+    private CudaCallPlan GetRuntimeCallPlan(string name)
+    {
+        // The name of a helper translated from .NET is csharp2cuda_net_, the type, then the method.
+        if (name.StartsWith("csharp2cuda_net_", StringComparison.Ordinal))
+        {
+            var method = name["csharp2cuda_net_f64_".Length..];
+            dotNetHelpers.Add(method);
+            if (string.Equals(method, "ieee_remainder", StringComparison.Ordinal))
+                dotNetHelpers.Add("is_negative");
+            if (string.Equals(method, "ilogb", StringComparison.Ordinal))
+                dotNetHelpers.Add("is_normal");
+        }
+        return new CudaCallPlan(CudaCallKind.Direct, name);
     }
     private CudaCallPlan? GetIntrinsicCallPlan(IMethodSymbol method) =>
         method.Name switch
@@ -424,13 +479,13 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 new(CudaCallKind.DynamicSharedView, string.Empty),
             nameof(Cuda.AtomicAdd) or nameof(Cuda.AtomicExchange) or
                 nameof(Cuda.AtomicCompareExchange) or nameof(Cuda.AtomicXor) or
-                nameof(Cuda.AtomicMin) => GetAtomicCallPlan(method),
+                nameof(Cuda.AtomicMin) => GetRecordedAtomicCallPlan(method),
             nameof(Cuda.Int) => new(CudaCallKind.BooleanToInteger, string.Empty),
             nameof(Cuda.Bool) => new(CudaCallKind.IntegerToBoolean, string.Empty),
             nameof(Cuda.Unsigned) => new(CudaCallKind.SignedToUnsigned, string.Empty),
-            nameof(Cuda.ReadOnly) => new(CudaCallKind.Unwrap, string.Empty),
+            nameof(Cuda.ReadOnly) => GetRecordedReadOnlyCallPlan(new(CudaCallKind.Unwrap, string.Empty)),
             nameof(Cuda.Array) => GetArrayViewCallPlan(readOnly: false),
-            nameof(Cuda.ReadOnlyArray) => GetArrayViewCallPlan(readOnly: true),
+            nameof(Cuda.ReadOnlyArray) => GetRecordedReadOnlyCallPlan(GetArrayViewCallPlan(readOnly: true)),
             nameof(Cuda.FloatingRemainder) => new(CudaCallKind.Direct, "fmod"),
             nameof(Cuda.NearbyInteger) => new(CudaCallKind.Direct, "nearbyint"),
             nameof(Cuda.SignBit) => new(CudaCallKind.Direct, "signbit"),
@@ -467,6 +522,18 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 CudaCallKind.AsSpanView or
                 CudaCallKind.NaN ||
                 call.Kind == CudaCallKind.Direct && !IsImpureIntrinsic(call.Name));
+    }
+
+    private CudaCallPlan GetRecordedReadOnlyCallPlan(CudaCallPlan call)
+    {
+        usesReadOnly = true;
+        return call;
+    }
+
+    private CudaCallPlan GetRecordedAtomicCallPlan(IMethodSymbol method)
+    {
+        usesAtomics = true;
+        return GetAtomicCallPlan(method);
     }
 
     private static CudaCallPlan GetAtomicCallPlan(IMethodSymbol method)
@@ -674,6 +741,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var parameter = function.Symbol.Parameters[index];
         var syntax = function.Syntax.ParameterList.Parameters[index];
         var readOnly = HasAttribute(parameter, ReadOnlyAttributeName);
+        usesReadOnly |= readOnly;
         if (IsArrayViewType(parameter.Type))
             readOnly = !IsViewParameterWritable(parameter);
         var prefix = parameter.RefKind == RefKind.In ? "const " : string.Empty;
@@ -696,8 +764,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
         symbols.TryGetRuntimeField(field, out code);
 
-    public bool IsSpanType(ITypeSymbol? type, out bool readOnly) =>
-        symbols.IsSpanType(type, out readOnly);
+    public bool IsSpanType(ITypeSymbol? type, out bool readOnly)
+    {
+        var span = symbols.IsSpanType(type, out readOnly);
+        usesReadOnly |= span && readOnly;
+        return span;
+    }
 
     public bool RequiresAbiLayout(CudaStructPlan structure) =>
         IsKernelAbiType(structure.Symbol);
@@ -713,7 +785,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             layout = explicitLayout.Fields.First(item =>
                 SymbolEqualityComparer.Default.Equals(
-                    item.Field.Symbol,
+                    item.Member.Symbol,
                     fieldPlan.Symbol));
             return true;
         }
@@ -741,6 +813,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     public bool UsesArrayViews { get; private set; }
 
+    public void RequireArrayViews() => UsesArrayViews = true;
+
     public bool UsesTupleTypes { get; private set; }
 
     public bool UsesInlineArrayIndex { get; set; }
@@ -753,36 +827,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         RegisterParameters();
 
         foreach (var unit in Units)
-        {
-            ValidateUnit(unit);
-            foreach (var member in unit.Syntax.Members)
-            {
-                switch (member)
-                {
-                    case StructDeclarationSyntax structure:
-                        RegisterStruct(unit.Model, structure, structures);
-                        break;
-                    case RecordDeclarationSyntax
-                    {
-                        ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
-                    } record:
-                        RegisterStruct(unit.Model, record, structures);
-                        break;
-                    case MethodDeclarationSyntax method:
-                        if (HasCudaFunctionContract(unit.Model, method))
-                            RegisterFunction(
-                                unit.Model,
-                                CudaFunctionSource.Create(method),
-                                functions,
-                                isInferred: false);
-                        break;
-                    case FieldDeclarationSyntax field:
-                        if (HasCudaConstantContract(unit.Model, field))
-                            RegisterConstantArray(unit, field, constants);
-                        break;
-                }
-            }
-        }
+            RegisterUnitMembers(unit, structures, functions, constants);
 
         foreach (var structure in topLevelStructs)
             RegisterStruct(GetSemanticModel(structure), structure, structures);
@@ -790,7 +835,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         AnalyzeCaptures(functions);
+        ValidateTableUnchanged();
         AnalyzeViewParameters(functions);
+        QualifyCollidingFunctions(functions, structures, constants);
 
         foreach (ref readonly var structure in CollectionsMarshal.AsSpan(structures))
             ValidateStruct(structure);
@@ -826,6 +873,46 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             foreach (var function in Functions.Where(static function => !function.IsExternal))
             {
                 function.Body = new CudaOperationLowerer(this, function, diagnostics).Lower();
+            }
+        }
+
+        // Where an address comes from is followed only in a module that the lowering accepts and that asks for it.
+        if ((usesAtomics || usesReadOnly) && diagnostics.All(static diagnostic => diagnostic.Severity != DiagnosticSeverity.Error))
+            new CudaAddressAnalysis(this, diagnostics).Analyze();
+    }
+
+    private void RegisterUnitMembers(
+        CudaUnitPlan unit,
+        List<CudaStructPlan> structures,
+        List<CudaFunctionPlan> functions,
+        List<CudaConstantArrayPlan> constants)
+    {
+        ValidateUnit(unit);
+        foreach (var member in unit.Syntax.Members)
+        {
+            switch (member)
+            {
+                case StructDeclarationSyntax structure:
+                    RegisterStruct(unit.Model, structure, structures);
+                    break;
+                case RecordDeclarationSyntax
+                {
+                    ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
+                } record:
+                    RegisterStruct(unit.Model, record, structures);
+                    break;
+                case MethodDeclarationSyntax method:
+                    if (HasCudaFunctionContract(unit.Model, method))
+                        RegisterFunction(
+                            unit.Model,
+                            CudaFunctionSource.Create(method),
+                            functions,
+                            isInferred: false);
+                    break;
+                case FieldDeclarationSyntax field:
+                    if (HasCudaConstantContract(unit.Model, field))
+                        RegisterConstantArray(unit, field, constants);
+                    break;
             }
         }
     }
@@ -1437,14 +1524,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             foreach (var parameter in function.Symbol.Parameters)
                 queue.Enqueue(parameter.Type);
 
-            var root = function.Syntax.Body is not null
-                ? function.Model.GetOperation(function.Syntax.Body)
-                : function.Syntax.ExpressionBodyExpression is not null
-                    ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
-                    : null;
-            if (root is null)
-                continue;
-            foreach (var operation in EnumerateOperations(root))
+            foreach (var operation in EnumerateFunctionOperations(function))
             {
                 if (operation.Type is not null)
                     queue.Enqueue(SubstituteType(operation.Type, function));
@@ -1586,7 +1666,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!external && syntax.Body is not null)
         {
-            foreach (var variable in syntax.Body.DescendantNodes().OfType<VariableDeclaratorSyntax>())
+            foreach (var variable in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<VariableDeclaratorSyntax>())
             {
                 if (model.GetDeclaredSymbol(variable) is ILocalSymbol local)
                 {
@@ -1597,7 +1677,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 }
             }
 
-            foreach (var loop in syntax.Body.DescendantNodes().OfType<ForEachStatementSyntax>())
+            foreach (var loop in syntax.Body.DescendantNodes(IsOfSameFunction).OfType<ForEachStatementSyntax>())
             {
                 if (model.GetDeclaredSymbol(loop) is ILocalSymbol local)
                 {
@@ -1608,7 +1688,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 }
             }
 
-            foreach (var declaration in syntax.Body.DescendantNodes()
+            foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                          .OfType<LocalDeclarationStatementSyntax>())
             {
                 if (TryCreateFixedLocalArrayPlan(declaration, model, out var fixedArray))
@@ -1620,7 +1700,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!external)
         {
-            foreach (var designation in syntax.Node.DescendantNodes()
+            foreach (var designation in (syntax.IsConstructor ? syntax.OperationRoots : [syntax.Node])
+                         .SelectMany(static body => body.DescendantNodes())
                          .OfType<SingleVariableDesignationSyntax>())
             {
                 if (model.GetDeclaredSymbol(designation) is ILocalSymbol local)
@@ -1633,6 +1714,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
         }
     }
+
+    // A nested local function is planned on its own; its locals are not registered a second time for the enclosing one.
+    private static bool IsOfSameFunction(SyntaxNode node) => node is not LocalFunctionStatementSyntax;
 
     private void RegisterStorageDeclaration(
         LocalDeclarationStatementSyntax declaration,
@@ -1775,11 +1859,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         var invalidDeclarationShape = syntax switch
         {
             StructDeclarationSyntax { ParameterList: not null } => true,
-            RecordDeclarationSyntax record =>
-                !record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) ||
-                record.ParameterList is null ||
-                !record.Modifiers.Any(SyntaxKind.ReadOnlyKeyword) ||
-                record.TypeParameterList is not null,
+            RecordDeclarationSyntax record => !record.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword),
             _ => false
         };
         if (!structure.IsExternal && !structure.Symbol.IsUnmanagedType)
@@ -1814,6 +1894,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         ValidateInlineArrayStruct(structure);
+
+        // Checked here and not at registration: a type this names can be registered after the record.
+        foreach (var property in structure.Properties.Where(static property => property.Declaration is ParameterSyntax))
+            FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation());
         foreach (var member in syntax.Members)
             ValidateStructMember(structure, member);
     }
@@ -1900,26 +1984,27 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
     private void ValidateStructMember(CudaStructPlan structure, MemberDeclarationSyntax member)
     {
-        if (member is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax)
+        if (member is OperatorDeclarationSyntax or ConversionOperatorDeclarationSyntax or IndexerDeclarationSyntax)
             return;
 
         if (member is BaseMethodDeclarationSyntax method &&
-            structure.Model.GetDeclaredSymbol(method) is IMethodSymbol methodSymbol &&
-            IsPlannedFunctionDefinition(methodSymbol))
+            structure.Model.GetDeclaredSymbol(method) is IMethodSymbol { MethodKind: not MethodKind.StaticConstructor })
         {
             return;
         }
 
-        if (member is PropertyDeclarationSyntax property &&
-            (TryRegisterAutoProperty(structure, property) ||
-             structure.Model.GetDeclaredSymbol(property) is IPropertySymbol propertySymbol &&
-             IsPlannedProperty(propertySymbol)))
-            return;
-
-        if (member is IndexerDeclarationSyntax sourceIndexer &&
-            structure.Model.GetDeclaredSymbol(sourceIndexer) is IPropertySymbol indexerSymbol &&
-            IsPlannedProperty(indexerSymbol))
-            return;
+        if (member is PropertyDeclarationSyntax property)
+        {
+            if (TryRegisterAutoProperty(structure, property))
+                return;
+            // An initializer of a property with accessors of its own would set storage that is not translated.
+            if (property.Initializer is null &&
+                structure.Model.GetDeclaredSymbol(property) is IPropertySymbol propertySymbol &&
+                (IsPlannedProperty(propertySymbol) || !HasBackingField(structure, propertySymbol)))
+            {
+                return;
+            }
+        }
 
         if (member is not FieldDeclarationSyntax field ||
             field.Declaration.Variables.Count != 1)
@@ -1933,6 +2018,11 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         RegisterStructField(structure, field);
     }
+
+    private static bool HasBackingField(CudaStructPlan structure, IPropertySymbol property) =>
+        structure.DefinitionSymbol.GetMembers()
+            .OfType<IFieldSymbol>()
+            .Any(field => SymbolEqualityComparer.Default.Equals(field.AssociatedSymbol, property));
 
     private void RegisterStructField(CudaStructPlan structure, FieldDeclarationSyntax field)
     {
@@ -1998,13 +2088,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             !structure.IsExternal &&
             symbol.Type is IPointerTypeSymbol pointer &&
             IsSupportedInlineArrayElement(pointer.PointedAtType) &&
-            inlineArray.ConstructorArguments is
-            [
-                {
-                    Kind: TypedConstantKind.Primitive,
-                    Value: int length
-                }
-            ] &&
+            inlineArray.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int length }] &&
             length > 0)
         {
             inlineArrayLength = length;
@@ -2031,8 +2115,9 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         fieldPlans[symbol] = fieldPlan;
         fieldPlans[definitionField] = fieldPlan;
 
+        // The initializers of a record run in its constructors.
         if (symbol.IsStatic || symbol.IsConst || symbol.IsVolatile ||
-            variable.Initializer is not null)
+            variable.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax)
         {
             ReportUnsupportedSyntax(field);
         }
@@ -2055,7 +2140,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             property.AccessorList.Accessors.Any(static accessor =>
                 accessor.Body is not null || accessor.ExpressionBody is not null) ||
             property.Modifiers.Any(static modifier => modifier.IsKind(SyntaxKind.StaticKeyword)) ||
-            property.Initializer is not null ||
+            property.Initializer is not null && structure.Syntax is not RecordDeclarationSyntax ||
             property.AttributeLists.SelectMany(static list => list.Attributes).Any())
         {
             return false;
@@ -2106,8 +2191,12 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             var definitionProperty = structure.DefinitionSymbol.GetMembers(positional.Name)
                 .OfType<IPropertySymbol>()
                 .FirstOrDefault(static property => !property.IsStatic);
-            if (definitionProperty is null)
+            // A property that the record declares itself replaces the parameter's: it is stored or called as written.
+            if (definitionProperty is null || definitionProperty.DeclaringSyntaxReferences.Any(
+                    static reference => reference.GetSyntax() is PropertyDeclarationSyntax))
+            {
                 continue;
+            }
             var symbol = structure.Symbol.GetMembers(positional.Name)
                 .OfType<IPropertySymbol>()
                 .FirstOrDefault(static property => !property.IsStatic) ?? definitionProperty;
@@ -2116,7 +2205,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 parameter.Identifier.ValueText,
                 parameter.Identifier.GetLocation());
             identifierNames[definitionProperty] = name;
-            FormatType(symbol.Type, false, parameter.Type.GetLocation());
             var propertyPlan = new CudaPropertyPlan(parameter, parameter.Type, symbol);
             structure.Properties.Add(propertyPlan);
             propertyPlans[symbol] = propertyPlan;
@@ -2259,19 +2347,40 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         {
             if (structure.IsInlineArray && structure.InlineArrayLength == 0)
                 continue;
-            if (structure.Properties.Count > 0 && !IsKernelAbiType(structure.Symbol))
-                continue;
+            // A structure with auto-properties that stays on the device needs its packing too. Where its layout cannot be
+            // computed, that matters only if something depends on it: the kernel ABI, or a declared layout, Pack or Size.
+            var optional = HasStoredProperties(structure) &&
+                !IsKernelAbiType(structure.Symbol) &&
+                !DeclaresLayout(structure);
             if (layoutEngine.TryGetLayout(structure, out var layout, out var reason))
             {
                 structure.Layout = layout;
                 continue;
             }
+            if (optional)
+                continue;
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidStructureLayout,
                 structure.Syntax.Identifier.GetLocation(),
                 structure.Symbol.ToDisplayString(),
                 reason));
         }
+    }
+
+    // An unmanaged structure cannot contain itself by value, so the walk ends.
+    private bool HasStoredProperties(CudaStructPlan structure) =>
+        structure.Properties.Count > 0 ||
+        structure.StorageMembers.Any(member =>
+            member.ElementType is INamedTypeSymbol named &&
+            structPlans.TryGetValue(named, out var nested) &&
+            HasStoredProperties(nested));
+
+    private bool DeclaresLayout(CudaStructPlan structure)
+    {
+        var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
+        return attribute is not null &&
+            (attribute.ConstructorArguments is [{ Value: 2 }] ||
+             attribute.NamedArguments.Any(static argument => argument.Key is "Pack" or "Size"));
     }
 
     private void ValidateFunction(CudaFunctionPlan function)
@@ -2313,7 +2422,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
 
         if (function.IsConstructor &&
-            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null })
+            function.Syntax.Node is ConstructorDeclarationSyntax { Initializer: not null } &&
+            !function.Symbol.ContainingType.IsRecord)
         {
             ReportUnsupportedSyntax(function.Syntax.Node);
         }
@@ -2371,7 +2481,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     private void ValidateFunctionSignatureAndBody(CudaFunctionPlan function)
     {
         var syntax = function.Syntax;
-        if (!function.IsExternal && syntax.Body is null && syntax.ExpressionBodyExpression is null)
+        if (!function.IsExternal && syntax.OperationRoots.Count == 0)
         {
             ReportUnsupportedSyntax(syntax.Node);
         }
@@ -2407,7 +2517,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
 
         if (!function.IsExternal && syntax.Body is not null)
         {
-            foreach (var declaration in syntax.Body.DescendantNodes()
+            foreach (var declaration in syntax.Body.DescendantNodes(IsOfSameFunction)
                          .OfType<LocalDeclarationStatementSyntax>())
             {
                 ValidateLocalDeclaration(declaration, function.Model);
@@ -2989,6 +3099,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         CudaFunctionPlan caller,
         bool allowUnknownExternal = false)
     {
+        if (argument.Parent is IObjectCreationOperation creation && IsSpanType(creation.Type, out _))
+            return false;
         if (argument.Parent is not IInvocationOperation invocation ||
             argument.Parameter is null)
         {
@@ -3096,6 +3208,10 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return symbols.Contains(local.Local);
         if (operation is IParameterReferenceOperation parameter)
             return symbols.Contains(parameter.Parameter);
+        if (operation is IIncrementOrDecrementOperation { Type: IPointerTypeSymbol } increment)
+            return IsDerivedStorageValue(increment.Target, function, symbols);
+        if (operation is ICompoundAssignmentOperation { Type: IPointerTypeSymbol } compound)
+            return IsDerivedStorageValue(compound.Target, function, symbols);
         if (operation is IBinaryOperation binary && operation.Type is IPointerTypeSymbol)
         {
             return IsDerivedStorageValue(binary.LeftOperand, function, symbols) ||
@@ -3106,6 +3222,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return IsDerivedStorageValue(conditional.WhenTrue, function, symbols) ||
                 conditional.WhenFalse is not null &&
                 IsDerivedStorageValue(conditional.WhenFalse, function, symbols);
+        }
+        if (operation is ISwitchExpressionOperation selection)
+        {
+            return selection.Arms.Any(arm =>
+                IsDerivedStorageValue(arm.Value, function, symbols));
+        }
+        if (operation is IObjectCreationOperation creation && IsSpanType(creation.Type, out _))
+        {
+            return creation.Arguments.Any(argument =>
+                IsDerivedStorageValue(argument.Value, function, symbols));
         }
         if (operation is IInvocationOperation invocation)
         {
@@ -3229,7 +3355,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 {
                     continue;
                 }
-                var byReference = RequiresReferenceCapture(operation);
+                var byReference = RequiresReferenceCapture(operation) ||
+                    IsAliasedInMember(symbol, localFunction);
                 if (GetCaptureRefKind(symbol) != RefKind.None)
                 {
                     byReference = true;
@@ -3307,11 +3434,25 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         }
     }
 
+    // The device holds the values of the initializer, so a table that is not only read is refused.
+    private void ValidateTableUnchanged()
+    {
+        if (constantArrayPlans.Count == 0)
+            return;
+        var source = new CudaSourceNames(compilation);
+        foreach (var table in constantArrayPlans.Keys)
+        {
+            var changes = CudaConstantArrayUses.FindChanges(source, table);
+            foreach (var location in changes.Select(static node => node.GetLocation()).Distinct())
+                diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ConstantWrite, location, table.Name));
+        }
+    }
+
     private static IOperation? GetFunctionOperation(CudaFunctionPlan function) =>
         function.Syntax.Body is not null
             ? function.Model.GetOperation(function.Syntax.Body)
-            : function.Syntax.ExpressionBodyExpression is not null
-                ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
+            : function.Syntax.OperationBodyExpression is not null
+                ? function.Model.GetOperation(function.Syntax.OperationBodyExpression)
                 : null;
 
     private static ITypeSymbol GetCaptureType(ISymbol symbol) => symbol switch
@@ -3328,6 +3469,61 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         _ => RefKind.None
     };
 
+    // A captured variable that has a second name (a ref, or a ref parameter of a local function) can change
+    // while the local function runs, or be changed through it, so a copy taken at the call would not do.
+    // C# does not allow a pointer to a captured variable (CS1686).
+    private static bool IsAliasedInMember(ISymbol symbol, CudaFunctionPlan localFunction)
+    {
+        var member = localFunction.Syntax.Node.Ancestors().FirstOrDefault(static node =>
+            node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax);
+        var root = member is null ? null : localFunction.Model.GetOperation(member);
+        return root is not null && root.DescendantsAndSelf().Any(operation =>
+            SymbolEqualityComparer.Default.Equals(
+                operation switch
+                {
+                    ILocalReferenceOperation local => local.Local,
+                    IParameterReferenceOperation parameter => parameter.Parameter,
+                    _ => null
+                },
+                symbol) &&
+            IsAliasingUse(operation));
+    }
+
+    private static bool IsAliasingUse(IOperation reference)
+    {
+        if (IsBoundByRef(reference.Syntax))
+            return true;
+        for (var current = reference; current.Parent is { } parent; current = parent)
+        {
+            if (parent is IArgumentOperation
+                {
+                    Parameter.RefKind: RefKind.Ref or RefKind.Out,
+                    Parent: IInvocationOperation { TargetMethod.MethodKind: MethodKind.LocalFunction }
+                })
+            {
+                return true;
+            }
+            if (parent is not (IFieldReferenceOperation { Instance.Type.IsValueType: true } or
+                IConversionOperation or IParenthesizedOperation))
+            {
+                break;
+            }
+        }
+        return false;
+    }
+
+    // ref x, ref x.F and ref (c ? x : y): a ref local, a ref assignment, a ref return or a ref branch.
+    private static bool IsBoundByRef(SyntaxNode syntax)
+    {
+        while (syntax.Parent is ParenthesizedExpressionSyntax ||
+            syntax.Parent is MemberAccessExpressionSyntax member && member.Expression == syntax ||
+            syntax.Parent is ConditionalExpressionSyntax conditional && conditional.Condition != syntax)
+        {
+            syntax = syntax.Parent;
+        }
+        return syntax.Parent is RefExpressionSyntax;
+    }
+
     private static bool RequiresReferenceCapture(IOperation reference)
     {
         for (var current = reference; current.Parent is { } parent; current = parent)
@@ -3341,9 +3537,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
                 parent is IArgumentOperation argument &&
                 argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out ||
                 parent is IAddressOfOperation ||
+                parent is IDeconstructionAssignmentOperation deconstruction &&
+                ContainsOperation(deconstruction.Target, current) ||
                 parent is IInvocationOperation invocation &&
                 ReferenceEquals(invocation.Instance, current) &&
-                !invocation.TargetMethod.IsReadOnly)
+                !invocation.TargetMethod.IsReadOnly ||
+                parent is IPropertyReferenceOperation
+                {
+                    Property: { GetMethod.IsReadOnly: false, ContainingType: { IsValueType: true, IsReadOnly: false } }
+                } property &&
+                ReferenceEquals(property.Instance, current))
             {
                 return true;
             }
@@ -3361,6 +3564,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
     {
         var syntax = function.Syntax.ParameterList.Parameters[parameter.Ordinal];
         var readOnly = HasAttribute(parameter, ReadOnlyAttributeName);
+        usesReadOnly |= readOnly;
         if (!HasOnlyAttributes(syntax.AttributeLists, ReadOnlyAttributeName) ||
             syntax.Type is null && !function.IsAnonymousFunction ||
             parameter.IsThis && !function.IsInferred ||
@@ -3432,7 +3636,7 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return true;
         if (type is not INamedTypeSymbol named || !visited.Add(named))
             return false;
-        if (TryGetStruct(named, out var structure) && structure.IsPositionalRecord)
+        if (TryGetStruct(named, out var structure) && structure.IsRecord)
             return true;
         if (!TryGetStruct(named, out structure))
             return false;
@@ -3511,6 +3715,56 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             names.Add(name, location);
         else
             ReportCollision(name, location, first);
+    }
+
+    // C# keeps local functions of different methods apart, and overloads that C++ sees as one signature; CUDA C++ does
+    // not. Only a local or inferred function that would collide gets the names of its containing members in front, so
+    // that all other names stay as they are.
+    private void QualifyCollidingFunctions(
+        List<CudaFunctionPlan> functions,
+        IEnumerable<CudaStructPlan> structures,
+        IEnumerable<CudaConstantArrayPlan> constants)
+    {
+        var signatures = functions.Select(Signature).ToArray();
+        var declared = structures.Select(static structure => structure.EmittedName)
+            .Concat(constants.Select(static constant => constant.EmittedName))
+            .ToHashSet(StringComparer.Ordinal);
+        var colliding = Enumerable.Range(0, functions.Count)
+            .Where(index => (functions[index].IsLocalFunction || functions[index].IsInferred) &&
+                !HasExplicitName(functions[index].Symbol) &&
+                (declared.Contains(functions[index].EmittedName) ||
+                 signatures.Count(signature => string.Equals(signature, signatures[index], StringComparison.Ordinal)) > 1))
+            .OrderBy(index => functions[index].Symbol.Locations[0].SourceTree?.FilePath, StringComparer.Ordinal)
+            .ThenBy(index => functions[index].Symbol.Locations[0].SourceSpan.Start)
+            .ToArray();
+        if (colliding.Length == 0)
+            return;
+
+        var taken = functions.Select(static function => function.EmittedName).Concat(declared)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var index in colliding)
+        {
+            var function = functions[index];
+            var qualified = function.EmittedName;
+            for (var owner = function.Symbol.ContainingSymbol; owner is IMethodSymbol method; owner = method.ContainingSymbol)
+                qualified = $"{NormalizeIdentifierPart(method.Name)}_{qualified}";
+            var name = qualified;
+            for (var number = 2; !taken.Add(name); number++)
+                name = $"{qualified}_{number.ToString(CultureInfo.InvariantCulture)}";
+            var renamed = function with
+            {
+                EmittedName = RegisterIdentifier(function.Symbol, name, function.Syntax.Identifier.GetLocation())
+            };
+            functions[index] = renamed;
+            functionPlans[function.Symbol] = renamed;
+        }
+
+        string Signature(CudaFunctionPlan function) =>
+            $"{function.EmittedName}({string.Join(",", Enumerable.Range(0, function.Symbol.Parameters.Length).Select(index => FormatParameterType(function, index)))})";
+
+        bool HasExplicitName(IMethodSymbol symbol) =>
+            GetAttribute(symbol, DeviceAttributeName) is { } attribute &&
+            GetNamedString(attribute, nameof(CudaDeviceAttribute.Name)) is not null;
     }
 
     private void ValidateGlobalCollisions()
@@ -4043,6 +4297,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     RefKind.Ref or RefKind.Out => argument.Value,
                 IReturnOperation returned when function.Symbol.ReturnsByRef =>
                     returned.ReturnedValue,
+                IInvocationOperation { Instance: { } instance } memberCall
+                    when IsWrittenReceiver(instance, memberCall.TargetMethod, function) => instance,
+                IPropertyReferenceOperation { Instance: { } instance, Property.GetMethod: { } getter }
+                    when IsWrittenReceiver(instance, getter, function) => instance,
                 _ => null
             };
             if (writeTarget is not null &&
@@ -4256,6 +4514,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return false;
     }
 
+    // A member of a struct that writes changes what it is called on.
+    private bool IsWrittenReceiver(IOperation instance, IMethodSymbol member, CudaFunctionPlan function) =>
+        CudaStorageAnalysis.MayWriteReceiver(instance, member, function) && !OnlyReads(ResolveMethod(member, function));
+
     private bool IsViewWriteTargetDerived(
         IOperation operation,
         CudaFunctionPlan function,
@@ -4287,6 +4549,14 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         {
             return false;
         }
+        // Operators, conversions and record comparisons call methods without an invocation in the syntax.
+        var body = function.Model.GetOperation(function.Syntax.Body);
+        if (body is not null && EnumerateOperations(body).Any(operation =>
+                CallsImpureMethodImplicitly(operation) ||
+                MayWriteThroughHiddenCall(operation, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default))))
+        {
+            return false;
+        }
         foreach (var node in function.Syntax.Body.DescendantNodes())
         {
             if (node is InvocationExpressionSyntax invocation)
@@ -4297,8 +4567,9 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     return false;
                 }
             }
-            else if (node is AssignmentExpressionSyntax assignment &&
-                !IsLocalMutationTarget(assignment.Left, function.Model))
+            // `r = ref x` points a ref local elsewhere and writes nothing.
+            else if (node is AssignmentExpressionSyntax { Right: not RefExpressionSyntax } assignment &&
+                !IsLocalMutationTarget(assignment.Left, function.Model, function.Symbol))
             {
                 return false;
             }
@@ -4307,11 +4578,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                  prefix.IsKind(SyntaxKind.PreDecrementExpression)))
             {
                 var prefixNode = (PrefixUnaryExpressionSyntax)node;
-                if (!IsLocalMutationTarget(prefixNode.Operand, function.Model))
+                if (!IsLocalMutationTarget(prefixNode.Operand, function.Model, function.Symbol))
                     return false;
             }
             else if (node is PostfixUnaryExpressionSyntax postfix &&
-                !IsLocalMutationTarget(postfix.Operand, function.Model))
+                !IsLocalMutationTarget(postfix.Operand, function.Model, function.Symbol))
             {
                 return false;
             }
@@ -4319,29 +4590,262 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return true;
     }
 
-    private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model)
+    // What C# calls without naming it for a deconstruction or a conversion of a tuple: a declared Deconstruct, and
+    // the conversion operators of the elements.
+    // The operations of a control flow graph have no semantic model of their own, so its reader gives one.
+    public IEnumerable<IMethodSymbol> GetImplicitCalls(IOperation operation, SemanticModel? known = null) => operation switch
+    {
+        IDeconstructionAssignmentOperation
+        {
+            Syntax: AssignmentExpressionSyntax syntax,
+            Value.Type: { } source
+        } assignment when (known ?? assignment.SemanticModel) is { } model =>
+            GetDeconstructionCalls(assignment.Target, model.GetDeconstructionInfo(syntax), source),
+        IConversionOperation { Operand.Type: { } source, Type: { } target } when IsTupleType(source) =>
+            GetConversionOperators(source, target),
+        _ => []
+    };
+
+    private IEnumerable<IMethodSymbol> GetDeconstructionCalls(
+        IOperation target,
+        DeconstructionInfo deconstruction,
+        ITypeSymbol source)
+    {
+        if (target is IDeclarationExpressionOperation declaration)
+            target = declaration.Expression;
+        if (target is not ITupleOperation tuple)
+        {
+            if (target.Type is { } type)
+            {
+                foreach (var method in GetConversionOperators(source, type))
+                    yield return method;
+            }
+            yield break;
+        }
+
+        ImmutableArray<ITypeSymbol> parts;
+        if (deconstruction.Method is { } deconstruct)
+        {
+            if (!IsGeneratedRecordMember(deconstruct))
+                yield return deconstruct.GetConstructedReducedFrom() ?? deconstruct;
+            else if (source is INamedTypeSymbol record)
+            {
+                foreach (var getter in GetComponentGetters(record))
+                    yield return getter;
+            }
+            parts = deconstruct.Parameters
+                .Where(static parameter => parameter.RefKind == RefKind.Out)
+                .Select(static parameter => parameter.Type)
+                .ToImmutableArray();
+        }
+        else if (source is INamedTypeSymbol { IsTupleType: true } named)
+        {
+            parts = named.TupleElements.Select(static element => element.Type).ToImmutableArray();
+        }
+        else
+        {
+            yield break;
+        }
+        for (var index = 0; index < parts.Length; index++)
+        {
+            foreach (var method in GetDeconstructionCalls(tuple.Elements[index], deconstruction.Nested[index], parts[index]))
+                yield return method;
+        }
+    }
+
+    // The getters with a body that a generated Deconstruct calls.
+    private static IEnumerable<IMethodSymbol> GetComponentGetters(INamedTypeSymbol record)
+    {
+        foreach (var component in GetRecordComponents(record))
+        {
+            if (component is IPropertySymbol { GetMethod: { } getter } && HasSourceBody(getter))
+                yield return getter;
+        }
+    }
+
+    private IEnumerable<IMethodSymbol> GetConversionOperators(ITypeSymbol source, ITypeSymbol target)
+    {
+        var conversion = compilation.ClassifyConversion(source, target);
+        if (conversion.IsIdentity)
+            yield break;
+        if (source is INamedTypeSymbol { IsTupleType: true } from &&
+            target is INamedTypeSymbol { IsTupleType: true } to &&
+            from.TupleElements.Length == to.TupleElements.Length)
+        {
+            for (var index = 0; index < from.TupleElements.Length; index++)
+            {
+                foreach (var method in GetConversionOperators(from.TupleElements[index].Type, to.TupleElements[index].Type))
+                    yield return method;
+            }
+        }
+        else if (conversion.MethodSymbol is { } method &&
+            !symbols.IsIndexType(method.ContainingType) &&
+            !symbols.IsCudaInt32Type(method.ContainingType))
+        {
+            yield return method;
+        }
+    }
+
+    private bool CallsImpureMethodImplicitly(IOperation operation) =>
+        GetCalledImplicitly(operation).Any(method =>
+            !symbols.IsCudaInt32Type(method.ContainingType) && !IsPureCall(method));
+
+    public IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation, SemanticModel? known = null) => operation switch
+    {
+        ITupleBinaryOperation tuple => GetComparedEquals(tuple.LeftOperand.Type),
+        IBinaryOperation { OperatorMethod: { } method } binary when IsGeneratedRecordMember(method) =>
+            GetComparedEquals(binary.LeftOperand.Type),
+        IBinaryOperation { OperatorMethod: { } method } => [method],
+        IUnaryOperation { OperatorMethod: { } method } => [method],
+        IConversionOperation { OperatorMethod: { } method } => [method],
+        ICompoundAssignmentOperation { OperatorMethod: { } method } => [method],
+        IIncrementOrDecrementOperation { OperatorMethod: { } method } => [method],
+        IDeconstructionAssignmentOperation or IConversionOperation => GetImplicitCalls(operation, known),
+        _ => []
+    };
+
+    // True when the call writes nothing but its own variables. Only then does a callee see the same value through a
+    // copy of its argument as through the argument itself. Stricter than purity: getters, constructors and writes
+    // through ref locals count; wider in that in parameters and expression bodies are read.
+    public bool OnlyReads(IMethodSymbol method) =>
+        OnlyReads(method, new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+    // True when what the call gives back can hold the address of an argument or of its instance.
+    public bool CanReturnAnAddress(IMethodSymbol method) =>
+        method.ReturnsByRef || method.ReturnsByRefReadonly ||
+        CanHoldAnAddress(
+            method.MethodKind == MethodKind.Constructor ? method.ContainingType : method.ReturnType,
+            new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default));
+
+    private bool CanHoldAnAddress(ITypeSymbol type, HashSet<ITypeSymbol> seen) =>
+        type is IPointerTypeSymbol or IFunctionPointerTypeSymbol or IArrayTypeSymbol or ITypeParameterSymbol ||
+        type.IsRefLikeType ||
+        IsArrayViewType(type) ||
+        type is INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure &&
+            seen.Add(structure) &&
+            structure.GetMembers().OfType<IFieldSymbol>()
+                .Any(field => !field.IsStatic && CanHoldAnAddress(field.Type, seen));
+
+    private bool OnlyReads(IMethodSymbol method, HashSet<IMethodSymbol> seen)
+    {
+        if (!functionPlans.TryGetValue(method, out var function))
+            return IsPureCall(method);
+        if (function.IsExternal)
+            return function.IsPureExternal;
+        if (!seen.Add(method))
+            return true;
+        var roots = function.Syntax.OperationRoots;
+        return roots.Count > 0 &&
+            roots.All(root => function.Model.GetOperation(root) is not null) &&
+            EnumerateFunctionOperations(function).All(item => WritesOnlyOwnVariables(item, function.Symbol, seen));
+    }
+
+    private bool WritesOnlyOwnVariables(IOperation operation, IMethodSymbol owner, HashSet<IMethodSymbol> seen)
+    {
+        var target = operation switch
+        {
+            ISimpleAssignmentOperation { IsRef: true } => null,
+            IAssignmentOperation assignment => assignment.Target,
+            IIncrementOrDecrementOperation increment => increment.Target,
+            _ => null
+        };
+        var thisIsOwn = owner.MethodKind is MethodKind.Constructor or MethodKind.PropertySet;
+        if (target is not null && !IsOwnVariable(target, owner, thisIsOwn))
+            return false;
+        if (operation is IInvocationOperation invocation)
+            return OnlyReads(invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod, seen);
+        return !MayWriteThroughHiddenCall(operation, seen) &&
+            GetCalledImplicitly(operation).All(method =>
+                symbols.IsCudaInt32Type(method.ContainingType) || OnlyReads(method, seen));
+    }
+
+    // A constructor and a property getter are called without an invocation.
+    private bool MayWriteThroughHiddenCall(IOperation operation, HashSet<IMethodSymbol> seen)
+    {
+        var called = operation switch
+        {
+            IObjectCreationOperation creation => creation.Constructor,
+            IPropertyReferenceOperation property => property.Property.GetMethod,
+            _ => null
+        };
+        if (called is null || called.IsImplicitlyDeclared && called.MethodKind == MethodKind.Constructor)
+            return false;
+        return functionPlans.ContainsKey(called) ? !OnlyReads(called, seen) : IsPlannedFunctionDefinition(called);
+    }
+
+    // The extra condition of purity: a deconstruction or a discard is not looked into.
+    private bool IsLocalMutationTarget(ExpressionSyntax expression, SemanticModel model, IMethodSymbol owner)
     {
         while (expression is ParenthesizedExpressionSyntax parenthesized)
             expression = parenthesized.Expression;
-        if (expression is IdentifierNameSyntax)
+        return model.GetOperation(expression) is { } target &&
+            target is not (ITupleOperation or IDeclarationExpressionOperation or IDiscardOperation) &&
+            IsOwnVariable(target, owner, thisIsOwn: false);
+    }
+
+    // The one rule for what a function may write and nobody else can see: its locals and by-value parameters, what
+    // they hold by value, and the elements of its own fixed local arrays. A constructor and a setter are also asked
+    // about `this`, which their caller has then judged.
+    private bool IsOwnVariable(IOperation target, IMethodSymbol owner, bool thisIsOwn) => target switch
+    {
+        ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
+            SymbolEqualityComparer.Default.Equals(local.Local.ContainingSymbol, owner),
+        IParameterReferenceOperation { Parameter.RefKind: RefKind.None } parameter =>
+            SymbolEqualityComparer.Default.Equals(parameter.Parameter.ContainingSymbol, owner),
+        IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } => thisIsOwn,
+        IFieldReferenceOperation { Field.IsStatic: false, Instance: { Type.IsValueType: true } instance } =>
+            IsOwnVariable(instance, owner, thisIsOwn),
+        IPropertyReferenceOperation { Instance: { Type.IsValueType: true } instance } property =>
+            IsOwnVariable(instance, owner, thisIsOwn) &&
+            (TryGetProperty(property.Property, out _) ||
+                property.Property.SetMethod is { } setter && functionPlans.ContainsKey(setter) && OnlyReads(setter)),
+        ITupleOperation tuple => tuple.Elements.All(element => IsOwnVariable(element, owner, thisIsOwn)),
+        IDeclarationExpressionOperation declaration => IsOwnVariable(declaration.Expression, owner, thisIsOwn),
+        IConversionOperation { Conversion.IsIdentity: true } conversion =>
+            IsOwnVariable(conversion.Operand, owner, thisIsOwn),
+        IParenthesizedOperation parenthesized => IsOwnVariable(parenthesized.Operand, owner, thisIsOwn),
+        IDiscardOperation => true,
+        _ => IsOwnArrayElement(target, owner)
+    };
+
+    private bool IsOwnArrayElement(IOperation element, IMethodSymbol owner) =>
+        element is { Syntax: ElementAccessExpressionSyntax access, SemanticModel: { } model } &&
+        model.GetSymbolInfo(access.Expression).Symbol is ILocalSymbol local &&
+        SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, owner) &&
+        local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is
+            VariableDeclaratorSyntax { Parent.Parent: LocalDeclarationStatementSyntax declaration } &&
+        fixedLocalArrays.ContainsKey(declaration) &&
+        IsNeverRebound(local, model);
+
+    // True when the local still names what it was declared with: never assigned again, passed by ref or out, or
+    // taken the address of.
+    public static bool IsNeverRebound(ILocalSymbol local, SemanticModel model)
+    {
+        var declarator = local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+        var member = declarator?.Ancestors().OfType<MemberDeclarationSyntax>().FirstOrDefault();
+        return member is not null &&
+            !member.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
+                string.Equals(name.Identifier.ValueText, local.Name, StringComparison.Ordinal) &&
+                IsReboundAt(name) &&
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(name).Symbol, local));
+    }
+
+    private static bool IsReboundAt(ExpressionSyntax expression)
+    {
+        while (expression.Parent is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized;
+        return expression.Parent switch
         {
-            return model.GetSymbolInfo(expression).Symbol is ILocalSymbol or
-                IParameterSymbol { RefKind: RefKind.None };
-        }
-        if (expression is MemberAccessExpressionSyntax member &&
-            member.IsKind(SyntaxKind.SimpleMemberAccessExpression))
-        {
-            return IsLocalMutationTarget(member.Expression, model);
-        }
-        if (expression is ElementAccessExpressionSyntax element &&
-            model.GetSymbolInfo(element.Expression).Symbol is ILocalSymbol local &&
-            local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is
-                VariableDeclaratorSyntax variable &&
-            variable.Parent?.Parent is LocalDeclarationStatementSyntax declaration)
-        {
-            return fixedLocalArrays.ContainsKey(declaration);
-        }
-        return false;
+            AssignmentExpressionSyntax assignment => assignment.Left == expression,
+            PrefixUnaryExpressionSyntax unary => unary.Kind() is SyntaxKind.PreIncrementExpression or
+                SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression,
+            PostfixUnaryExpressionSyntax unary => unary.Kind() is SyntaxKind.PostIncrementExpression or
+                SyntaxKind.PostDecrementExpression,
+            RefExpressionSyntax => true,
+            ArgumentSyntax { Parent: TupleExpressionSyntax tuple } => IsReboundAt(tuple),
+            ArgumentSyntax argument => argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword,
+            _ => false
+        };
     }
 
     private List<CudaStructPlan> OrderStructs(IReadOnlyCollection<CudaStructPlan> structures)
@@ -4361,7 +4865,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             if (!visited.Add(structure.Symbol))
                 return;
             visiting.Add(structure.Symbol);
-            foreach (var field in structure.Fields.OrderBy(
+            foreach (var field in structure.StorageMembers.OrderBy(
                          static item => item.Symbol.Name,
                          StringComparer.Ordinal))
             {
@@ -4420,6 +4924,12 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return false;
         }
 
+        if (initializer is StackAllocArrayCreationExpressionSyntax { Initializer: null } &&
+            !IsSkipLocalsInit(local))
+        {
+            zeroInitialize = true;
+        }
+
         var initializerExpressions = expressions ?? [];
         int length;
         if (size is not null)
@@ -4459,6 +4969,26 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         return true;
     }
 
+    private static bool IsSkipLocalsInit(ILocalSymbol local)
+    {
+        for (ISymbol? symbol = local.ContainingSymbol; symbol is not null; symbol = symbol.ContainingSymbol)
+        {
+            if (HasSkipLocalsInit(symbol))
+                return true;
+            if (symbol is IMethodSymbol { AssociatedSymbol: { } associated } && HasSkipLocalsInit(associated))
+                return true;
+        }
+        return HasSkipLocalsInit(local.ContainingModule);
+    }
+
+    private static bool HasSkipLocalsInit(ISymbol symbol) =>
+        symbol.GetAttributes().Any(static attribute =>
+            string.Equals(attribute.AttributeClass?.Name, "SkipLocalsInitAttribute", StringComparison.Ordinal) &&
+            string.Equals(
+                attribute.AttributeClass?.ContainingNamespace?.ToDisplayString(),
+                "System.Runtime.CompilerServices",
+                StringComparison.Ordinal));
+
     private static bool TryParseFixedLocalArrayInitializer(
         ExpressionSyntax initializer,
         SemanticModel model,
@@ -4486,12 +5016,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             }:
                 if (!SymbolEqualityComparer.Default.Equals(
                         model.GetTypeInfo(stackElement).Type,
-                        elementType) ||
-                    stackSize is OmittedArraySizeExpressionSyntax)
+                        elementType))
                 {
                     return false;
                 }
-                size = stackSize;
+                size = stackSize is OmittedArraySizeExpressionSyntax ? null : stackSize;
                 expressions = stackInitializer?.Expressions.ToImmutableArray();
                 if (readOnly && stackInitializer is null)
                     return false;
@@ -4642,7 +5171,8 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
 
     private string RegisterIdentifier(ISymbol symbol, string name, Location location)
     {
-        if (!CudaIdentifier.IsValid(name))
+        if (!CudaIdentifier.IsValid(name) ||
+            (CudaIdentifier.IsForExternalDeclarationsOnly(name) && !IsExternalDeclaration(symbol)))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidIdentifier,
@@ -4653,6 +5183,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         identifierNames[symbol] = name;
         return name;
     }
+
+    private bool IsExternalDeclaration(ISymbol symbol) =>
+        GetAttribute(symbol, ExternalAttributeName) is not null ||
+        GetAttribute(symbol, ExternalDeviceAttributeName) is not null;
 
     private string ReportUnsupportedType(ITypeSymbol type, Location location)
     {
@@ -4812,6 +5346,18 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             foreach (var invocation in EnumerateCallSites(function))
             {
                 var target = ResolveMethod(invocation.Target, function);
+                if (TryGetRefusedCall(target, invocation.ConstrainedTo, function, out var implementation, out var refused))
+                {
+                    var callPath = BuildCallPath(function.Symbol, implementation, parents);
+                    diagnostics.Add(Diagnostic.Create(
+                        CudaDiagnostics.NoTranslation,
+                        invocation.Syntax.GetLocation(),
+                        CreateReachabilityProperties(function.Symbol, implementation, parents, callPath, refused.Advice),
+                        refused.Name,
+                        refused.Reason,
+                        refused.Advice));
+                    continue;
+                }
                 if (target.MethodKind == MethodKind.Constructor &&
                     (symbols.IsSpanType(target.ContainingType, out _) ||
                      target.ContainingType.IsReferenceType))
@@ -4905,7 +5451,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             return false;
         }
 
-        var containingType = syntax.Node.Ancestors().OfType<TypeDeclarationSyntax>()
+        var containingType = syntax.Node.AncestorsAndSelf().OfType<TypeDeclarationSyntax>()
             .FirstOrDefault();
         if (containingType is not (ClassDeclarationSyntax or
             StructDeclarationSyntax or RecordDeclarationSyntax))
@@ -4940,26 +5486,52 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
     private CudaCallSite[] EnumerateCallSites(
         CudaFunctionPlan function)
     {
-        IOperation? operation = function.Syntax.Body is not null
-            ? function.Model.GetOperation(function.Syntax.Body)
-            : function.Syntax.ExpressionBodyExpression is not null
-                ? function.Model.GetOperation(function.Syntax.ExpressionBodyExpression)
-                : null;
-        if (operation is null)
-            return [];
-
-        return EnumerateOperations(operation)
-            .SelectMany(GetOperationCallSites)
+        return EnumerateFunctionOperations(function)
+            .SelectMany(item => GetOperationCallSites(item, function))
             .OrderBy(static invocation => invocation.Syntax.SpanStart)
             .ToArray();
     }
 
-    private IEnumerable<CudaCallSite> GetOperationCallSites(IOperation operation)
+    // T.Exp is the method that the type argument declares for it, so the type argument decides whether it is refused.
+    private bool TryGetRefusedCall(
+        IMethodSymbol target,
+        ITypeSymbol? constrainedTo,
+        CudaFunctionPlan caller,
+        out IMethodSymbol implementation,
+        out CudaRefusedMethod refused)
+    {
+        implementation = target;
+        if (constrainedTo is not null && SubstituteType(constrainedTo, caller) is INamedTypeSymbol receiver)
+        {
+            var member = receiver.AllInterfaces
+                .SelectMany(item => item.GetMembers(target.Name))
+                .OfType<IMethodSymbol>()
+                .FirstOrDefault(item => SymbolEqualityComparer.Default.Equals(item.OriginalDefinition, target.OriginalDefinition));
+            if (member is not null && receiver.FindImplementationForInterfaceMember(member) is IMethodSymbol found)
+                implementation = found;
+        }
+        return symbols.TryGetRefusedMethod(implementation, out refused);
+    }
+
+    private bool IsRefusedReference(IMethodReferenceOperation reference, CudaFunctionPlan caller) =>
+        TryGetRefusedCall(ResolveMethod(reference.Method, caller), reference.ConstrainedToType, caller, out _, out _);
+
+    private IEnumerable<CudaCallSite> GetOperationCallSites(IOperation operation, CudaFunctionPlan function)
     {
         switch (operation)
         {
+            case IDeconstructionAssignmentOperation:
+            case IConversionOperation { OperatorMethod: null }:
+                foreach (var method in GetImplicitCalls(operation))
+                    yield return new CudaCallSite(method, operation.Syntax);
+                break;
+            // A method group, delegate or function pointer of a refused method gets that error, not the delegate's own.
+            case IMethodReferenceOperation reference when IsRefusedReference(reference, function):
+                yield return new CudaCallSite(reference.Method, reference.Syntax, reference.ConstrainedToType);
+                break;
             case IDelegateCreationOperation creation
-                when !IsDirectlyInvokedDelegate(creation):
+                when !IsDirectlyInvokedDelegate(creation) &&
+                    !(creation.Target is IMethodReferenceOperation target && IsRefusedReference(target, function)):
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.ClosureEscape,
                     creation.Syntax.GetLocation(),
@@ -4972,14 +5544,34 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             case IInvocationOperation invocation
                 when invocation.TargetMethod.ContainingType.TypeKind == TypeKind.Delegate:
                 break;
+            // this(...) is an invocation of a constructor, and not every constructor has a function of its own.
+            case IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor } chained } invocation:
+                if (HasConstructorFunction(chained))
+                    yield return new CudaCallSite(chained, invocation.Syntax);
+                break;
             case IInvocationOperation invocation
-                when IsGeneratedPositionalRecordMember(invocation.TargetMethod):
+                when IsGeneratedRecordMember(invocation.TargetMethod):
+                if (invocation.Instance is { Type: INamedTypeSymbol record })
+                {
+                    var called = invocation.TargetMethod.Name switch
+                    {
+                        nameof(object.Equals) => GetComparedEquals(record),
+                        "Deconstruct" => GetComponentGetters(record),
+                        _ => []
+                    };
+                    foreach (var method in called)
+                        yield return new CudaCallSite(method, invocation.Syntax);
+                }
+                break;
+            case ITupleBinaryOperation tuple:
+                foreach (var equals in GetComparedEquals(tuple.LeftOperand.Type))
+                    yield return new CudaCallSite(equals, tuple.Syntax);
                 break;
             case IInvocationOperation invocation:
-                yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax);
+                yield return new CudaCallSite(invocation.TargetMethod, invocation.Syntax, invocation.ConstrainedToType);
                 break;
             case IObjectCreationOperation { Constructor: { } constructor }
-                when IsGeneratedPositionalRecordMember(constructor):
+                when !HasConstructorFunction(constructor):
                 break;
             case IObjectCreationOperation { Constructor: { } constructor } creation:
                 yield return new CudaCallSite(constructor, creation.Syntax);
@@ -4990,14 +5582,32 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                 if (property.Property.SetMethod is { } setter && HasSourceBody(setter))
                     yield return new CudaCallSite(setter, property.Syntax);
                 break;
+            default:
+                foreach (var callSite in GetOperatorCallSites(operation))
+                    yield return callSite;
+                break;
+        }
+    }
+
+    private IEnumerable<CudaCallSite> GetOperatorCallSites(IOperation operation)
+    {
+        switch (operation)
+        {
             case IBinaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType):
                 break;
-            case IBinaryOperation { OperatorMethod: { } method }
-                when IsGeneratedPositionalRecordMember(method):
+            case IBinaryOperation { OperatorMethod: { } method } comparison
+                when IsGeneratedRecordMember(method):
+                if (comparison.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
+                {
+                    foreach (var equals in GetComparedEquals(comparison.LeftOperand.Type))
+                        yield return new CudaCallSite(equals, comparison.Syntax);
+                }
                 break;
             case IBinaryOperation { OperatorMethod: { } method } binary:
                 yield return new CudaCallSite(method, binary.Syntax);
+                if (GetShortCircuitTest(binary) is { } test)
+                    yield return new CudaCallSite(test, binary.Syntax);
                 break;
             case IUnaryOperation { OperatorMethod: { } method }
                 when symbols.IsCudaInt32Type(method.ContainingType):
@@ -5036,14 +5646,94 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         }
     }
 
-    internal static bool IsGeneratedPositionalRecordMember(IMethodSymbol method) =>
-        method.DeclaringSyntaxReferences.Any(reference =>
+    // x && y of a type with its own & calls its operator false, and x || y its operator true. Both are reported as
+    // calls: a declared operator true or false is refused, and & or | alone would mean something else.
+    internal static IMethodSymbol? GetShortCircuitTest(IBinaryOperation binary)
+    {
+        if (binary.OperatorKind is not (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) ||
+            binary.OperatorMethod is not { } combine)
+        {
+            return null;
+        }
+        var name = binary.OperatorKind == BinaryOperatorKind.ConditionalAnd ? "op_False" : "op_True";
+        return combine.ContainingType.GetMembers(name).OfType<IMethodSymbol>().FirstOrDefault();
+    }
+
+    // The Equals(T) that a record declares itself. Its ==, != and every member-wise comparison call it.
+    internal static IMethodSymbol? GetDeclaredRecordEquals(INamedTypeSymbol record) =>
+        record.GetMembers(nameof(Equals)).OfType<IMethodSymbol>().FirstOrDefault(method =>
+            !method.IsStatic &&
+            !method.IsImplicitlyDeclared &&
+            method.ReturnType.SpecialType == SpecialType.System_Boolean &&
+            method.Parameters is [{ RefKind: RefKind.None } parameter] &&
+            SymbolEqualityComparer.Default.Equals(parameter.Type, record));
+
+    // The declared Equals methods that comparing two values of the type calls, through tuples and records.
+    internal static IEnumerable<IMethodSymbol> GetComparedEquals(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol named)
+            yield break;
+        IEnumerable<ITypeSymbol> parts;
+        if (named.IsTupleType)
+        {
+            parts = named.TupleElements.Select(static element => element.Type);
+        }
+        else if (named is { IsRecord: true, IsValueType: true } && !named.DeclaringSyntaxReferences.IsEmpty)
+        {
+            if (GetDeclaredRecordEquals(named) is { } declared)
+            {
+                yield return declared;
+                yield break;
+            }
+            parts = named.GetMembers().OfType<IFieldSymbol>()
+                .Where(static field => !field.IsStatic)
+                .Select(static field => field.Type);
+        }
+        else
+        {
+            yield break;
+        }
+        foreach (var method in parts.SelectMany(GetComparedEquals))
+            yield return method;
+    }
+
+    // What C# generates for a record struct: its constructor, ==, !=, Equals and Deconstruct.
+    internal static bool IsGeneratedRecordMember(IMethodSymbol method) =>
+        method.DeclaringSyntaxReferences.Any(static reference =>
             reference.GetSyntax() is RecordDeclarationSyntax
             {
-                ParameterList: not null,
                 ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
-            } record &&
-            record.Modifiers.Any(SyntaxKind.ReadOnlyKeyword));
+            });
+
+    // The parameterless constructor that C# supplies leaves the value zero, and a record without initializers is
+    // constructed where it is constructed.
+    private static bool HasConstructorFunction(IMethodSymbol constructor) =>
+        !(IsGeneratedRecordMember(constructor) && !HasRecordInitializers(constructor) ||
+            constructor.IsImplicitlyDeclared && constructor.ContainingType.IsValueType);
+
+    // A record with initializers is constructed by a function of its own; without them, where it is constructed.
+    internal static bool HasRecordInitializers(IMethodSymbol constructor) =>
+        constructor.DeclaringSyntaxReferences.Any(static reference =>
+            reference.GetSyntax() is RecordDeclarationSyntax record &&
+            CudaFunctionSource.GetInstanceInitializers(record).Any());
+
+    // The member that stands for each parameter of the record's parameter list: the property C# generates, or the
+    // property or field that the record declares in its place.
+    internal static ImmutableArray<ISymbol> GetRecordComponents(INamedTypeSymbol record)
+    {
+        var declaration = record.DeclaringSyntaxReferences
+            .Select(static reference => reference.GetSyntax())
+            .OfType<RecordDeclarationSyntax>()
+            .FirstOrDefault(static candidate => candidate.ParameterList is not null);
+        if (declaration is null)
+            return [];
+        return
+        [
+            .. declaration.ParameterList!.Parameters.Select(parameter => record
+                .GetMembers(parameter.Identifier.ValueText)
+                .First(static member => member is IFieldSymbol or IPropertySymbol && !member.IsStatic))
+        ];
+    }
 
     private static bool TryGetDirectAnonymousFunction(
         IOperation? operation,
@@ -5072,8 +5762,15 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             ReferenceEquals(invocation.Instance, current);
     }
 
+    // The getter of X => e is declared by the arrow clause; the property or indexer around it is what is translated.
+    private static SyntaxNode GetDeclaration(SyntaxReference reference)
+    {
+        var node = reference.GetSyntax();
+        return node is ArrowExpressionClauseSyntax { Parent: BasePropertyDeclarationSyntax property } ? property : node;
+    }
+
     private static bool HasSourceBody(IMethodSymbol method) =>
-        method.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() switch
+        method.DeclaringSyntaxReferences.Any(reference => GetDeclaration(reference) switch
         {
             AccessorDeclarationSyntax accessor =>
                 accessor.Body is not null || accessor.ExpressionBody is not null,
@@ -5081,6 +5778,10 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
             IndexerDeclarationSyntax indexer => indexer.ExpressionBody is not null,
             _ => false
         });
+
+    private static IEnumerable<IOperation> EnumerateFunctionOperations(CudaFunctionPlan function) =>
+        function.Syntax.OperationRoots.SelectMany(root =>
+            function.Model.GetOperation(root) is { } operation ? EnumerateOperations(operation) : []);
 
     private static IEnumerable<IOperation> EnumerateOperations(IOperation operation)
     {
@@ -5104,7 +5805,7 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                      .OrderBy(static reference => reference.SyntaxTree.FilePath, StringComparer.Ordinal)
                      .ThenBy(static reference => reference.Span.Start))
         {
-            var node = syntaxReference.GetSyntax();
+            var node = GetDeclaration(syntaxReference);
             var candidate = node switch
             {
                 MethodDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),
@@ -5123,10 +5824,11 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
                     CudaFunctionSource.Create(declaration, method.OriginalDefinition),
                 IndexerDeclarationSyntax declaration when declaration.ExpressionBody is not null =>
                     CudaFunctionSource.Create(declaration, method.OriginalDefinition),
+                RecordDeclarationSyntax { ParameterList: not null } declaration
+                    when method.MethodKind == MethodKind.Constructor => CudaFunctionSource.Create(declaration),
                 _ => null
             };
-            if (candidate is null ||
-                candidate.Body is null && candidate.ExpressionBodyExpression is null)
+            if (candidate is null || candidate.OperationRoots.Count == 0)
                 continue;
             syntax = candidate;
             model = GetSemanticModel(candidate.Node);

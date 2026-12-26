@@ -8,6 +8,8 @@ internal sealed class CudaSymbolCatalog
     private const string PackageAssemblyName = "Supprocom.CSharp2CUDA";
     private readonly Dictionary<IMethodSymbol, string> runtimeMethods =
         new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, CudaRefusedMethod> refusedMethods =
+        new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, string?> runtimeFields =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, INamedTypeSymbol> packageAttributes =
@@ -54,28 +56,62 @@ internal sealed class CudaSymbolCatalog
         RegisterSystemBitConverterSingleToInt32BitsThroughSystemMathFTau(compilation);
         RegisterSystemDoublenameThroughSystemSinglename(compilation);
         RegistertypeNameMinValueThroughtypeNameMaxValue(compilation);
+        RegisterRefusedMath(compilation);
+    }
+
+    // .NET has no C# source for these, and CUDA's functions of the same names can differ in the last digits.
+    private void RegisterRefusedMath(CSharpCompilation compilation)
+    {
+        foreach (var (name, function, parameters) in new[]
+        {
+            ("Acos", "acos", "x"), ("Acosh", "acosh", "x"), ("Asin", "asin", "x"), ("Asinh", "asinh", "x"),
+            ("Atan", "atan", "x"), ("Atan2", "atan2", "y,x"), ("Atanh", "atanh", "x"), ("Cbrt", "cbrt", "x"),
+            ("Cos", "cos", "x"), ("Cosh", "cosh", "x"), ("Exp", "exp", "x"), ("Log", "log", "x"),
+            ("Log10", "log10", "x"), ("Log2", "log2", "x"), ("Pow", "pow", "x,y"), ("Sin", "sin", "x"),
+            ("Sinh", "sinh", "x"), ("Tan", "tan", "x"), ("Tanh", "tanh", "x")
+        })
+        {
+            var names = parameters.Split(',');
+            var cudaMethod = name is "Exp" or "Log" or "Pow" ? $"Write Cuda.{name} to use CUDA's function" : null;
+            AddRefused(compilation, "System.Math", "Math", name, SpecialType.System_Double,
+                names.Length, cudaMethod ?? DeclareExternal("double", function, names));
+            AddRefused(compilation, "System.Double", "double", name, SpecialType.System_Double,
+                names.Length, cudaMethod ?? DeclareExternal("double", function, names));
+            AddRefused(compilation, "System.MathF", "MathF", name, SpecialType.System_Single,
+                names.Length, DeclareExternal("float", function + "f", names));
+            AddRefused(compilation, "System.Single", "float", name, SpecialType.System_Single,
+                names.Length, DeclareExternal("float", function + "f", names));
+        }
+    }
+
+    private const string NoSource =
+        ".NET has no C# source for it, and CUDA's function differs from it in the last digits";
+
+    private static string DeclareExternal(string type, string function, string[] parameterNames)
+    {
+        var parameters = string.Join(", ", parameterNames.Select(name => $"{type} {name}"));
+        return $"To use CUDA's function, declare '{function}' with [CudaExternal] and call that, as in " +
+            $"'[CudaExternal] static {type} {function}({parameters}) => throw new System.NotSupportedException();'";
+    }
+
+    private void AddRefused(
+        CSharpCompilation compilation,
+        string metadataType,
+        string displayType,
+        string methodName,
+        SpecialType parameterType,
+        int parameterCount,
+        string advice)
+    {
+        var parameterTypes = Enumerable.Repeat(parameterType, parameterCount).ToArray();
+        if (ResolveMethod(compilation.GetTypeByMetadataName(metadataType), methodName, parameterTypes) is { } method)
+            refusedMethods[method] = new CudaRefusedMethod($"{displayType}.{methodName}", NoSource, advice);
     }
 
     private void RegisterSystemMathAbsThroughSystemMathFusedMultiplyAdd(CSharpCompilation compilation)
     {
         AddRuntime(compilation, "System.Math", "Abs", "fabs", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Acos", "acos", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Acosh", "acosh", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Asin", "asin", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Asinh", "asinh", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Atan", "atan", SpecialType.System_Double);
-        AddRuntime(
-            compilation,
-            "System.Math",
-            "Atan2",
-            "atan2",
-            SpecialType.System_Double,
-            SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Atanh", "atanh", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Cbrt", "cbrt", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Ceiling", "ceil", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Cos", "cos", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Cosh", "cosh", SpecialType.System_Double);
         AddRuntime(
             compilation,
             "System.Math",
@@ -96,7 +132,6 @@ internal sealed class CudaSymbolCatalog
             SpecialType.System_Double,
             SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Floor", "floor", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Exp", "exp", SpecialType.System_Double);
         AddRuntime(
             compilation,
             "System.Math",
@@ -109,13 +144,10 @@ internal sealed class CudaSymbolCatalog
             compilation,
             "System.Math",
             "IEEERemainder",
-            "remainder",
+            "csharp2cuda_net_f64_ieee_remainder",
             SpecialType.System_Double,
             SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "ILogB", "csharp2cuda_f64_ilogb", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Log", "log", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Log10", "log10", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Log2", "log2", SpecialType.System_Double);
+        AddRuntime(compilation, "System.Math", "ILogB", "csharp2cuda_net_f64_ilogb", SpecialType.System_Double);
         AddRuntime(
             compilation,
             "System.Math",
@@ -127,13 +159,6 @@ internal sealed class CudaSymbolCatalog
 
     private void RegisterDoubleMathRemaining(CSharpCompilation compilation)
     {
-        AddRuntime(
-            compilation,
-            "System.Math",
-            "Pow",
-            "pow",
-            SpecialType.System_Double,
-            SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Round", "nearbyint", SpecialType.System_Double);
         AddRuntime(
             compilation,
@@ -146,53 +171,31 @@ internal sealed class CudaSymbolCatalog
             compilation,
             "System.Math",
             "ScaleB",
-            "ldexp",
+            "csharp2cuda_net_f64_scale_b",
             SpecialType.System_Double,
             SpecialType.System_Int32);
         AddRuntime(compilation, "System.Math", "Truncate", "trunc", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Sign", "csharp2cuda_f64_sign", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Sin", "sin", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Sinh", "sinh", SpecialType.System_Double);
+        AddRuntime(compilation, "System.Math", "Sign", "csharp2cuda_f32_sign", SpecialType.System_Single);
         AddRuntime(compilation, "System.Math", "Sqrt", "sqrt", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Tan", "tan", SpecialType.System_Double);
     }
 
     private void RegisterSystemMathTanhThroughSystemMathFTruncate(CSharpCompilation compilation)
     {
-        AddRuntime(compilation, "System.Math", "Tanh", "tanh", SpecialType.System_Double);
         AddRuntime(compilation, "System.MathF", "Abs", "fabsf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Acos", "acosf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Acosh", "acoshf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Asin", "asinf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Asinh", "asinhf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Atan", "atanf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Atan2", "atan2f", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Atanh", "atanhf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Cbrt", "cbrtf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Ceiling", "ceilf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Clamp", "csharp2cuda_f32_clamp", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
+        AddRuntime(compilation, "System.Math", "Clamp", "csharp2cuda_f32_clamp", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "CopySign", "copysignf", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Cos", "cosf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Cosh", "coshf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Exp", "expf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Floor", "floorf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "FusedMultiplyAdd", "fmaf", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "IEEERemainder", "remainderf", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "ILogB", "csharp2cuda_f32_ilogb", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Log", "logf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Log10", "log10f", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Log2", "log2f", SpecialType.System_Single);
+        AddRuntime(compilation, "System.MathF", "IEEERemainder", "csharp2cuda_net_f32_ieee_remainder", SpecialType.System_Single, SpecialType.System_Single);
+        AddRuntime(compilation, "System.MathF", "ILogB", "csharp2cuda_net_f32_ilogb", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Max", "csharp2cuda_f32_maximum", SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Min", "csharp2cuda_f32_minimum", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Pow", "powf", SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Round", "nearbyintf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "ScaleB", "ldexpf", SpecialType.System_Single, SpecialType.System_Int32);
+        AddRuntime(compilation, "System.MathF", "ScaleB", "csharp2cuda_net_f32_scale_b", SpecialType.System_Single, SpecialType.System_Int32);
         AddRuntime(compilation, "System.MathF", "Sign", "csharp2cuda_f32_sign", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Sin", "sinf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Sinh", "sinhf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Sqrt", "sqrtf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Tan", "tanf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Tanh", "tanhf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Truncate", "truncf", SpecialType.System_Single);
     }
 
@@ -376,6 +379,9 @@ internal sealed class CudaSymbolCatalog
 
     public bool TryGetRuntimeMethod(IMethodSymbol method, out string name) =>
         runtimeMethods.TryGetValue(method.OriginalDefinition, out name!);
+
+    public bool TryGetRefusedMethod(IMethodSymbol method, out CudaRefusedMethod refused) =>
+        refusedMethods.TryGetValue(method.OriginalDefinition, out refused!);
 
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
         runtimeFields.TryGetValue(field.OriginalDefinition, out code);

@@ -6,4 +6,6 @@ internal sealed record BuildCase(
     string IntermediateRoot,
     string Output,
     string Project,
-    string[] Common);
+    string[] Common,
+    ProcessRunner Runner,
+    string PackagesRoot);

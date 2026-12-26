@@ -1,0 +1,1105 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.FlowAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Supprocom.CSharp2CUDA.Semantics;
+
+/// <summary>
+/// Follows addresses through the control flow of the module: every variable, buffer and temporary of a thread is an
+/// object, everything else is <see cref="Elsewhere"/>, and each value carries the objects it may point to. A call is
+/// followed into its body with the state at the call. A variable assigned directly forgets what it held before.
+/// </summary>
+internal sealed class CudaAddressAnalysis(CudaEmissionPlan plan, ImmutableArray<Diagnostic>.Builder diagnostics)
+{
+    // Global, shared and constant memory, and whatever the caller of the module passes in.
+    private const int Elsewhere = 0;
+
+    // A mark beside the targets of a value: what it points to must not be written through it.
+    private const int ReadOnlyMemory = 1;
+
+    // From this index on, an object is a thread's own memory.
+    private const int FirstOwn = 2;
+
+    private static readonly Target Outside = new(Elsewhere, string.Empty, false);
+    private static readonly ImmutableHashSet<Entry> Nothing = ImmutableHashSet<Entry>.Empty;
+    private static readonly Entry ReadOnlyMark = new(string.Empty, new Target(ReadOnlyMemory, string.Empty, false));
+    private static readonly ImmutableHashSet<Entry> Unknown = Nothing.Add(new Entry(string.Empty, Outside));
+
+    private readonly Dictionary<(object Key, ObjectKind Kind), int> objects = [];
+    private readonly List<(object Key, ObjectKind Kind)> keys =
+        [(string.Empty, ObjectKind.Elsewhere), (string.Empty, ObjectKind.ReadOnly)];
+    private readonly Dictionary<IMethodSymbol, ControlFlowGraph> graphs = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = [];
+    private readonly Dictionary<string, (State State, ImmutableHashSet<Entry> Returned)> calls =
+        new(StringComparer.Ordinal);
+    private readonly HashSet<IMethodSymbol> entered = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> running = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<Location> reported = [];
+
+    private State state = State.Empty;
+    private CudaFunctionPlan frame = null!;
+
+    public void Analyze()
+    {
+        var functions = plan.Functions
+            .Where(static function => !function.IsExternal)
+            .OrderBy(static function => function.Kind == CudaFunctionKind.Global ? 0 : 1);
+        foreach (var function in functions)
+        {
+            if (entered.Contains(function.Symbol))
+                continue;
+            state = State.Empty;
+            var arguments = function.Symbol.Parameters.Select(static _ => Unknown).ToArray();
+            Run(function, Unknown, arguments);
+        }
+    }
+
+    private ImmutableHashSet<Entry> Run(
+        CudaFunctionPlan function,
+        ImmutableHashSet<Entry> instance,
+        IReadOnlyList<ImmutableHashSet<Entry>> arguments)
+    {
+        var symbol = function.Symbol;
+        // Recursion is refused before; the guard only keeps the analysis finite.
+        if (running.Contains(symbol))
+            return Unknown;
+        entered.Add(symbol);
+        state = state.Without(index => IsVariableOf(index, symbol));
+        var parameters = symbol.OriginalDefinition.Parameters;
+        var roots = new List<int> { Elsewhere, ReadOnlyMemory, Get(symbol.OriginalDefinition, ObjectKind.Instance) };
+        state = state.Set(roots[^1], instance);
+        for (var index = 0; index < parameters.Length && index < arguments.Count; index++)
+        {
+            roots.Add(Variable(parameters[index]));
+            // A ref parameter holds an address of the caller's; the mark belongs to what a by value parameter points to.
+            var readOnly = parameters[index].RefKind == RefKind.None &&
+                plan.HasAttribute(parameters[index], CudaEmissionPlan.ReadOnlyAttributeName);
+            state = state.Set(roots[^1], readOnly ? arguments[index].Add(ReadOnlyMark) : arguments[index]);
+        }
+
+        // A method sees only what it can reach from what it is given, so calls that agree there are followed once.
+        // A local function or lambda also sees the variables that it captures, so it gets everything.
+        var captures = symbol.MethodKind is MethodKind.LocalFunction or MethodKind.AnonymousFunction;
+        var seen = captures ? null : state.Reach(roots);
+        var caller = state;
+        if (seen is not null)
+            state = state.Without(index => !seen.Contains(index));
+        var result = Follow(function);
+        state = seen is null ? result.State : caller.Without(seen.Contains).Join(result.State);
+        return result.Returned;
+    }
+
+    private (State State, ImmutableHashSet<Entry> Returned) Follow(CudaFunctionPlan function)
+    {
+        var symbol = function.Symbol;
+        var key = state.Describe(Get(symbol, ObjectKind.Function));
+        if (calls.TryGetValue(key, out var result))
+            return result;
+        var caller = frame;
+        frame = function;
+        running.Add(symbol);
+        var exit = Body(function);
+        running.Remove(symbol);
+        frame = caller;
+        var returned = exit.Get(Get(symbol, ObjectKind.Returned));
+        result = (exit.Without(index => IsVariableOf(index, symbol)), returned);
+        calls.Add(key, result);
+        return result;
+    }
+
+    // The constructor that C# generates for a record keeps each parameter in the property of the same name before
+    // the initializers run, and has no body. A declared constructor runs the initializers before its body.
+    private State Body(CudaFunctionPlan function)
+    {
+        if (function.Syntax.IsRecordConstructor)
+        {
+            var instance = Load(PointerTo(Get(function.Symbol.OriginalDefinition, ObjectKind.Instance)));
+            foreach (var parameter in function.Symbol.OriginalDefinition.Parameters)
+                Store(Member(instance, parameter), Load(PointerTo(Variable(parameter))));
+        }
+        if (function.Syntax.InitializedRecord is { } record)
+        {
+            foreach (var (_, clause) in CudaFunctionSource.GetInstanceInitializers(record))
+                state = GetInitializerGraph(function, clause) is { } initializer ? Solve(initializer) : Unfollowed(function);
+        }
+        if (function.Syntax.IsRecordConstructor)
+            return state;
+        return GetGraph(function) is { } graph ? Solve(graph) : Unfollowed(function);
+    }
+
+    // A body that is emitted and not followed could hide an address, so it has no translation.
+    private State Unfollowed(CudaFunctionPlan function)
+    {
+        Report(function.Syntax.Node);
+        return state;
+    }
+
+    private ControlFlowGraph? GetInitializerGraph(CudaFunctionPlan function, EqualsValueClauseSyntax clause)
+    {
+        if (initializerGraphs.TryGetValue(clause, out var graph))
+            return graph;
+        graph = function.Model.GetOperation(clause) switch
+        {
+            IFieldInitializerOperation field => ControlFlowGraph.Create(field),
+            IPropertyInitializerOperation property => ControlFlowGraph.Create(property),
+            _ => null
+        };
+        if (graph is null)
+            return null;
+        initializerGraphs.Add(clause, graph);
+        AddNestedGraphs(graph);
+        return graph;
+    }
+
+    private State Solve(ControlFlowGraph graph)
+    {
+        var entries = new State?[graph.Blocks.Length];
+        entries[0] = state;
+        var pending = new SortedSet<int> { 0 };
+        while (pending.Count > 0)
+        {
+            var ordinal = pending.Min;
+            pending.Remove(ordinal);
+            var block = graph.Blocks[ordinal];
+            state = entries[ordinal]!;
+            foreach (var operation in block.Operations)
+                Evaluate(operation);
+            if (block.BranchValue is { } branch)
+            {
+                if (block.FallThroughSuccessor?.Semantics == ControlFlowBranchSemantics.Return)
+                    Return(branch);
+                else
+                    Evaluate(branch);
+            }
+            Flow(block.FallThroughSuccessor, entries, pending);
+            Flow(block.ConditionalSuccessor, entries, pending);
+        }
+        return entries[^1] ?? state;
+    }
+
+    private void Flow(ControlFlowBranch? branch, State?[] entries, SortedSet<int> pending)
+    {
+        if (branch?.Destination is not { } destination)
+            return;
+        var known = entries[destination.Ordinal];
+        var joined = known is null ? state : known.Join(state);
+        if (ReferenceEquals(joined, known))
+            return;
+        entries[destination.Ordinal] = joined;
+        pending.Add(destination.Ordinal);
+    }
+
+    private void Return(IOperation value)
+    {
+        var byReference = frame.Symbol.ReturnsByRef || frame.Symbol.ReturnsByRefReadonly;
+        var result = byReference ? Address(value) : Evaluate(value);
+        var returned = Get(frame.Symbol, ObjectKind.Returned);
+        state = state.Set(returned, state.Get(returned).Union(result));
+    }
+
+    private ControlFlowGraph? GetGraph(CudaFunctionPlan function)
+    {
+        var symbol = function.Symbol.OriginalDefinition;
+        if (graphs.TryGetValue(symbol, out var graph))
+            return graph;
+
+        // Local functions and lambdas are parts of the graph of the member that declares them.
+        var member = function.Syntax.Node.AncestorsAndSelf().FirstOrDefault(static node =>
+            node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or BasePropertyDeclarationSyntax);
+        if (member is null)
+            return null;
+        var model = function.Model;
+        var operation = model.GetOperation(member) ??
+            (member switch
+            {
+                PropertyDeclarationSyntax { ExpressionBody: { } arrow } => model.GetOperation(arrow),
+                IndexerDeclarationSyntax { ExpressionBody: { } arrow } => model.GetOperation(arrow),
+                _ => null
+            });
+        while (operation?.Parent is { } parent)
+            operation = parent;
+        var root = operation switch
+        {
+            IMethodBodyOperation body => ControlFlowGraph.Create(body),
+            IConstructorBodyOperation body => ControlFlowGraph.Create(body),
+            IBlockOperation body => ControlFlowGraph.Create(body),
+            _ => null
+        };
+        if (root is null)
+            return null;
+        if (model.GetDeclaredSymbol(member) is IMethodSymbol declared)
+            graphs[declared] = root;
+        else if (model.GetDeclaredSymbol(member) is IPropertySymbol { GetMethod: { } getter })
+            graphs[getter] = root;
+        AddNestedGraphs(root);
+        return graphs.GetValueOrDefault(symbol);
+    }
+
+    private void AddNestedGraphs(ControlFlowGraph graph)
+    {
+        foreach (var local in graph.LocalFunctions)
+        {
+            var nested = graph.GetLocalFunctionControlFlowGraph(local);
+            graphs[local] = nested;
+            AddNestedGraphs(nested);
+        }
+        var lambdas = graph.Blocks
+            .SelectMany(static block => block.BranchValue is { } branch ? block.Operations.Append(branch) : block.Operations)
+            .SelectMany(static operation => operation.DescendantsAndSelf())
+            .OfType<IFlowAnonymousFunctionOperation>();
+        foreach (var lambda in lambdas)
+        {
+            var nested = graph.GetAnonymousFunctionControlFlowGraph(lambda);
+            graphs[lambda.Symbol] = nested;
+            AddNestedGraphs(nested);
+        }
+    }
+
+    private int Get(object key, ObjectKind kind)
+    {
+        if (objects.TryGetValue((key, kind), out var index))
+            return index;
+        index = keys.Count;
+        keys.Add((key, kind));
+        objects.Add((key, kind), index);
+        return index;
+    }
+
+    private int Variable(ISymbol symbol) => Get(symbol, ObjectKind.Variable);
+
+    private bool IsVariableOf(int index, IMethodSymbol method)
+    {
+        var (key, kind) = keys[index];
+        return kind switch
+        {
+            ObjectKind.Variable => SymbolEqualityComparer.Default.Equals(
+                ((ISymbol)key).ContainingSymbol,
+                method.OriginalDefinition),
+            ObjectKind.Returned => SymbolEqualityComparer.Default.Equals((ISymbol)key, method),
+            ObjectKind.CapturedValue or ObjectKind.CapturedPlace => SymbolEqualityComparer.Default.Equals(
+                (((IMethodSymbol, CaptureId))key).Item1,
+                method),
+            _ => false
+        };
+    }
+
+    private static ImmutableHashSet<Entry> PointerTo(int index) =>
+        Nothing.Add(new Entry(string.Empty, new Target(index, string.Empty, true)));
+
+    // Every object that a value can point to, wherever in the value the address is.
+    private static ImmutableHashSet<Entry> Spread(ImmutableHashSet<Entry> value) =>
+        value.Select(static item => new Entry(string.Empty, new Target(item.To.Object, string.Empty, false)))
+            .ToImmutableHashSet();
+
+    private static bool Starts(string path, string prefix) =>
+        prefix.Length == 0 ||
+        path.StartsWith(prefix, StringComparison.Ordinal) && (path.Length == prefix.Length || path[prefix.Length] == '.');
+
+    private ImmutableHashSet<Entry> Load(ImmutableHashSet<Entry> address)
+    {
+        var result = Nothing.ToBuilder();
+        foreach (var (_, target) in address)
+        {
+            if (target.Object == ReadOnlyMemory)
+                result.Add(ReadOnlyMark);
+            if (target.Object == Elsewhere)
+                result.Add(new Entry(string.Empty, Outside));
+            foreach (var item in state.Get(target.Object))
+            {
+                if (target.Object == Elsewhere)
+                    result.Add(item);
+                else if (Starts(item.At, target.Path))
+                    result.Add(item with { At = item.At[target.Path.Length..] });
+                else if (Starts(target.Path, item.At))
+                    result.Add(item with { At = string.Empty });
+            }
+        }
+        return result.ToImmutable();
+    }
+
+    private void Store(ImmutableHashSet<Entry> address, ImmutableHashSet<Entry> value)
+    {
+        foreach (var (_, target) in address)
+        {
+            if (target.Object == ReadOnlyMemory)
+                continue;
+            var held = state.Get(target.Object);
+            if (target.Object == Elsewhere)
+            {
+                state = state.Set(Elsewhere, held.Union(value.Where(static item => item.To.Object >= FirstOwn)));
+                continue;
+            }
+            // Only one variable can be meant, so what it held is gone.
+            if (address.Count == 1 && target.Exact && keys[target.Object].Kind is ObjectKind.Variable)
+                held = held.Where(item => !Starts(item.At, target.Path)).ToImmutableHashSet();
+            state = state.Set(target.Object, held.Union(value.Select(item => item with { At = target.Path + item.At })));
+        }
+    }
+
+    private ImmutableHashSet<Entry> Temporary(IOperation operation, ImmutableHashSet<Entry> value)
+    {
+        var index = Get((frame.Symbol, operation.Syntax, operation.Kind), ObjectKind.Temporary);
+        state = state.Set(index, state.Get(index).Union(value));
+        return PointerTo(index);
+    }
+
+    private ImmutableHashSet<Entry> Buffer(IOperation operation)
+    {
+        var index = Get(operation.Syntax, ObjectKind.Buffer);
+        var held = state.Get(index);
+        foreach (var child in operation.ChildOperations)
+            held = held.Union(Spread(Evaluate(child)));
+        state = state.Set(index, held);
+        return Nothing.Add(new Entry(string.Empty, new Target(index, string.Empty, false)));
+    }
+
+    private bool IsSharedVariable(ILocalSymbol local) =>
+        local.DeclaringSyntaxReferences.Length == 1 &&
+        local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax
+        {
+            Parent.Parent: LocalDeclarationStatementSyntax declaration
+        } &&
+        plan.TryGetStorageDeclaration(declaration, out var storage) &&
+        storage.Kind == CudaStorageKind.SharedScalar;
+
+    private bool IsElements(IFieldSymbol field) =>
+        field.IsFixedSizeBuffer || plan.TryGetField(field, out var member) && member.InlineArrayLength > 0;
+
+    private static bool IsDereference(IOperation operation, out IOperation pointer)
+    {
+        pointer = operation.ChildOperations.FirstOrDefault()!;
+        return operation.Kind == OperationKind.None &&
+            pointer?.Type is IPointerTypeSymbol type &&
+            SymbolEqualityComparer.Default.Equals(type.PointedAtType, operation.Type);
+    }
+
+    private static bool IsStackAllocation(IOperation operation) =>
+        operation.Kind == OperationKind.None &&
+        operation.Syntax is StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax;
+
+    private static ImmutableHashSet<Entry> Member(ImmutableHashSet<Entry> address, ISymbol member)
+    {
+        // Members of an explicit layout share bytes.
+        var shared = member.ContainingType.GetAttributes().Any(static attribute =>
+            string.Equals(attribute.AttributeClass?.Name, "StructLayoutAttribute", StringComparison.Ordinal) &&
+            attribute.ConstructorArguments.Any(static argument => argument.Value is (int)LayoutKind.Explicit or (short)LayoutKind.Explicit));
+        var name = (member as IFieldSymbol)?.CorrespondingTupleField?.Name ?? member.Name;
+        return address
+            .Select(item => new Entry(
+                string.Empty,
+                item.To.Object < FirstOwn
+                    ? item.To
+                    : shared
+                        ? item.To with { Exact = false }
+                        : item.To with { Path = item.To.Path + "." + name }))
+            .ToImmutableHashSet();
+    }
+
+    /// <summary>The address of a place; a value that is no place is held in a temporary.</summary>
+    private ImmutableHashSet<Entry> Address(IOperation operation)
+    {
+        switch (operation)
+        {
+            case ILocalReferenceOperation { Local: var local }:
+                if (local.RefKind != RefKind.None)
+                    return Load(PointerTo(Variable(local)));
+                return IsSharedVariable(local) ? Unknown : PointerTo(Variable(local));
+            case IParameterReferenceOperation { Parameter: var parameter }:
+                return parameter.RefKind != RefKind.None
+                    ? Load(PointerTo(Variable(parameter)))
+                    : PointerTo(Variable(parameter));
+            case IInstanceReferenceOperation:
+                return Load(PointerTo(Get(InstanceOwner(), ObjectKind.Instance)));
+            case IFieldReferenceOperation { Field.IsStatic: true }:
+                return Unknown;
+            case IFieldReferenceOperation { Instance: { } instance, Field: var field }:
+                return Member(Address(instance), field);
+            case IPropertyReferenceOperation property:
+                return PropertyAddress(property);
+            case IArrayElementReferenceOperation or IImplicitIndexerReferenceOperation or IInlineArrayAccessOperation:
+                return ElementAddress(operation);
+            case IFlowCaptureReferenceOperation capture:
+                var place = state.Get(Get((frame.Symbol, capture.Id), ObjectKind.CapturedPlace));
+                return place.IsEmpty
+                    ? PointerTo(Get((frame.Symbol, capture.Id), ObjectKind.CapturedValue))
+                    : place;
+            case IConversionOperation { Conversion.IsIdentity: true } conversion:
+                return Address(conversion.Operand);
+            case IInvocationOperation invocation
+                when invocation.TargetMethod.ReturnsByRef || invocation.TargetMethod.ReturnsByRefReadonly:
+                return Invoke(invocation);
+            case ISimpleAssignmentOperation assignment:
+                Evaluate(assignment);
+                return Address(assignment.Target);
+        }
+
+        return OtherAddress(operation);
+    }
+
+    private ImmutableHashSet<Entry> ElementAddress(IOperation operation)
+    {
+        var whole = operation switch
+        {
+            IArrayElementReferenceOperation element => Evaluate(element.ArrayReference),
+            IImplicitIndexerReferenceOperation indexer => Evaluate(indexer.Instance),
+            _ => Address(((IInlineArrayAccessOperation)operation).Instance)
+        };
+        foreach (var index in operation.ChildOperations.Skip(1))
+            Evaluate(index);
+        return Spread(whole);
+    }
+
+    // A pointer indirection or element, which has no public operation type, and what only wraps a place.
+    private ImmutableHashSet<Entry> OtherAddress(IOperation operation)
+    {
+        if (operation.Kind != OperationKind.None || IsStackAllocation(operation))
+            return Temporary(operation, Evaluate(operation));
+        if (IsDereference(operation, out var pointer))
+        {
+            var address = Evaluate(pointer);
+            var indices = operation.ChildOperations.Skip(1).ToArray();
+            foreach (var index in indices)
+                Evaluate(index);
+            return indices.Length > 0 ? Spread(address) : address;
+        }
+        return operation.ChildOperations.Count == 1
+            ? Address(operation.ChildOperations.First())
+            : Temporary(operation, Evaluate(operation));
+    }
+
+    private ISymbol InstanceOwner()
+    {
+        ISymbol owner = frame.Symbol.OriginalDefinition;
+        while (owner is IMethodSymbol { MethodKind: MethodKind.LocalFunction or MethodKind.AnonymousFunction })
+            owner = owner.ContainingSymbol;
+        return owner;
+    }
+
+    private ImmutableHashSet<Entry> PropertyAddress(IPropertyReferenceOperation reference)
+    {
+        var property = reference.Property;
+        if (plan.TryGetProperty(property, out _))
+            return reference.Instance is { } instance ? Member(Address(instance), property) : Unknown;
+
+        var getter = property.GetMethod;
+        var value = Accessor(reference, getter, null);
+        return getter is { ReturnsByRef: true } or { ReturnsByRefReadonly: true }
+            ? value
+            : Temporary(reference, value);
+    }
+
+    // A property or indexer with a body is called; one without, such as a span's indexer, reaches what it is given.
+    private ImmutableHashSet<Entry> Accessor(
+        IPropertyReferenceOperation reference,
+        IMethodSymbol? accessor,
+        ImmutableHashSet<Entry>? assigned)
+    {
+        var operands = new List<Operand>();
+        if (reference.Instance is { } instance)
+            operands.Add(InstanceOperand(instance));
+        foreach (var argument in reference.Arguments)
+            operands.Add(ArgumentOperand(argument));
+        if (accessor is not null && TryGetBody(accessor, out var target))
+        {
+            var arguments = operands.Skip(reference.Instance is null ? 0 : 1).Select(static item => item.Value).ToList();
+            if (assigned is not null)
+                arguments.Add(assigned);
+            return Run(target, reference.Instance is null ? Nothing : operands[0].Value, arguments);
+        }
+        var byReference = accessor is { ReturnsByRef: true } or { ReturnsByRefReadonly: true };
+        return External(operands, reference.Type, byReference);
+    }
+
+    private bool TryGetBody(IMethodSymbol method, out CudaFunctionPlan target) =>
+        plan.TryGetFunction(plan.ResolveMethod(method, frame), out target!) && !target.IsExternal;
+
+    // A span and its enumerator are passed by what they hold, any other struct by its address.
+    private Operand InstanceOperand(IOperation instance) =>
+        instance.Type is { IsValueType: true, IsRefLikeType: false }
+            ? new Operand(Address(instance), instance.Type, true)
+            : new Operand(Evaluate(instance), instance.Type, false);
+
+    private Operand ArgumentOperand(IArgumentOperation argument) =>
+        argument.Parameter is { RefKind: not RefKind.None }
+            ? new Operand(Address(argument.Value), argument.Value.Type, true)
+            : new Operand(Evaluate(argument.Value), argument.Value.Type, false);
+
+    // What a method without source, such as AsSpan or a volatile store, can give back or write.
+    private ImmutableHashSet<Entry> External(List<Operand> operands, ITypeSymbol? result, bool byReference)
+    {
+        var values = operands.ConvertAll(operand => CanHold(Content(operand))
+            ? operand.Value.Union(Load(operand.Value))
+            : operand.IsAddress ? Nothing : operand.Value);
+        for (var index = 0; index < operands.Count; index++)
+        {
+            var destination = operands[index];
+            if (!CanHold(Content(destination)) || !destination.IsAddress && !IsReference(destination.Type))
+                continue;
+            var written = Nothing;
+            for (var source = 0; source < operands.Count; source++)
+            {
+                if (source != index)
+                    written = written.Union(values[source]);
+            }
+            if (!written.IsEmpty)
+                Store(destination.Value, Spread(written));
+        }
+
+        if (!byReference && !CanHold(result))
+            return Nothing;
+        var returned = Nothing;
+        for (var index = 0; index < operands.Count; index++)
+        {
+            returned = returned.Union(byReference || !operands[index].IsAddress || IsReference(result)
+                ? operands[index].Value
+                : Load(operands[index].Value));
+        }
+        return returned.IsEmpty ? Unknown : Spread(returned);
+    }
+
+    private bool IsReference(ITypeSymbol? type) =>
+        type is IPointerTypeSymbol or IArrayTypeSymbol || plan.IsSpanType(type, out _);
+
+    private ITypeSymbol? Content(Operand operand) => operand.Type switch
+    {
+        IPointerTypeSymbol pointer => pointer.PointedAtType,
+        IArrayTypeSymbol array => array.ElementType,
+        INamedTypeSymbol named when plan.IsSpanType(named, out _) => named.TypeArguments[0],
+        var type => type
+    };
+
+    // False for the types that cannot carry an address.
+    private bool CanHold(ITypeSymbol? type) => CanHold(type, []);
+
+    private bool CanHold(ITypeSymbol? type, HashSet<ITypeSymbol> seen)
+    {
+        if (type is null)
+            return true;
+        if (type is INamedTypeSymbol { EnumUnderlyingType: not null })
+            return false;
+        switch (type.SpecialType)
+        {
+            case SpecialType.System_Boolean or SpecialType.System_Char or SpecialType.System_SByte or
+                SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or
+                SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Single or
+                SpecialType.System_Double or SpecialType.System_Decimal or SpecialType.System_Void:
+                return false;
+        }
+        if (type is not INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure ||
+            plan.IsSpanType(type, out _))
+        {
+            return true;
+        }
+        return seen.Add(type) && structure.GetMembers().OfType<IFieldSymbol>().Any(field =>
+            !field.IsStatic &&
+            CanHold(IsElements(field) && field.Type is IPointerTypeSymbol elements ? elements.PointedAtType : field.Type, seen));
+    }
+
+    // What a read-only span gives is marked, a number drops the mark, and a writable span must not have it.
+    private ImmutableHashSet<Entry> Evaluate(IOperation? operation)
+    {
+        var value = Read(operation);
+        if (operation?.Type is not { } type)
+            return value;
+        if (plan.IsSpanType(type, out var readOnly))
+        {
+            if (readOnly)
+                return value.Add(ReadOnlyMark);
+            CheckWrite(value, operation.Syntax);
+            return value;
+        }
+
+        return value.Contains(ReadOnlyMark) && !CanHold(type) ? value.Remove(ReadOnlyMark) : value;
+    }
+
+    private ImmutableHashSet<Entry> Read(IOperation? operation)
+    {
+        switch (operation)
+        {
+            case null:
+            case ILiteralOperation or IDefaultValueOperation or IDiscardOperation or IFlowAnonymousFunctionOperation:
+                return Nothing;
+            case IFieldReferenceOperation { Field: var field } when IsElements(field):
+                return Spread(Address(operation));
+            case ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation or
+                IFieldReferenceOperation or IArrayElementReferenceOperation or IInlineArrayAccessOperation:
+                return Load(Address(operation));
+            case IImplicitIndexerReferenceOperation indexer:
+                return Indexed(indexer);
+            case IPropertyReferenceOperation property:
+                return Property(property);
+            case IFlowCaptureReferenceOperation capture:
+                return Load(PointerTo(Get((frame.Symbol, capture.Id), ObjectKind.CapturedValue)));
+            case IFlowCaptureOperation capture:
+                Capture(capture);
+                return Nothing;
+            case IAddressOfOperation address:
+                return Address(address.Reference);
+            case IConversionOperation conversion:
+                return Convert(conversion);
+            case ISimpleAssignmentOperation assignment:
+                return Assign(assignment);
+            case IBinaryOperation or ICompoundAssignmentOperation or IIncrementOrDecrementOperation:
+            case IUnaryOperation { OperatorMethod: not null }:
+                return Arithmetic(operation);
+            case IDeconstructionAssignmentOperation deconstruction:
+                Deconstruct(deconstruction);
+                return Nothing;
+            case ITupleOperation tuple:
+                return Tuple(tuple);
+            case IInvocationOperation invocation:
+                var returned = Invoke(invocation);
+                return invocation.TargetMethod.ReturnsByRef || invocation.TargetMethod.ReturnsByRefReadonly
+                    ? Load(returned)
+                    : returned;
+            case IObjectCreationOperation creation:
+                return Create(creation);
+            case ICollectionExpressionOperation or IArrayCreationOperation:
+                return Buffer(operation);
+        }
+
+        if (IsStackAllocation(operation))
+            return Buffer(operation);
+        if (IsDereference(operation, out _))
+            return Load(Address(operation));
+        var all = Nothing;
+        foreach (var child in operation.ChildOperations)
+            all = all.Union(Evaluate(child));
+        Implicit(operation, all);
+        return all;
+    }
+
+    private ImmutableHashSet<Entry> Arithmetic(IOperation operation)
+    {
+        switch (operation)
+        {
+            case IBinaryOperation binary:
+                return Combine(binary);
+            case ICompoundAssignmentOperation compound:
+                return Update(
+                    compound.Target,
+                    compound.Value,
+                    compound.OperatorMethod,
+                    compound.InConversion.MethodSymbol,
+                    compound.OutConversion.MethodSymbol);
+            case IIncrementOrDecrementOperation increment:
+                return Update(increment.Target, null, increment.OperatorMethod);
+        }
+
+        var unary = (IUnaryOperation)operation;
+        var value = Evaluate(unary.Operand);
+        return TryGetBody(unary.OperatorMethod!, out var target) ? Run(target, Nothing, [value]) : value;
+    }
+
+    // A range makes a slice of the same memory; an index reads an element of it.
+    private ImmutableHashSet<Entry> Indexed(IImplicitIndexerReferenceOperation indexer)
+    {
+        var whole = Evaluate(indexer.Instance);
+        Evaluate(indexer.Argument);
+        return SymbolEqualityComparer.Default.Equals(indexer.Type, indexer.Instance.Type) ? whole : Load(Spread(whole));
+    }
+
+    private ImmutableHashSet<Entry> Property(IPropertyReferenceOperation reference)
+    {
+        var property = reference.Property;
+        if (plan.TryGetProperty(property, out _))
+            return Load(PropertyAddress(reference));
+        var read = Accessor(reference, property.GetMethod, null);
+        return property.ReturnsByRef || property.ReturnsByRefReadonly ? Load(read) : read;
+    }
+
+    private ImmutableHashSet<Entry> Tuple(ITupleOperation tuple) => tuple.Elements
+        .SelectMany((element, index) => Evaluate(element).Select(item => item with
+        {
+            At = ".Item" + (index + 1).ToString(CultureInfo.InvariantCulture) + item.At
+        }))
+        .ToImmutableHashSet();
+
+    // A captured place can be read, as it was when captured, and written.
+    private void Capture(IFlowCaptureOperation capture)
+    {
+        var value = Get((frame.Symbol, capture.Id), ObjectKind.CapturedValue);
+        var place = Get((frame.Symbol, capture.Id), ObjectKind.CapturedPlace);
+        var captured = capture.Value;
+        var isPlace = captured is ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or
+            IArrayElementReferenceOperation or IImplicitIndexerReferenceOperation or IPropertyReferenceOperation or
+            IFlowCaptureReferenceOperation or IInlineArrayAccessOperation ||
+            IsDereference(captured, out _) ||
+            captured is IInvocationOperation { TargetMethod: { } method } && (method.ReturnsByRef || method.ReturnsByRefReadonly);
+        if (isPlace)
+        {
+            var address = Address(captured);
+            state = state.Set(place, address).Set(value, Load(address));
+        }
+        else
+        {
+            var result = Evaluate(captured);
+            state = state.Set(place, Nothing).Set(value, result);
+        }
+    }
+
+    private ImmutableHashSet<Entry> Convert(IConversionOperation conversion)
+    {
+        var value = Evaluate(conversion.Operand);
+        if (conversion.OperatorMethod is { } method)
+        {
+            var operands = new List<Operand> { new(value, conversion.Operand.Type, false) };
+            return TryGetBody(method, out var target)
+                ? Run(target, Nothing, [value])
+                : External(operands, conversion.Type, false);
+        }
+        Implicit(conversion, value);
+        if (conversion.Type is IPointerTypeSymbol to && conversion.Operand.Type is IPointerTypeSymbol from &&
+            !SymbolEqualityComparer.Default.Equals(to, from))
+        {
+            return Spread(value);
+        }
+        return conversion.Type is { IsValueType: true, SpecialType: not SpecialType.None } && !CanHold(conversion.Type)
+            ? Nothing
+            : value;
+    }
+
+    private ImmutableHashSet<Entry> Combine(IBinaryOperation binary)
+    {
+        var left = Evaluate(binary.LeftOperand);
+        var right = Evaluate(binary.RightOperand);
+        if (binary.OperatorMethod is { } method)
+        {
+            if (TryGetBody(method, out var target))
+                return Run(target, Nothing, [left, right]);
+            // == of a record calls the Equals that the record or a member of it declares.
+            Implicit(binary, left.Union(right));
+            return CanHold(binary.Type) ? Spread(left.Union(right)) : Nothing;
+        }
+        // A pointer moved by a number still points into the same object, whatever the number was computed from.
+        if (binary.Type is IPointerTypeSymbol)
+            return Spread(binary.LeftOperand.Type is IPointerTypeSymbol ? left : right);
+        return CanHold(binary.Type) ? left.Union(right) : Nothing;
+    }
+
+    private ImmutableHashSet<Entry> Assign(ISimpleAssignmentOperation assignment)
+    {
+        var target = assignment.Target;
+        // A ref local is bound where it is declared and by = ref; any other assignment writes through it.
+        if (target is ILocalReferenceOperation { Local: { RefKind: not RefKind.None } local } &&
+            assignment.Syntax is not AssignmentExpressionSyntax { Right: not RefExpressionSyntax })
+        {
+            var bound = Address(assignment.Value);
+            state = state.Set(Variable(local), bound);
+            return Load(bound);
+        }
+        if (WithSetter(target) is { } reference)
+        {
+            var assigned = Evaluate(assignment.Value);
+            Accessor(reference, reference.Property.SetMethod, assigned);
+            return assigned;
+        }
+        if (target is IDiscardOperation)
+            return Evaluate(assignment.Value);
+        var address = Address(target);
+        CheckWrite(address, target.Syntax);
+        var value = Evaluate(assignment.Value);
+        Store(address, value);
+        return value;
+    }
+
+    private ImmutableHashSet<Entry> Update(
+        IOperation target,
+        IOperation? operand,
+        IMethodSymbol? method,
+        IMethodSymbol? before = null,
+        IMethodSymbol? after = null)
+    {
+        // A property with a setter is read and written by calls; anything else has an address.
+        var property = WithSetter(target);
+        var address = property is null ? Address(target) : Nothing;
+        CheckWrite(address, target.Syntax);
+        var old = property is null ? Load(address) : Evaluate(target);
+        var value = Evaluate(operand);
+        old = Converted(before, old);
+        var result = method is not null && TryGetBody(method, out var body)
+            ? Run(body, Nothing, operand is null ? [old] : [old, value])
+            : target.Type is IPointerTypeSymbol
+                ? Spread(old)
+                : CanHold(target.Type) ? old.Union(value) : Nothing;
+        result = Converted(after, result);
+        if (property is null)
+            Store(address, result);
+        else
+            Accessor(property, property.Property.SetMethod, result);
+        return result;
+    }
+
+    // The conversion that a compound assignment runs on its way in or out.
+    private ImmutableHashSet<Entry> Converted(IMethodSymbol? conversion, ImmutableHashSet<Entry> value) =>
+        conversion is not null && TryGetBody(conversion, out var target) ? Run(target, Nothing, [value]) : value;
+
+    private IPropertyReferenceOperation? WithSetter(IOperation target) =>
+        target is IPropertyReferenceOperation { Property.SetMethod: not null } reference &&
+        !plan.TryGetProperty(reference.Property, out _)
+            ? reference
+            : null;
+
+    private void Deconstruct(IDeconstructionAssignmentOperation deconstruction)
+    {
+        var value = Evaluate(deconstruction.Value);
+        Implicit(deconstruction, value);
+        Deconstruct(deconstruction.Target, value);
+    }
+
+    private void Deconstruct(IOperation target, ImmutableHashSet<Entry> value)
+    {
+        if (target is IDeclarationExpressionOperation declaration)
+            target = declaration.Expression;
+        if (target is IDiscardOperation)
+            return;
+        if (target is not ITupleOperation tuple)
+        {
+            var address = Address(target);
+            CheckWrite(address, target.Syntax);
+            Store(address, value);
+            return;
+        }
+        for (var index = 0; index < tuple.Elements.Length; index++)
+        {
+            var path = ".Item" + (index + 1).ToString(CultureInfo.InvariantCulture);
+            var named = value.Where(item => item.At.StartsWith(".Item", StringComparison.Ordinal)).ToArray();
+            // A value that is no tuple can give any of its addresses to any target.
+            var part = named.Length == value.Count
+                ? named.Where(item => Starts(item.At, path)).Select(item => item with { At = item.At[path.Length..] }).ToImmutableHashSet()
+                : Spread(value);
+            Deconstruct(tuple.Elements[index], part);
+        }
+    }
+
+    // Equals, Deconstruct and conversions that run without a node of their own.
+    private void Implicit(IOperation operation, ImmutableHashSet<Entry> operands)
+    {
+        foreach (var method in plan.GetCalledImplicitly(operation, frame.Model))
+        {
+            if (!TryGetBody(method, out var target))
+                continue;
+            var any = Spread(operands);
+            var held = Temporary(operation, any);
+            Run(
+                target,
+                held,
+                target.Symbol.Parameters.Select(parameter => parameter.RefKind == RefKind.None ? any : held).ToArray());
+        }
+    }
+
+    private ImmutableHashSet<Entry> Invoke(IInvocationOperation invocation)
+    {
+        var instance = invocation.Instance;
+        while (instance is IConversionOperation conversion)
+            instance = conversion.Operand;
+        var method = instance is IDelegateCreationOperation { Target: IFlowAnonymousFunctionOperation lambda }
+            ? lambda.Symbol
+            : invocation.TargetMethod;
+        if (method.MethodKind == MethodKind.AnonymousFunction)
+            instance = null;
+        else
+            instance = invocation.Instance;
+        var kind = plan.GetCallPlan(plan.ResolveMethod(method, frame))?.Kind;
+
+        var operands = new List<Operand>();
+        if (instance is not null)
+            operands.Add(InstanceOperand(instance));
+        var first = operands.Count;
+        foreach (var argument in invocation.Arguments)
+            operands.Add(ArgumentOperand(argument));
+
+        if (kind is CudaCallKind.Atomic or CudaCallKind.SignedInt64Atomic)
+            return Atomic(invocation, operands);
+        if (kind == CudaCallKind.Storage)
+            return Unknown;
+        CheckIntrinsicWrite(invocation, kind, operands);
+        if (TryGetBody(method, out var target))
+        {
+            var arguments = new ImmutableHashSet<Entry>[invocation.Arguments.Length];
+            for (var index = 0; index < arguments.Length; index++)
+            {
+                var ordinal = invocation.Arguments[index].Parameter?.Ordinal ?? index;
+                arguments[ordinal] = operands[first + index].Value;
+            }
+            return Run(target, instance is null ? Nothing : operands[0].Value, arguments);
+        }
+        var result = External(
+            operands,
+            invocation.Type,
+            invocation.TargetMethod.ReturnsByRef || invocation.TargetMethod.ReturnsByRefReadonly);
+        return kind is CudaCallKind.Unwrap or CudaCallKind.ReadOnlyArrayView ? result.Add(ReadOnlyMark) : result;
+    }
+
+    // Copying, filling and clearing a view, a volatile store, and a writable view over a pointer.
+    private void CheckIntrinsicWrite(IInvocationOperation invocation, CudaCallKind? kind, List<Operand> operands)
+    {
+        var written = kind switch
+        {
+            CudaCallKind.CopyView or CudaCallKind.TryCopyView => operands.Count - 1,
+            CudaCallKind.FillView or CudaCallKind.ClearView or CudaCallKind.ArrayView => 0,
+            _ when invocation.TargetMethod.Name.StartsWith("VolatileStore", StringComparison.Ordinal) &&
+                string.Equals(invocation.TargetMethod.ContainingType.Name, nameof(Cuda), StringComparison.Ordinal) =>
+                invocation.Arguments.TakeWhile(static argument => argument.Parameter?.Ordinal != 0).Count(),
+            _ => -1
+        };
+        if (written >= 0 && written < operands.Count)
+            CheckWrite(operands[written].Value, invocation.Syntax);
+    }
+
+    private ImmutableHashSet<Entry> Atomic(IInvocationOperation invocation, List<Operand> operands)
+    {
+        var location = Nothing;
+        var values = Nothing;
+        for (var index = 0; index < operands.Count; index++)
+        {
+            if (invocation.Arguments[index].Parameter?.Ordinal != 0)
+            {
+                values = values.Union(operands[index].Value);
+                continue;
+            }
+            location = operands[index].Value;
+            // PTX has atomics for global and shared memory only.
+            if (location.Any(static item => item.To.Object >= FirstOwn))
+                Report(invocation.Arguments[index].Value.Syntax);
+            CheckWrite(location, invocation.Arguments[index].Value.Syntax);
+        }
+        if (!CanHold(invocation.Type))
+            return Nothing;
+        var old = Load(location);
+        Store(location, values);
+        return old;
+    }
+
+    private ImmutableHashSet<Entry> Create(IObjectCreationOperation creation)
+    {
+        var operands = creation.Arguments.Select(ArgumentOperand).ToList();
+        if (creation.Constructor is { } constructor && TryGetBody(constructor, out var target))
+        {
+            var created = Get((frame.Symbol, creation.Syntax), ObjectKind.Temporary);
+            var arguments = new ImmutableHashSet<Entry>[operands.Count];
+            for (var index = 0; index < operands.Count; index++)
+                arguments[creation.Arguments[index].Parameter?.Ordinal ?? index] = operands[index].Value;
+            state = state.Set(created, Nothing);
+            Run(target, PointerTo(created), arguments);
+            return state.Get(created);
+        }
+        // A record's positional parameter is the property of the same name.
+        if (creation.Type is { IsRecord: true })
+        {
+            return creation.Arguments
+                .SelectMany((argument, index) => operands[index].Value.Select(item => item with
+                {
+                    At = "." + argument.Parameter?.Name + item.At
+                }))
+                .ToImmutableHashSet();
+        }
+        return External(operands, creation.Type, false);
+    }
+
+    private void CheckWrite(ImmutableHashSet<Entry> address, SyntaxNode syntax)
+    {
+        if (!address.Contains(ReadOnlyMark))
+            return;
+        var location = syntax.GetLocation();
+        if (reported.Add(location))
+            diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ViewEscape, location, syntax.ToString()));
+    }
+
+    private void Report(SyntaxNode syntax)
+    {
+        var location = syntax.GetLocation();
+        if (reported.Add(location))
+            diagnostics.Add(Diagnostic.Create(CudaDiagnostics.UnsupportedSyntax, location, syntax.Kind().ToString()));
+    }
+
+    private enum ObjectKind
+    {
+        Elsewhere,
+        ReadOnly,
+        Function,
+        Variable,
+        Instance,
+        Returned,
+        Buffer,
+        Temporary,
+        CapturedValue,
+        CapturedPlace
+    }
+
+    /// <summary>An address: an object, the member path in it, and whether it is exactly that member.</summary>
+    private readonly record struct Target(int Object, string Path, bool Exact);
+
+    /// <summary>An address held at a member path of a value.</summary>
+    private readonly record struct Entry(string At, Target To);
+
+    private readonly record struct Operand(ImmutableHashSet<Entry> Value, ITypeSymbol? Type, bool IsAddress);
+
+    /// <summary>What every object holds.</summary>
+    private sealed class State(ImmutableDictionary<int, ImmutableHashSet<Entry>> contents)
+    {
+        public static State Empty { get; } = new(ImmutableDictionary<int, ImmutableHashSet<Entry>>.Empty);
+
+        public ImmutableHashSet<Entry> Get(int index) => contents.GetValueOrDefault(index, Nothing);
+
+        public State Set(int index, ImmutableHashSet<Entry> value)
+        {
+            if (value.IsEmpty)
+                return contents.ContainsKey(index) ? new State(contents.Remove(index)) : this;
+            return new State(contents.SetItem(index, value));
+        }
+
+        public State Without(Func<int, bool> remove) => new(contents.RemoveRange(contents.Keys.Where(remove)));
+
+        /// <summary>The objects that can be reached from these.</summary>
+        public HashSet<int> Reach(IEnumerable<int> roots)
+        {
+            var found = roots.ToHashSet();
+            var pending = new Stack<int>(found);
+            while (pending.TryPop(out var index))
+            {
+                foreach (var item in Get(index))
+                {
+                    if (found.Add(item.To.Object))
+                        pending.Push(item.To.Object);
+                }
+            }
+
+            return found;
+        }
+
+        /// <summary>This state and the other one; this instance when the other adds nothing.</summary>
+        public State Join(State other)
+        {
+            var result = this;
+            foreach (var (index, value) in other.Contents)
+            {
+                var held = result.Get(index);
+                var union = held.Union(value);
+                if (union.Count != held.Count)
+                    result = result.Set(index, union);
+            }
+            return result;
+        }
+
+        public string Describe(int function)
+        {
+            var text = new StringBuilder().Append(CultureInfo.InvariantCulture, $"{function}");
+            foreach (var (index, value) in contents.OrderBy(static item => item.Key))
+            {
+                text.Append(CultureInfo.InvariantCulture, $";{index}");
+                foreach (var item in value.Select(static item => item.ToString()).Order(StringComparer.Ordinal))
+                    text.Append(item);
+            }
+            return text.ToString();
+        }
+
+        private ImmutableDictionary<int, ImmutableHashSet<Entry>> Contents => contents;
+    }
+}

@@ -25,10 +25,12 @@ internal static class ToolApplication
                 ToolCommandKind.Scaffold => await ScaffoldAsync(
                     command,
                     output,
+                    error,
                     cancellationToken).ConfigureAwait(false),
                 ToolCommandKind.Refresh => await RefreshAsync(
                     command,
                     output,
+                    error,
                     cancellationToken).ConfigureAwait(false),
                 _ => throw new InvalidOperationException("The command kind is not valid.")
             };
@@ -137,6 +139,7 @@ internal static class ToolApplication
     private static async Task<int> ScaffoldAsync(
         ToolCommand command,
         TextWriter output,
+        TextWriter error,
         CancellationToken cancellationToken)
     {
         var outputDirectory = Path.GetFullPath(command.OutputPath!);
@@ -157,6 +160,7 @@ internal static class ToolApplication
             command.Mapping.Value,
             outputDirectory,
             adapter);
+        await WriteWarningsAsync(plan, error).ConfigureAwait(false);
         CudaScaffoldStore.Create(plan);
 
         await output.WriteLineAsync($"Created CUDA scaffold: {outputDirectory}")
@@ -171,6 +175,7 @@ internal static class ToolApplication
     private static async Task<int> RefreshAsync(
         ToolCommand command,
         TextWriter output,
+        TextWriter error,
         CancellationToken cancellationToken)
     {
         var outputDirectory = Path.GetFullPath(command.OutputPath!);
@@ -195,11 +200,18 @@ internal static class ToolApplication
             mapping,
             outputDirectory,
             adapter);
+        await WriteWarningsAsync(plan, error).ConfigureAwait(false);
         CudaScaffoldStore.Refresh(plan, previous);
 
         await output.WriteLineAsync($"Refreshed CUDA scaffold: {outputDirectory}")
             .ConfigureAwait(false);
         return 0;
+    }
+
+    private static async Task WriteWarningsAsync(CudaScaffoldPlan plan, TextWriter error)
+    {
+        foreach (var warning in plan.Warnings)
+            await error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
     }
 
     private static void ValidateTranslation(

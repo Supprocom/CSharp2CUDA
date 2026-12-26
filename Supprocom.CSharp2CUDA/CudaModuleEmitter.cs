@@ -22,24 +22,6 @@ internal sealed class CudaModuleEmitter(
         var prototypes = plan.Functions.Where(static function =>
             !function.IsExternal || function.EmitsDeclaration).ToArray();
 
-        if (functions.Length > 0)
-        {
-            if (options.RequireExactMathOptions)
-                sections.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
-        }
-        if (plan.UsesTupleTypes)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
-        if (plan.UsesArrayViews)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
-        if (plan.UsesInlineArrayIndex)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(InlineArrayIndex)));
-        if (structures.Any(EmitsOffsetAssertions))
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
-        if (plan.UsesVolatileMappedMemory)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
-        if (plan.UsesGlobalTimer)
-            sections.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
         foreach (var constant in plan.ConstantArrays)
         {
             sections.Add(CreateMappedSection(
@@ -63,6 +45,9 @@ internal sealed class CudaModuleEmitter(
         foreach (var function in functions)
             sections.Add(EmitFunction(function));
 
+        // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
+        AddHelpers(sections, structures, functions);
+
         var source = string.Join(
             options.NewLine + options.NewLine,
             sections.Select(static section => section.Source));
@@ -75,6 +60,49 @@ internal sealed class CudaModuleEmitter(
             .ToImmutableArray();
         var manifest = CreateManifest(structures, prototypes);
         return new CudaModuleEmission(source, entryPoints, sourceMap, manifest);
+    }
+
+    private void AddHelpers(
+        List<CudaModuleSection> sections,
+        CudaStructPlan[] structures,
+        CudaFunctionPlan[] functions)
+    {
+        var helpers = new List<CudaModuleSection>();
+        if (functions.Length > 0)
+        {
+            if (options.RequireExactMathOptions)
+                helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(FloatingPointConfigurationGuard)));
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(IntegerSemantics)));
+        }
+        AddMathHelpers(helpers);
+        if (plan.UsesTupleTypes)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(TupleTypes)));
+        // A local array names its view type without formatting an array or span type.
+        if (plan.UsesArrayViews || sections.Exists(static section => section.Source.Contains("array_view<", StringComparison.Ordinal)))
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
+        if (plan.UsesInlineArrayIndex)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(InlineArrayIndex)));
+        if (structures.Any(EmitsOffsetAssertions))
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
+        if (plan.UsesVolatileMappedMemory)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(VolatileMappedMemoryIntrinsics)));
+        if (plan.UsesGlobalTimer)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
+        sections.InsertRange(0, helpers);
+    }
+
+    private void AddMathHelpers(List<CudaModuleSection> helpers)
+    {
+        // A helper comes after the helpers it calls.
+        foreach (var (name, source) in new[]
+        {
+            ("is_negative", IsNegativeHelpers), ("is_normal", IsNormalHelpers), ("scale_b", ScaleBHelpers),
+            ("ieee_remainder", IeeeRemainderHelpers), ("ilogb", ILogBHelpers)
+        })
+        {
+            if (plan.UsesDotNetHelper(name))
+                helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(source)));
+        }
     }
 
     private void AddRuntimeParameterSections(List<CudaModuleSection> sections)
@@ -166,10 +194,10 @@ internal sealed class CudaModuleEmitter(
                     layout.Alignment,
                     layout.Fields
                         .Select(field => new CudaManifestField(
-                            plan.GetIdentifier(field.Field.Symbol),
-                            FormatFieldType(field.Field),
+                            plan.GetIdentifier(field.Member.Symbol),
+                            plan.FormatType(field.Member.ElementType, false, field.Member.TypeLocation),
                             field.Offset,
-                            field.Field.InlineArrayLength))
+                            field.Member.InlineArrayLength))
                         .ToImmutableArray()));
                 continue;
             }
@@ -340,28 +368,20 @@ internal sealed class CudaModuleEmitter(
         }
         else
         {
-            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+            foreach (var member in structure.StorageMembers)
             {
                 output.Write("    ");
-                output.Write(FormatFieldType(field));
+                output.Write(plan.FormatType(member.ElementType, false, member.TypeLocation));
                 output.Write(' ');
-                output.Write(plan.GetIdentifier(field.Symbol));
-                if (field.InlineArrayLength > 0)
+                output.Write(plan.GetIdentifier(member.Symbol));
+                if (member.InlineArrayLength > 0)
                 {
                     output.Write('[');
-                    output.Write(field.InlineArrayLength.ToString(CultureInfo.InvariantCulture));
+                    output.Write(member.InlineArrayLength.ToString(CultureInfo.InvariantCulture));
                     output.Write(']');
                 }
                 output.WriteLine(";");
             }
-        }
-        foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
-        {
-            output.Write("    ");
-            output.Write(FormatPropertyType(property));
-            output.Write(' ');
-            output.Write(plan.GetIdentifier(property.Symbol));
-            output.WriteLine(";");
         }
     }
 
@@ -392,7 +412,7 @@ internal sealed class CudaModuleEmitter(
                 output.Write("static_assert(CSHARP2CUDA_OFFSETOF(");
                 output.Write(structure.EmittedName);
                 output.Write(", ");
-                output.Write(plan.GetIdentifier(field.Field.Symbol));
+                output.Write(plan.GetIdentifier(field.Member.Symbol));
                 output.Write(") == ");
                 output.Write(field.Offset.ToString(CultureInfo.InvariantCulture));
                 output.WriteLine(", \"CUDA structure field offset mismatch\");");
@@ -597,6 +617,17 @@ internal sealed class CudaModuleEmitter(
             .Replace('\r', '\n')
             .Replace("\n", options.NewLine, StringComparison.Ordinal);
 
+    private const string OffsetOfMacro = """
+        #ifndef CSHARP2CUDA_OFFSETOF
+        #if defined(__CUDACC_RTC__)
+        #define CSHARP2CUDA_OFFSETOF(type, member) __INTADDR__(&(((type*)0)->member))
+        #else
+        #include <cstddef>
+        #define CSHARP2CUDA_OFFSETOF(type, member) offsetof(type, member)
+        #endif
+        #endif
+        """;
+
     private const string VolatileMappedMemoryIntrinsics = """
         #ifndef CSHARP2CUDA_VOLATILE_MAPPED_MEMORY_0_1
         #define CSHARP2CUDA_VOLATILE_MAPPED_MEMORY_0_1
@@ -658,17 +689,6 @@ internal sealed class CudaModuleEmitter(
         #endif
         """;
 
-    private const string OffsetOfMacro = """
-        #ifndef CSHARP2CUDA_OFFSETOF
-        #if defined(__CUDACC_RTC__)
-        #define CSHARP2CUDA_OFFSETOF(type, member) __INTADDR__(&(((type*)0)->member))
-        #else
-        #include <cstddef>
-        #define CSHARP2CUDA_OFFSETOF(type, member) offsetof(type, member)
-        #endif
-        #endif
-        """;
-
     private const string InlineArrayIndex = """
         #ifndef CSHARP2CUDA_INLINE_ARRAY_INDEX_0_3_3
         #define CSHARP2CUDA_INLINE_ARRAY_INDEX_0_3_3
@@ -721,6 +741,13 @@ internal sealed class CudaModuleEmitter(
             __device__ bool is_empty() const
             {
                 return get_length() == 0;
+            }
+
+            __device__ csharp2cuda_readonly_array_view<T> as_span() const
+            {
+                return is_null
+                    ? csharp2cuda_readonly_array_view<T>(nullptr, 0, false)
+                    : csharp2cuda_readonly_array_view<T>(data, length, false);
             }
 
             __device__ const T& operator[](int index) const
@@ -981,6 +1008,308 @@ internal sealed class CudaModuleEmitter(
         #endif
         """;
 
+    private const string IsNegativeHelpers = """
+        #ifndef CSHARP2CUDA_IS_NEGATIVE_0_3_7
+        #define CSHARP2CUDA_IS_NEGATIVE_0_3_7
+        // Translated from .NET 10.0.0 double.IsNegative and float.IsNegative (MIT, .NET Foundation).
+        static __device__ __forceinline__ bool csharp2cuda_net_f64_is_negative(double d)
+        {
+            return ((__double_as_longlong(d)) < (((long long)(0))));
+        }
+
+        static __device__ __forceinline__ bool csharp2cuda_net_f32_is_negative(float f)
+        {
+            return ((__float_as_int(f)) < (0));
+        }
+        #endif
+        """;
+
+    private const string IsNormalHelpers = """
+        #ifndef CSHARP2CUDA_IS_NORMAL_0_3_7
+        #define CSHARP2CUDA_IS_NORMAL_0_3_7
+        // Translated from .NET 10.0.0 double.IsNormal and float.IsNormal (MIT, .NET Foundation).
+        static __device__ __forceinline__ bool csharp2cuda_net_f64_is_normal(double d)
+        {
+            unsigned long long bits = ((unsigned long long)(__double_as_longlong(fabs(d))));
+            return ((((bits) - (4503599627370496ull))) < (((9218868437227405312ull) - (4503599627370496ull))));
+        }
+
+        static __device__ __forceinline__ bool csharp2cuda_net_f32_is_normal(float f)
+        {
+            unsigned int bits = ((unsigned int)(__float_as_int(fabsf(f))));
+            return ((((bits) - (8388608u))) < (((2139095040u) - (8388608u))));
+        }
+        #endif
+        """;
+
+    private const string ScaleBHelpers = """
+        #ifndef CSHARP2CUDA_SCALE_B_0_3_7
+        #define CSHARP2CUDA_SCALE_B_0_3_7
+        // Translated from .NET 10.0.0 Math.ScaleB and MathF.ScaleB (MIT, .NET Foundation), which follow musl scalbln (MIT, Rich Felker et al.).
+        static __device__ __forceinline__ double csharp2cuda_net_f64_scale_b(double x, int n)
+        {
+            double y = x;
+            if (((n) > (1023)))
+            {
+                double* csharp2cuda_temp_0 = &(y);
+                double csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+                (*(csharp2cuda_temp_0) = __dmul_rn(csharp2cuda_temp_1, 8.98846567431158E+307));
+                int* csharp2cuda_temp_2 = &(n);
+                int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+                (*(csharp2cuda_temp_2) = csharp2cuda_i32_sub(csharp2cuda_temp_3, 1023));
+                if (((n) > (1023)))
+                {
+                    double* csharp2cuda_temp_4 = &(y);
+                    double csharp2cuda_temp_5 = *(csharp2cuda_temp_4);
+                    (*(csharp2cuda_temp_4) = __dmul_rn(csharp2cuda_temp_5, 8.98846567431158E+307));
+                    int* csharp2cuda_temp_6 = &(n);
+                    int csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+                    (*(csharp2cuda_temp_6) = csharp2cuda_i32_sub(csharp2cuda_temp_7, 1023));
+                    if (((n) > (1023)))
+                    {
+                        int* csharp2cuda_temp_8 = &(n);
+                        (*(csharp2cuda_temp_8) = 1023);
+                    }
+                }
+            }
+            else
+            {
+                if (((n) < (csharp2cuda_i32_neg(1022))))
+                {
+                    double* csharp2cuda_temp_9 = &(y);
+                    double csharp2cuda_temp_10 = *(csharp2cuda_temp_9);
+                    (*(csharp2cuda_temp_9) = __dmul_rn(csharp2cuda_temp_10, __dmul_rn(2.2250738585072014E-308, 9007199254740992.0)));
+                    int* csharp2cuda_temp_11 = &(n);
+                    int csharp2cuda_temp_12 = *(csharp2cuda_temp_11);
+                    (*(csharp2cuda_temp_11) = csharp2cuda_i32_add(csharp2cuda_temp_12, csharp2cuda_i32_sub(1022, 53)));
+                    if (((n) < (csharp2cuda_i32_neg(1022))))
+                    {
+                        double* csharp2cuda_temp_13 = &(y);
+                        double csharp2cuda_temp_14 = *(csharp2cuda_temp_13);
+                        (*(csharp2cuda_temp_13) = __dmul_rn(csharp2cuda_temp_14, __dmul_rn(2.2250738585072014E-308, 9007199254740992.0)));
+                        int* csharp2cuda_temp_15 = &(n);
+                        int csharp2cuda_temp_16 = *(csharp2cuda_temp_15);
+                        (*(csharp2cuda_temp_15) = csharp2cuda_i32_add(csharp2cuda_temp_16, csharp2cuda_i32_sub(1022, 53)));
+                        if (((n) < (csharp2cuda_i32_neg(1022))))
+                        {
+                            int* csharp2cuda_temp_17 = &(n);
+                            (*(csharp2cuda_temp_17) = csharp2cuda_i32_neg(1022));
+                        }
+                    }
+                }
+            }
+            double u = __longlong_as_double(csharp2cuda_i64_shl(((long long)(csharp2cuda_i32_add(1023, n))), 52));
+            return __dmul_rn(y, u);
+        }
+
+        static __device__ __forceinline__ float csharp2cuda_net_f32_scale_b(float x, int n)
+        {
+            float y = x;
+            if (((n) > (127)))
+            {
+                float* csharp2cuda_temp_0 = &(y);
+                float csharp2cuda_temp_1 = *(csharp2cuda_temp_0);
+                (*(csharp2cuda_temp_0) = __fmul_rn(csharp2cuda_temp_1, 1.7014118E+38f));
+                int* csharp2cuda_temp_2 = &(n);
+                int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+                (*(csharp2cuda_temp_2) = csharp2cuda_i32_sub(csharp2cuda_temp_3, 127));
+                if (((n) > (127)))
+                {
+                    float* csharp2cuda_temp_4 = &(y);
+                    float csharp2cuda_temp_5 = *(csharp2cuda_temp_4);
+                    (*(csharp2cuda_temp_4) = __fmul_rn(csharp2cuda_temp_5, 1.7014118E+38f));
+                    int* csharp2cuda_temp_6 = &(n);
+                    int csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+                    (*(csharp2cuda_temp_6) = csharp2cuda_i32_sub(csharp2cuda_temp_7, 127));
+                    if (((n) > (127)))
+                    {
+                        int* csharp2cuda_temp_8 = &(n);
+                        (*(csharp2cuda_temp_8) = 127);
+                    }
+                }
+            }
+            else
+            {
+                if (((n) < (csharp2cuda_i32_neg(126))))
+                {
+                    float* csharp2cuda_temp_9 = &(y);
+                    float csharp2cuda_temp_10 = *(csharp2cuda_temp_9);
+                    (*(csharp2cuda_temp_9) = __fmul_rn(csharp2cuda_temp_10, __fmul_rn(1.1754944E-38f, 16777216.0f)));
+                    int* csharp2cuda_temp_11 = &(n);
+                    int csharp2cuda_temp_12 = *(csharp2cuda_temp_11);
+                    (*(csharp2cuda_temp_11) = csharp2cuda_i32_add(csharp2cuda_temp_12, csharp2cuda_i32_sub(126, 24)));
+                    if (((n) < (csharp2cuda_i32_neg(126))))
+                    {
+                        float* csharp2cuda_temp_13 = &(y);
+                        float csharp2cuda_temp_14 = *(csharp2cuda_temp_13);
+                        (*(csharp2cuda_temp_13) = __fmul_rn(csharp2cuda_temp_14, __fmul_rn(1.1754944E-38f, 16777216.0f)));
+                        int* csharp2cuda_temp_15 = &(n);
+                        int csharp2cuda_temp_16 = *(csharp2cuda_temp_15);
+                        (*(csharp2cuda_temp_15) = csharp2cuda_i32_add(csharp2cuda_temp_16, csharp2cuda_i32_sub(126, 24)));
+                        if (((n) < (csharp2cuda_i32_neg(126))))
+                        {
+                            int* csharp2cuda_temp_17 = &(n);
+                            (*(csharp2cuda_temp_17) = csharp2cuda_i32_neg(126));
+                        }
+                    }
+                }
+            }
+            float u = __int_as_float(csharp2cuda_i32_shl(csharp2cuda_i32_add(127, n), 23));
+            return __fmul_rn(y, u);
+        }
+        #endif
+        """;
+
+    private const string IeeeRemainderHelpers = """
+        #ifndef CSHARP2CUDA_IEEE_REMAINDER_0_3_7
+        #define CSHARP2CUDA_IEEE_REMAINDER_0_3_7
+        // Translated from .NET 10.0.0 Math.IEEERemainder and MathF.IEEERemainder (MIT, .NET Foundation).
+        static __device__ __forceinline__ double csharp2cuda_net_f64_ieee_remainder(double x, double y)
+        {
+            if (isnan(x))
+            {
+                return x;
+            }
+            if (isnan(y))
+            {
+                return y;
+            }
+            double regularMod = fmod(x, y);
+            if (isnan(regularMod))
+            {
+                return __longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull));
+            }
+            bool csharp2cuda_temp_0;
+            if (((regularMod) == (((double)(0)))))
+            {
+                csharp2cuda_temp_0 = csharp2cuda_net_f64_is_negative(x);
+            }
+            else
+            {
+                csharp2cuda_temp_0 = false;
+            }
+            if (csharp2cuda_temp_0)
+            {
+                return __longlong_as_double(csharp2cuda_i64_from_bits(0x8000000000000000ull));
+            }
+            double alternativeResult = __dsub_rn(regularMod, __dmul_rn(fabs(y), ((double)(csharp2cuda_f64_sign(x)))));
+            if (((fabs(alternativeResult)) == (fabs(regularMod))))
+            {
+                double divisionResult = __ddiv_rn(x, y);
+                double roundedResult = nearbyint(divisionResult);
+                if (((fabs(roundedResult)) > (fabs(divisionResult))))
+                {
+                    return alternativeResult;
+                }
+                else
+                {
+                    return regularMod;
+                }
+            }
+            if (((fabs(alternativeResult)) < (fabs(regularMod))))
+            {
+                return alternativeResult;
+            }
+            else
+            {
+                return regularMod;
+            }
+        }
+
+        static __device__ __forceinline__ float csharp2cuda_net_f32_ieee_remainder(float x, float y)
+        {
+            if (isnan(x))
+            {
+                return x;
+            }
+            if (isnan(y))
+            {
+                return y;
+            }
+            float regularMod = fmodf(x, y);
+            if (isnan(regularMod))
+            {
+                return __int_as_float(csharp2cuda_i32_from_bits(0xffc00000u));
+            }
+            bool csharp2cuda_temp_0;
+            if (((regularMod) == (((float)(0)))))
+            {
+                csharp2cuda_temp_0 = csharp2cuda_net_f32_is_negative(x);
+            }
+            else
+            {
+                csharp2cuda_temp_0 = false;
+            }
+            if (csharp2cuda_temp_0)
+            {
+                return __int_as_float(csharp2cuda_i32_from_bits(0x80000000u));
+            }
+            float alternativeResult = __fsub_rn(regularMod, __fmul_rn(fabsf(y), ((float)(csharp2cuda_f32_sign(x)))));
+            if (((fabsf(alternativeResult)) == (fabsf(regularMod))))
+            {
+                float divisionResult = __fdiv_rn(x, y);
+                float roundedResult = nearbyintf(divisionResult);
+                if (((fabsf(roundedResult)) > (fabsf(divisionResult))))
+                {
+                    return alternativeResult;
+                }
+                else
+                {
+                    return regularMod;
+                }
+            }
+            if (((fabsf(alternativeResult)) < (fabsf(regularMod))))
+            {
+                return alternativeResult;
+            }
+            else
+            {
+                return regularMod;
+            }
+        }
+        #endif
+        """;
+
+    private const string ILogBHelpers = """
+        #ifndef CSHARP2CUDA_ILOGB_0_3_7
+        #define CSHARP2CUDA_ILOGB_0_3_7
+        // Translated from .NET 10.0.0 Math.ILogB and MathF.ILogB (MIT, .NET Foundation), which follow amd/aocl-libm-ose (BSD-3-Clause, AMD).
+        static __device__ __forceinline__ int csharp2cuda_net_f64_ilogb(double x)
+        {
+            if ((!(csharp2cuda_net_f64_is_normal(x))))
+            {
+                if (((x) == (((double)(0)))))
+                {
+                    return (-2147483647 - 1);
+                }
+                if ((!(isfinite(x))))
+                {
+                    return 2147483647;
+                }
+                return csharp2cuda_i32_sub(csharp2cuda_i32_neg(1022), csharp2cuda_i32_sub(__clzll(((((unsigned long long)(__double_as_longlong(x)))) & (4503599627370495ull))), 11));
+            }
+            return ((int)(csharp2cuda_i16_from_bits(csharp2cuda_i32_sub(csharp2cuda_i32_from_bits(csharp2cuda_i64_and(csharp2cuda_i64_shr(__double_as_longlong(x), 52), ((long long)(2047)))), 1023))));
+        }
+
+        static __device__ __forceinline__ int csharp2cuda_net_f32_ilogb(float x)
+        {
+            if ((!(csharp2cuda_net_f32_is_normal(x))))
+            {
+                if (((x) == (((float)(0)))))
+                {
+                    return (-2147483647 - 1);
+                }
+                if ((!(isfinite(x))))
+                {
+                    return 2147483647;
+                }
+                return csharp2cuda_i32_sub(csharp2cuda_i32_neg(126), csharp2cuda_i32_sub(__clz(((((unsigned int)(__float_as_int(x)))) & (8388607u))), 8));
+            }
+            return ((int)(csharp2cuda_i8_from_bits(csharp2cuda_i32_sub(csharp2cuda_i32_and(csharp2cuda_i32_shr(__float_as_int(x), 23), 255), 127))));
+        }
+        #endif
+        """;
+
     private const string GlobalTimerIntrinsic = """
         #ifndef CSHARP2CUDA_GLOBAL_TIMER_0_1
         #define CSHARP2CUDA_GLOBAL_TIMER_0_1
@@ -1100,18 +1429,52 @@ internal sealed class CudaModuleEmitter(
         }
 
         template <typename T>
-        static __device__ __forceinline__ T* csharp2cuda_pointer_add(T* pointer, int offset)
+        static __device__ __forceinline__ T* csharp2cuda_pointer_add(T* pointer, unsigned long long offset)
         {
+            // int arrives sign-extended and uint zero-extended; the arithmetic wraps in 64 bits.
             unsigned long long address = (unsigned long long)pointer;
-            unsigned long long displacement =
-                (unsigned long long)(long long)offset * (unsigned long long)sizeof(T);
+            unsigned long long displacement = offset * (unsigned long long)sizeof(T);
             return (T*)(address + displacement);
         }
 
         template <typename T>
-        static __device__ __forceinline__ T* csharp2cuda_pointer_add_reverse(int offset, T* pointer)
+        static __device__ __forceinline__ T* csharp2cuda_pointer_add_reverse(unsigned long long offset, T* pointer)
         {
             return csharp2cuda_pointer_add(pointer, offset);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_sub(T* pointer, unsigned long long offset)
+        {
+            return csharp2cuda_pointer_add(pointer, 0ULL - offset);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_pre_increment(T*& target)
+        {
+            return target = csharp2cuda_pointer_add(target, 1ULL);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_post_increment(T*& target)
+        {
+            T* result = target;
+            target = csharp2cuda_pointer_add(target, 1ULL);
+            return result;
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_pre_decrement(T*& target)
+        {
+            return target = csharp2cuda_pointer_sub(target, 1ULL);
+        }
+
+        template <typename T>
+        static __device__ __forceinline__ T* csharp2cuda_pointer_post_decrement(T*& target)
+        {
+            T* result = target;
+            target = csharp2cuda_pointer_sub(target, 1ULL);
+            return result;
         }
 
         static __device__ __forceinline__ double csharp2cuda_f64_maximum(double left, double right)
@@ -1202,16 +1565,6 @@ internal sealed class CudaModuleEmitter(
                 return 0;
             }
             return value > 0.0f ? 1 : value < 0.0f ? -1 : 0;
-        }
-
-        static __device__ __forceinline__ int csharp2cuda_f64_ilogb(double value)
-        {
-            return isnan(value) ? 2147483647 : ilogb(value);
-        }
-
-        static __device__ __forceinline__ int csharp2cuda_f32_ilogb(float value)
-        {
-            return isnan(value) ? 2147483647 : ilogbf(value);
         }
 
         static __device__ __forceinline__ signed char csharp2cuda_integral_abs(

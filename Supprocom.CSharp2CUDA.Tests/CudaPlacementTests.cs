@@ -205,7 +205,7 @@ public sealed class CudaPlacementTests
             """);
         Assert.True(result.Succeeded, placement + ": " + Describe(result));
         Assert.DoesNotContain("Table.length", result.Source, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("(i) < (5)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(csharp2cuda_readonly_array_view<int>(Table, 5)).get_length()", result.Source, StringComparison.Ordinal);
         Assert.Contains("shared[5];", result.Source, StringComparison.Ordinal);
     }
 }
