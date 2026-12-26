@@ -76,12 +76,12 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class MatMulSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
-                [CudaLoop("j", CudaLoopOrder.Any)]
                 public static void Multiply(double[,] a, double[,] b, double[,] r, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                     {
+                        Cuda.AnyOrder();
                         for (int j = 0; j < n; j++)
                         {
                             double sum = 0.0;
@@ -109,11 +109,11 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class StencilSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Run(double[] now, double[] next, int n, int steps)
                 {
                     for (int t = 0; t < steps; t++)
                     {
+                        Cuda.AnyOrder();
                         for (int i = 1; i < n - 1; i++)
                             next[i] = (now[i - 1] + now[i + 1]) / 2.0;
                         (now, next) = (next, now);
@@ -273,9 +273,9 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class ScatterParallel
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Scatter(double[] target, int[] index, double[] values, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                         target[index[i]] = values[i];
                 }
@@ -293,10 +293,10 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class CarriedConflict
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static double Decay(double[] values, int n)
                 {
                     double state = 0;
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                         state = state * 0.9 + values[i];
                     return state;
@@ -396,9 +396,9 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class OffsetLimitSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Shift(int[] src, int[] dst, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                         dst[i] = src[i + 1];
                 }
@@ -419,12 +419,12 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class StepTwoSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("y", CudaLoopOrder.Any)]
-                [CudaLoop("x", CudaLoopOrder.Any)]
                 public static void Fill(double[] pixels, int width, int height)
                 {
+                    Cuda.AnyOrder();
                     for (int y = 0; y < height; y += 2)
                     {
+                        Cuda.AnyOrder();
                         for (int x = 0; x < width; x += 2)
                         {
                             pixels[y * width + x] = 1.0;
@@ -496,9 +496,9 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class InterlockedTwoRound
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Run(int[] values, int[] counts, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                     {
                         if (values[i] / counts[i] > 0)
@@ -555,9 +555,9 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class ConditionalLimitSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void CopyMasked(int[] mask, int[] src, int[] dst, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                     {
                         if (mask[i] != 0)
@@ -646,9 +646,9 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class ContinueTwoRoundSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void DivideMasked(int[] skip, int[] src, int[] den, int[] dst, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                     {
                         if (skip[i] != 0)
@@ -764,9 +764,9 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class ThrowingHelperLoopSample
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Run(int[] num, int[] den, int[] dst, int n)
                 {
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                         dst[i] = Div(num[i], den[i]);
                 }

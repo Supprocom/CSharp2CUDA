@@ -443,9 +443,9 @@ public sealed class CudaMarkedMethodBlockerTests
             public static class LoopSoundness
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static void Kernel(int[] a, int[] x, int[] idx, int n)
                 {
+                    Cuda.AnyOrder();
                     {{loopBody}}
                 }
             }

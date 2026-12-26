@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Xunit;
 
@@ -8,16 +9,15 @@ public sealed class CudaMarkedMethodTests
     private const string Pairs = nameof(CudaMarkedMethodTests);
 
     [Fact]
-    public void PublicApiExposesCudaLoopAttributeAndOrder()
+    public void PublicApiExposesCudaAnyOrderAndRemovesCudaLoopAttributeAndOrder()
     {
-        var attrType = typeof(CudaLoopAttribute);
-        var orderType = typeof(CudaLoopOrder);
-        Assert.Equal(0, (int)CudaLoopOrder.AsWritten);
-        Assert.Equal(1, (int)CudaLoopOrder.Any);
-        Assert.NotNull(attrType.GetConstructor([typeof(string), orderType]));
-        var usage = Assert.IsType<AttributeUsageAttribute>(Attribute.GetCustomAttribute(attrType, typeof(AttributeUsageAttribute)));
-        Assert.Equal(AttributeTargets.Method, usage.ValidOn);
-        Assert.True(usage.AllowMultiple);
+        var assembly = typeof(Cuda).Assembly;
+        Assert.Null(assembly.GetType("Supprocom.CSharp2CUDA.CudaLoopAttribute"));
+        Assert.Null(assembly.GetType("Supprocom.CSharp2CUDA.CudaLoopOrder"));
+        var anyOrder = typeof(Cuda).GetMethod(nameof(Cuda.AnyOrder), Type.EmptyTypes);
+        Assert.NotNull(anyOrder);
+        Assert.True(anyOrder.IsStatic);
+        Assert.Equal(typeof(void), anyOrder.ReturnType);
 
         var transpileUsage = Assert.IsType<AttributeUsageAttribute>(Attribute.GetCustomAttribute(typeof(TranspileToCUDAAttribute), typeof(AttributeUsageAttribute)));
         Assert.Equal(AttributeTargets.Class | AttributeTargets.Method, transpileUsage.ValidOn);
@@ -35,6 +35,11 @@ public sealed class CudaMarkedMethodTests
         Assert.True(d52.IsEnabledByDefault);
         Assert.True(d53.IsEnabledByDefault);
         Assert.True(d54.IsEnabledByDefault);
+        Assert.Contains("Cuda.AnyOrder()", d52.MessageFormat.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.DoesNotContain("CudaLoop", d52.MessageFormat.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        Assert.Equal(
+            "'{0}' needs its value from the step before (line {1}), so the loop over '{2}' can't run in any order. Remove Cuda.AnyOrder().",
+            d54.MessageFormat.ToString(CultureInfo.InvariantCulture));
     }
 
     [Fact]
@@ -156,7 +161,7 @@ public sealed class CudaMarkedMethodTests
     }
 
     [Fact]
-    public void LoopDiagnosticsReport052AndRespectAsWritten()
+    public void LoopDiagnosticsReport052AndRespectPragmaDisable()
     {
         const string scatterSource = """
             using Supprocom.CSharp2CUDA;
@@ -174,22 +179,23 @@ public sealed class CudaMarkedMethodTests
         Assert.True(scatter.Succeeded, Format(scatter));
         Assert.Contains(scatter.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal) && d.Severity == DiagnosticSeverity.Info);
 
-        const string asWrittenSource = """
+        const string suppressedSource = """
             using Supprocom.CSharp2CUDA;
             public static class Loops
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.AsWritten)]
                 public static void Scatter(double[] target, int[] index, double[] values, int n)
                 {
+            #pragma warning disable CS2CUDA052
                     for (int i = 0; i < n; i++)
                         target[index[i]] = values[i];
+            #pragma warning restore CS2CUDA052
                 }
             }
             """;
-        var asWritten = CudaTestCompiler.Transpile(asWrittenSource);
-        Assert.True(asWritten.Succeeded, Format(asWritten));
-        Assert.DoesNotContain(asWritten.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal));
+        var suppressed = CudaTestCompiler.Transpile(suppressedSource);
+        Assert.True(suppressed.Succeeded, Format(suppressed));
+        Assert.DoesNotContain(suppressed.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -218,10 +224,10 @@ public sealed class CudaMarkedMethodTests
             public static class Loops
             {
                 [TranspileToCUDA]
-                [CudaLoop("i", CudaLoopOrder.Any)]
                 public static double Decay(double[] values, int n)
                 {
                     double state = 0;
+                    Cuda.AnyOrder();
                     for (int i = 0; i < n; i++)
                         state = state * 0.9 + values[i];
                     return state;
@@ -230,6 +236,174 @@ public sealed class CudaMarkedMethodTests
             """;
         var conflict = CudaTestCompiler.Transpile(conflictSource);
         CudaTestCompiler.AssertRefused(conflict, "CS2CUDA054");
+    }
+
+    [Fact]
+    public void AnyOrderBeforeIndirectScatterRunsInParallelWithoutCs2Cuda052()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class ScatterAnyOrder
+            {
+                [TranspileToCUDA]
+                public static void Scatter(int[] a, int[] n, int count)
+                {
+                    Cuda.AnyOrder();
+                    for (int i = 0; i < count; i++)
+                        a[n[i]] = i;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.DoesNotContain(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal));
+        Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_threads()", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnyOrderAppliesOnlyToImmediatelyFollowingLoopWhenTwoLoopsShareNameI()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class TwoLoopsSameVar
+            {
+                [TranspileToCUDA]
+                public static void Run(int[] a, int[] b, int[] idx, int count)
+                {
+                    for (int i = 0; i < count; i++)
+                        a[idx[i]] = i;
+                    Cuda.AnyOrder();
+                    for (int i = 0; i < count; i++)
+                        b[idx[i]] = i;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, Format(result));
+        var d52 = Assert.Single(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal));
+        Assert.Equal(DiagnosticSeverity.Info, d52.Severity);
+        Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_threads()", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnyOrderBeforeCarriedArrayRecurrenceReportsCs2Cuda054Verbatim()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+            public static class CarriedAnyOrder
+            {
+                [TranspileToCUDA]
+                public static void Recurrence(int[] b, int count)
+                {
+                    Cuda.AnyOrder();
+                    for (int i = 1; i < count; i++)
+                        b[i] = b[i - 1] + 1;
+                }
+            }
+            """;
+
+        var result = CudaTestCompiler.Transpile(source);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA054");
+        var diag = Assert.Single(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA054", StringComparison.Ordinal));
+        Assert.Equal(
+            "'b' needs its value from the step before (line 9), so the loop over 'i' can't run in any order. Remove Cuda.AnyOrder().",
+            diag.GetMessage(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void AnyOrderAndUnrollDirectlyBeforeLoopWorkInEitherOrder()
+    {
+        const string anyThenUnroll = """
+            using Supprocom.CSharp2CUDA;
+            public static class AnyThenUnrollSample
+            {
+                [TranspileToCUDA]
+                public static void Scatter(int[] a, int[] n, int count)
+                {
+                    Cuda.AnyOrder();
+                    Cuda.Unroll(4);
+                    for (int i = 0; i < count; i++)
+                        a[n[i]] = i;
+                }
+            }
+            """;
+
+        const string unrollThenAny = """
+            using Supprocom.CSharp2CUDA;
+            public static class UnrollThenAnySample
+            {
+                [TranspileToCUDA]
+                public static void Scatter(int[] a, int[] n, int count)
+                {
+                    Cuda.Unroll(4);
+                    Cuda.AnyOrder();
+                    for (int i = 0; i < count; i++)
+                        a[n[i]] = i;
+                }
+            }
+            """;
+
+        AssertAnyOrderWithUnroll(CudaTestCompiler.Transpile(anyThenUnroll));
+        AssertAnyOrderWithUnroll(CudaTestCompiler.Transpile(unrollThenAny));
+    }
+
+    [Fact]
+    public void AnyOrderNotBeforeLoopOrDuplicatedReportsCs2Cuda066Verbatim()
+    {
+        const string misplaced = """
+            using Supprocom.CSharp2CUDA;
+            public static class MisplacedAnyOrder
+            {
+                [TranspileToCUDA]
+                public static int Run(int[] a, int count)
+                {
+                    Cuda.AnyOrder();
+                    int total = 0;
+                    for (int i = 0; i < count; i++)
+                        total += a[i];
+                    return total;
+                }
+            }
+            """;
+
+        const string duplicated = """
+            using Supprocom.CSharp2CUDA;
+            public static class DuplicatedAnyOrder
+            {
+                [TranspileToCUDA]
+                public static void Scatter(int[] a, int[] n, int count)
+                {
+                    Cuda.AnyOrder();
+                    Cuda.AnyOrder();
+                    for (int i = 0; i < count; i++)
+                        a[n[i]] = i;
+                }
+            }
+            """;
+
+        AssertInvalidAnyOrder(CudaTestCompiler.Transpile(misplaced));
+        AssertInvalidAnyOrder(CudaTestCompiler.Transpile(duplicated));
+    }
+
+    private static void AssertAnyOrderWithUnroll(CudaTranspilationResult result)
+    {
+        Assert.True(result.Succeeded, Format(result));
+        Assert.DoesNotContain(result.Diagnostics, static d => d.Id is "CS2CUDA052" or "CS2CUDA066");
+        Assert.Contains("#pragma unroll 4", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
+    }
+
+    private static void AssertInvalidAnyOrder(CudaTranspilationResult result)
+    {
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA066");
+        Assert.Contains(
+            result.Diagnostics,
+            static d => string.Equals(d.Id, "CS2CUDA066", StringComparison.Ordinal) &&
+                string.Equals(d.GetMessage(CultureInfo.InvariantCulture), "Cuda.AnyOrder must stand directly before a loop, once", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -354,7 +528,7 @@ public sealed class CudaMarkedMethodTests
             """;
         var result = CudaTestCompiler.Transpile(source);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
-        Assert.Contains(expectedName, string.Join('\n', result.Diagnostics.Select(static d => d.GetMessage(System.Globalization.CultureInfo.InvariantCulture))), StringComparison.Ordinal);
+        Assert.Contains(expectedName, string.Join('\n', result.Diagnostics.Select(static d => d.GetMessage(CultureInfo.InvariantCulture))), StringComparison.Ordinal);
     }
 
     [Fact]

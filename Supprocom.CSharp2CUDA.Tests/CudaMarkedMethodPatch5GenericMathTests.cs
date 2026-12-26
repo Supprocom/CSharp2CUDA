@@ -631,8 +631,7 @@ public sealed class CudaMarkedMethodPatch5GenericMathTests
             parameters,
             retKind,
             retElem,
-            tupleFields,
-            ImmutableDictionary<string, CudaLoopOrder>.Empty);
+            tupleFields);
         context.Methods[symbol] = plan;
         return plan;
     }
