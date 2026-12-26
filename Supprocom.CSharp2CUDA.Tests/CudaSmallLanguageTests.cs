@@ -337,4 +337,54 @@ public sealed class CudaSmallLanguageTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.DoesNotContain("A3*", result.Source, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void PackedInlineArrayForEachPinsBaseBeforeMutation()
+    {
+        var source = CudaLanguageTestHarness.WrapModule("""
+            [System.Runtime.CompilerServices.InlineArray(3)] struct A3 { int e; }
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+            struct P { public byte B; public A3 Items; }
+            [CudaDevice]
+            static long Run(System.Span<P> arr)
+            {
+                int i = 0;
+                int sum = 0;
+                foreach (var x in arr[i].Items)
+                {
+                    i = 1;
+                    sum += x;
+                }
+                return sum;
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("const P* ", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("A3*", result.Source, StringComparison.Ordinal);
+        var loopIndex = result.Source.IndexOf("while (true)", StringComparison.Ordinal);
+        Assert.True(loopIndex >= 0);
+        Assert.DoesNotContain("arr)[i]", result.Source[loopIndex..], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PackedInlineArrayRefForEachRefused()
+    {
+        var source = CudaLanguageTestHarness.WrapModule("""
+            [System.Runtime.CompilerServices.InlineArray(3)] struct A3 { int e; }
+            [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
+            struct P { public byte B; public A3 Items; }
+            [CudaDevice]
+            static long Run()
+            {
+                var p = new P();
+                int sum = 0;
+                foreach (ref var x in p.Items)
+                    sum += x;
+                return sum;
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA064");
+    }
 }

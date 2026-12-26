@@ -305,6 +305,30 @@ public sealed class CudaPhase2BonusLanguageTests
                 (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref t[0], ref t[1]);
             """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        Assert.Contains(
+            result.Diagnostics,
+            static d => string.Equals(d.Id, "CS2CUDA005", StringComparison.Ordinal) &&
+                d.GetMessage(System.Globalization.CultureInfo.InvariantCulture)
+                    .Contains("InvocationExpression", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void LocalFunctionSingleVariableDesignationIsRegistered()
+    {
+        var result = AssertSucceeded("""
+            [CudaDevice]
+            static int Run(int a)
+            {
+                int Inner(int v)
+                {
+                    if (v is var y)
+                        return y;
+                    return 0;
+                }
+                return Inner(a);
+            }
+            """);
+        Assert.Contains("int y =", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

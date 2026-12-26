@@ -939,7 +939,6 @@ internal sealed partial class CudaOperationLowerer(
         var isReadOnlyReference = iteration.RefKind == RefKind.RefReadOnly ||
             syntax.Type is RefTypeSyntax { ReadOnlyKeyword.RawKind: not 0 };
         var collectionName = NewTemporaryName();
-        collectionNames[syntax] = collectionName;
         var accessPrefix = BindInlineArrayCollection(
             syntax,
             iteration,
@@ -1020,11 +1019,12 @@ internal sealed partial class CudaOperationLowerer(
             }
             var place = LowerPlace(collectionOperation);
             initializers.AddRange(place.Prefix);
-            if (!isReference && place.Packed is not null)
-                return place.AccessCode;
+            if (!isReference && place.Packed is { } packed)
+                return PinnedPath(place, WithReadOnlyContainer(packed, true), initializers);
             var pointerIsConst = !isReference || isReadOnlyReference || isReadOnlySource;
             var pointerType = (pointerIsConst ? "const " : string.Empty) +
                 FormatType(collectionType, false, syntax.Expression.GetLocation()) + "*";
+            collectionNames[syntax] = collectionName;
             initializers.Add(new CudaVariableDeclarationStatementIr(
                 pointerType,
                 collectionName,
@@ -1047,6 +1047,7 @@ internal sealed partial class CudaOperationLowerer(
         }
         var collection = LowerExpression(syntax.Expression);
         initializers.AddRange(collection.Prefix);
+        collectionNames[syntax] = collectionName;
         initializers.Add(new CudaVariableDeclarationStatementIr(
             FormatType(collectionType, false, syntax.Expression.GetLocation()),
             collectionName,
@@ -1054,6 +1055,15 @@ internal sealed partial class CudaOperationLowerer(
             false,
             syntax.Expression.GetLocation()));
         return collectionName;
+    }
+
+    private static CudaPackedMember WithReadOnlyContainer(CudaPackedMember packed, bool readOnly)
+    {
+        if (!readOnly || packed.Container is not { } container)
+            return packed;
+        return container.Packed is { } outer
+            ? packed with { Container = container with { Packed = WithReadOnlyContainer(outer, true) } }
+            : packed with { Container = container with { IsConst = true } };
     }
 
     private CudaStatementIr LowerSwitch(SwitchStatementSyntax syntax)

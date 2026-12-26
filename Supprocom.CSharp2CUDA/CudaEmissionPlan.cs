@@ -2139,7 +2139,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         if (!external)
         {
             foreach (var designation in (syntax.IsConstructor ? syntax.OperationRoots : [syntax.Node])
-                         .SelectMany(static body => body.DescendantNodes(IsOfSameFunction))
+                         .SelectMany(static body => body.DescendantNodes(
+                             node => ReferenceEquals(node, body) || IsOfSameFunction(node)))
                          .OfType<SingleVariableDesignationSyntax>())
             {
                 if (model.GetDeclaredSymbol(designation) is ILocalSymbol local)
