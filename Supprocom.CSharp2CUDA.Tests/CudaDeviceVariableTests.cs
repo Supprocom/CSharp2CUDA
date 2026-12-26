@@ -309,4 +309,148 @@ public sealed class CudaDeviceVariableTests
             """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA069");
     }
+
+    [Fact]
+    public void ConstantMemoryStructFieldWriteReportsCS2CUDA031()
+    {
+        var result = TranspileModule("""
+            public struct Outer { public int x; public Inner inner; }
+            public struct Inner { public int y; }
+
+            [CudaConstantMemory]
+            private static Outer C;
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                C.x = 5;
+                _ = o;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+    }
+
+    [Fact]
+    public void ConstantMemoryNestedStructFieldWriteReportsCS2CUDA031()
+    {
+        var result = TranspileModule("""
+            public struct Outer { public int x; public Inner inner; }
+            public struct Inner { public int y; }
+
+            [CudaConstantMemory]
+            private static Outer C;
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                C.inner.y = 5;
+                _ = o;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+    }
+
+    [Fact]
+    public void ConstantMemoryArrayOfStructElementFieldWriteReportsCS2CUDA031()
+    {
+        var result = TranspileModule("""
+            public struct Item { public int x; }
+
+            [CudaConstantMemory(Length = 4)]
+            private static readonly Item[] Arr = new Item[4];
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                Arr[0].x = 5;
+                _ = o;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+    }
+
+    [Fact]
+    public void ConstantMemoryStructFieldRefAndAtomicAddReportCS2CUDA031()
+    {
+        var byRefResult = TranspileModule("""
+            public struct Item { public int x; }
+
+            [CudaConstantMemory]
+            private static Item C;
+
+            [CudaDevice]
+            private static void Mutate(ref int target) => target = 1;
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                Mutate(ref C.x);
+                _ = o;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(byRefResult, "CS2CUDA031");
+
+        var atomicScalarResult = TranspileModule("""
+            public struct Item { public int x; }
+
+            [CudaConstantMemory]
+            private static Item C;
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                o[0] = Cuda.AtomicAdd(ref C.x, 1);
+            }
+            """);
+        CudaTestCompiler.AssertRefused(atomicScalarResult, "CS2CUDA031");
+
+        var atomicArrayResult = TranspileModule("""
+            public struct Item { public int x; }
+
+            [CudaConstantMemory(Length = 4)]
+            private static readonly Item[] Arr = new Item[4];
+
+            [CudaGlobal(Name = "k")]
+            public static void K(int* o)
+            {
+                o[0] = Cuda.AtomicAdd(ref Arr[0].x, 1);
+            }
+            """);
+        CudaTestCompiler.AssertRefused(atomicArrayResult, "CS2CUDA031");
+    }
+
+    [Fact]
+    public void ManagedAddressInNestedStructInitializerReportsCS2CUDA069()
+    {
+        var compilation = CudaTestCompiler.CreateCompilation("""
+            using Supprocom.CSharp2CUDA;
+
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaManaged]
+                private static int H = 10;
+
+                public struct Holder
+                {
+                    public static int* Ptr = &H;
+                }
+
+                [CudaGlobal(Name = "k")]
+                public static void K(int* o)
+                {
+                    o[0] = *Holder.Ptr;
+                }
+            }
+            """);
+        var unit = compilation.SyntaxTrees[0].GetRoot()
+            .DescendantNodes()
+            .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>()
+            .First();
+        var diagnostics = System.Collections.Immutable.ImmutableArray.CreateBuilder<Microsoft.CodeAnalysis.Diagnostic>();
+        // C# itself emits CS0212 for &H in a field initializer, so invoke CudaEmissionPlan.Create directly.
+        _ = CudaEmissionPlan.Create(compilation, [unit], [], new CudaTranspilationOptions(), diagnostics);
+        Assert.Contains(diagnostics, static diagnostic =>
+            string.Equals(diagnostic.Id, "CS2CUDA069", StringComparison.Ordinal));
+    }
 }

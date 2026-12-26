@@ -82,6 +82,18 @@ internal sealed partial class CudaOperationLowerer
                 case '\r':
                     builder.Append("\\r");
                     break;
+                case '\0':
+                    builder.Append("\\0");
+                    break;
+                case '\b':
+                    builder.Append("\\b");
+                    break;
+                case '\f':
+                    builder.Append("\\f");
+                    break;
+                case '\v':
+                    builder.Append("\\v");
+                    break;
                 default:
                     builder.Append(character);
                     break;
@@ -192,18 +204,24 @@ internal sealed partial class CudaOperationLowerer
     private void ReportInvalidUnroll(Location location) =>
         diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidUnroll, location));
 
-    private IFieldSymbol? FindConstantMemoryArrayField(IOperation target) => target switch
+    private IFieldSymbol? FindConstantMemoryField(IOperation target) => target switch
     {
-        IParenthesizedOperation parenthesized => FindConstantMemoryArrayField(parenthesized.Operand),
+        IParenthesizedOperation parenthesized => FindConstantMemoryField(parenthesized.Operand),
         IConversionOperation { Conversion.IsIdentity: true } conversion =>
-            FindConstantMemoryArrayField(conversion.Operand),
+            FindConstantMemoryField(conversion.Operand),
         IFieldReferenceOperation field when field.Field.IsStatic &&
             plan.TryGetDeviceVariable(field.Field, out var variable) &&
-            variable.Kind == CudaDeviceVariableKind.ConstantMemory &&
-            variable.IsArray => field.Field,
-        IArrayElementReferenceOperation element => FindConstantMemoryArrayField(element.ArrayReference),
+            variable.Kind == CudaDeviceVariableKind.ConstantMemory => field.Field,
+        IFieldReferenceOperation { Instance: { } instance } field when
+            !CudaStorageAnalysis.IsPointerMember(field) &&
+            instance.Type is not IPointerTypeSymbol => FindConstantMemoryField(instance),
+        IArrayElementReferenceOperation element => FindConstantMemoryField(element.ArrayReference),
+        IImplicitIndexerReferenceOperation { Instance: { } instance } => FindConstantMemoryField(instance),
+        IInlineArrayAccessOperation inlineArray => FindConstantMemoryField(inlineArray.Instance),
+        IPropertyReferenceOperation { Instance: { } instance } => FindConstantMemoryField(instance),
+        ISimpleAssignmentOperation { IsRef: true } assignment => FindConstantMemoryField(assignment.Target),
         IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
-            FindConstantMemoryArrayField(conditional.WhenTrue) ?? FindConstantMemoryArrayField(whenFalse),
+            FindConstantMemoryField(conditional.WhenTrue) ?? FindConstantMemoryField(whenFalse),
         _ => null
     };
 }

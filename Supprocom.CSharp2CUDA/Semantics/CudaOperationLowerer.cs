@@ -2254,6 +2254,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
 
         if (parameter.RefKind is RefKind.Ref or RefKind.Out &&
+            FindConstantMemoryField(operation) is { } constantMemoryField)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ViewEscape,
+                operation.Syntax.GetLocation(),
+                constantMemoryField.Name));
+            return "nullptr";
+        }
+        if (parameter.RefKind is RefKind.Ref or RefKind.Out &&
             FindParameterArrayField(operation) is { } arrayField)
         {
             diagnostics.Add(Diagnostic.Create(
@@ -6481,23 +6490,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
-        if (target is IFieldReferenceOperation deviceTarget &&
-            deviceTarget.Field.IsStatic &&
-            plan.TryGetDeviceVariable(deviceTarget.Field, out var deviceVariable) &&
-            deviceVariable.Kind == CudaDeviceVariableKind.ConstantMemory)
+        if (FindConstantMemoryField(target) is { } constantMemoryField)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.ViewEscape,
                 target.Syntax.GetLocation(),
-                deviceTarget.Field.Name));
-            return;
-        }
-        if (FindConstantMemoryArrayField(target) is { } constantMemoryArray)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.ViewEscape,
-                target.Syntax.GetLocation(),
-                constantMemoryArray.Name));
+                constantMemoryField.Name));
             return;
         }
         if (FindParameterArrayField(target) is { } arrayParameter)

@@ -195,4 +195,55 @@ public sealed class CudaGridConstantTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Equal(2, Count(result.Source, "const __grid_constant__ float4 s"));
     }
+
+    [Fact]
+    public void GridConstantPointerPlacesQualifiersAfterStarAndAllowsPointeeWrite()
+    {
+        var result = TranspileModule("""
+            [CudaGlobal(Name = "k")]
+            public static void K([CudaGridConstant] in int* p)
+            {
+                p[0] = 42;
+            }
+            """);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(2, Count(result.Source, "k(int* const __grid_constant__ p)"));
+        Assert.DoesNotContain("const __grid_constant__ int* p", result.Source, StringComparison.Ordinal);
+        var kernel = result.Manifest.Kernels[0];
+        Assert.Equal("int*", kernel.Parameters[0].CudaType);
+    }
+
+    [Fact]
+    public void GridConstantPointerWithRestrictAndReadOnlyAndDoublePointer()
+    {
+        var restrictResult = TranspileModule("""
+            [CudaGlobal(Name = "k")]
+            public static void K([CudaGridConstant][CudaRestrict] in int* p)
+            {
+                p[0] = 42;
+            }
+            """);
+        Assert.True(restrictResult.Succeeded, string.Join(Environment.NewLine, restrictResult.Diagnostics));
+        Assert.Equal(2, Count(restrictResult.Source, "k(int* const __grid_constant__ __restrict__ p)"));
+
+        var readOnlyResult = TranspileModule("""
+            [CudaGlobal(Name = "k")]
+            public static void K([CudaGridConstant][CudaReadOnly] in int* p, int* o)
+            {
+                o[0] = p[0];
+            }
+            """);
+        Assert.True(readOnlyResult.Succeeded, string.Join(Environment.NewLine, readOnlyResult.Diagnostics));
+        Assert.Equal(2, Count(readOnlyResult.Source, "k(const int* const __grid_constant__ p, int* o)"));
+
+        var doublePtrResult = TranspileModule("""
+            [CudaGlobal(Name = "k")]
+            public static void K([CudaGridConstant] in int** p)
+            {
+                p[0][0] = 42;
+            }
+            """);
+        Assert.True(doublePtrResult.Succeeded, string.Join(Environment.NewLine, doublePtrResult.Diagnostics));
+        Assert.Equal(2, Count(doublePtrResult.Source, "k(int** const __grid_constant__ p)"));
+    }
 }

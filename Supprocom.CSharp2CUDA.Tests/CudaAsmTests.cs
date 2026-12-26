@@ -135,7 +135,7 @@ public sealed class CudaAsmTests
     public void Row7TemplateEscapesNewlinesQuotesBackslashesAndTabs()
     {
         var result = TranspileModule("""
-            [CudaDevice, CudaAsm("a\nb \"q\"")]
+            [CudaDevice, CudaAsm("a\nb \"q\" \\\t\0\b\f\v")]
             private static void F() { }
 
             [CudaGlobal(Name = "k")]
@@ -146,7 +146,7 @@ public sealed class CudaAsmTests
             }
             """);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("asm(\"a\\nb \\\"q\\\"\");", result.Source, StringComparison.Ordinal);
+        Assert.Contains("asm(\"a\\nb \\\"q\\\" \\\\\\t\\0\\b\\f\\v\");", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -250,5 +250,39 @@ public sealed class CudaAsmTests
             """);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("\"l\"(p)", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EmptyClobberAndNonStaticAsmReportCS2CUDA070()
+    {
+        var emptyClobber = TranspileModule("""
+            [CudaDevice, CudaAsm("membar.gl;", Clobbers = new[] { "" })]
+            private static void F() { }
+
+            [CudaGlobal(Name = "k")]
+            public static void K(uint* o)
+            {
+                F();
+                o[0] = 0u;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(emptyClobber, "CS2CUDA070");
+
+        var nonStatic = TranspileModule("""
+            public struct S
+            {
+                [CudaDevice, CudaAsm("membar.gl;")]
+                public void F() { }
+            }
+
+            [CudaGlobal(Name = "k")]
+            public static void K(uint* o)
+            {
+                S s = default;
+                s.F();
+                o[0] = 0u;
+            }
+            """);
+        CudaTestCompiler.AssertRefused(nonStatic, "CS2CUDA070");
     }
 }

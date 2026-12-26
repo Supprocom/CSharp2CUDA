@@ -334,28 +334,29 @@ internal sealed partial class CudaEmissionPlan
     {
         if (deviceVariablePlans.Count == 0)
             return;
-        foreach (var unit in Units)
+        var fields = Units
+            .SelectMany(static unit => unit.Syntax.DescendantNodes().OfType<FieldDeclarationSyntax>())
+            .Concat(topLevelStructs.SelectMany(static structure => structure.DescendantNodes().OfType<FieldDeclarationSyntax>()));
+        foreach (var field in fields)
         {
-            foreach (var field in unit.Syntax.Members.OfType<FieldDeclarationSyntax>())
+            foreach (var variable in field.Declaration.Variables)
             {
-                foreach (var variable in field.Declaration.Variables)
+                if (variable.Initializer?.Value is not { } initializer)
+                    continue;
+                var model = GetSemanticModel(initializer);
+                foreach (var address in initializer.DescendantNodesAndSelf()
+                             .OfType<PrefixUnaryExpressionSyntax>()
+                             .Where(static node => node.IsKind(SyntaxKind.AddressOfExpression)))
                 {
-                    if (variable.Initializer?.Value is not { } initializer)
-                        continue;
-                    foreach (var address in initializer.DescendantNodesAndSelf()
-                                 .OfType<PrefixUnaryExpressionSyntax>()
-                                 .Where(static node => node.IsKind(SyntaxKind.AddressOfExpression)))
+                    var operand = WithoutParentheses(address.Operand);
+                    if (model.GetSymbolInfo(operand).Symbol is IFieldSymbol target &&
+                        deviceVariablePlans.TryGetValue(target, out var plan) &&
+                        plan.Kind == CudaDeviceVariableKind.Managed)
                     {
-                        var operand = WithoutParentheses(address.Operand);
-                        if (unit.Model.GetSymbolInfo(operand).Symbol is IFieldSymbol target &&
-                            deviceVariablePlans.TryGetValue(target, out var plan) &&
-                            plan.Kind == CudaDeviceVariableKind.Managed)
-                        {
-                            ReportInvalidDeviceVariable(
-                                address,
-                                target.Name,
-                                "the address of a managed variable cannot be used in a field initializer");
-                        }
+                        ReportInvalidDeviceVariable(
+                            address,
+                            target.Name,
+                            "the address of a managed variable cannot be used in a field initializer");
                     }
                 }
             }
@@ -538,6 +539,11 @@ internal sealed partial class CudaEmissionPlan
             ReportInvalidAsm(function, "CudaAsm requires a [CudaDevice] method");
             return;
         }
+        if (!function.Symbol.IsStatic)
+        {
+            ReportInvalidAsm(function, "method must be static");
+            return;
+        }
         if (!function.Symbol.ReturnsVoid)
         {
             ReportInvalidAsm(function, "method must return void");
@@ -574,7 +580,7 @@ internal sealed partial class CudaEmissionPlan
             var builder = ImmutableArray.CreateBuilder<string>(argument.Value.Values.Length);
             foreach (var item in argument.Value.Values)
             {
-                if (item.Value is not string clobber)
+                if (item.Value is not string clobber || clobber.Length == 0)
                     return false;
                 builder.Add(clobber);
             }

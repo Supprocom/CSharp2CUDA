@@ -530,12 +530,15 @@ internal sealed class CudaModuleEmitter(
             var parameter = parameterIndex >= 0 && parameterIndex < function.Symbol.Parameters.Length
                 ? function.Symbol.Parameters[parameterIndex]
                 : null;
-            if (parameter is not null && plan.IsGridConstantParameter(function, parameter))
+            var isGridConstant = parameter is not null && plan.IsGridConstantParameter(function, parameter);
+            var isPointer = parameter?.Type is IPointerTypeSymbol;
+            if (isGridConstant && !isPointer)
                 output.Write("const __grid_constant__ ");
             output.Write(signature.Parameters[index].CudaType);
-            if (parameter is not null &&
-                parameter.Type is IPointerTypeSymbol &&
-                plan.HasAttribute(parameter, CudaEmissionPlan.RestrictAttributeName))
+            if (isGridConstant && isPointer)
+                output.Write(" const __grid_constant__");
+            if (isPointer &&
+                plan.HasAttribute(parameter!, CudaEmissionPlan.RestrictAttributeName))
             {
                 output.Write(" __restrict__");
             }
