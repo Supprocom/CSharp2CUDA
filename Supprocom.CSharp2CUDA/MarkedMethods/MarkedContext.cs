@@ -1,0 +1,167 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+
+namespace Supprocom.CSharp2CUDA.MarkedMethods;
+
+internal sealed class MarkedContext(
+    CSharpCompilation compilation,
+    CudaTranspilationOptions options,
+    ImmutableArray<Diagnostic>.Builder diagnostics)
+{
+    internal enum MarkedStaticKind
+    {
+        LiteralDeviceConst,
+        ComputedParameter,
+        WrittenParameter
+    }
+
+    internal sealed record MarkedStaticEntry(
+        ISymbol Symbol,
+        string CudaName,
+        MarkedStaticKind Kind,
+        ITypeSymbol ElementType,
+        bool IsArray,
+        int Length,
+        ImmutableArray<string> LiteralValues,
+        string SourceDisplay);
+
+    internal enum MarkedParamKind
+    {
+        Scalar,
+        ReadOnlySequence,
+        WritableSequence,
+        WritableList,
+        Array2D,
+        RefOrOutScalar
+    }
+
+    internal sealed record MarkedParam(
+        IParameterSymbol Symbol,
+        string Name,
+        MarkedParamKind Kind,
+        ITypeSymbol ElementType,
+        bool IsReadOnly);
+
+    internal enum MarkedReturnKind
+    {
+        Void,
+        Scalar,
+        Sequence,
+        Tuple
+    }
+
+    internal sealed record MarkedTupleField(string Name, ITypeSymbol Type);
+
+    internal sealed record MarkedErrorEntry(int Code, string ExceptionName, int Line, string Message);
+
+    internal enum MarkedLoopVerdictKind
+    {
+        ProvenIndependent,
+        NotProvenIndependent,
+        LoopCarriedDependency
+    }
+
+    internal sealed record MarkedLoopVerdict(
+        SyntaxNode LoopSyntax,
+        string VariableName,
+        MarkedLoopVerdictKind Kind,
+        string Reason,
+        int Line,
+        CudaLoopOrder? AttributeOrder);
+
+    internal sealed class MarkedMethodPlan(
+        IMethodSymbol symbol,
+        MethodDeclarationSyntax syntax,
+        SemanticModel model,
+        string emittedName,
+        bool isEntryPoint,
+        ImmutableArray<MarkedParam> parameters,
+        MarkedReturnKind returnKind,
+        ITypeSymbol? returnElementType,
+        ImmutableArray<MarkedTupleField> tupleFields,
+        ImmutableDictionary<string, CudaLoopOrder> loopOrders)
+    {
+        public IMethodSymbol Symbol { get; } = symbol;
+        public MethodDeclarationSyntax Syntax { get; } = syntax;
+        public SemanticModel Model { get; } = model;
+        public string EmittedName { get; } = emittedName;
+        public bool IsEntryPoint { get; } = isEntryPoint;
+        public ImmutableArray<MarkedParam> Parameters { get; } = parameters;
+        public MarkedReturnKind ReturnKind { get; } = returnKind;
+        public ITypeSymbol? ReturnElementType { get; } = returnElementType;
+        public ImmutableArray<MarkedTupleField> TupleFields { get; } = tupleFields;
+        public ImmutableDictionary<string, CudaLoopOrder> LoopOrders { get; } = loopOrders;
+        public List<MarkedStaticEntry> UsedStatics { get; } = [];
+        public List<MarkedLoopVerdict> LoopVerdicts { get; } = [];
+        public bool UsesError { get; set; }
+        public bool UsesNullable { get; set; }
+        public ILocalSymbol? ReturnedArrayLocal { get; set; }
+        public ExpressionSyntax? ReturnedArrayLengthExpr { get; set; }
+        public string RenderedHeader { get; set; } = string.Empty;
+        public string RenderedBody { get; set; } = string.Empty;
+    }
+
+    private readonly List<MarkedErrorEntry> errors = [];
+    private readonly Dictionary<(string Exception, int Line, string Message), int> errorMap = [];
+
+    public CSharpCompilation Compilation { get; } = compilation;
+    public CudaTranspilationOptions Options { get; } = options;
+    public ImmutableArray<Diagnostic>.Builder Diagnostics { get; } = diagnostics;
+    public Dictionary<IMethodSymbol, MarkedMethodPlan> Methods { get; } = new(SymbolEqualityComparer.Default);
+    public List<MarkedMethodPlan> EntryPoints { get; } = [];
+    public List<INamedTypeSymbol> Structs { get; } = [];
+    public HashSet<INamedTypeSymbol> StructSet { get; } = new(SymbolEqualityComparer.Default);
+    public Dictionary<ISymbol, MarkedStaticEntry> Statics { get; } = new(SymbolEqualityComparer.Default);
+    public HashSet<ISymbol> WrittenStatics { get; } = new(SymbolEqualityComparer.Default);
+    public bool UsesError => errors.Count > 0 || EntryPoints.Exists(static m => m.UsesError);
+    public bool UsesNullable { get; set; }
+    public IReadOnlyList<MarkedErrorEntry> Errors => errors;
+
+    public int RegisterError(string exceptionName, int line, string message)
+    {
+        var key = (exceptionName, line, message);
+        if (errorMap.TryGetValue(key, out var existing))
+            return existing;
+        var code = errors.Count + 1;
+        errorMap[key] = code;
+        errors.Add(new MarkedErrorEntry(code, exceptionName, line, message));
+        return code;
+    }
+
+    public bool HasErrors() =>
+        Diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+
+    public static bool IsNonExactMathMethod(IMethodSymbol method)
+    {
+        var typeName = method.ContainingType?.ToDisplayString();
+        if (typeName is not ("System.Math" or "System.MathF"))
+            return false;
+        return method.Name is "Acos" or "Acosh" or "Asin" or "Asinh" or "Atan" or "Atan2" or
+            "Atanh" or "Cbrt" or "Cos" or "Cosh" or "Exp" or "Log" or "Log10" or "Log2" or
+            "Pow" or "Sin" or "Sinh" or "Tan" or "Tanh";
+    }
+
+    public static bool IsExactMathMethod(IMethodSymbol method)
+    {
+        var typeName = method.ContainingType?.ToDisplayString();
+        if (typeName is not ("System.Math" or "System.MathF"))
+            return false;
+        return method.Name is "Sqrt" or "Floor" or "Ceiling" or "FusedMultiplyAdd";
+    }
+
+    public void RefuseMethod(IMethodSymbol method, IMethodSymbol caller, Location location, string reason, string suggestion)
+    {
+        var callerName = caller.Name;
+        var displayName = $"{method.ContainingType?.Name}.{method.Name}";
+        if (string.IsNullOrEmpty(method.ContainingType?.Name))
+            displayName = method.Name;
+        Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.NoTranslation,
+            location,
+            displayName,
+            $"{reason} (called from '{callerName}')",
+            suggestion));
+    }
+}

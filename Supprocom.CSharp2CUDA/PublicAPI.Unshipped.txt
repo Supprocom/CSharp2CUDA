@@ -227,3 +227,10 @@ Supprocom.CSharp2CUDA.CudaSourceComparisonResult
 Supprocom.CSharp2CUDA.CudaSourceComparisonResult.AreEqual.get -> bool
 Supprocom.CSharp2CUDA.CudaSourceComparisonResult.FirstDifferentLine.get -> int?
 Supprocom.CSharp2CUDA.CudaSourceComparisonResult.UnifiedDiff.get -> string!
+Supprocom.CSharp2CUDA.CudaLoopOrder
+Supprocom.CSharp2CUDA.CudaLoopOrder.AsWritten = 0 -> Supprocom.CSharp2CUDA.CudaLoopOrder
+Supprocom.CSharp2CUDA.CudaLoopOrder.Any = 1 -> Supprocom.CSharp2CUDA.CudaLoopOrder
+Supprocom.CSharp2CUDA.CudaLoopAttribute
+Supprocom.CSharp2CUDA.CudaLoopAttribute.CudaLoopAttribute(string! variable, Supprocom.CSharp2CUDA.CudaLoopOrder order) -> void
+Supprocom.CSharp2CUDA.CudaLoopAttribute.Variable.get -> string!
+Supprocom.CSharp2CUDA.CudaLoopAttribute.Order.get -> Supprocom.CSharp2CUDA.CudaLoopOrder
