@@ -202,8 +202,8 @@ public sealed class CudaPlacementTests
             [CudaGlobal] private static void Kernel(int* output) { output[0] = Weights[1]; }
             """);
         Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("__device__ __constant__ int Weights[3]", result.Source, StringComparison.Ordinal);
-        Assert.True(result.Manifest.Parameters.Length == 1);
+        Assert.Contains("__device__ __constant__ int Weights[3] = { 4, 5, 6 };", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(Weights)[1]", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

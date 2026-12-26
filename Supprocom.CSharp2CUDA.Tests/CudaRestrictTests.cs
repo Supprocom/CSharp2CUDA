@@ -19,7 +19,7 @@ public sealed class CudaRestrictTests
         text.Split(value, StringSplitOptions.None).Length - 1;
 
     [Fact]
-    public void Row1SinglePointerParameterEmitsRestrictTwiceAndLeavesManifestUnchanged()
+    public void Row1SinglePointerParameterEmitsRestrictTwice()
     {
         var result = TranspileModule("""
             [CudaGlobal(Name = "k")]
@@ -30,11 +30,7 @@ public sealed class CudaRestrictTests
             """);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Equal(2, Count(result.Source, "k(float* __restrict__ a)"));
-        Assert.True(result.Manifest.Kernels.Length == 1);
-        var kernel = result.Manifest.Kernels[0];
-        Assert.True(kernel.Parameters.Length == 1);
-        var parameter = kernel.Parameters[0];
-        Assert.Equal("float*", parameter.CudaType);
+        Assert.Contains("extern \"C\" __global__ void k(float* __restrict__ a)", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

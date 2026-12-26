@@ -135,83 +135,88 @@ public sealed class CudaConstevalAndWarningEdgeTests
         CudaTestCompiler.AssertRefused(badByte, "CS2CUDA005");
     }
 
+    private static readonly string[] ExpectedWarningIds =
+    [
+        "CS2CUDA055", "CS2CUDA056", "CS2CUDA057", "CS2CUDA058", "CS2CUDA059", "CS2CUDA060"
+    ];
+
+    private const string MultiWarningModuleSource = """
+        using System;
+        using Supprocom.CSharp2CUDA;
+
+        [TranspileToCUDA]
+        public static unsafe class MultiWarningModule
+        {
+            [CudaGlobal]
+            public static void K055(int* result)
+            {
+                int* lanes = Cuda.SharedArray<int>(16);
+                lanes[16] = 3;
+                result[Cuda.ThreadIdx.X] = lanes[0];
+            }
+
+            [CudaGlobal]
+            public static void K056(int* result)
+            {
+                int* scratch = Cuda.SharedArray<int>(8);
+                {
+                    Span<int> clean = stackalloc int[2];
+                    clean.Clear();
+                    if (Cuda.ThreadIdx.X == 0)
+                        result[0] = clean[0];
+                }
+                result[Cuda.ThreadIdx.X] = scratch[0];
+            }
+
+            [CudaGlobal]
+            public static void K057(int* result)
+            {
+                int* p = null;
+                {
+                    int localA = 5;
+                    int localB = 6;
+                    p = (result[Cuda.ThreadIdx.X] > 0) ? &localA : &localB;
+                }
+                result[Cuda.ThreadIdx.X] = *p;
+            }
+
+            [CudaGlobal]
+            public static void K058(int* result)
+            {
+                int mode = (int)Cuda.ThreadIdx.X;
+                switch (mode)
+                {
+                    case 0:
+                        result[0] = 1;
+                        break;
+                    default:
+                        break;
+                }
+                result[0] = mode;
+            }
+
+            [CudaGlobal]
+            public static void K059(byte* bytes, int* result)
+            {
+                int* p = (int*)(bytes + 1);
+                result[Cuda.ThreadIdx.X] = p[0];
+            }
+
+            [CudaGlobal]
+            public static void K060(int* result)
+            {
+                int* buf = stackalloc int[2048];
+                buf[0] = 1;
+                result[Cuda.ThreadIdx.X] = buf[0];
+            }
+        }
+        """;
+
     [Fact]
     public void MultiKernelModuleEmitsDeterministicWarningsCS2CUDA055Through060()
     {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            public static unsafe class MultiWarningModule
-            {
-                [CudaGlobal]
-                public static void K055(int* result)
-                {
-                    int* lanes = Cuda.SharedArray<int>(16);
-                    lanes[16] = 3;
-                    result[Cuda.ThreadIdx.X] = lanes[0];
-                }
-
-                [CudaGlobal]
-                public static void K056(int* result)
-                {
-                    int* scratch = Cuda.SharedArray<int>(8);
-                    {
-                        Span<int> clean = stackalloc int[2];
-                        clean.Clear();
-                        if (Cuda.ThreadIdx.X == 0)
-                            result[0] = clean[0];
-                    }
-                    result[Cuda.ThreadIdx.X] = scratch[0];
-                }
-
-                [CudaGlobal]
-                public static void K057(int* result)
-                {
-                    int* p = null;
-                    {
-                        int localA = 5;
-                        int localB = 6;
-                        p = (result[Cuda.ThreadIdx.X] > 0) ? &localA : &localB;
-                    }
-                    result[Cuda.ThreadIdx.X] = *p;
-                }
-
-                [CudaGlobal]
-                public static void K058(int* result)
-                {
-                    int mode = (int)Cuda.ThreadIdx.X;
-                    switch (mode)
-                    {
-                        case 0:
-                            result[0] = 1;
-                            break;
-                        default:
-                            break;
-                    }
-                    result[0] = mode;
-                }
-
-                [CudaGlobal]
-                public static void K059(byte* bytes, int* result)
-                {
-                    int* p = (int*)(bytes + 1);
-                    result[Cuda.ThreadIdx.X] = p[0];
-                }
-
-                [CudaGlobal]
-                public static void K060(int* result)
-                {
-                    int* buf = stackalloc int[2048];
-                    buf[0] = 1;
-                    result[Cuda.ThreadIdx.X] = buf[0];
-                }
-            }
-            """;
-
-        var first = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
-        var second = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        var first = CudaTestCompiler.Transpile(MultiWarningModuleSource, new CudaTranspilationOptions { EmitLineDirectives = false });
+        var second = CudaTestCompiler.Transpile(MultiWarningModuleSource, new CudaTranspilationOptions { EmitLineDirectives = false });
 
         Assert.True(first.Succeeded, string.Join(Environment.NewLine, first.Diagnostics));
         Assert.True(second.Succeeded, string.Join(Environment.NewLine, second.Diagnostics));
@@ -221,10 +226,8 @@ public sealed class CudaConstevalAndWarningEdgeTests
         var secondWarnings = ExtractWarningSignatures(second);
         Assert.Equal(firstWarnings, secondWarnings);
 
-        string[] expectedIds = ["CS2CUDA055", "CS2CUDA056", "CS2CUDA057", "CS2CUDA058", "CS2CUDA059", "CS2CUDA060"];
-        for (var i = 0; i < expectedIds.Length; i++)
+        foreach (var id in ExpectedWarningIds)
         {
-            var id = expectedIds[i];
             var count = 0;
             for (var j = 0; j < firstWarnings.Count; j++)
             {
@@ -266,10 +269,8 @@ public sealed class CudaConstevalAndWarningEdgeTests
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
 
         var messages = new List<string>();
-        var diagnostics = result.Diagnostics;
-        for (var i = 0; i < diagnostics.Length; i++)
+        foreach (var diag in result.Diagnostics)
         {
-            var diag = diagnostics[i];
             if (string.Equals(diag.Id, "CS2CUDA058", StringComparison.Ordinal))
                 messages.Add(diag.GetMessage(CultureInfo.InvariantCulture));
         }
@@ -281,10 +282,8 @@ public sealed class CudaConstevalAndWarningEdgeTests
     private static List<(string Id, DiagnosticSeverity Severity, string Message)> ExtractWarningSignatures(CudaTranspilationResult result)
     {
         var list = new List<(string Id, DiagnosticSeverity Severity, string Message)>();
-        var diagnostics = result.Diagnostics;
-        for (var i = 0; i < diagnostics.Length; i++)
+        foreach (var d in result.Diagnostics)
         {
-            var d = diagnostics[i];
             if (d.Severity == DiagnosticSeverity.Warning)
                 list.Add((d.Id, d.Severity, d.GetMessage(CultureInfo.InvariantCulture)));
         }
