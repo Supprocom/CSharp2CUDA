@@ -415,10 +415,34 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor UnreadEntireProjectValue = new(
+        "CS2CUDA051",
+        "TranspileToCUDA is not a boolean",
+        "TranspileToCUDA is '{0}', which is not a boolean. It is read as false: only classes with [TranspileToCUDA] are translated.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor NoTranslation = new(
         "CS2CUDA061",
         "Method has no CUDA translation",
         "'{0}' has no CUDA translation: {1}. {2}.",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UnusedProjectOutputPath = new(
+        "CS2CUDA063",
+        "TranspileToCUDAOutputPath is not used",
+        "TranspileToCUDAOutputPath is '{0}', but TranspileToCUDA is not true. The path is not used: a [TranspileToCUDA] path, or else the assembly name, names the output.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor MisalignedAddress = new(
+        "CS2CUDA064",
+        "Member is not aligned",
+        "'{0}' is not aligned to its size in its packed layout, so CUDA cannot use an address of it. Use a local copy and assign it back: 'var copy = {0};', pass 'ref copy' or use the copy, then '{0} = copy;'.",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -475,6 +499,9 @@ internal static class CudaDiagnostics
         BakedParameterWithoutValue,
         InvalidSpecialization,
         RuntimeParameterInShape,
-        NoTranslation
+        UnreadEntireProjectValue,
+        NoTranslation,
+        UnusedProjectOutputPath,
+        MisalignedAddress
     ];
 }

@@ -1,0 +1,1515 @@
+The C# of each case is the body of LoopModule.Case in the frame below.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+internal struct Pair
+{
+    public int A;
+    public int B;
+}
+
+[TranspileToCUDA]
+public static unsafe class LoopModule
+{
+    public static int Case(int a, int b)
+    {
+        {{body}}
+    }
+
+    [CudaGlobal(Name = "k")]
+    private static void K(int* input, int* result)
+    {
+        result[0] = Case(input[0], input[1]);
+    }
+}
+
+=== case ref_local_in_for
+--- C#
+int s = 0; int[] first = [9]; ref int kept = ref first[0]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; s = s * 10 + kept; kept = ref c[0]; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> first(csharp2cuda_temp_0_storage, 1, false);
+    int* kept = &((first)[0]);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+                int* csharp2cuda_temp_3 = &(s);
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), *(kept)));
+                *(kept = &((c)[0]));
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case span_in_for
+--- C#
+int s = 0; Span<int> kept = [9]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; s = s * 10 + kept[0]; kept = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+                int* csharp2cuda_temp_3 = &(s);
+                int csharp2cuda_temp_4 = (kept)[0];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_4));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_5 = &(kept);
+                (*(csharp2cuda_temp_5) = c);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case read_only_span_in_while
+--- C#
+int s = 0, i = 0; ReadOnlySpan<int> kept = [9]; while (i < a) { ReadOnlySpan<int> c = new int[] { ++i }; s = s * 10 + kept[0]; kept = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int i = 0;
+    const int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_readonly_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    while (true)
+    {
+        if (!(((i) < (a))))
+            break;
+        {
+            int* csharp2cuda_temp_1 = &(i);
+            int csharp2cuda_temp_2_row = 0;
+            while (true)
+            {
+                if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                    break;
+                ++csharp2cuda_temp_2_row;
+            }
+            int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+            csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_pre_increment(*(csharp2cuda_temp_1));
+            csharp2cuda_readonly_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+            int* csharp2cuda_temp_3 = &(s);
+            int csharp2cuda_temp_4 = (kept)[0];
+            (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_4));
+            csharp2cuda_readonly_array_view<int>* csharp2cuda_temp_5 = &(kept);
+            (*(csharp2cuda_temp_5) = c);
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case array_in_do
+--- C#
+int s = 0, i = 0; int[] kept = [9]; do { int[] c = new int[1]; c[0] = ++i; s = s * 10 + kept[0]; kept = c; } while (i < a); return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_1_rows[2][2];
+    int s = 0;
+    int i = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    while (true)
+    {
+        {
+            int csharp2cuda_temp_1_row = 0;
+            while (true)
+            {
+                if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_1_rows[csharp2cuda_temp_1_row])))
+                    break;
+                ++csharp2cuda_temp_1_row;
+            }
+            int* csharp2cuda_temp_1_storage = csharp2cuda_temp_1_rows[csharp2cuda_temp_1_row];
+            {
+                int csharp2cuda_temp_1_element = 0;
+                while (true)
+                {
+                    if (!((csharp2cuda_temp_1_element < 1)))
+                        break;
+                    csharp2cuda_temp_1_storage[csharp2cuda_temp_1_element] = {};
+                    ++csharp2cuda_temp_1_element;
+                }
+            }
+            csharp2cuda_array_view<int> c(csharp2cuda_temp_1_storage, 1, false);
+            int* csharp2cuda_temp_2 = &((c)[0]);
+            int* csharp2cuda_temp_3 = &(i);
+            int csharp2cuda_temp_4 = csharp2cuda_i32_pre_increment(*(csharp2cuda_temp_3));
+            (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+            int* csharp2cuda_temp_5 = &(s);
+            int csharp2cuda_temp_6 = (kept)[0];
+            (*(csharp2cuda_temp_5) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_6));
+            csharp2cuda_array_view<int>* csharp2cuda_temp_7 = &(kept);
+            (*(csharp2cuda_temp_7) = c);
+        }
+        if (!(((i) < (a))))
+            break;
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case array_initializer_in_foreach
+--- C#
+int s = 0; ReadOnlySpan<int> input = [a, b, 1]; int[] kept = [9]; foreach (int x in input) { int[] c = new int[] { x }; s = s * 10 + kept[0]; kept = c; } return s * 10 + kept[0];
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_4_rows[3][2];
+    int s = 0;
+    const int csharp2cuda_temp_0_storage[3] = { a, b, 1 };
+    csharp2cuda_readonly_array_view<int> input(csharp2cuda_temp_0_storage, 3, false);
+    int csharp2cuda_temp_1_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_1_storage, 1, false);
+    {
+        csharp2cuda_readonly_array_view<int> csharp2cuda_temp_2 = input;
+        int csharp2cuda_temp_3 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_3 < csharp2cuda_temp_2.get_length())))
+                break;
+            int x = (csharp2cuda_temp_2)[csharp2cuda_temp_3];
+            {
+                int csharp2cuda_temp_4_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row]) || csharp2cuda_points_into(csharp2cuda_temp_2.data, csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row])))
+                        break;
+                    ++csharp2cuda_temp_4_row;
+                }
+                int* csharp2cuda_temp_4_storage = csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row];
+                csharp2cuda_temp_4_storage[0] = x;
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_4_storage, 1, false);
+                int* csharp2cuda_temp_5 = &(s);
+                int csharp2cuda_temp_6 = (kept)[0];
+                (*(csharp2cuda_temp_5) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_6));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_7 = &(kept);
+                (*(csharp2cuda_temp_7) = c);
+            }
+            ++csharp2cuda_temp_3;
+        }
+    }
+    int csharp2cuda_temp_8 = (kept)[0];
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_8);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case array_of_the_collection_of_a_foreach
+--- C#
+int s = 0; Span<int> kept = [a, a + 1]; for (int i = 0; i < 2; i++) { foreach (int x in kept) { int[] c = [x + 2, x + 3]; s = s * 10 + x; kept = c; } } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_4_rows[3][3];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[2] = { a, csharp2cuda_i32_add(a, 1) };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 2, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (2))))
+                break;
+            {
+                {
+                    csharp2cuda_array_view<int> csharp2cuda_temp_2 = kept;
+                    int csharp2cuda_temp_3 = 0;
+                    while (true)
+                    {
+                        if (!((csharp2cuda_temp_3 < csharp2cuda_temp_2.get_length())))
+                            break;
+                        int x = (csharp2cuda_temp_2)[csharp2cuda_temp_3];
+                        {
+                            int csharp2cuda_temp_4_row = 0;
+                            while (true)
+                            {
+                                if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row]) || csharp2cuda_points_into(csharp2cuda_temp_2.data, csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row])))
+                                    break;
+                                ++csharp2cuda_temp_4_row;
+                            }
+                            int* csharp2cuda_temp_4_storage = csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row];
+                            csharp2cuda_temp_4_storage[0] = csharp2cuda_i32_add(x, 2);
+                            csharp2cuda_temp_4_storage[1] = csharp2cuda_i32_add(x, 3);
+                            csharp2cuda_array_view<int> c(csharp2cuda_temp_4_storage, 2, false);
+                            int* csharp2cuda_temp_5 = &(s);
+                            (*(csharp2cuda_temp_5) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), x));
+                            csharp2cuda_array_view<int>* csharp2cuda_temp_6 = &(kept);
+                            (*(csharp2cuda_temp_6) = c);
+                        }
+                        ++csharp2cuda_temp_3;
+                    }
+                }
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case nested_loops
+--- C#
+int s = 0; int[] outer = [9]; int[] inner = [0]; for (int i = 0; i < 3; i++) { int[] c = [i]; for (int j = 0; j < 2; j++) { int[] d = [j + 1]; s += inner[0]; inner = d; } s += outer[0] * 10000; outer = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_3_rows[2][2];
+    int csharp2cuda_temp_5_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> outer(csharp2cuda_temp_0_storage, 1, false);
+    int csharp2cuda_temp_1_storage[1] = { 0 };
+    csharp2cuda_array_view<int> inner(csharp2cuda_temp_1_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (3))))
+                break;
+            {
+                int csharp2cuda_temp_3_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(outer.data, csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row])))
+                        break;
+                    ++csharp2cuda_temp_3_row;
+                }
+                int* csharp2cuda_temp_3_storage = csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row];
+                csharp2cuda_temp_3_storage[0] = i;
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_3_storage, 1, false);
+                {
+                    int j = 0;
+                    while (true)
+                    {
+                        if (!(((j) < (2))))
+                            break;
+                        {
+                            int csharp2cuda_temp_5_row = 0;
+                            while (true)
+                            {
+                                if (!(csharp2cuda_points_into(inner.data, csharp2cuda_temp_5_rows[csharp2cuda_temp_5_row])))
+                                    break;
+                                ++csharp2cuda_temp_5_row;
+                            }
+                            int* csharp2cuda_temp_5_storage = csharp2cuda_temp_5_rows[csharp2cuda_temp_5_row];
+                            csharp2cuda_temp_5_storage[0] = csharp2cuda_i32_add(j, 1);
+                            csharp2cuda_array_view<int> d(csharp2cuda_temp_5_storage, 1, false);
+                            int* csharp2cuda_temp_6 = &(s);
+                            int csharp2cuda_temp_7 = *(csharp2cuda_temp_6);
+                            int csharp2cuda_temp_8 = (inner)[0];
+                            (*(csharp2cuda_temp_6) = csharp2cuda_i32_add(csharp2cuda_temp_7, csharp2cuda_temp_8));
+                            csharp2cuda_array_view<int>* csharp2cuda_temp_9 = &(inner);
+                            (*(csharp2cuda_temp_9) = d);
+                        }
+                        int* csharp2cuda_temp_4 = &(j);
+                        csharp2cuda_i32_post_increment(*(csharp2cuda_temp_4));
+                    }
+                }
+                int* csharp2cuda_temp_10 = &(s);
+                int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
+                int csharp2cuda_temp_12 = (outer)[0];
+                (*(csharp2cuda_temp_10) = csharp2cuda_i32_add(csharp2cuda_temp_11, csharp2cuda_i32_mul(csharp2cuda_temp_12, 10000)));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_13 = &(outer);
+                (*(csharp2cuda_temp_13) = c);
+            }
+            int* csharp2cuda_temp_2 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case new_array_keeps_zeros
+--- C#
+int s = 0; int[] first = new int[2]; Span<int> kept = first; for (int i = 0; i < a; i++) { int[] c = new int[2]; s = s * 10 + kept[0] + kept[1]; c[1] = i + 1; kept = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][3];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[2] = {};
+    csharp2cuda_array_view<int> first(csharp2cuda_temp_0_storage, 2, false);
+    csharp2cuda_array_view<int> kept = first;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                {
+                    int csharp2cuda_temp_2_element = 0;
+                    while (true)
+                    {
+                        if (!((csharp2cuda_temp_2_element < 2)))
+                            break;
+                        csharp2cuda_temp_2_storage[csharp2cuda_temp_2_element] = {};
+                        ++csharp2cuda_temp_2_element;
+                    }
+                }
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 2, false);
+                int* csharp2cuda_temp_3 = &(s);
+                int csharp2cuda_temp_4 = (kept)[0];
+                int csharp2cuda_temp_5 = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_4);
+                int csharp2cuda_temp_6 = (kept)[1];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_temp_5, csharp2cuda_temp_6));
+                int* csharp2cuda_temp_7 = &((c)[1]);
+                (*(csharp2cuda_temp_7) = csharp2cuda_i32_add(i, 1));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_8 = &(kept);
+                (*(csharp2cuda_temp_8) = c);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case array_of_structs
+--- C#
+int s = 0; Pair[] first = [new Pair { A = 9 }]; ref int kept = ref first[0].A; for (int i = 0; i < a; i++) { Pair[] c = new Pair[1]; c[0].A = i + 1; s = s * 10 + kept; kept = ref c[0].A; } return s;
+--- CUDA
+struct Pair;
+
+struct Pair
+{
+    int A;
+    int B;
+};
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    Pair csharp2cuda_temp_4_rows[2][2];
+    int s = 0;
+    Pair csharp2cuda_temp_0 = {};
+    int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).A);
+    (*(csharp2cuda_temp_1) = 9);
+    Pair csharp2cuda_temp_2_storage[1] = { csharp2cuda_temp_0 };
+    csharp2cuda_array_view<Pair> first(csharp2cuda_temp_2_storage, 1, false);
+    int* kept = &(((first)[0]).A);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_4_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept, csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row])))
+                        break;
+                    ++csharp2cuda_temp_4_row;
+                }
+                Pair* csharp2cuda_temp_4_storage = csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row];
+                {
+                    int csharp2cuda_temp_4_element = 0;
+                    while (true)
+                    {
+                        if (!((csharp2cuda_temp_4_element < 1)))
+                            break;
+                        csharp2cuda_temp_4_storage[csharp2cuda_temp_4_element] = {};
+                        ++csharp2cuda_temp_4_element;
+                    }
+                }
+                csharp2cuda_array_view<Pair> c(csharp2cuda_temp_4_storage, 1, false);
+                int* csharp2cuda_temp_5 = &(((c)[0]).A);
+                (*(csharp2cuda_temp_5) = csharp2cuda_i32_add(i, 1));
+                int* csharp2cuda_temp_6 = &(s);
+                (*(csharp2cuda_temp_6) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), *(kept)));
+                *(kept = &(((c)[0]).A));
+            }
+            int* csharp2cuda_temp_3 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_3));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case holders_that_swap
+--- C#
+int s = 0; int[] x = [9]; int[] y = [8]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; int[] t = x; x = y; y = t; if (i == 1) x = c; } return x[0] * 10 + y[0] + s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_3_rows[3][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> x(csharp2cuda_temp_0_storage, 1, false);
+    int csharp2cuda_temp_1_storage[1] = { 8 };
+    csharp2cuda_array_view<int> y(csharp2cuda_temp_1_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_3_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(x.data, csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row]) || csharp2cuda_points_into(y.data, csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row])))
+                        break;
+                    ++csharp2cuda_temp_3_row;
+                }
+                int* csharp2cuda_temp_3_storage = csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row];
+                csharp2cuda_temp_3_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_3_storage, 1, false);
+                csharp2cuda_array_view<int> t = x;
+                csharp2cuda_array_view<int>* csharp2cuda_temp_4 = &(x);
+                (*(csharp2cuda_temp_4) = y);
+                csharp2cuda_array_view<int>* csharp2cuda_temp_5 = &(y);
+                (*(csharp2cuda_temp_5) = t);
+                if (((i) == (1)))
+                {
+                    csharp2cuda_array_view<int>* csharp2cuda_temp_6 = &(x);
+                    (*(csharp2cuda_temp_6) = c);
+                }
+            }
+            int* csharp2cuda_temp_2 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+        }
+    }
+    int csharp2cuda_temp_7 = (x)[0];
+    int csharp2cuda_temp_8 = (y)[0];
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_7, 10), csharp2cuda_temp_8), s);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case holder_set_in_one_step
+--- C#
+int s = 0; int[] first = [9]; ref int kept = ref first[0]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; if (i == 0) kept = ref c[0]; s = s * 10 + kept; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> first(csharp2cuda_temp_0_storage, 1, false);
+    int* kept = &((first)[0]);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+                if (((i) == (0)))
+                {
+                    *(kept = &((c)[0]));
+                }
+                int* csharp2cuda_temp_3 = &(s);
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), *(kept)));
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case break_and_continue
+--- C#
+int s = 0; Span<int> kept = [9]; for (int i = 0; i < 100; i++) { int[] c = [i + 1]; s = s * 10 + kept[0]; if (i == 1) continue; kept = c; if (i == 2) break; } return s * 10 + kept[0];
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (100))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+                int* csharp2cuda_temp_3 = &(s);
+                int csharp2cuda_temp_4 = (kept)[0];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_4));
+                if (((i) == (1)))
+                {
+                    goto csharp2cuda_for_continue_0;
+                }
+                csharp2cuda_array_view<int>* csharp2cuda_temp_5 = &(kept);
+                (*(csharp2cuda_temp_5) = c);
+                if (((i) == (2)))
+                {
+                    break;
+                }
+            }
+            csharp2cuda_for_continue_0:
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int csharp2cuda_temp_6 = (kept)[0];
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_6);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case span_returned_by_a_method
+--- C#
+int s = 0; Span<int> kept = [9]; for (int i = 0; i < a; i++) { int[] c = [0, i + 1]; s = s * 10 + kept[0]; kept = Tail(c); } return s; static Span<int> Tail(Span<int> v) => v.Slice(1);
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ csharp2cuda_array_view<int> cs2cuda_global_namespace_LoopModule_Tail_03da57fb09094b03(csharp2cuda_array_view<int> v);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][3];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                csharp2cuda_temp_2_storage[0] = 0;
+                csharp2cuda_temp_2_storage[1] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 2, false);
+                int* csharp2cuda_temp_3 = &(s);
+                int csharp2cuda_temp_4 = (kept)[0];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_4));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_5 = &(kept);
+                csharp2cuda_array_view<int> csharp2cuda_temp_6 = cs2cuda_global_namespace_LoopModule_Tail_03da57fb09094b03(c);
+                (*(csharp2cuda_temp_5) = csharp2cuda_temp_6);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+    ;
+}
+
+__device__ csharp2cuda_array_view<int> cs2cuda_global_namespace_LoopModule_Tail_03da57fb09094b03(csharp2cuda_array_view<int> v)
+{
+    return (v).slice(1);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case window_of_two_steps
+--- C#
+int s = 0; Span<int> one = [9]; Span<int> two = [8]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; s = s + two[0] * 100 + one[0]; two = one; one = c; } return s - 700 - a;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_3_rows[3][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> one(csharp2cuda_temp_0_storage, 1, false);
+    int csharp2cuda_temp_1_storage[1] = { 8 };
+    csharp2cuda_array_view<int> two(csharp2cuda_temp_1_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_3_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(one.data, csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row]) || csharp2cuda_points_into(two.data, csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row])))
+                        break;
+                    ++csharp2cuda_temp_3_row;
+                }
+                int* csharp2cuda_temp_3_storage = csharp2cuda_temp_3_rows[csharp2cuda_temp_3_row];
+                csharp2cuda_temp_3_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_3_storage, 1, false);
+                int* csharp2cuda_temp_4 = &(s);
+                int csharp2cuda_temp_5 = (two)[0];
+                int csharp2cuda_temp_6 = csharp2cuda_i32_add(s, csharp2cuda_i32_mul(csharp2cuda_temp_5, 100));
+                int csharp2cuda_temp_7 = (one)[0];
+                (*(csharp2cuda_temp_4) = csharp2cuda_i32_add(csharp2cuda_temp_6, csharp2cuda_temp_7));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_8 = &(two);
+                (*(csharp2cuda_temp_8) = one);
+                csharp2cuda_array_view<int>* csharp2cuda_temp_9 = &(one);
+                (*(csharp2cuda_temp_9) = c);
+            }
+            int* csharp2cuda_temp_2 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+        }
+    }
+    return csharp2cuda_i32_sub(csharp2cuda_i32_sub(s, 700), a);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case conditional_holder
+--- C#
+int s = 0; int[] kept = [9]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; s = s * 10 + kept[0]; kept = i % 2 == 0 ? c : kept; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+                int* csharp2cuda_temp_3 = &(s);
+                int csharp2cuda_temp_4 = (kept)[0];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_4));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_5 = &(kept);
+                int csharp2cuda_temp_6 = csharp2cuda_i32_rem(i, 2);
+                csharp2cuda_array_view<int> csharp2cuda_temp_7;
+                if (((csharp2cuda_temp_6) == (0)))
+                {
+                    csharp2cuda_temp_7 = c;
+                }
+                else
+                {
+                    csharp2cuda_temp_7 = kept;
+                }
+                (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case stack_allocated_pointer
+--- C#
+int s = 0; int* kept = stackalloc int[1] { 9 }; for (int i = 0; i < a; i++) { int* c = stackalloc int[1]; *c = i + 1; s = s * 10 + *kept; kept = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    int* kept = csharp2cuda_temp_0_storage;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                {
+                    int csharp2cuda_temp_2_element = 0;
+                    while (true)
+                    {
+                        if (!((csharp2cuda_temp_2_element < 1)))
+                            break;
+                        csharp2cuda_temp_2_storage[csharp2cuda_temp_2_element] = {};
+                        ++csharp2cuda_temp_2_element;
+                    }
+                }
+                int* c = csharp2cuda_temp_2_storage;
+                int* csharp2cuda_temp_3 = c;
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(i, 1));
+                int* csharp2cuda_temp_4 = &(s);
+                int csharp2cuda_temp_5 = *(kept);
+                (*(csharp2cuda_temp_4) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_5));
+                int** csharp2cuda_temp_6 = &(kept);
+                (*(csharp2cuda_temp_6) = c);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case pointer_to_the_end_of_a_row
+--- C#
+int s = 0; int* first = stackalloc int[2] { 0, 9 }; int* end = first + 2; for (int i = 0; i < a; i++) { int* c = stackalloc int[2]; c[1] = i + 1; s = s * 10 + end[-1]; end = c + 2; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][3];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[2] = { 0, 9 };
+    int* first = csharp2cuda_temp_0_storage;
+    int* end = csharp2cuda_pointer_add(first, 2);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(end, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                {
+                    int csharp2cuda_temp_2_element = 0;
+                    while (true)
+                    {
+                        if (!((csharp2cuda_temp_2_element < 2)))
+                            break;
+                        csharp2cuda_temp_2_storage[csharp2cuda_temp_2_element] = {};
+                        ++csharp2cuda_temp_2_element;
+                    }
+                }
+                int* c = csharp2cuda_temp_2_storage;
+                int* csharp2cuda_temp_3 = &((c)[1]);
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(i, 1));
+                int* csharp2cuda_temp_4 = &(s);
+                int csharp2cuda_temp_5 = (end)[csharp2cuda_i32_neg(1)];
+                (*(csharp2cuda_temp_4) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_5));
+                int** csharp2cuda_temp_6 = &(end);
+                (*(csharp2cuda_temp_6) = csharp2cuda_pointer_add(c, 2));
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case ref_returned_from_a_holder_argument
+--- C#
+int s = 0; int[] first = [9]; ref int kept = ref first[0]; for (int i = 0; i < a; i++) { int[] c = [i + 1]; ref int before = ref Same(ref kept); kept = ref c[0]; s = s * 10 + before; } return s; static ref int Same(ref int x) => ref x;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int* cs2cuda_global_namespace_LoopModule_Same_34095f24c104633b(int* x);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> first(csharp2cuda_temp_0_storage, 1, false);
+    int* kept = &((first)[0]);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+                int* csharp2cuda_temp_3 = kept;
+                int* before = cs2cuda_global_namespace_LoopModule_Same_34095f24c104633b(csharp2cuda_temp_3);
+                *(kept = &((c)[0]));
+                int* csharp2cuda_temp_4 = &(s);
+                (*(csharp2cuda_temp_4) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), *(before)));
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+    ;
+}
+
+__device__ int* cs2cuda_global_namespace_LoopModule_Same_34095f24c104633b(int* x)
+{
+    return x;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case holder_declared_in_the_step
+--- C#
+int s = 0; int[] none = [0]; int[] kept = [9]; for (int i = 0; i < a; i++) { int[] before = kept; kept = none; int[] c = [i + 1]; s = s * 10 + before[0]; kept = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_4_rows[3][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 0 };
+    csharp2cuda_array_view<int> none(csharp2cuda_temp_0_storage, 1, false);
+    int csharp2cuda_temp_1_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_1_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                csharp2cuda_array_view<int> before = kept;
+                csharp2cuda_array_view<int>* csharp2cuda_temp_3 = &(kept);
+                (*(csharp2cuda_temp_3) = none);
+                int csharp2cuda_temp_4_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept.data, csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row]) || csharp2cuda_points_into(before.data, csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row])))
+                        break;
+                    ++csharp2cuda_temp_4_row;
+                }
+                int* csharp2cuda_temp_4_storage = csharp2cuda_temp_4_rows[csharp2cuda_temp_4_row];
+                csharp2cuda_temp_4_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_4_storage, 1, false);
+                int* csharp2cuda_temp_5 = &(s);
+                int csharp2cuda_temp_6 = (before)[0];
+                (*(csharp2cuda_temp_5) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_6));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_7 = &(kept);
+                (*(csharp2cuda_temp_7) = c);
+            }
+            int* csharp2cuda_temp_2 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case assigned_by_a_local_function
+--- C#
+int s = 0; int* kept = stackalloc int[1] { 9 }; for (int i = 0; i < a; i++) { int* c = stackalloc int[1]; *c = i + 1; s = s * 10 + *kept; Keep(c); } return s; void Keep(int* made) => kept = made;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ void cs2cuda_global_namespace_LoopModule_Keep_d60a7dde73859828(int* made, int** csharp2cuda_capture_kept_0);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    int* kept = csharp2cuda_temp_0_storage;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                {
+                    int csharp2cuda_temp_2_element = 0;
+                    while (true)
+                    {
+                        if (!((csharp2cuda_temp_2_element < 1)))
+                            break;
+                        csharp2cuda_temp_2_storage[csharp2cuda_temp_2_element] = {};
+                        ++csharp2cuda_temp_2_element;
+                    }
+                }
+                int* c = csharp2cuda_temp_2_storage;
+                int* csharp2cuda_temp_3 = c;
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(i, 1));
+                int* csharp2cuda_temp_4 = &(s);
+                int csharp2cuda_temp_5 = *(kept);
+                (*(csharp2cuda_temp_4) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_5));
+                cs2cuda_global_namespace_LoopModule_Keep_d60a7dde73859828(c, &(kept));
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+    ;
+}
+
+__device__ void cs2cuda_global_namespace_LoopModule_Keep_d60a7dde73859828(int* made, int** csharp2cuda_capture_kept_0)
+{
+    int** csharp2cuda_temp_0 = csharp2cuda_capture_kept_0;
+    (*(csharp2cuda_temp_0) = made);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case assigned_through_ref
+--- C#
+int s = 0; int* kept = stackalloc int[1] { 9 }; for (int i = 0; i < a; i++) { int* c = stackalloc int[1]; *c = i + 1; s = s * 10 + *kept; Keep(ref kept, c); } return s; static void Keep(ref int* to, int* made) => to = made;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ void cs2cuda_global_namespace_LoopModule_Keep_d60a7dde73859828(int** to, int* made);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_rows[2][2];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    int* kept = csharp2cuda_temp_0_storage;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_2_row = 0;
+                while (true)
+                {
+                    if (!(csharp2cuda_points_into(kept, csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row])))
+                        break;
+                    ++csharp2cuda_temp_2_row;
+                }
+                int* csharp2cuda_temp_2_storage = csharp2cuda_temp_2_rows[csharp2cuda_temp_2_row];
+                {
+                    int csharp2cuda_temp_2_element = 0;
+                    while (true)
+                    {
+                        if (!((csharp2cuda_temp_2_element < 1)))
+                            break;
+                        csharp2cuda_temp_2_storage[csharp2cuda_temp_2_element] = {};
+                        ++csharp2cuda_temp_2_element;
+                    }
+                }
+                int* c = csharp2cuda_temp_2_storage;
+                int* csharp2cuda_temp_3 = c;
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(i, 1));
+                int* csharp2cuda_temp_4 = &(s);
+                int csharp2cuda_temp_5 = *(kept);
+                (*(csharp2cuda_temp_4) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_5));
+                int** csharp2cuda_temp_6 = &(kept);
+                cs2cuda_global_namespace_LoopModule_Keep_d60a7dde73859828(csharp2cuda_temp_6, c);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+    ;
+}
+
+__device__ void cs2cuda_global_namespace_LoopModule_Keep_d60a7dde73859828(int** to, int* made)
+{
+    int** csharp2cuda_temp_0 = to;
+    (*(csharp2cuda_temp_0) = made);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+}
+
+=== case span_of_a_collection_expression
+--- C#
+int s = 0; Span<int> kept = [9]; for (int i = 0; i < a; i++) { Span<int> c = [i + 1]; s = s * 10 + kept[0]; kept = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_storage[1];
+    int s = 0;
+    int csharp2cuda_temp_0_storage[1] = { 9 };
+    csharp2cuda_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                csharp2cuda_temp_2_storage[0] = csharp2cuda_i32_add(i, 1);
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_2_storage, 1, false);
+                int* csharp2cuda_temp_3 = &(s);
+                int csharp2cuda_temp_4 = (kept)[0];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_i32_mul(s, 10), csharp2cuda_temp_4));
+                csharp2cuda_array_view<int>* csharp2cuda_temp_5 = &(kept);
+                (*(csharp2cuda_temp_5) = c);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case constants_of_a_collection_expression
+--- C#
+ReadOnlySpan<int> kept = [0]; int s = 0; for (int i = 0; i < a; i++) { ReadOnlySpan<int> c = [1, 2]; if (i > 0) s += kept[0] + kept[1]; kept = c; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_storage[2];
+    const int csharp2cuda_temp_0_storage[1] = { 0 };
+    csharp2cuda_readonly_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    int s = 0;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                csharp2cuda_temp_2_storage[0] = 1;
+                csharp2cuda_temp_2_storage[1] = 2;
+                csharp2cuda_readonly_array_view<int> c(csharp2cuda_temp_2_storage, 2, false);
+                if (((i) > (0)))
+                {
+                    int* csharp2cuda_temp_3 = &(s);
+                    int csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+                    int csharp2cuda_temp_5 = (kept)[0];
+                    int csharp2cuda_temp_6 = (kept)[1];
+                    (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_i32_add(csharp2cuda_temp_5, csharp2cuda_temp_6)));
+                }
+                csharp2cuda_readonly_array_view<int>* csharp2cuda_temp_7 = &(kept);
+                (*(csharp2cuda_temp_7) = c);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case array_used_in_its_step_only
+--- C#
+int s = 0; for (int i = 0; i < a; i++) { int[] c = [i + 1]; Span<int> view = c; ref int item = ref view[0]; s += item; } return s;
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int s = 0;
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                int csharp2cuda_temp_1_storage[1] = { csharp2cuda_i32_add(i, 1) };
+                csharp2cuda_array_view<int> c(csharp2cuda_temp_1_storage, 1, false);
+                csharp2cuda_array_view<int> view = c;
+                int* item = &((view)[0]);
+                int* csharp2cuda_temp_2 = &(s);
+                int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+                (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, *(item)));
+            }
+            int* csharp2cuda_temp_0 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    return s;
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}
+
+=== case constants_held_after_their_step
+--- C#
+ReadOnlySpan<int> kept = [0]; for (int i = 0; i < a; i++) { ReadOnlySpan<int> c = new int[] { 1, 2 }; kept = c; } return kept[0] + kept[1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+extern "C" __global__ void k(int* input, int* result);
+
+__device__ int cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(int a, int b)
+{
+    int csharp2cuda_temp_2_storage[2];
+    const int csharp2cuda_temp_0_storage[1] = { 0 };
+    csharp2cuda_readonly_array_view<int> kept(csharp2cuda_temp_0_storage, 1, false);
+    {
+        int i = 0;
+        while (true)
+        {
+            if (!(((i) < (a))))
+                break;
+            {
+                csharp2cuda_temp_2_storage[0] = 1;
+                csharp2cuda_temp_2_storage[1] = 2;
+                csharp2cuda_readonly_array_view<int> c(csharp2cuda_temp_2_storage, 2, false);
+                csharp2cuda_readonly_array_view<int>* csharp2cuda_temp_3 = &(kept);
+                (*(csharp2cuda_temp_3) = c);
+            }
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    int csharp2cuda_temp_4 = (kept)[0];
+    int csharp2cuda_temp_5 = (kept)[1];
+    return csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_5);
+}
+
+extern "C" __global__ void k(int* input, int* result)
+{
+    int* csharp2cuda_temp_0 = &((result)[0]);
+    int csharp2cuda_temp_1 = (input)[0];
+    int csharp2cuda_temp_2 = (input)[1];
+    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_LoopModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+}

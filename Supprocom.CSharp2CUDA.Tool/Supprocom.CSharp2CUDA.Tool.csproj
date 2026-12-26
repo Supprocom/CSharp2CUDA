@@ -17,51 +17,29 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>csharp2cuda</ToolCommandName>
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
-    <PackageReleaseNotes>Code that calls Exp, Log, Log2, Log10, Pow, Cbrt, Sin, Cos, Tan, Asin, Acos, Atan, Atan2 or a hyperbolic function such as Sinh or Acosh of Math, MathF, double or float no longer builds (CS2CUDA061). .NET has no C# source for them, and CUDA's functions differ in the last digits, so the GPU gave other results than C#. To use CUDA's functions, write Cuda.Exp, Cuda.Log or Cuda.Pow, or declare the function with [CudaExternal]; the error shows the declaration.
-Correctness fixes: these cases gave another result on the GPU than in C#, without an error. Updating is recommended.
-- Fields and auto-properties of a struct have the same order in memory as in C#. Before, all auto-properties came after the fields, so data shared with C# was read from the wrong place.
-- A field, property, method or element used through a ref return or a ref conditional works on the original, not on a copy, at any depth, such as Get(ref o).I.V = 5.
-- A struct passed as an argument keeps its value when a member called by a later argument changes it.
-- A method or property that can change a struct works on a copy when it is called on a readonly field, as in C#.
-- A deconstruction finds its targets before it assigns, so (i, s[i]) = (i + 1, 50) writes to the same element as in C#.
-- A local function that captures a variable changed by deconstruction or through a ref uses the variable, not a copy.
-- Named arguments in another order reach the right parameters of Slice, AsSpan and the atomics.
-- &amp;&amp; and || on a type with its own operators are refused with CS2CUDA005. Before, the GPU always evaluated both sides.
-- is double.NaN matches NaN.
-- Constant conversions out of range, such as unchecked((int)1e20), give the value of the C# compiler.
-- A local without a value that is read through a pointer starts at zero.
-- A [CudaConstant] array that any code of the project changes, or hands to code that may change it, is refused with CS2CUDA020. Before, the GPU kept the values of the initializer.
-- Elements of an inline array at a misaligned address in a Pack = 1 struct are read and written as part of the struct. Before, the code used a misaligned pointer, which a GPU can't read or write through.
-- == and != between two [CudaInlineArray] members are refused with CS2CUDA005. Before, the GPU compared the addresses of two separate arrays.
-These cases were refused, emitted invalid CUDA C++, or stopped the translator, and now work:
-- new S { A = a } on a struct without a constructor.
-- ==, != and Equals on a record struct with its own Equals.
-- A Deconstruct method you wrote, and your own implicit conversions in a deconstruction.
-- A property that a record struct declares in place of a parameter's, such as int X =&gt; 7.
-- Record structs that are mutable, generic or without a parameter list, their initializers, and with.
-- A constructor with an expression body, or with return; in it.
-- A method of a readonly struct that calls another one of the same struct.
-- A method that can change a struct, called on an in parameter.
-- Arrays used only through an index, foreach over a [CudaConstant] array, constant arrays passed as an argument, and named arguments of new Span.
-- Layout checks for kernels with a struct pointer parameter need no header file when NVRTC compiles the code. Before, the code always included stddef.h.
-- s[T[0]] = 1, where T is a [CudaConstant] array.
-- delegate { ... } without a parameter list, for delegate types with parameters.
-- stackalloc in local functions, and local functions with the same name in different methods.
-- p++, p--, p += n, p -= n and p - n on pointers.
-These cases failed later and are now refused with a clear error:
-- stackalloc used directly as an argument or in a ?: expression (CS2CUDA005).
-- Writing to a [CudaConstant] array through a ref local or a ref argument (CS2CUDA020).
-- Atomics on a thread's own memory, such as stackalloc, a local variable or a parameter passed by value, however its address gets to the atomic (CS2CUDA005).
-- A pointer, ref or span to an inline array at a misaligned address, such as int* q = s.V in a Pack = 1 struct (CS2CUDA005).
-- Writing to memory from a [CudaReadOnly] pointer, Cuda.ReadOnly, Cuda.ReadOnlyArray or a ReadOnlySpan, also through a cast, a struct or another method (CS2CUDA031).
-- Passing a read-only pointer to a pointer parameter without [CudaReadOnly] (CS2CUDA031).
-In the csharp2cuda tool:
-- A package restore may take longer than two minutes. Before, the tool stopped it with CS2CUDA102, so a valid project could fail.
-- scaffold and refresh print a warning for each source file, imported analyzer and item metadata that they leave out. Before, they left them out without a word.
-Speed:
-- Translating large classes needs less processor time: about a third less for the twelve large classes in our tests.
+    <PackageReleaseNotes>Tool and build:
+- Several errors: the tool showed only the first one and hid restore and workspace warnings. It now shows all of them.
+- Your own class named TranspileToCUDA: check, scaffold and refresh failed. They now work, and the adapter keeps your project's output path.
+- A source file that could not be read: it was treated as empty. The tool now stops with an error.
+- A damaged scaffold manifest (a field missing, null or empty): you got "unexpected error". You now get CS2CUDA113, which names the field.
+- scaffold: Using, Reference and FrameworkReference items and the TranspileToCUDA property were left out without a word. It now names each one.
+- TranspileToCUDA set to something that is not true or false (such as yes): it was accepted or ignored without a word. Warning CS2CUDA051 now says so, and the value counts as false.
+- TranspileToCUDAOutputPath without TranspileToCUDA: the path was ignored without a word. Warning CS2CUDA063 now says so.
+- An old .cu file that could not be removed: it was forgotten. The build now tells you, and fails while a linked or unreachable one remains.
+Translator:
+- An array created inside a loop now gets a free row whenever a variable or enclosing foreach loop can still reach an earlier iteration's array, with one unused element after each row so an end pointer does not match the start of the next row. Non-constant collection-expression spans that outlive their step reuse one function-scope storage array, matching C# without dangling C++ references. Arrays whose holders cannot be counted or that escape are refused with CS2CUDA033, and loop rows count toward the 1,024-element limit (CS2CUDA040).
+- Pointer ordering operators (&lt;, &lt;=, &gt;, &gt;=) are now translated for pointers into the same array. Inline-array pointer comparisons, subtractions, and ordering are allowed only when both operands come from the same unchanged struct value; comparisons across different or possibly modified structs are refused with CS2CUDA005.
+- Supprocom.CSharp2CUDA.Emulation members are now translated from [CudaName] metadata with no emulation assembly dependency and no compiler flags emitted (class-level -ftz attributes are ignored): vector types, dim3, CLong/CULong, nint/nuint, Half/Half2, BFloat16/BFloat16x2, CudaAtomicRef&lt;T&gt;, thread/grid properties, and const int fields (__NV_ATOMIC_*, __NV_THREAD_SCOPE_*); CudaCalls, CudaFloat, and CudaFloatFtz calls including cache-hint loads/stores, __trap, CLong/CULong overloads, packed SIMD (__v*), 128-bit generic atomics, Half/BFloat16 conversions and atomics, __nv_atomic_* built-ins, address-space predicates/conversions, and compiler hints; plus launch, shared, sharedArray, sharedDynamic, volatileLoad, and volatileStore. #include &lt;cuda_fp16.h&gt;, &lt;cuda_bf16.h&gt;, and &lt;cuda/atomic&gt; are emitted only when used. Local-memory atomics (CS2CUDA005) and read-only writes (CS2CUDA031) are enforced.
+- A kernel in a nested class was left out of the output without an error. It is now translated. A kernel written as a local function is now an error.
+- [StructLayout(3)] (automatic layout written as a number) was laid out as sequential, unlike .NET. It is now an error.
+- A method named like a CUDA math function (sin, max, expf) kept that name, so CUDA's function could be called instead of yours. It is now emitted as Type_name. A kernel or an explicit Name with such a name is now an error.
+- =&gt; (F(x)); was refused, and recursion inside it was not reported. Both now work.
+- __arglist could crash the translator. It is now a clear error.
+- A reference to a misaligned field in a packed struct gave "unsupported syntax". CS2CUDA064 now says why and what to write instead.
+- These were refused and now work: new O { I = { V = a } }; a static readonly struct field with no initializer; calls through a generic interface constraint; |=, &amp;= and ^= on bool; this(...) and field or property initializers in structs; structs that implement interfaces.
+Packages:
+- The packages named the Git branch they were built from. They now name only the commit.
 
-If you compare generated .cu files with saved copies, expect differences.
 This version comes with version 4.1 of the Supprocom Commercial License.
 Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
 Security support until December 2031</PackageReleaseNotes>
@@ -111,7 +89,13 @@ Security support until December 2031</PackageReleaseNotes>
 
   <Target Name="ValidatePackageProvenance" BeforeTargets="_IntermediatePack">
     <Error Condition="'$(RepositoryCommit)' == ''" Text="RepositoryCommit is required for package creation." />
-    <Error Condition="'$(RepositoryBranch)' == ''" Text="RepositoryBranch is required for package creation." />
+  </Target>
+
+  <!-- The package names its commit and no branch, also when the SDK or the caller sets one. -->
+  <Target Name="RemoveRepositoryBranch" BeforeTargets="GenerateNuspec" DependsOnTargets="_InitializeNuspecRepositoryInformationProperties">
+    <PropertyGroup>
+      <RepositoryBranch></RepositoryBranch>
+    </PropertyGroup>
   </Target>
   <!-- The package license file is generated from the repository's COMMERCIAL-LICENSE and LICENSE files. -->
   <PropertyGroup>

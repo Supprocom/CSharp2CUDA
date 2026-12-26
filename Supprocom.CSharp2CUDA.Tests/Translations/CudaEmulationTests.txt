@@ -1,0 +1,612 @@
+The C# of each case is a standalone module appended to the minimal Supprocom.CSharp2CUDA.Emulation stubs in CudaEmulationTests.cs.
+
+=== case properties_and_vectors
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(float* outp)
+    {
+        uint id = CudaCalls.threadIdx.x + CudaCalls.blockIdx.x * CudaCalls.blockDim.x + CudaCalls.gridDim.x;
+        int w = CudaCalls.warpSize;
+        float2 v = new float2 { x = 1f, y = 2f };
+        uint3 z = new uint3();
+        outp[id] = v.x + v.y + w + z.x;
+    }
+}
+--- CUDA
+extern "C" __global__ void k(float* outp);
+
+extern "C" __global__ void k(float* outp)
+{
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    unsigned int csharp2cuda_temp_1 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    unsigned int csharp2cuda_temp_3 = ((csharp2cuda_temp_0) + (((csharp2cuda_temp_1) * (csharp2cuda_temp_2))));
+    unsigned int csharp2cuda_temp_4 = (gridDim).x;
+    unsigned int id = ((csharp2cuda_temp_3) + (csharp2cuda_temp_4));
+    int w = warpSize;
+    float2 csharp2cuda_temp_5 = {};
+    float* csharp2cuda_temp_6 = &((csharp2cuda_temp_5).x);
+    (*(csharp2cuda_temp_6) = 1.0f);
+    float* csharp2cuda_temp_7 = &((csharp2cuda_temp_5).y);
+    (*(csharp2cuda_temp_7) = 2.0f);
+    float2 v = csharp2cuda_temp_5;
+    uint3 z = uint3{};
+    float* csharp2cuda_temp_8 = &((outp)[id]);
+    float csharp2cuda_temp_9 = (v).x;
+    float csharp2cuda_temp_10 = (v).y;
+    unsigned int csharp2cuda_temp_11 = (z).x;
+    (*(csharp2cuda_temp_8) = __fadd_rn(__fadd_rn(__fadd_rn(csharp2cuda_temp_9, csharp2cuda_temp_10), ((float)(w))), ((float)(csharp2cuda_temp_11))));
+}
+
+=== case dim3_and_conversions
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(uint* outp)
+    {
+        dim3 a = new dim3(4u);
+        dim3 b = new dim3(2u, 3u);
+        dim3 c = new dim3(1u, 2u, 3u);
+        dim3 d = 8u;
+        uint3 u = d;
+        dim3 e = u;
+        outp[0] = a.x + b.y + c.z + e.x;
+    }
+}
+--- CUDA
+extern "C" __global__ void k(unsigned int* outp);
+
+extern "C" __global__ void k(unsigned int* outp)
+{
+    dim3 a = dim3(((unsigned int)(4u)));
+    dim3 b = dim3(((unsigned int)(2u)), ((unsigned int)(3u)));
+    dim3 c = dim3(((unsigned int)(1u)), ((unsigned int)(2u)), ((unsigned int)(3u)));
+    dim3 d = dim3(((unsigned int)(8u)));
+    uint3 u = static_cast<uint3>(d);
+    dim3 e = dim3(u);
+    unsigned int* csharp2cuda_temp_0 = &((outp)[0]);
+    unsigned int csharp2cuda_temp_1 = (a).x;
+    unsigned int csharp2cuda_temp_2 = (b).y;
+    unsigned int csharp2cuda_temp_3 = (c).z;
+    unsigned int csharp2cuda_temp_4 = (e).x;
+    (*(csharp2cuda_temp_0) = ((((((csharp2cuda_temp_1) + (csharp2cuda_temp_2))) + (csharp2cuda_temp_3))) + (csharp2cuda_temp_4)));
+}
+
+=== case clong_and_culong
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(double* outp)
+    {
+        CLong n = CudaCalls.lrint(outp[0]);
+        CLong r = CudaCalls.lroundf(1.5f);
+        CLong s = CudaCalls.labs(CudaCalls.abs(CudaCalls.min(n, r)));
+        CULong m = CudaCalls.max(new CULong(2u), new CULong(5u));
+        double y = CudaCalls.scalbln(outp[0], s);
+        float z = CudaCalls.scalblnf(1f, new CLong(2));
+        outp[0] = y + z + (double)s.Value + (double)m.Value;
+    }
+}
+--- CUDA
+extern "C" __global__ void k(double* outp);
+
+extern "C" __global__ void k(double* outp)
+{
+    double csharp2cuda_temp_0 = (outp)[0];
+    long n = lrint(((double)(csharp2cuda_temp_0)));
+    long r = lroundf(((float)(1.5f)));
+    long csharp2cuda_temp_1 = min(((long)(n)), ((long)(r)));
+    long csharp2cuda_temp_2 = abs(((long)(csharp2cuda_temp_1)));
+    long s = labs(((long)(csharp2cuda_temp_2)));
+    unsigned long m = max(((unsigned long)(((unsigned long)(2u)))), ((unsigned long)(((unsigned long)(5u)))));
+    double csharp2cuda_temp_3 = (outp)[0];
+    double y = scalbln(((double)(csharp2cuda_temp_3)), ((long)(s)));
+    float z = scalblnf(((float)(1.0f)), ((long)(((long)(2)))));
+    double* csharp2cuda_temp_4 = &((outp)[0]);
+    double csharp2cuda_temp_5 = __dadd_rn(__dadd_rn(y, ((double)(z))), ((double)(s)));
+    (*(csharp2cuda_temp_4) = __dadd_rn(csharp2cuda_temp_5, ((double)(m))));
+}
+
+=== case ftz_ignored_and_cache_hints
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(int* data, [CudaReadOnly] int* ro, float* f)
+    {
+        int v = CudaCalls.__ldg(ref ro[0]) + CudaCalls.__ldcg(ref ro[1]) + CudaCalls.__ldca(ref ro[2]) +
+            CudaCalls.__ldcs(ref ro[3]) + CudaCalls.__ldlu(ref ro[4]) + CudaCalls.__ldcv(ref ro[5]);
+        CudaCalls.__stwb(ref data[0], v);
+        CudaCalls.__stcg(ref data[1], v);
+        CudaCalls.__stcs(ref data[2], v);
+        CudaCalls.__stwt(ref data[3], v);
+        f[0] = CudaFloat.__fadd_rn(1f, 2f) + CudaFloatFtz.__fadd_rn(3f, 4f);
+        if (v < 0) CudaCalls.__trap();
+    }
+}
+--- CUDA
+extern "C" __global__ void k(int* data, const int* ro, float* f);
+
+extern "C" __global__ void k(int* data, const int* ro, float* f)
+{
+    const int* csharp2cuda_temp_0 = &((ro)[0]);
+    int csharp2cuda_temp_1 = __ldg(((int const*)(csharp2cuda_temp_0)));
+    const int* csharp2cuda_temp_2 = &((ro)[1]);
+    int csharp2cuda_temp_3 = __ldcg(((int const*)(csharp2cuda_temp_2)));
+    int csharp2cuda_temp_4 = csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_3);
+    const int* csharp2cuda_temp_5 = &((ro)[2]);
+    int csharp2cuda_temp_6 = __ldca(((int const*)(csharp2cuda_temp_5)));
+    int csharp2cuda_temp_7 = csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_6);
+    const int* csharp2cuda_temp_8 = &((ro)[3]);
+    int csharp2cuda_temp_9 = __ldcs(((int const*)(csharp2cuda_temp_8)));
+    int csharp2cuda_temp_10 = csharp2cuda_i32_add(csharp2cuda_temp_7, csharp2cuda_temp_9);
+    const int* csharp2cuda_temp_11 = &((ro)[4]);
+    int csharp2cuda_temp_12 = __ldlu(((int const*)(csharp2cuda_temp_11)));
+    int csharp2cuda_temp_13 = csharp2cuda_i32_add(csharp2cuda_temp_10, csharp2cuda_temp_12);
+    const int* csharp2cuda_temp_14 = &((ro)[5]);
+    int csharp2cuda_temp_15 = __ldcv(((int const*)(csharp2cuda_temp_14)));
+    int v = csharp2cuda_i32_add(csharp2cuda_temp_13, csharp2cuda_temp_15);
+    int* csharp2cuda_temp_16 = &((data)[0]);
+    __stwb(((int*)(csharp2cuda_temp_16)), ((int)(v)));
+    int* csharp2cuda_temp_17 = &((data)[1]);
+    __stcg(((int*)(csharp2cuda_temp_17)), ((int)(v)));
+    int* csharp2cuda_temp_18 = &((data)[2]);
+    __stcs(((int*)(csharp2cuda_temp_18)), ((int)(v)));
+    int* csharp2cuda_temp_19 = &((data)[3]);
+    __stwt(((int*)(csharp2cuda_temp_19)), ((int)(v)));
+    float* csharp2cuda_temp_20 = &((f)[0]);
+    float csharp2cuda_temp_21 = __fadd_rn(((float)(1.0f)), ((float)(2.0f)));
+    float csharp2cuda_temp_22 = __fadd_rn(((float)(3.0f)), ((float)(4.0f)));
+    (*(csharp2cuda_temp_20) = __fadd_rn(csharp2cuda_temp_21, csharp2cuda_temp_22));
+    if (((v) < (0)))
+    {
+        __trap();
+    }
+}
+
+=== case simd_and_legacy_128_atomics
+--- C#
+public struct Wide128 { public ulong Lo; public ulong Hi; }
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(uint* data, Wide128* wide)
+    {
+        data[0] = CudaCalls.__vadd2(data[1], data[2]) ^ CudaCalls.__vsadu4(data[1], data[2]) ^ CudaCalls.__vcmpeq2(data[1], data[2]);
+        wide[0] = CudaCalls.atomicExch(ref wide[1], wide[2]);
+        wide[3] = CudaCalls.atomicCAS_block(ref wide[1], wide[0], wide[2]);
+    }
+}
+--- CUDA
+struct Wide128;
+
+struct Wide128
+{
+    unsigned long long Lo;
+    unsigned long long Hi;
+};
+static_assert(sizeof(Wide128) == 16, "CUDA structure size mismatch");
+static_assert(alignof(Wide128) == 8, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Wide128, Lo) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Wide128, Hi) == 8, "CUDA structure field offset mismatch");
+
+
+extern "C" __global__ void k(unsigned int* data, Wide128* wide);
+
+extern "C" __global__ void k(unsigned int* data, Wide128* wide)
+{
+    unsigned int* csharp2cuda_temp_0 = &((data)[0]);
+    unsigned int csharp2cuda_temp_1 = (data)[1];
+    unsigned int csharp2cuda_temp_2 = (data)[2];
+    unsigned int csharp2cuda_temp_3 = __vadd2(((unsigned int)(csharp2cuda_temp_1)), ((unsigned int)(csharp2cuda_temp_2)));
+    unsigned int csharp2cuda_temp_4 = (data)[1];
+    unsigned int csharp2cuda_temp_5 = (data)[2];
+    unsigned int csharp2cuda_temp_6 = __vsadu4(((unsigned int)(csharp2cuda_temp_4)), ((unsigned int)(csharp2cuda_temp_5)));
+    unsigned int csharp2cuda_temp_7 = ((csharp2cuda_temp_3) ^ (csharp2cuda_temp_6));
+    unsigned int csharp2cuda_temp_8 = (data)[1];
+    unsigned int csharp2cuda_temp_9 = (data)[2];
+    unsigned int csharp2cuda_temp_10 = __vcmpeq2(((unsigned int)(csharp2cuda_temp_8)), ((unsigned int)(csharp2cuda_temp_9)));
+    (*(csharp2cuda_temp_0) = ((csharp2cuda_temp_7) ^ (csharp2cuda_temp_10)));
+    Wide128* csharp2cuda_temp_11 = &((wide)[0]);
+    Wide128* csharp2cuda_temp_12 = &((wide)[1]);
+    Wide128 csharp2cuda_temp_13 = (wide)[2];
+    Wide128 csharp2cuda_temp_14 = atomicExch(((Wide128*)(csharp2cuda_temp_12)), csharp2cuda_temp_13);
+    (*(csharp2cuda_temp_11) = csharp2cuda_temp_14);
+    Wide128* csharp2cuda_temp_15 = &((wide)[3]);
+    Wide128* csharp2cuda_temp_16 = &((wide)[1]);
+    Wide128 csharp2cuda_temp_17 = (wide)[0];
+    Wide128 csharp2cuda_temp_18 = (wide)[2];
+    Wide128 csharp2cuda_temp_19 = atomicCAS_block(((Wide128*)(csharp2cuda_temp_16)), csharp2cuda_temp_17, csharp2cuda_temp_18);
+    (*(csharp2cuda_temp_15) = csharp2cuda_temp_19);
+}
+
+=== case nv_atomic_builtins_and_const_fields
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(int* data, [CudaReadOnly] int* ro)
+    {
+        int loaded;
+        CudaCalls.__nv_atomic_load(ref ro[0], out loaded, CudaCalls.__NV_ATOMIC_ACQUIRE, CudaCalls.__NV_THREAD_SCOPE_DEVICE);
+        int n = CudaCalls.__nv_atomic_load_n(ref ro[1], CudaCalls.__NV_ATOMIC_RELAXED, CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+        int val = loaded + n;
+        CudaCalls.__nv_atomic_store(ref data[0], ref ro[0], CudaCalls.__NV_ATOMIC_RELEASE, CudaCalls.__NV_THREAD_SCOPE_DEVICE);
+        int expected = val;
+        _ = CudaCalls.__nv_atomic_compare_exchange_n(ref data[0], ref expected, 9, false, CudaCalls.__NV_ATOMIC_ACQ_REL, CudaCalls.__NV_ATOMIC_ACQUIRE, CudaCalls.__NV_THREAD_SCOPE_SYSTEM);
+        data[1] = CudaCalls.__nv_atomic_fetch_add(ref data[0], expected, CudaCalls.__NV_ATOMIC_SEQ_CST, CudaCalls.__NV_THREAD_SCOPE_DEVICE);
+        CudaCalls.__nv_atomic_thread_fence(CudaCalls.__NV_ATOMIC_SEQ_CST, CudaCalls.__NV_THREAD_SCOPE_SYSTEM);
+    }
+}
+--- CUDA
+extern "C" __global__ void k(int* data, const int* ro);
+
+extern "C" __global__ void k(int* data, const int* ro)
+{
+    int loaded;
+    const int* csharp2cuda_temp_0 = &((ro)[0]);
+    int* csharp2cuda_temp_1 = &(loaded);
+    __nv_atomic_load(((int const*)(csharp2cuda_temp_0)), ((int*)(csharp2cuda_temp_1)), ((int)(__NV_ATOMIC_ACQUIRE)), ((int)(__NV_THREAD_SCOPE_DEVICE)));
+    const int* csharp2cuda_temp_2 = &((ro)[1]);
+    int n = __nv_atomic_load_n(((int const*)(csharp2cuda_temp_2)), ((int)(__NV_ATOMIC_RELAXED)), ((int)(__NV_THREAD_SCOPE_BLOCK)));
+    int val = csharp2cuda_i32_add(loaded, n);
+    int* csharp2cuda_temp_3 = &((data)[0]);
+    const int* csharp2cuda_temp_4 = &((ro)[0]);
+    __nv_atomic_store(((int*)(csharp2cuda_temp_3)), ((int const*)(csharp2cuda_temp_4)), ((int)(__NV_ATOMIC_RELEASE)), ((int)(__NV_THREAD_SCOPE_DEVICE)));
+    int expected = val;
+    int* csharp2cuda_temp_5 = &((data)[0]);
+    int* csharp2cuda_temp_6 = &(expected);
+    __nv_atomic_compare_exchange_n(((int*)(csharp2cuda_temp_5)), ((int*)(csharp2cuda_temp_6)), ((int)(9)), ((bool)(false)), ((int)(__NV_ATOMIC_ACQ_REL)), ((int)(__NV_ATOMIC_ACQUIRE)), ((int)(__NV_THREAD_SCOPE_SYSTEM)));
+    int* csharp2cuda_temp_7 = &((data)[1]);
+    int* csharp2cuda_temp_8 = &((data)[0]);
+    int csharp2cuda_temp_9 = __nv_atomic_fetch_add(((int*)(csharp2cuda_temp_8)), ((int)(expected)), ((int)(__NV_ATOMIC_SEQ_CST)), ((int)(__NV_THREAD_SCOPE_DEVICE)));
+    (*(csharp2cuda_temp_7) = csharp2cuda_temp_9);
+    __nv_atomic_thread_fence(((int)(__NV_ATOMIC_SEQ_CST)), ((int)(__NV_THREAD_SCOPE_SYSTEM)));
+}
+
+=== case address_space_and_hints
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(int* data, [CudaReadOnly] int* ro)
+    {
+        uint flags = CudaCalls.__isGlobal(ref ro[0]) + CudaCalls.__isShared(data) +
+            CudaCalls.__isConstant(ref ro[0]) + CudaCalls.__isGridConstant(ro) + CudaCalls.__isLocal(ref data[0]);
+        nuint raw = CudaCalls.__cvta_generic_to_global(data);
+        void* back = CudaCalls.__cvta_global_to_generic(raw);
+        CudaCalls.__assume(flags != 0);
+        CudaCalls.__builtin_assume(back != null);
+        CLong pred = CudaCalls.__builtin_expect(new CLong((nint)flags), new CLong(1));
+        int isConst = CudaCalls.__builtin_constant_p(flags);
+        ref int aligned = ref CudaCalls.__builtin_assume_aligned(ref data[0], 16, 4);
+        void* paligned = CudaCalls.__builtin_assume_aligned(back, 16);
+        aligned = (int)pred.Value + isConst + (paligned != null ? 1 : 0);
+    }
+}
+--- CUDA
+extern "C" __global__ void k(int* data, const int* ro);
+
+extern "C" __global__ void k(int* data, const int* ro)
+{
+    const int* csharp2cuda_temp_0 = &((ro)[0]);
+    unsigned int csharp2cuda_temp_1 = __isGlobal(((int const*)(csharp2cuda_temp_0)));
+    unsigned int csharp2cuda_temp_2 = __isShared(((void*)(data)));
+    unsigned int csharp2cuda_temp_3 = ((csharp2cuda_temp_1) + (csharp2cuda_temp_2));
+    const int* csharp2cuda_temp_4 = &((ro)[0]);
+    unsigned int csharp2cuda_temp_5 = __isConstant(((int const*)(csharp2cuda_temp_4)));
+    unsigned int csharp2cuda_temp_6 = ((csharp2cuda_temp_3) + (csharp2cuda_temp_5));
+    unsigned int csharp2cuda_temp_7 = __isGridConstant(((const void*)(ro)));
+    unsigned int csharp2cuda_temp_8 = ((csharp2cuda_temp_6) + (csharp2cuda_temp_7));
+    const int* csharp2cuda_temp_9 = &((data)[0]);
+    unsigned int csharp2cuda_temp_10 = __isLocal(((int const*)(csharp2cuda_temp_9)));
+    unsigned int flags = ((csharp2cuda_temp_8) + (csharp2cuda_temp_10));
+    size_t raw = __cvta_generic_to_global(((void*)(data)));
+    void* back = __cvta_global_to_generic(((size_t)(raw)));
+    __assume(((bool)(((flags) != (((unsigned int)(0)))))));
+    __builtin_assume(((bool)(((back) != (((void*)(nullptr)))))));
+    long pred = __builtin_expect(((long)(((long)(((ptrdiff_t)(flags)))))), ((long)(((long)(1)))));
+    int isConst = __builtin_constant_p(((unsigned int)(flags)));
+    int* csharp2cuda_temp_11 = &((data)[0]);
+    int* aligned = static_cast<int*>(__builtin_assume_aligned(csharp2cuda_temp_11, ((size_t)(16)), ((size_t)(4))));
+    void* paligned = __builtin_assume_aligned(back, ((size_t)(((size_t)(16)))));
+    int* csharp2cuda_temp_12 = aligned;
+    int csharp2cuda_temp_13;
+    if (((paligned) != (((void*)(nullptr)))))
+    {
+        csharp2cuda_temp_13 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_13 = 0;
+    }
+    (*(csharp2cuda_temp_12) = csharp2cuda_i32_add(csharp2cuda_i32_add(((int)(pred)), isConst), csharp2cuda_temp_13));
+}
+
+=== case launch_three_and_four_arg
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "worker")]
+    public static void Worker() { }
+    [CudaGlobal(Name = "driver")]
+    public static void Driver()
+    {
+        CudaCalls.launch(new dim3(2u), new dim3(64u), Worker);
+        CudaCalls.launch(new dim3(2u), new dim3(64u), 1024u, Worker);
+    }
+}
+--- CUDA
+extern "C" __global__ void driver();
+
+extern "C" __global__ void worker();
+
+extern "C" __global__ void driver()
+{
+    worker<<<(dim3(((unsigned int)(2u)))), (dim3(((unsigned int)(64u))))>>>();
+    worker<<<(dim3(((unsigned int)(2u)))), (dim3(((unsigned int)(64u)))), (((size_t)(1024u)))>>>();
+}
+
+extern "C" __global__ void worker()
+{
+}
+
+=== case shared_and_volatile
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(int* data, [CudaReadOnly] int* ro)
+    {
+        ref int s = ref CudaCalls.shared<int>("acc");
+        Span<int> buf = CudaCalls.sharedArray<int>("hist", 8);
+        Span<int> dyn = CudaCalls.sharedDynamic<int>();
+        CudaCalls.atomicAdd(ref s, 1);
+        int r = CudaCalls.volatileLoad(ref ro[0]);
+        CudaCalls.volatileStore(ref data[0], s + r + buf[0] + dyn[0] + dyn.Length);
+    }
+}
+--- CUDA
+extern "C" __global__ void k(int* data, const int* ro);
+
+extern "C" __global__ void k(int* data, const int* ro)
+{
+    __shared__ int acc;
+    __shared__ int hist[8];
+    extern __shared__ int csharp2cuda_temp_0_dynamic_shared[];
+    int* s = &(acc);
+    csharp2cuda_array_view<int> buf = csharp2cuda_array_view<int>(hist, 8);
+    csharp2cuda_array_view<int> dyn = csharp2cuda_array_view<int>(csharp2cuda_temp_0_dynamic_shared, 2147483647);
+    int* csharp2cuda_temp_1 = s;
+    atomicAdd(((int*)(csharp2cuda_temp_1)), ((int)(1)));
+    const int* csharp2cuda_temp_2 = &((ro)[0]);
+    int r = (*((int const volatile*)(csharp2cuda_temp_2)));
+    int* csharp2cuda_temp_3 = &((data)[0]);
+    int csharp2cuda_temp_4 = csharp2cuda_i32_add(*(s), r);
+    int csharp2cuda_temp_5 = (buf)[0];
+    int csharp2cuda_temp_6 = csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_5);
+    int csharp2cuda_temp_7 = (dyn)[0];
+    int csharp2cuda_temp_8 = csharp2cuda_i32_add(csharp2cuda_temp_6, csharp2cuda_temp_7);
+    int csharp2cuda_temp_9 = (dyn).get_length();
+    (*((int volatile*)(csharp2cuda_temp_3)) = (int)(csharp2cuda_i32_add(csharp2cuda_temp_8, csharp2cuda_temp_9)));
+}
+
+=== case future_generic_call
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(int* outp)
+    {
+        outp[0] = CudaCalls.futureCall(outp[0], 1.5f);
+    }
+}
+--- CUDA
+extern "C" __global__ void k(int* outp);
+
+extern "C" __global__ void k(int* outp)
+{
+    int* csharp2cuda_temp_0 = &((outp)[0]);
+    int csharp2cuda_temp_1 = (outp)[0];
+    int csharp2cuda_temp_2 = __future_call(((int)(csharp2cuda_temp_1)), ((float)(1.5f)));
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_2);
+}
+
+=== case dim3_initializers
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(uint* outp)
+    {
+        dim3 a = new dim3 { x = 4u, y = 2u };
+        dim3 b = new dim3(3u) { y = 2u };
+        outp[0] = a.x + a.y + b.x + b.y;
+    }
+}
+--- CUDA
+extern "C" __global__ void k(unsigned int* outp);
+
+extern "C" __global__ void k(unsigned int* outp)
+{
+    dim3 csharp2cuda_temp_0 = dim3();
+    unsigned int* csharp2cuda_temp_1 = &((csharp2cuda_temp_0).x);
+    (*(csharp2cuda_temp_1) = 4u);
+    unsigned int* csharp2cuda_temp_2 = &((csharp2cuda_temp_0).y);
+    (*(csharp2cuda_temp_2) = 2u);
+    dim3 a = csharp2cuda_temp_0;
+    dim3 csharp2cuda_temp_3 = dim3(((unsigned int)(3u)));
+    unsigned int* csharp2cuda_temp_4 = &((csharp2cuda_temp_3).y);
+    (*(csharp2cuda_temp_4) = 2u);
+    dim3 b = csharp2cuda_temp_3;
+    unsigned int* csharp2cuda_temp_5 = &((outp)[0]);
+    unsigned int csharp2cuda_temp_6 = (a).x;
+    unsigned int csharp2cuda_temp_7 = (a).y;
+    unsigned int csharp2cuda_temp_8 = (b).x;
+    unsigned int csharp2cuda_temp_9 = (b).y;
+    (*(csharp2cuda_temp_5) = ((((((csharp2cuda_temp_6) + (csharp2cuda_temp_7))) + (csharp2cuda_temp_8))) + (csharp2cuda_temp_9)));
+}
+
+=== case pointer_const_suffix
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(int** data, [CudaReadOnly] int** ro, int* outp)
+    {
+        int* loaded;
+        CudaCalls.__nv_atomic_load(ref data[0], out loaded, CudaCalls.__NV_ATOMIC_ACQUIRE, CudaCalls.__NV_THREAD_SCOPE_DEVICE);
+        int* r = CudaCalls.volatileLoad(ref ro[0]);
+        int* v = CudaCalls.volatileLoad(ref data[0]);
+        CudaCalls.volatileStore(ref data[1], v);
+        data[2] = loaded;
+        outp[0] = *r;
+    }
+}
+--- CUDA
+extern "C" __global__ void k(int** data, const int* const* ro, int* outp);
+
+extern "C" __global__ void k(int** data, const int* const* ro, int* outp)
+{
+    int* loaded;
+    int* const* csharp2cuda_temp_0 = &((data)[0]);
+    int** csharp2cuda_temp_1 = &(loaded);
+    __nv_atomic_load(((int* const*)(csharp2cuda_temp_0)), ((int**)(csharp2cuda_temp_1)), ((int)(__NV_ATOMIC_ACQUIRE)), ((int)(__NV_THREAD_SCOPE_DEVICE)));
+    const int* const* csharp2cuda_temp_2 = &((ro)[0]);
+    const int* r = (*((const int* const volatile*)(csharp2cuda_temp_2)));
+    int** csharp2cuda_temp_3 = &((data)[0]);
+    int* v = (*((int* volatile*)(csharp2cuda_temp_3)));
+    int** csharp2cuda_temp_4 = &((data)[1]);
+    (*((int* volatile*)(csharp2cuda_temp_4)) = (int*)(v));
+    int** csharp2cuda_temp_5 = &((data)[2]);
+    (*(csharp2cuda_temp_5) = loaded);
+    int* csharp2cuda_temp_6 = &((outp)[0]);
+    int csharp2cuda_temp_7 = *(r);
+    (*(csharp2cuda_temp_6) = csharp2cuda_temp_7);
+}
+
+=== case half_types_and_atomics
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(Half* h, Half2* h2)
+    {
+        h[0] = CudaCalls.atomicAdd(ref h[1], h[2]);
+        h2[0] = CudaCalls.atomicAdd(ref h2[1], h2[2]);
+    }
+}
+--- CUDA
+extern "C" __global__ void k(__half* h, __half2* h2);
+
+extern "C" __global__ void k(__half* h, __half2* h2)
+{
+    __half* csharp2cuda_temp_0 = &((h)[0]);
+    __half* csharp2cuda_temp_1 = &((h)[1]);
+    __half csharp2cuda_temp_2 = (h)[2];
+    __half csharp2cuda_temp_3 = atomicAdd(((__half*)(csharp2cuda_temp_1)), ((__half)(csharp2cuda_temp_2)));
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
+    __half2* csharp2cuda_temp_4 = &((h2)[0]);
+    __half2* csharp2cuda_temp_5 = &((h2)[1]);
+    __half2 csharp2cuda_temp_6 = (h2)[2];
+    __half2 csharp2cuda_temp_7 = atomicAdd(((__half2*)(csharp2cuda_temp_5)), csharp2cuda_temp_6);
+    (*(csharp2cuda_temp_4) = csharp2cuda_temp_7);
+}
+
+=== case bfloat16_types_and_atomics
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(BFloat16* b, BFloat16x2* b2, float* f)
+    {
+        BFloat16 v = CudaCalls.__float2bfloat16(f[0]);
+        f[1] = CudaCalls.__bfloat162float(CudaCalls.atomicAdd(ref b[0], v));
+        b2[0] = CudaCalls.atomicAdd(ref b2[1], b2[2]);
+    }
+}
+--- CUDA
+extern "C" __global__ void k(__nv_bfloat16* b, __nv_bfloat162* b2, float* f);
+
+extern "C" __global__ void k(__nv_bfloat16* b, __nv_bfloat162* b2, float* f)
+{
+    float csharp2cuda_temp_0 = (f)[0];
+    __nv_bfloat16 v = __float2bfloat16(((float)(csharp2cuda_temp_0)));
+    float* csharp2cuda_temp_1 = &((f)[1]);
+    __nv_bfloat16* csharp2cuda_temp_2 = &((b)[0]);
+    __nv_bfloat16 csharp2cuda_temp_3 = atomicAdd(((__nv_bfloat16*)(csharp2cuda_temp_2)), v);
+    float csharp2cuda_temp_4 = __bfloat162float(csharp2cuda_temp_3);
+    (*(csharp2cuda_temp_1) = csharp2cuda_temp_4);
+    __nv_bfloat162* csharp2cuda_temp_5 = &((b2)[0]);
+    __nv_bfloat162* csharp2cuda_temp_6 = &((b2)[1]);
+    __nv_bfloat162 csharp2cuda_temp_7 = (b2)[2];
+    __nv_bfloat162 csharp2cuda_temp_8 = atomicAdd(((__nv_bfloat162*)(csharp2cuda_temp_6)), csharp2cuda_temp_7);
+    (*(csharp2cuda_temp_5) = csharp2cuda_temp_8);
+}
+
+=== case cuda_atomic_ref
+--- C#
+[TranspileToCUDA]
+public static unsafe class M
+{
+    [CudaGlobal(Name = "k")]
+    public static void K(int* data)
+    {
+        var a = new CudaAtomicRef<int>(ref data[0]);
+        var b = new CudaAtomicRef<int>(ref data[1], CudaCalls.__NV_THREAD_SCOPE_BLOCK);
+        int expected = a.load(CudaCalls.__NV_ATOMIC_ACQUIRE);
+        b.store(expected, CudaCalls.__NV_ATOMIC_RELEASE);
+        _ = b.exchange(3, CudaCalls.__NV_ATOMIC_ACQ_REL);
+        _ = a.compare_exchange_weak(ref expected, 5, CudaCalls.__NV_ATOMIC_ACQ_REL, CudaCalls.__NV_ATOMIC_ACQUIRE);
+        _ = b.compare_exchange_strong(ref expected, 6, CudaCalls.__NV_ATOMIC_SEQ_CST);
+        data[2] = a.fetch_add(1, CudaCalls.__NV_ATOMIC_RELAXED) +
+            a.fetch_sub(1) + a.fetch_and(7) + a.fetch_or(2) + a.fetch_xor(3) + a.fetch_min(4) + a.fetch_max(5);
+        data[3] = (new CudaAtomicRef<int>(ref data[4], CudaCalls.__NV_THREAD_SCOPE_DEVICE)).load();
+    }
+}
+--- CUDA
+extern "C" __global__ void k(int* data);
+
+extern "C" __global__ void k(int* data)
+{
+    int* csharp2cuda_temp_0 = &((data)[0]);
+    cuda::atomic_ref<int> a = cuda::atomic_ref<int>(*(csharp2cuda_temp_0));
+    int* csharp2cuda_temp_1 = &((data)[1]);
+    cuda::atomic_ref<int, cuda::thread_scope_block> b = cuda::atomic_ref<int, cuda::thread_scope_block>(*(csharp2cuda_temp_1));
+    int expected = a.load(cuda::memory_order_acquire);
+    b.store(((int)(expected)), cuda::memory_order_release);
+    b.exchange(((int)(3)), cuda::memory_order_acq_rel);
+    a.compare_exchange_weak(expected, ((int)(5)), cuda::memory_order_acq_rel, cuda::memory_order_acquire);
+    b.compare_exchange_strong(expected, ((int)(6)), cuda::memory_order_seq_cst);
+    int* csharp2cuda_temp_2 = &((data)[2]);
+    int csharp2cuda_temp_3 = a.fetch_add(((int)(1)), cuda::memory_order_relaxed);
+    int csharp2cuda_temp_4 = a.fetch_sub(((int)(1)));
+    int csharp2cuda_temp_5 = a.fetch_and(((int)(7)));
+    int csharp2cuda_temp_6 = a.fetch_or(((int)(2)));
+    int csharp2cuda_temp_7 = a.fetch_xor(((int)(3)));
+    int csharp2cuda_temp_8 = a.fetch_min(((int)(4)));
+    int csharp2cuda_temp_9 = a.fetch_max(((int)(5)));
+    (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_temp_4), csharp2cuda_temp_5), csharp2cuda_temp_6), csharp2cuda_temp_7), csharp2cuda_temp_8), csharp2cuda_temp_9));
+    int* csharp2cuda_temp_10 = &((data)[3]);
+    int* csharp2cuda_temp_11 = &((data)[4]);
+    int csharp2cuda_temp_12 = (cuda::atomic_ref<int, cuda::thread_scope_device>(*(csharp2cuda_temp_11))).load();
+    (*(csharp2cuda_temp_10) = csharp2cuda_temp_12);
+}

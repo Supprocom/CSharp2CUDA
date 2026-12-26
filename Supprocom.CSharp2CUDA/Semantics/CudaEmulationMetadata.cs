@@ -1,0 +1,347 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Supprocom.CSharp2CUDA.Semantics;
+
+/// <summary>
+/// Recognizes Supprocom.CSharp2CUDA.Emulation types, fields, properties, and methods purely from Roslyn metadata
+/// (<c>[CudaName]</c> attributes and namespace), with no assembly dependency and no compiler-flag emission.
+/// </summary>
+internal static class CudaEmulationMetadata
+{
+    internal const string Namespace = "Supprocom.CSharp2CUDA.Emulation";
+    internal const string CudaNameAttributeName = "Supprocom.CSharp2CUDA.Emulation.CudaNameAttribute";
+    internal const string CLongTypeName = "System.Runtime.InteropServices.CLong";
+    internal const string CULongTypeName = "System.Runtime.InteropServices.CULong";
+    internal const string HalfTypeName = "System.Half";
+
+    public static bool TryGetCudaName(ISymbol? symbol, out string name)
+    {
+        name = string.Empty;
+        if (symbol is null)
+            return false;
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (string.Equals(attribute.AttributeClass?.ToDisplayString(), CudaNameAttributeName, StringComparison.Ordinal) &&
+                attribute.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: string value }])
+            {
+                name = value;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool IsPlainIdentifier(string name)
+    {
+        if (name.Length == 0 || !IsIdentifierStart(name[0]))
+            return false;
+        for (var index = 1; index < name.Length; index++)
+        {
+            if (!IsIdentifierPart(name[index]))
+                return false;
+        }
+        return true;
+    }
+
+    public static bool IsInEmulationNamespace(ISymbol? symbol) =>
+        symbol is not null &&
+        string.Equals(symbol.ContainingNamespace?.ToDisplayString(), Namespace, StringComparison.Ordinal);
+
+    public static bool IsCLong(ITypeSymbol? type) =>
+        type is INamedTypeSymbol &&
+        string.Equals(type.ToDisplayString(), CLongTypeName, StringComparison.Ordinal);
+
+    public static bool IsCULong(ITypeSymbol? type) =>
+        type is INamedTypeSymbol &&
+        string.Equals(type.ToDisplayString(), CULongTypeName, StringComparison.Ordinal);
+
+    public static bool IsCLongOrCULong(ITypeSymbol? type) => IsCLong(type) || IsCULong(type);
+
+    public static bool IsHalf(ITypeSymbol? type) =>
+        type is INamedTypeSymbol &&
+        string.Equals(type.ToDisplayString(), HalfTypeName, StringComparison.Ordinal);
+
+    public static bool IsNativeInt(ITypeSymbol? type) =>
+        type is { IsNativeIntegerType: true, SpecialType: SpecialType.System_IntPtr };
+
+    public static bool IsNativeUInt(ITypeSymbol? type) =>
+        type is { IsNativeIntegerType: true, SpecialType: SpecialType.System_UIntPtr };
+
+    public static bool IsAtomicRefType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } named &&
+        IsInEmulationNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        string.Equals(name, "cuda::atomic_ref", StringComparison.Ordinal);
+
+    public static bool IsAtomicRefCtor(IMethodSymbol? method) =>
+        method is { MethodKind: MethodKind.Constructor } &&
+        IsAtomicRefType(method.ContainingType);
+
+    public static bool TryGetBuiltInTypeName(ITypeSymbol? type, out string cudaTypeName)
+    {
+        if (IsHalf(type))
+        {
+            cudaTypeName = "__half";
+            return true;
+        }
+        if (IsNativeInt(type))
+        {
+            cudaTypeName = "ptrdiff_t";
+            return true;
+        }
+        if (IsNativeUInt(type))
+        {
+            cudaTypeName = "size_t";
+            return true;
+        }
+        if (IsCLong(type))
+        {
+            cudaTypeName = "long";
+            return true;
+        }
+        if (IsCULong(type))
+        {
+            cudaTypeName = "unsigned long";
+            return true;
+        }
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+            IsInEmulationNamespace(named) &&
+            TryGetCudaName(named, out var name) &&
+            IsPlainIdentifier(name))
+        {
+            cudaTypeName = name;
+            return true;
+        }
+        cudaTypeName = string.Empty;
+        return false;
+    }
+
+    public static bool IsEmulationNamedType(ITypeSymbol? type) =>
+        TryGetBuiltInTypeName(type, out _) || IsAtomicRefType(type);
+
+    public static bool IsEmulationVectorOrDimType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        IsInEmulationNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        IsPlainIdentifier(name);
+
+    public static bool IsScalarOrCLongCastType(ITypeSymbol? type) =>
+        type is not null &&
+        (IsCLongOrCULong(type) ||
+         IsHalf(type) ||
+         type.IsNativeIntegerType ||
+         type.SpecialType is
+             SpecialType.System_Boolean or
+             SpecialType.System_SByte or
+             SpecialType.System_Byte or
+             SpecialType.System_Int16 or
+             SpecialType.System_UInt16 or
+             SpecialType.System_Char or
+             SpecialType.System_Int32 or
+             SpecialType.System_UInt32 or
+             SpecialType.System_Int64 or
+             SpecialType.System_UInt64 or
+             SpecialType.System_Single or
+             SpecialType.System_Double);
+
+    public static bool IsHalfHeaderTypeName(string cudaTypeName) =>
+        cudaTypeName is "__half" or "__half2";
+
+    public static bool IsBFloat16HeaderTypeName(string cudaTypeName) =>
+        cudaTypeName is "__nv_bfloat16" or "__nv_bfloat162";
+
+    public static bool TryGetConstFieldCudaName(IFieldSymbol field, out string name)
+    {
+        if (field.IsConst &&
+            field.HasConstantValue &&
+            IsInEmulationNamespace(field.ContainingType) &&
+            TryGetCudaName(field, out var cudaName) &&
+            IsPlainIdentifier(cudaName))
+        {
+            name = cudaName;
+            return true;
+        }
+        name = string.Empty;
+        return false;
+    }
+
+    public static bool TryGetBuiltInPropertyName(IPropertySymbol property, out string name)
+    {
+        if (IsInEmulationNamespace(property.ContainingType) &&
+            TryGetCudaName(property, out var cudaName) &&
+            IsPlainIdentifier(cudaName))
+        {
+            name = cudaName;
+            return true;
+        }
+        name = string.Empty;
+        return false;
+    }
+
+    public static bool IsCLongValueProperty(IPropertySymbol property) =>
+        string.Equals(property.Name, "Value", StringComparison.Ordinal) &&
+        IsCLongOrCULong(property.ContainingType);
+
+    public static bool TryGetVectorFieldName(IFieldSymbol field, out string name)
+    {
+        if (!field.IsStatic && IsEmulationVectorOrDimType(field.ContainingType))
+        {
+            if (TryGetCudaName(field, out var cudaName) && IsPlainIdentifier(cudaName))
+            {
+                name = cudaName;
+                return true;
+            }
+            name = field.Name;
+            return true;
+        }
+        name = string.Empty;
+        return false;
+    }
+
+    public static bool IsBuiltInConversion(IMethodSymbol? method)
+    {
+        if (method is null || method.MethodKind != MethodKind.Conversion)
+            return false;
+        if (IsCLongOrCULong(method.ContainingType))
+            return true;
+        return IsInEmulationNamespace(method.ContainingType) &&
+            TryGetCudaName(method, out var name) &&
+            name is "dim3" or "operator uint3";
+    }
+
+    public static bool TryGetMethodCallPlan(IMethodSymbol method, out CudaCallPlan plan)
+    {
+        plan = null!;
+        if (method.MethodKind is MethodKind.Constructor or MethodKind.UserDefinedOperator or MethodKind.Conversion ||
+            !IsInEmulationNamespace(method.ContainingType) ||
+            !TryGetCudaName(method, out var name))
+        {
+            return false;
+        }
+        if (IsAtomicRefType(method.ContainingType))
+        {
+            if (!IsPlainIdentifier(name))
+                return false;
+            plan = new CudaCallPlan(CudaCallKind.EmulationAtomicRefMethod, name);
+            return true;
+        }
+        var kind = ClassifyCallKind(method, name);
+        if (kind is null)
+            return false;
+        plan = new CudaCallPlan(kind.Value, name);
+        return true;
+    }
+
+    public static bool IsLaunchKernelArgument(IDelegateCreationOperation creation) =>
+        creation.Parent is IArgumentOperation argument &&
+        argument.Parent is IInvocationOperation invocation &&
+        TryGetMethodCallPlan(invocation.TargetMethod, out var plan) &&
+        plan.Kind == CudaCallKind.EmulationLaunch &&
+        argument.Parameter?.Ordinal == invocation.TargetMethod.Parameters.Length - 1;
+
+    public static bool IsReadOnlyLoad(string cudaName) =>
+        cudaName is "__ldg" or "__ldcg" or "__ldca" or "__ldcs" or "__ldlu" or "__ldcv";
+
+    public static bool IsAddressSpacePredicate(string cudaName) =>
+        cudaName is "__isGlobal" or "__isShared" or "__isConstant" or "__isGridConstant" or "__isLocal";
+
+    public static bool IsAtomicLoad(string cudaName) =>
+        cudaName is "__nv_atomic_load" or "__nv_atomic_load_n";
+
+    public static bool IsAtomicTargetCall(string cudaName) =>
+        cudaName.StartsWith("atomic", StringComparison.Ordinal) ||
+        (cudaName.StartsWith("__nv_atomic_", StringComparison.Ordinal) &&
+         !string.Equals(cudaName, "__nv_atomic_thread_fence", StringComparison.Ordinal));
+
+    public static bool IsMutatingAtomicTargetCall(string cudaName) =>
+        IsAtomicTargetCall(cudaName) && !IsAtomicLoad(cudaName);
+
+    public static bool IsReadOnlyRefParameter(string cudaName, IParameterSymbol parameter)
+    {
+        if (parameter.RefKind == RefKind.In)
+            return true;
+        if (IsReadOnlyLoad(cudaName) || IsAddressSpacePredicate(cudaName))
+            return true;
+        if (IsAtomicLoad(cudaName) && parameter.Ordinal == 0)
+            return true;
+        if (cudaName is "__nv_atomic_store" or "__nv_atomic_exchange" && parameter.Ordinal == 1)
+            return true;
+        return string.Equals(cudaName, "__nv_atomic_compare_exchange", StringComparison.Ordinal) &&
+            parameter.Ordinal == 2;
+    }
+
+    public static bool IsWrittenRefParameter(string cudaName, IParameterSymbol parameter) =>
+        parameter.RefKind is RefKind.Ref or RefKind.Out &&
+        !IsReadOnlyRefParameter(cudaName, parameter) &&
+        !string.Equals(cudaName, "__builtin_assume_aligned", StringComparison.Ordinal);
+
+    public static bool IsAtomicRefReadOnlyMethod(string methodName) =>
+        string.Equals(methodName, "load", StringComparison.Ordinal);
+
+    public static bool TryGetCudaScope(IOperation? operation, out string cudaScope)
+    {
+        cudaScope = operation?.ConstantValue switch
+        {
+            { HasValue: true, Value: 0 } => "cuda::thread_scope_thread",
+            { HasValue: true, Value: 1 } => "cuda::thread_scope_block",
+            { HasValue: true, Value: 2 } => "cuda::thread_scope_cluster",
+            { HasValue: true, Value: 3 } => "cuda::thread_scope_device",
+            { HasValue: true, Value: 4 } => "cuda::thread_scope_system",
+            _ => string.Empty
+        };
+        return cudaScope.Length > 0;
+    }
+
+    public static bool TryGetCudaMemoryOrder(IOperation? operation, out string cudaOrder)
+    {
+        cudaOrder = operation?.ConstantValue switch
+        {
+            { HasValue: true, Value: 0 } => "cuda::memory_order_relaxed",
+            { HasValue: true, Value: 1 } => "cuda::memory_order_consume",
+            { HasValue: true, Value: 2 } => "cuda::memory_order_acquire",
+            { HasValue: true, Value: 3 } => "cuda::memory_order_release",
+            { HasValue: true, Value: 4 } => "cuda::memory_order_acq_rel",
+            { HasValue: true, Value: 5 } => "cuda::memory_order_seq_cst",
+            _ => string.Empty
+        };
+        return cudaOrder.Length > 0;
+    }
+
+    public static bool IsAtomicRefOrderParameter(IParameterSymbol parameter) =>
+        parameter.Type.SpecialType == SpecialType.System_Int32 &&
+        parameter.Name is "order" or "success" or "failure";
+
+    public static bool IsEmulationCallKind(CudaCallKind kind) => kind is
+        CudaCallKind.EmulationCall or
+        CudaCallKind.EmulationLaunch or
+        CudaCallKind.EmulationShared or
+        CudaCallKind.EmulationSharedArray or
+        CudaCallKind.EmulationSharedDynamic or
+        CudaCallKind.EmulationVolatileLoad or
+        CudaCallKind.EmulationVolatileStore or
+        CudaCallKind.EmulationAtomicRefMethod;
+
+    private static CudaCallKind? ClassifyCallKind(IMethodSymbol method, string cudaName) => cudaName switch
+    {
+        "<<<grid, block, sharedBytes>>>" => CudaCallKind.EmulationLaunch,
+        "__shared__" when string.Equals(method.Name, "shared", StringComparison.Ordinal) =>
+            CudaCallKind.EmulationShared,
+        "__shared__" when string.Equals(method.Name, "sharedArray", StringComparison.Ordinal) =>
+            CudaCallKind.EmulationSharedArray,
+        "extern __shared__" when string.Equals(method.Name, "sharedDynamic", StringComparison.Ordinal) =>
+            CudaCallKind.EmulationSharedDynamic,
+        "volatile" when string.Equals(method.Name, "volatileLoad", StringComparison.Ordinal) =>
+            CudaCallKind.EmulationVolatileLoad,
+        "volatile" when string.Equals(method.Name, "volatileStore", StringComparison.Ordinal) =>
+            CudaCallKind.EmulationVolatileStore,
+        _ when IsPlainIdentifier(cudaName) => CudaCallKind.EmulationCall,
+        _ => null
+    };
+
+    private static bool IsIdentifierStart(char ch) =>
+        ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or '_';
+
+    private static bool IsIdentifierPart(char ch) =>
+        IsIdentifierStart(ch) || ch is >= '0' and <= '9';
+}

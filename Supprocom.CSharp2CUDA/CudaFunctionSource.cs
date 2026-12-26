@@ -55,9 +55,32 @@ internal sealed class CudaFunctionSource
     public ExpressionSyntax? DirectExpressionBody { get; }
     public ExpressionSyntax? ExpressionBodyExpression =>
         DirectExpressionBody ?? ExpressionBody?.Expression;
-    // What has an operation of the expression body: a ref expression has none of its own.
-    public ExpressionSyntax? OperationBodyExpression =>
-        ExpressionBodyExpression is RefExpressionSyntax reference ? reference.Expression : ExpressionBodyExpression;
+    // What has an operation of the expression body: parentheses, ref and "!" have none of their own.
+    public ExpressionSyntax? OperationBodyExpression
+    {
+        get
+        {
+            var expression = ExpressionBodyExpression;
+            while (true)
+            {
+                switch (expression)
+                {
+                    case ParenthesizedExpressionSyntax parenthesized:
+                        expression = parenthesized.Expression;
+                        break;
+                    case RefExpressionSyntax reference:
+                        expression = reference.Expression;
+                        break;
+                    case PostfixUnaryExpressionSyntax suppression
+                        when suppression.IsKind(SyntaxKind.SuppressNullableWarningExpression):
+                        expression = suppression.Operand;
+                        break;
+                    default:
+                        return expression;
+                }
+            }
+        }
+    }
     public TypeSyntax? ReturnType { get; }
     public SyntaxTokenList Modifiers { get; }
     public SyntaxList<AttributeListSyntax> AttributeLists { get; }
@@ -69,15 +92,16 @@ internal sealed class CudaFunctionSource
 
     // The record whose initializers this constructor runs: the generated one, a declared one without this(...), and
     // one whose this() is the parameterless constructor that C# supplies.
-    public RecordDeclarationSyntax? InitializedRecord => Node switch
+    public TypeDeclarationSyntax? InitializedRecord => Node switch
     {
         RecordDeclarationSyntax record => record,
-        ConstructorDeclarationSyntax { Parent: RecordDeclarationSyntax record } constructor
-            when constructor.Initializer is null || IsSuppliedConstructorCall(constructor.Initializer, record) => record,
+        ConstructorDeclarationSyntax { Parent: TypeDeclarationSyntax type } constructor
+            when constructor.Initializer is null || IsSuppliedConstructorCall(constructor.Initializer, type) => type,
         _ => null
     };
 
-    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, RecordDeclarationSyntax record) =>
+    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, TypeDeclarationSyntax record) =>
+        call.IsKind(SyntaxKind.ThisConstructorInitializer) &&
         record.ParameterList is null &&
         call.ArgumentList.Arguments.Count == 0 &&
         !record.Members.OfType<ConstructorDeclarationSyntax>().Any(static declared =>
@@ -108,7 +132,7 @@ internal sealed class CudaFunctionSource
 
     // The field and auto-property initializers of a record, in the order written, which is the order C# runs them.
     public static IEnumerable<(SyntaxNode Member, EqualsValueClauseSyntax Value)> GetInstanceInitializers(
-        RecordDeclarationSyntax record)
+        TypeDeclarationSyntax record)
     {
         foreach (var member in record.Members)
         {

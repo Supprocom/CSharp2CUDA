@@ -163,9 +163,9 @@ public sealed unsafe class CudaStructOrderTests
     {
         var result = CudaTestCompiler.Transpile(PackedSource("Add(ref all[i].B); return all[i].B;"));
 
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA064");
         Assert.Equal(
-            "input.cs(26,58): error CS2CUDA005: C# syntax 'SimpleMemberAccessExpression' does not have a CUDA translation",
+            "input.cs(26,58): error CS2CUDA064: 'all[i].B' is not aligned to its size in its packed layout, so CUDA cannot use an address of it. Use a local copy and assign it back: 'var copy = all[i].B;', pass 'ref copy' or use the copy, then 'all[i].B = copy;'.",
             string.Join('\n', result.Diagnostics.Select(static item => item.ToString())));
     }
 

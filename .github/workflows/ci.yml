@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
-      CSHARP2CUDA_PACKAGE_VERSION: 0.3.7
+      CSHARP2CUDA_PACKAGE_VERSION: 0.3.8
 
     steps:
       - name: Check out source
@@ -48,13 +48,11 @@ jobs:
             --configuration Release --no-restore \
             --output artifacts/package \
             -p:RepositoryCommit=$GITHUB_SHA \
-            -p:RepositoryBranch=$GITHUB_REF_NAME \
             -p:ContinuousIntegrationBuild=true
           dotnet pack Supprocom.CSharp2CUDA.Tool/Supprocom.CSharp2CUDA.Tool.csproj \
             --configuration Release --no-restore \
             --output artifacts/package \
             -p:RepositoryCommit=$GITHUB_SHA \
-            -p:RepositoryBranch=$GITHUB_REF_NAME \
             -p:ContinuousIntegrationBuild=true
 
       - name: Verify exact packages
@@ -69,7 +67,6 @@ jobs:
           --run-directory "$CSHARP2CUDA_RUN_DIRECTORY"
           --package-version "$CSHARP2CUDA_PACKAGE_VERSION"
           --expected-commit "$GITHUB_SHA"
-          --expected-branch "$GITHUB_REF_NAME"
       - name: Retain exact packages and verification evidence
         uses: actions/upload-artifact@v7
         with:

@@ -1,5 +1,11 @@
 <Project>
-  <PropertyGroup Condition="'$(TranspileToCUDA)' == 'true'">
+  <!-- As the analyzer reads it: a boolean or false. MSBuild's own comparison also takes yes and on for true. -->
+  <PropertyGroup>
+    <_SupprocomCSharp2CUDAEntireProject>false</_SupprocomCSharp2CUDAEntireProject>
+    <_SupprocomCSharp2CUDAEntireProject Condition="$([System.String]::Equals($([System.String]::Copy('$(TranspileToCUDA)').Trim()), 'true', System.StringComparison.OrdinalIgnoreCase))">true</_SupprocomCSharp2CUDAEntireProject>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(_SupprocomCSharp2CUDAEntireProject)' == 'true'">
     <CopyBuildOutputToOutputDirectory>false</CopyBuildOutputToOutputDirectory>
     <CopyOutputSymbolsToOutputDirectory>false</CopyOutputSymbolsToOutputDirectory>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
@@ -50,7 +56,7 @@
           BeforeTargets="CoreCompile"
           Condition="'$(DesignTimeBuild)' != 'true'
                      and '$(IsCrossTargetingBuild)' != 'true'
-                     and ('$(TranspileToCUDA)' == 'true'
+                     and ('$(_SupprocomCSharp2CUDAEntireProject)' == 'true'
                        or Exists('$(_SupprocomCSharp2CUDAManifest)')
                        or Exists('$(_SupprocomCSharp2CUDAIntermediatePayload)'))">
     <ItemGroup>
@@ -69,7 +75,7 @@
         ManagedOutputFiles="@(_SupprocomCSharp2CUDAPreviousManagedOutput)"
         OutputDirectory="$(TargetDir)"
         ManifestPath="$(_SupprocomCSharp2CUDAManifest)"
-        TranspileEntireProject="$(TranspileToCUDA)" />
+        TranspileEntireProject="$(_SupprocomCSharp2CUDAEntireProject)" />
 
     <Delete Files="@(IntermediateAssembly)" />
   </Target>
@@ -78,7 +84,7 @@
           AfterTargets="CoreCompile"
           Condition="'$(DesignTimeBuild)' != 'true'
                      and '$(IsCrossTargetingBuild)' != 'true'">
-    <Error Condition="'$(TranspileToCUDA)' == 'true'
+    <Error Condition="'$(_SupprocomCSharp2CUDAEntireProject)' == 'true'
                       and !Exists('$(_SupprocomCSharp2CUDAIntermediatePayload)')"
            Code="CS2CUDA023"
            Text="The CUDA compiler analyzer did not create an intermediate payload." />

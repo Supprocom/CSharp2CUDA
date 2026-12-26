@@ -8,9 +8,9 @@ internal sealed class PackageVerifier(RunContext context, string version)
     private string generatorAssembly = string.Empty;
     private string lookalikeAssembly = string.Empty;
 
-    public async Task RunAsync(string commit, string branch)
+    public async Task RunAsync(string commit)
     {
-        var audit = AuditAsync(commit, branch);
+        var audit = AuditAsync(commit);
         var generator = BuildSupportAsync(
             "Generator",
             "The package-test source generator is missing.");
@@ -101,7 +101,7 @@ internal sealed class PackageVerifier(RunContext context, string version)
         return context.Runner.DotNetAsync(name, expectedExitCode, arguments);
     }
 
-    private async Task AuditAsync(string commit, string branch)
+    private async Task AuditAsync(string commit)
     {
         var project = Path.Combine(
             context.RepositoryRoot,
@@ -129,7 +129,6 @@ internal sealed class PackageVerifier(RunContext context, string version)
                 context.PackageRoot,
                 context.RepositoryRoot,
                 commit,
-                branch,
                 version
             ]).ConfigureAwait(false);
     }

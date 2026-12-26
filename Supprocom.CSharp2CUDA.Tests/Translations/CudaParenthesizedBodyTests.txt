@@ -1,0 +1,26 @@
+=== case Call
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class Module
+{
+    private static int Twice(int value) => value * 2;
+
+    [CudaDevice]
+    private static int Run(int value) => (Twice(value));
+}
+--- CUDA
+__device__ int Run(int value);
+
+__device__ int cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(int value);
+
+__device__ int Run(int value)
+{
+    return cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(value);
+}
+
+__device__ int cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(int value)
+{
+    return csharp2cuda_i32_mul(value, 2);
+}

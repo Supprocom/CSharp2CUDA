@@ -34,8 +34,6 @@ public sealed class CudaRecordStructTests
     [InlineData("public record struct R(int X);", "R r = new R(a); return r.GetHashCode();", "CS2CUDA006")]
     // An initializer of a property with accessors of its own sets storage that is not translated.
     [InlineData("public record struct R(int X) { public int X { get => field; set => field = value; } = X; }", "R r = new R(a); return r.X;", "CS2CUDA003")]
-    [InlineData("public struct R { public int X = 5; public R() { } }", "R r = new R(); return r.X;", "CS2CUDA005")]
-    [InlineData("public struct R { public int X; public R(int x) { X = x; } public R(int x, int y) : this(x + y) { } }", "R r = new R(a, b); return r.X;", "CS2CUDA005")]
     // ValueType.Equals of an ordinary struct compares by reflection.
     [InlineData("public struct S { public int V; } public record struct R(S V);", "R r = default; return r == r ? 1 : 0;", "CS2CUDA005")]
     // The record's own Equals takes the address of the left value, and here the packed struct misaligns it.

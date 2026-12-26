@@ -32,5 +32,13 @@ internal enum CudaCallKind
     ClearView,
     FillView,
     CopyView,
-    TryCopyView
+    TryCopyView,
+    EmulationCall,
+    EmulationLaunch,
+    EmulationShared,
+    EmulationSharedArray,
+    EmulationSharedDynamic,
+    EmulationVolatileLoad,
+    EmulationVolatileStore,
+    EmulationAtomicRefMethod
 }

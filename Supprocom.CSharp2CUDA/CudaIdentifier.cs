@@ -74,6 +74,32 @@ internal static class CudaIdentifier
         "trunc"
     };
 
+    // The functions of CUDA's math library that work on double or integers, and of C's math library. A function of the
+    // same name in the module can lose to CUDA's in overload resolution.
+    private static readonly HashSet<string> MathNames = new(
+        (
+            "acos acosh asin asinh atan atan2 atanh cbrt ceil copysign cos cosh cospi cyl_bessel_i0 cyl_bessel_i1 " +
+            "erf erfc erfcinv erfcx erfinv exp exp10 exp2 expm1 fabs fdim floor fma fmax fmin fmod frexp gamma hypot " +
+            "ilogb isfinite isinf isnan j0 j1 jn ldexp lgamma llrint llround log log10 log1p log2 logb lrint lround " +
+            "modf nan nearbyint nextafter norm3d norm4d normcdf normcdfinv pow powi rcbrt remainder remquo rhypot " +
+            "rint rnorm3d rnorm4d round rsqrt scalbln scalbn signbit sin sincos sincospi sinh sinpi sqrt tan tanh " +
+            "tgamma trunc y0 y1 yn"
+        ).Split(' '),
+        StringComparer.Ordinal);
+
+    // Integer functions and classification macros, which have no float form with an "f".
+    private static readonly HashSet<string> OtherMathNames = new(
+        (
+            "abs div drem finite fpclassify isgreater isgreaterequal isless islessequal islessgreater isnormal " +
+            "isunordered labs ldiv llabs lldiv llmax llmin max min significand ullmax ullmin umax umin"
+        ).Split(' '),
+        StringComparer.Ordinal);
+
+    public static bool IsCudaMathName(string name) =>
+        MathNames.Contains(name) ||
+        OtherMathNames.Contains(name) ||
+        (name.EndsWith('f') && MathNames.Contains(name[..^1]));
+
     // CUDA's own name, which only a declaration of CUDA's function takes.
     public static bool IsForExternalDeclarationsOnly(string name) =>
         string.Equals(name, "asin", StringComparison.Ordinal);

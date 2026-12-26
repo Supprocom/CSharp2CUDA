@@ -49,6 +49,16 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
 
         try
         {
+            // As in earlier 0.3 releases a value that is not a boolean reads as false; the warning names it.
+            var requested = GetProperty(globalOptions, EntireProjectProperty);
+            if (!string.IsNullOrWhiteSpace(requested) && !bool.TryParse(requested, out _))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.UnreadEntireProjectValue,
+                    Location.None,
+                    requested));
+            }
+
             var entireProject = GetBoolean(globalOptions, EntireProjectProperty);
             if (!CudaBuildProperties.TryCreateOptions(
                     globalOptions,
@@ -64,6 +74,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            ReportUnusedProjectOutputPath(context, globalOptions, entireProject);
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
                 return;
             Transpile(
@@ -80,6 +91,21 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 CudaDiagnostics.BuildFailure,
                 Location.None,
                 exception.Message));
+        }
+    }
+
+    private static void ReportUnusedProjectOutputPath(
+        CompilationAnalysisContext context,
+        AnalyzerConfigOptions globalOptions,
+        bool entireProject)
+    {
+        var projectOutputPath = GetProperty(globalOptions, ProjectOutputPathProperty);
+        if (!entireProject && !string.IsNullOrWhiteSpace(projectOutputPath))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                CudaDiagnostics.UnusedProjectOutputPath,
+                Location.None,
+                projectOutputPath));
         }
     }
 

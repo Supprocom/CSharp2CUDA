@@ -4,10 +4,10 @@ internal static class AllCommand
 {
     public const string Usage =
         "all --package-directory <dir> --run-directory <dir> --package-version <version> "
-        + "[--expected-commit <sha>] [--expected-branch <name>]";
+        + "[--expected-commit <sha>]";
 
     private static readonly string[] Required = ["package-directory", "run-directory", "package-version"];
-    private static readonly string[] OptionalNames = ["expected-commit", "expected-branch"];
+    private static readonly string[] OptionalNames = ["expected-commit"];
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -31,11 +31,6 @@ internal static class AllCommand
         {
             packageArgs.Add("--expected-commit");
             packageArgs.Add(commit);
-        }
-        if (Options.Optional(values, "expected-branch") is { } branch)
-        {
-            packageArgs.Add("--expected-branch");
-            packageArgs.Add(branch);
         }
 
         string[] toolArgs =

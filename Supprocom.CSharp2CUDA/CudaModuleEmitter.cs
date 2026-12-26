@@ -46,7 +46,7 @@ internal sealed class CudaModuleEmitter(
             sections.Add(EmitFunction(function));
 
         // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
-        AddHelpers(sections, structures, functions);
+        AddHelpersAndHeaders(sections, functions, structures);
 
         var source = string.Join(
             options.NewLine + options.NewLine,
@@ -62,10 +62,10 @@ internal sealed class CudaModuleEmitter(
         return new CudaModuleEmission(source, entryPoints, sourceMap, manifest);
     }
 
-    private void AddHelpers(
+    private void AddHelpersAndHeaders(
         List<CudaModuleSection> sections,
-        CudaStructPlan[] structures,
-        CudaFunctionPlan[] functions)
+        CudaFunctionPlan[] functions,
+        CudaStructPlan[] structures)
     {
         var helpers = new List<CudaModuleSection>();
         if (functions.Length > 0)
@@ -82,6 +82,8 @@ internal sealed class CudaModuleEmitter(
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayViewTypes)));
         if (plan.UsesInlineArrayIndex)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(InlineArrayIndex)));
+        if (plan.UsesArrayRows)
+            helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(ArrayRowHelper)));
         if (structures.Any(EmitsOffsetAssertions))
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(OffsetOfMacro)));
         if (plan.UsesVolatileMappedMemory)
@@ -89,6 +91,20 @@ internal sealed class CudaModuleEmitter(
         if (plan.UsesGlobalTimer)
             helpers.Add(CudaModuleSection.Raw(NormalizeNewLines(GlobalTimerIntrinsic)));
         sections.InsertRange(0, helpers);
+        AddConditionalHeaders(sections);
+    }
+
+    private void AddConditionalHeaders(List<CudaModuleSection> sections)
+    {
+        var headers = new List<CudaModuleSection>();
+        if (plan.UsesHalfHeader)
+            headers.Add(CudaModuleSection.Raw("#include <cuda_fp16.h>"));
+        if (plan.UsesBFloat16Header)
+            headers.Add(CudaModuleSection.Raw("#include <cuda_bf16.h>"));
+        if (plan.UsesCudaAtomicHeader)
+            headers.Add(CudaModuleSection.Raw("#include <cuda/atomic>"));
+        if (headers.Count > 0)
+            sections.InsertRange(0, headers);
     }
 
     private void AddMathHelpers(List<CudaModuleSection> helpers)
@@ -616,6 +632,15 @@ internal sealed class CudaModuleEmitter(
         text.Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace('\r', '\n')
             .Replace("\n", options.NewLine, StringComparison.Ordinal);
+
+    private const string ArrayRowHelper = """
+        template<typename T, int N>
+        static __device__ __forceinline__ bool csharp2cuda_points_into(const void* address, const T (&row)[N])
+        {
+            return (unsigned long long)address >= (unsigned long long)row &&
+                (unsigned long long)address < (unsigned long long)(row + N);
+        }
+        """;
 
     private const string OffsetOfMacro = """
         #ifndef CSHARP2CUDA_OFFSETOF

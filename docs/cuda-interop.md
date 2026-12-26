@@ -120,6 +120,34 @@ External names and layouts are ABI commitments. Device-internal tuples,
 record structs, array/span views, and reference parameters cannot
 cross this boundary.
 
+## Supprocom.CSharp2CUDA.Emulation interop
+
+CSharp2CUDA recognizes `Supprocom.CSharp2CUDA.Emulation` members purely from
+their metadata (`[CudaName]` and namespace), with no assembly dependency on the
+emulation package and no compiler flags emitted (class-level `[CudaName("-ftz=...")]`
+attributes on `CudaFloat` and `CudaFloatFtz` are ignored). Built-in vector types,
+`dim3`, `CLong`/`CULong` (`long`/`unsigned long`), `nint`/`nuint`
+(`ptrdiff_t`/`size_t`), `Half`/`Half2`, `BFloat16`/`BFloat16x2`,
+`CudaAtomicRef<T>`, thread/grid properties (`threadIdx`, `blockIdx`, `blockDim`,
+`gridDim`, `warpSize`), and `[CudaName]` `const int` fields (`__NV_ATOMIC_*`,
+`__NV_THREAD_SCOPE_*`) map directly to their CUDA spellings without emitting
+duplicate struct definitions. `#include <cuda_fp16.h>`, `#include <cuda_bf16.h>`,
+and `#include <cuda/atomic>` are emitted only when a module uses the
+corresponding type. Generic `[CudaName]` calls cover `CudaCalls`, `CudaFloat`,
+`CudaFloatFtz` (including cache-hint loads/stores, `__trap`, `CLong`/`CULong`
+overloads, packed SIMD `__v*`, 128-bit generic `atomicExch<T>`/`atomicCAS<T>`,
+`Half`/`BFloat16` conversions and atomics, `__nv_atomic_*` built-ins,
+address-space predicates/conversions, and compiler hints), plus the special
+forms `launch`, `shared<T>`, `sharedArray<T>`, `sharedDynamic<T>` (emitted with
+view length `2147483647` / `INT_MAX` because CUDA does not expose the
+launch-time byte count to device code; non-negative indexing and slicing work
+without trapping on length `0`, `Length` reports `2147483647` rather than the
+runtime element count, and `CopyTo` requires slicing to the runtime count
+first), `volatileLoad`/`volatileStore`, and `CudaAtomicRef<T>` with
+compile-time scope and memory-order constants. Local-memory atomics (`CS2CUDA005`) and writes
+through read-only memory (`CS2CUDA031`) are enforced on these calls just as on
+`Cuda.*`.
+
 ## Runtime responsibility
 
 CSharp2CUDA ends at deterministic `.cu` source. It does not invoke NVCC or

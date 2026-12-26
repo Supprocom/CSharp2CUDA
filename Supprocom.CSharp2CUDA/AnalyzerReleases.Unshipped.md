@@ -22,4 +22,7 @@ CS2CUDA047 | Supprocom.CSharp2CUDA | Error | Reports an external with no definit
 CS2CUDA048 | Supprocom.CSharp2CUDA | Error | Reports a baked [CudaParameter] with neither a specialization value nor a constant initializer.
 CS2CUDA049 | Supprocom.CSharp2CUDA | Error | Reports a specialization, runtime parameter or entry point name option that does not match a parameter or kernel, or whose value has the wrong type.
 CS2CUDA050 | Supprocom.CSharp2CUDA | Error | Reports a runtime-mode [CudaParameter] used where a compile-time constant is required.
+CS2CUDA051 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDA value that is not a boolean and is read as false.
 CS2CUDA061 | Supprocom.CSharp2CUDA | Error | Reports a method that has no CUDA translation.
+CS2CUDA063 | Supprocom.CSharp2CUDA | Warning | Reports a TranspileToCUDAOutputPath that is not used.
+CS2CUDA064 | Supprocom.CSharp2CUDA | Error | Reports an address of a member that is not aligned for CUDA.
