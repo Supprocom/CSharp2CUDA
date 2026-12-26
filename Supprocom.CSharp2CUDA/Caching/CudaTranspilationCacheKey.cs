@@ -13,13 +13,23 @@ namespace Supprocom.CSharp2CUDA;
 
 internal static class CudaTranspilationCacheKey
 {
-    private const string SchemaId = "supprocom-csharp2cuda-cache-v1";
+    private const string SchemaId = "supprocom-csharp2cuda-cache-v2";
     private const int MaxFileHashEntries = 1024;
+
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
+    private static readonly string? RuntimeDirectory =
+        GetNormalizedDirectory(typeof(object).Assembly.Location);
+    private static readonly string RuntimeCoreLibMvid =
+        typeof(object).Assembly.ManifestModule.ModuleVersionId.ToString("N", CultureInfo.InvariantCulture);
 
     private static readonly Lazy<string> TranspilerIdentity =
         new(ComputeTranspilerIdentity, LazyThreadSafetyMode.ExecutionAndPublication);
 
     private static readonly ConcurrentDictionary<FileIdentityKey, string> FileHashCache = new();
+
+    internal readonly record struct SourceInput(string Path, SourceText Text);
 
     public static bool TryCompute(
         CSharpCompilation compilation,
@@ -44,6 +54,35 @@ internal static class CudaTranspilationCacheKey
         if (!TryAppendSyntaxTrees(hash, compilation.SyntaxTrees))
             return false;
 
+        key = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return true;
+    }
+
+    public static bool TryComputeForSources(
+        IReadOnlyList<SourceInput> sources,
+        CSharpParseOptions parseOptions,
+        string assemblyName,
+        CSharpCompilationOptions compilationOptions,
+        IReadOnlyList<string> referencePaths,
+        CudaTranspilationOptions options,
+        out string key)
+    {
+        key = string.Empty;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendString(hash, SchemaId);
+        AppendString(hash, TranspilerIdentity.Value);
+        AppendString(hash, typeof(object).Assembly.ImageRuntimeVersion);
+
+        if (!TryAppendTranspilationOptions(hash, options))
+            return false;
+
+        if (!TryAppendCompilationOptions(hash, assemblyName, compilationOptions))
+            return false;
+
+        if (!TryAppendReferencePaths(hash, referencePaths))
+            return false;
+
+        AppendSourceInputs(hash, sources, parseOptions);
         key = Convert.ToHexStringLower(hash.GetHashAndReset());
         return true;
     }
@@ -296,18 +335,49 @@ internal static class CudaTranspilationCacheKey
         {
             if (reference is not PortableExecutableReference peReference ||
                 string.IsNullOrWhiteSpace(peReference.FilePath) ||
-                !TryHashFile(peReference.FilePath, out var contentHash))
+                !TryGetReferenceIdentity(peReference.FilePath, out var identity))
             {
                 return false;
             }
             var aliases = FormatSortedAliases(peReference.Properties.Aliases);
             entries.Add(new ReferenceKeyEntry(
-                contentHash,
+                identity,
                 (int)peReference.Properties.Kind,
                 peReference.Properties.EmbedInteropTypes,
                 aliases));
         }
 
+        AppendSortedReferenceEntries(hash, entries);
+        return true;
+    }
+
+    private static bool TryAppendReferencePaths(
+        IncrementalHash hash,
+        IReadOnlyList<string> referencePaths)
+    {
+        var entries = new List<ReferenceKeyEntry>(referencePaths.Count);
+        foreach (var referencePath in referencePaths)
+        {
+            if (string.IsNullOrWhiteSpace(referencePath) ||
+                !TryGetReferenceIdentity(referencePath, out var identity))
+            {
+                return false;
+            }
+            entries.Add(new ReferenceKeyEntry(
+                identity,
+                (int)MetadataImageKind.Assembly,
+                false,
+                string.Empty));
+        }
+
+        AppendSortedReferenceEntries(hash, entries);
+        return true;
+    }
+
+    private static void AppendSortedReferenceEntries(
+        IncrementalHash hash,
+        List<ReferenceKeyEntry> entries)
+    {
         entries.Sort(CompareReferenceEntries);
         AppendInt32(hash, entries.Count);
         foreach (ref readonly var entry in CollectionsMarshal.AsSpan(entries))
@@ -317,7 +387,6 @@ internal static class CudaTranspilationCacheKey
             AppendBoolean(hash, entry.EmbedInteropTypes);
             AppendString(hash, entry.Aliases);
         }
-        return true;
     }
 
     private static int CompareReferenceEntries(ReferenceKeyEntry left, ReferenceKeyEntry right)
@@ -365,6 +434,22 @@ internal static class CudaTranspilationCacheKey
             AppendParseOptions(hash, csTree.Options);
         }
         return true;
+    }
+
+    private static void AppendSourceInputs(
+        IncrementalHash hash,
+        IReadOnlyList<SourceInput> sources,
+        CSharpParseOptions parseOptions)
+    {
+        AppendInt32(hash, sources.Count);
+        foreach (var source in sources)
+        {
+            AppendString(hash, source.Path);
+            AppendNullableString(hash, source.Text.Encoding?.WebName);
+            AppendInt32(hash, (int)source.Text.ChecksumAlgorithm);
+            AppendString(hash, ComputeSourceTextSha256(source.Text));
+            AppendParseOptions(hash, parseOptions);
+        }
     }
 
     private static void AppendParseOptions(IncrementalHash hash, CSharpParseOptions parseOptions)
@@ -444,6 +529,54 @@ internal static class CudaTranspilationCacheKey
             buffer[index++] = value;
 
         return Convert.ToHexStringLower(buffer);
+    }
+
+    private static bool TryGetReferenceIdentity(string filePath, out string identity)
+    {
+        identity = string.Empty;
+        try
+        {
+            var fullPath = Path.GetFullPath(filePath);
+            var info = new FileInfo(fullPath);
+            if (!info.Exists)
+                return false;
+
+            if (IsInRuntimeDirectory(fullPath))
+            {
+                identity = string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"rt:{RuntimeCoreLibMvid}:{Path.GetFileName(fullPath)}:{info.Length}:{info.LastWriteTimeUtc.Ticks}");
+                return true;
+            }
+            return TryHashFile(fullPath, out identity);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static string? GetNormalizedDirectory(string? filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            return null;
+        var directory = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        return string.IsNullOrEmpty(directory)
+            ? null
+            : Path.TrimEndingDirectorySeparator(directory);
+    }
+
+    private static bool IsInRuntimeDirectory(string fullPath)
+    {
+        if (RuntimeDirectory is null)
+            return false;
+        var directory = Path.GetDirectoryName(fullPath);
+        return !string.IsNullOrEmpty(directory) &&
+            PathComparer.Equals(Path.TrimEndingDirectorySeparator(directory), RuntimeDirectory);
     }
 
     private static bool TryHashFile(string filePath, out string hexHash)
