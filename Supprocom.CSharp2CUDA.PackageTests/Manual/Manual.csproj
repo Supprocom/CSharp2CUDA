@@ -20,8 +20,5 @@
              CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Fixtures\InvalidVoidInlineArray.cs"
              CopyToOutputDirectory="PreserveNewest" />
-    <None Remove="Fixtures\ExternalDispatchSourceMap.json" />
-    <Content Include="Fixtures\ExternalDispatchSourceMap.json"
-             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

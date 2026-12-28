@@ -116,6 +116,10 @@ public sealed class PortabilityCorpusTests
         Assert.Equal(25, paths.Length);
         return CudaTranspiler.TranspileFiles(
             paths,
+            compilationOptions: new CudaFileCompilationOptions
+            {
+                MetadataReferencePaths = [typeof(CudaTestCompiler).Assembly.Location]
+            },
             options: new CudaTranspilationOptions
             {
                 SourceRoot = corpus,

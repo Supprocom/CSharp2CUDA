@@ -308,8 +308,7 @@ internal sealed class PackageVerifier(RunContext context, string version)
         var source = await ReadAsync(cuda).ConfigureAwait(false);
         Check.That(
             source.Contains("int values[3];", StringComparison.Ordinal)
-            && source.Contains("const volatile int", StringComparison.Ordinal)
-            && source.Contains("volatile int*", StringComparison.Ordinal)
+            && source.Contains("(int volatile*)(", StringComparison.Ordinal)
             && source.Contains("mov.u64 %0, %%globaltimer;", StringComparison.Ordinal)
             && source.Contains("csharp2cuda_global_timer()", StringComparison.Ordinal),
             item.Name,

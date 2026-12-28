@@ -89,7 +89,13 @@ public sealed class CudaTranspilerTests
         TranslatedCatalogs.GetOrAdd(catalog, static name => new(() =>
         {
             var sourcePath = Path.Combine(AppContext.BaseDirectory, "Golden", $"{name}Module.cs");
-            return (CudaTranspiler.TranspileFiles([sourcePath]), CudaTranspiler.TranspileFiles([sourcePath]));
+            var compilationOptions = new CudaFileCompilationOptions
+            {
+                MetadataReferencePaths = [typeof(CudaTestCompiler).Assembly.Location]
+            };
+            return (
+                CudaTranspiler.TranspileFiles([sourcePath], compilationOptions),
+                CudaTranspiler.TranspileFiles([sourcePath], compilationOptions));
         })).Value;
 
     private const string TranspileProducesExactReferenceNumericHelpersSource1 = """

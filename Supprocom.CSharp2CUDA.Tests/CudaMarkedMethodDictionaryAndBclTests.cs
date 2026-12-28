@@ -296,7 +296,7 @@ public sealed class CudaMarkedMethodDictionaryAndBclTests
         Assert.NotNull(entry);
         Assert.Equal(BclResolutionKind.RefusedNonBitExact, entry.ResolutionKind);
         Assert.Contains($"{shortType}.{methodName}", entry.RefusalReason, StringComparison.Ordinal);
-        Assert.Contains($"Cuda.{methodName}", entry.RefusalSuggestion, StringComparison.Ordinal);
+        Assert.Contains("Supprocom.CSharp2CUDA.Functions", entry.RefusalSuggestion, StringComparison.Ordinal);
     }
 
     private static void AssertMethodSymbolResolution(
