@@ -29,8 +29,8 @@ public sealed class CudaOriginalOrCopyTests
     [Theory]
     [InlineData("Shelf s = default; s[^1].Bump(); return 0;", "CS2CUDA005")]
     [InlineData("Shelf s = default; return s[^1].V;", "CS2CUDA005")]
-    [InlineData("C* s = stackalloc C[2]; var v = Cuda.ReadOnlyArray<C>(s, 2); v[0].Bump(); return v[0].V;", "CS2CUDA031")]
-    [InlineData("C x = default, y = default; Cuda.AtomicAdd(ref (a > 0 ? ref x : ref y).V, 1); return x.V;", "CS2CUDA005")]
+    [InlineData("C* s = stackalloc C[2]; return Run(s); static int Run([CudaReadOnly] C* v) { v[0].Bump(); return v[0].V; }", "CS2CUDA031")]
+    [InlineData("C x = default, y = default; Supprocom.CSharp2CUDA.Functions.CudaCalls.atomicAdd(ref (a > 0 ? ref x : ref y).V, 1); return x.V;", "CS2CUDA005")]
     public void TranspileRefuses(string body, string id)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
@@ -214,6 +214,7 @@ public sealed class CudaOriginalOrCopyTests
 
     private const string ModuleTemplate = """
         using System;
+        using System.Runtime.CompilerServices;
         using Supprocom.CSharp2CUDA;
 
         internal struct C
@@ -251,9 +252,15 @@ public sealed class CudaOriginalOrCopyTests
             public readonly O O;
         }
 
-        internal unsafe struct Slots
+        [InlineArray(2)]
+        internal struct CSlots
         {
-            [CudaInlineArray(2)] public C* Items;
+            private C _element0;
+        }
+
+        internal struct Slots
+        {
+            public CSlots Items;
         }
 
         internal unsafe struct Handle

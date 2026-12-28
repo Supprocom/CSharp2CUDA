@@ -11,6 +11,7 @@ public sealed class CudaPortableProfileExpansionTests
         const string source = """
             using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             internal static class ExistingAlgorithm
             {
@@ -27,7 +28,7 @@ public sealed class CudaPortableProfileExpansionTests
                 [CudaGlobal(Name = "apply_values")]
                 private static void Kernel(float* input, float* output, int count, float scale)
                 {
-                    int index = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                    int index = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
                     if (index < count)
                         output[index] = ExistingAlgorithm.Apply(input[index], scale);
                 }
@@ -314,7 +315,7 @@ public sealed class CudaPortableProfileExpansionTests
                 [CudaGlobal]
                 private static void Run(int* values, int count, int* output)
                 {
-                    int[] view = Cuda.Array(values, count);
+                    int[] view = [values[0], values[1], values[2], values[3]];
                     output[0] = ExistingAlgorithm.UpdateDirect(view);
                     output[1] = ExistingAlgorithm.UpdateTransitive(view);
                     output[2] = ExistingAlgorithm.UpdateLambda(view);
@@ -810,11 +811,12 @@ public sealed class CudaPortableProfileExpansionTests
                 [CudaGlobal]
                 private static void Run(int* values, int count, int replacement, int* output)
                 {
+                    int[] view = [values[0], values[1], values[2], values[3]];
                     output[0] = ExistingAlgorithm.Update(
-                        Cuda.Array(values, count),
+                        view,
                         replacement);
                     output[1] = ExistingAlgorithm.UpdateForwarded(
-                        Cuda.Array(values, count),
+                        view,
                         replacement);
                 }
             }
@@ -861,8 +863,11 @@ public sealed class CudaPortableProfileExpansionTests
             internal static unsafe class RangeAdapter
             {
                 [CudaGlobal]
-                private static void Run(int* values, int count, int* output) =>
-                    output[0] = ExistingAlgorithm.First(Cuda.Array(values, count));
+                private static void Run(int* values, int count, int* output)
+                {
+                    int[] view = [values[0], values[1], values[2], values[3]];
+                    output[0] = ExistingAlgorithm.First(view);
+                }
             }
             """;
 
@@ -878,8 +883,11 @@ public sealed class CudaPortableProfileExpansionTests
             internal static unsafe class RangeAdapter
             {
                 [CudaGlobal]
-                private static void Run(int* values, int count, int* output) =>
-                    output[0] = ExistingAlgorithm.Slice(Cuda.Array(values, count))[0];
+                private static void Run(int* values, int count, int* output)
+                {
+                    int[] view = [values[0], values[1], values[2], values[3]];
+                    output[0] = ExistingAlgorithm.Slice(view)[0];
+                }
             }
             """;
 
@@ -900,8 +908,11 @@ public sealed class CudaPortableProfileExpansionTests
             internal static unsafe class RangeAdapter
             {
                 [CudaGlobal]
-                private static void Run(int* values, int count, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(Cuda.Array(values, count));
+                private static void Run(int* values, int count, int* output)
+                {
+                    int[] view = [values[0], values[1], values[2], values[3]];
+                    output[0] = ExistingAlgorithm.Calculate(view);
+                }
             }
             """;
 
@@ -1364,10 +1375,10 @@ public sealed class CudaPortableProfileExpansionTests
             internal static unsafe class RangeOrderAdapter
             {
                 [CudaDevice(Name = "view_once")]
-                private static Span<int> View(int[] values, ref int order)
+                private static Span<int> View(Span<int> values, ref int order)
                 {
                     order = order * 10 + 1;
-                    return values.AsSpan();
+                    return values;
                 }
 
                 [CudaDevice(Name = "endpoint_once")]
@@ -1381,7 +1392,7 @@ public sealed class CudaPortableProfileExpansionTests
                 private static void Run(int* values, int count, int* output)
                 {
                     int order = 0;
-                    Span<int> range = View(Cuda.Array(values, count), ref order)[
+                    Span<int> range = View(new Span<int>(values, count), ref order)[
                         Endpoint(ref order, 2)..^Endpoint(ref order, 3)];
                     output[0] = order + range.Length;
                 }
@@ -1559,7 +1570,7 @@ public sealed class CudaPortableProfileExpansionTests
             {
                 [CudaGlobal]
                 private static void Run(int* values, int count) =>
-                    ExistingAlgorithm.Reverse(Cuda.Array(values, count));
+                    ExistingAlgorithm.Reverse(new Span<int>(values, count));
             }
             """;
 

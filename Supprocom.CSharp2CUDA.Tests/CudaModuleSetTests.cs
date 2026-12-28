@@ -93,8 +93,8 @@ public sealed class CudaModuleSetTests
     [Fact]
     public void DifferingInlineArrayLengthCollides()
     {
-        const string one = "        [CudaInlineArray(4)] public int* Items;";
-        const string two = "        [CudaInlineArray(8)] public int* Items;";
+        const string one = "        public fixed int Items[4];";
+        const string two = "        public fixed int Items[8];";
         var result = Set(null, StructUnit("A", one), StructUnit("B", two));
 
         Assert.Contains(result.Diagnostics, d => string.Equals(d.Id, "CS2CUDA011", StringComparison.Ordinal));
@@ -262,7 +262,7 @@ public sealed class CudaModuleSetTests
     {
         var result = Set(
             null,
-            StructUnit("A", "        [CudaInlineArray(3)] public int* Items;"),
+            StructUnit("A", "        public fixed int Items[3];"),
             StructUnit("B", "        public int* Items;", external: true));
 
         Assert.True(result.Succeeded, Ids(result));
@@ -274,7 +274,7 @@ public sealed class CudaModuleSetTests
     {
         var result = Set(
             null,
-            StructUnit("A", "        [CudaInlineArray(3)] public int* Items;"),
+            StructUnit("A", "        public fixed int Items[3];"),
             StructUnit("B", "        public float* Items;", external: true));
 
         var collision = Only(result, "CS2CUDA011");

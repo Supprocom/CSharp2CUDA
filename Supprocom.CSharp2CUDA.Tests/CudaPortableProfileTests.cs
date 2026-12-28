@@ -12,11 +12,13 @@ public sealed class CudaPortableProfileTests
     public void TranspileFollowsOrdinaryArrayAlgorithm()
     {
         const string source = """
+            using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             internal static class ExistingAlgorithm
             {
-                public static double Sum(double[] values)
+                public static double Sum(ReadOnlySpan<double> values)
                 {
                     double result = 0.0;
                     for (int index = 0; index < values.Length; index++)
@@ -31,8 +33,8 @@ public sealed class CudaPortableProfileTests
                 [CudaGlobal(Name = "sum_values")]
                 private static void Run(double* values, int count, double* output)
                 {
-                    if (Cuda.BlockIdx.X == 0 && Cuda.ThreadIdx.X == 0)
-                        output[0] = ExistingAlgorithm.Sum(Cuda.ReadOnlyArray(values, count));
+                    if (blockIdx.x == 0 && threadIdx.x == 0)
+                        output[0] = ExistingAlgorithm.Sum(new ReadOnlySpan<double>(values, count));
                 }
             }
             """;
@@ -45,40 +47,22 @@ public sealed class CudaPortableProfileTests
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(".get_length()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_readonly_array_view<double>(values, count, (values == nullptr))",
+        Assert.Contains("csharp2cuda_readonly_array_view<double>((double*)(((void*)(values))), count)",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains("ExistingAlgorithm_Sum_", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ArrayViewContractsRejectManagedExecution()
-    {
-        Assert.Throws<InvalidOperationException>(() => InvokeArray());
-        Assert.Throws<InvalidOperationException>(() => InvokeReadOnlyArray());
-
-        static unsafe double[] InvokeArray()
-        {
-            double value = 1.0;
-            return Cuda.Array(&value, 1);
-        }
-
-        static unsafe double[] InvokeReadOnlyArray()
-        {
-            double value = 1.0;
-            return Cuda.ReadOnlyArray(&value, 1);
-        }
-    }
-
-    [Fact]
     public void TranspileRejectsWriteThroughReadOnlyArrayView()
     {
         const string source = """
+            using System;
             using Supprocom.CSharp2CUDA;
 
             internal static class ExistingAlgorithm
             {
-                public static void Clear(int[] values)
+                public static void Clear(Span<int> values)
                 {
                     values[0] = 0;
                 }
@@ -88,9 +72,9 @@ public sealed class CudaPortableProfileTests
             internal static unsafe class ArrayAdapter
             {
                 [CudaGlobal]
-                private static void Run(int* values, int count)
+                private static void Run([CudaReadOnly] int* values, int count)
                 {
-                    ExistingAlgorithm.Clear(Cuda.ReadOnlyArray(values, count));
+                    ExistingAlgorithm.Clear(new Span<int>(values, count));
                 }
             }
             """;
@@ -106,11 +90,12 @@ public sealed class CudaPortableProfileTests
     public void TranspileAllowsWriteThroughWritableArrayView()
     {
         const string source = """
+            using System;
             using Supprocom.CSharp2CUDA;
 
             internal static class ExistingAlgorithm
             {
-                public static void Clear(int[] values)
+                public static void Clear(Span<int> values)
                 {
                     values[0] = 0;
                 }
@@ -122,7 +107,7 @@ public sealed class CudaPortableProfileTests
                 [CudaGlobal]
                 private static void Run(int* values, int count)
                 {
-                    ExistingAlgorithm.Clear(Cuda.Array(values, count));
+                    ExistingAlgorithm.Clear(new Span<int>(values, count));
                 }
             }
             """;
@@ -274,8 +259,8 @@ public sealed class CudaPortableProfileTests
                 [CudaGlobal]
                 private static void Run(int* input, double* output)
                 {
-                    int first = ExistingAlgorithm.ReadFirst(Cuda.ReadOnlyArray(input, 1));
-                    ExistingAlgorithm.Scale(Cuda.Array(output, 1), first);
+                    int first = ExistingAlgorithm.ReadFirst(new ReadOnlySpan<int>(input, 1));
+                    ExistingAlgorithm.Scale(new Span<double>(output, 1), first);
                 }
             }
             """;
@@ -339,7 +324,8 @@ public sealed class CudaPortableProfileTests
                 [CudaGlobal]
                 private static void Run(int* values, int count, int* output)
                 {
-                    output[0] = ExistingAlgorithm.Sum(Cuda.ReadOnlyArray(values, count));
+                    int[] view = [values[0], values[1], values[2], values[3]];
+                    output[0] = ExistingAlgorithm.Sum(view);
                 }
             }
             """;
@@ -1389,6 +1375,7 @@ public sealed class CudaPortableProfileTests
     private const string PointerMemberStructs = """
         using System.Runtime.InteropServices;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [StructLayout(LayoutKind.Explicit, Size = 8)]
         public struct ArrowInnerExplicit
@@ -1561,7 +1548,7 @@ public sealed class CudaPortableProfileTests
                         [CudaGlobal(Name = "k_{{name}}_{{type}}")]
                         static void K_{{name}}_{{type}}(int* input, long* output, byte* memory, int n)
                         {
-                            int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                            int i = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
                             if (i < n) output[i] = Case_{{name}}_{{type}}(({{type}}*)(memory + i * 192), input[i]);
                         }
 
@@ -1765,7 +1752,7 @@ public sealed class CudaPortableProfileTests
                     [CudaGlobal(Name = "k_{{type}}")]
                     static void K_{{type}}(int* input, long* output, byte* memory, int n)
                     {
-                        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                        int i = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
                         if (i < n) output[i] = Case_{{type}}(({{type}}*)(memory + i * 192), input[i]);
                     }
 

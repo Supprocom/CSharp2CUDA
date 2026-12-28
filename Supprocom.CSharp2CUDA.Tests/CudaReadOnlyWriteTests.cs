@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Memory reached through a [CudaReadOnly] parameter, Cuda.ReadOnly, Cuda.ReadOnlyArray or a ReadOnlySpan is not
+// Memory reached through a [CudaReadOnly] parameter or a ReadOnlySpan is not
 // written and does not become a writable pointer or span.
 public sealed class CudaReadOnlyWriteTests
 {
@@ -32,8 +32,8 @@ public sealed class CudaReadOnlyWriteTests
         "int* p = result; p = input; result[0] = p[0];",
         "int* p = &input[0]; p[0] = 1;",
         "int* p = input; p = result; p[0] = 1;",
-        "Cuda.AtomicAdd(ref ((int*)(byte*)input)[0], 1);",
-        "Cuda.VolatileStore((int*)(byte*)input, 1);",
+        "Supprocom.CSharp2CUDA.Functions.CudaCalls.atomicAdd(ref ((int*)(byte*)input)[0], 1);",
+        "System.Threading.Volatile.Write(ref ((int*)(byte*)input)[0], 1);",
         "Write((byte*)input); static void Write(byte* p) => p[0] = 1;",
         "Outer((byte*)input); static void Outer(byte* p) => Inner(p + 1); static void Inner(byte* p) => *p = 1;",
         "ref int r = ref ((int*)(byte*)input)[0]; r = 1;",
@@ -44,10 +44,10 @@ public sealed class CudaReadOnlyWriteTests
         "Holder h = default; h.P = (int*)(byte*)input; h.Put();",
         "((Holder*)(byte*)input)->X = 1;",
         "int* p = (int*)(byte*)input; void Put() => p[0] = 1; Put();",
-        "int* q = Cuda.ReadOnly(result); q[0] = 1;",
-        "Write(Cuda.ReadOnly(result)); static void Write(int* p) => p[0] = 1;",
-        "var v = Cuda.ReadOnlyArray(result, 4); v[0] = 1;",
-        "var v = Cuda.ReadOnlyArray(result, 4); var s = v.AsSpan(); s[0] = 1;",
+        "Run(result); static void Run([CudaReadOnly] int* q) { q[0] = 1; }",
+        "Run(result); static void Run([CudaReadOnly] int* q) => Write(q); static void Write(int* p) => p[0] = 1;",
+        "Run(result); static void Run([CudaReadOnly] int* q) { var s = new Span<int>(q, 4); s[0] = 1; }",
+        "Run(result); static void Run([CudaReadOnly] int* q) { var s = new Span<int>(q, 4).Slice(1); s[0] = 1; }",
         "new Span<int>((int*)(byte*)input, 4).Clear();",
         "new Span<int>((int*)(byte*)input, 4).Fill(1);",
         "new Span<int>(result, 4).CopyTo(new Span<int>((int*)(byte*)input, 4));",
@@ -79,7 +79,7 @@ public sealed class CudaReadOnlyWriteTests
         { "cast_passed_on_and_only_read", "result[0] = Read((byte*)input); static int Read(byte* p) => p[0];" },
         { "value_copied_and_changed", "int v = input[0]; v++; result[0] = v;" },
         { "pointer_bound_again_before_the_write", "int* p = (int*)(byte*)input; p = result; p[0] = 1;" },
-        { "write_beside_a_read_only_view_of_the_same_memory", "int* q = Cuda.ReadOnly(result); result[1] = q[0]; result[0] = 2;" },
+        { "write_beside_a_read_only_view_of_the_same_memory", "Run(result, result); static void Run([CudaReadOnly] int* q, int* w) { w[1] = q[0]; w[0] = 2; }" },
         { "write_beside_a_read_only_span_of_the_same_memory", "ReadOnlySpan<int> t = new ReadOnlySpan<int>(result, 4); result[0] = t[1]; result[1] = 3;" },
         { "read_only_span_copied_to_a_writable_one", "new ReadOnlySpan<int>(result, 4).CopyTo(new Span<int>(result + 4, 4));" },
         { "struct_copied_from_read_only_memory_and_changed", "Holder h = *(Holder*)(byte*)input; h.Set(); result[0] = h.X;" },

@@ -248,16 +248,23 @@ public sealed class CudaPhase2BonusLanguageTests
     [Fact]
     public void UnsafeAddIntoAtomicAddOnStackAllocIsRefused()
     {
-        var result = Transpile("""
-            [CudaDevice]
-            static int Bad()
+        var result = CudaTestCompiler.Transpile("""
+            using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
+
+            [TranspileToCUDA]
+            internal static class M
             {
-                System.Span<int> a = stackalloc int[2];
-                ref int r = ref System.Runtime.CompilerServices.Unsafe.Add(ref a[0], 1);
-                return Cuda.AtomicAdd(ref r, 1);
+                [CudaDevice]
+                static int Bad()
+                {
+                    System.Span<int> a = stackalloc int[2];
+                    ref int r = ref System.Runtime.CompilerServices.Unsafe.Add(ref a[0], 1);
+                    return atomicAdd(ref r, 1);
+                }
             }
-            """);
-        Assert.False(result.Succeeded);
+            """, new CudaTranspilationOptions { EmitLineDirectives = false });
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
     [Fact]
