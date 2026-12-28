@@ -27,6 +27,10 @@ Only a CUDA root needs an attribute. A reachable ordinary method remains
 callable on the CPU and becomes a `__device__` helper in the generated module.
 
 ```csharp
+using System;
+using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
+
 internal static class Statistics
 {
     public static int ClampSample(int value, int maximum = 255) =>
@@ -39,7 +43,7 @@ internal static unsafe class StatisticsGpu
     [CudaGlobal(Name = "clamp_samples")]
     private static void Kernel(int* input, int* output, int count)
     {
-        int index = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int index = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (index < count)
             output[index] = Statistics.ClampSample(input[index]);
     }

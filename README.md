@@ -18,6 +18,7 @@ entry point and its pointer-based launch boundary.
 ```csharp
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static class ExistingAlgorithm
 {
@@ -34,7 +35,7 @@ internal static unsafe class ApplyOnGpu
     [CudaGlobal(Name = "apply_values")]
     private static void Kernel(float* input, float* output, int count, float scale)
     {
-        int index = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int index = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (index < count)
             output[index] = ExistingAlgorithm.Apply(input[index], scale);
     }

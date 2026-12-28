@@ -1,46 +1,40 @@
 # CUDA interop
 
 Most reusable algorithms should stay ordinary C#. Put CUDA-specific details in
-a thin adapter or in small, explicit interop helpers. The `Cuda` type gives
-Roslyn typed markers that CSharp2CUDA replaces during source emission.
+a thin adapter or in small, explicit interop helpers using plain C#,
+`Supprocom.CSharp2CUDA` attributes, and `Supprocom.CSharp2CUDA.Functions`.
 
 ## Threads, synchronization, and atomics
 
-Use `Cuda.ThreadIdx`, `Cuda.BlockIdx`, `Cuda.BlockDim`, and `Cuda.GridDim` for
-launch coordinates. `Cuda.SyncThreads()` emits a block barrier;
-`Cuda.SyncWarp(mask)` emits a warp barrier and requires a nonzero compile-time
-mask. `Cuda.ShuffleDownSync` requires a compile-time width from 1 through 32.
-
-Typed atomic add, exchange, compare-exchange, XOR, and minimum operations are
-available for supported `int`, `uint`, `long`, and `ulong` locations. Use
-`Cuda.ThreadFence()` for device publication and `Cuda.ThreadFenceSystem()`
-before publishing a mapped-host checkpoint.
+Use `Supprocom.CSharp2CUDA.Functions` (`using static Supprocom.CSharp2CUDA.Functions.CudaCalls;`)
+for CUDA built-in coordinates, barriers, warp operations, and atomics:
+- Coordinates: `threadIdx`, `blockIdx`, `blockDim`, and `gridDim` (`uint` fields; cast to `(int)` where needed).
+- Barriers and warp operations: `__syncthreads()`, `__syncwarp()`, `__syncwarp(mask)`, `__shfl_down_sync(...)`, `__threadfence()`, `__threadfence_system()`, and `__nanosleep(ns)`.
+- Atomics: `atomicAdd`, `atomicExch`, `atomicCAS`, `atomicXor`, and `atomicMin`. For signed 64-bit locations where CUDA provides only an unsigned overload, cast through `ulong` (for example `(long)atomicAdd(ref *(ulong*)&loc, 1ul)`).
 
 An atomic needs global or shared memory. The translator follows each address
 through variables, pointer arithmetic, spans, members and calls, and refuses
 with `CS2CUDA005` an atomic that can reach a thread's own memory on any path:
 `stackalloc`, a local variable or array, or a parameter passed by value.
 
-Mapped-memory polling uses the typed `Cuda.VolatileLoad` and
-`Cuda.VolatileStore` methods. Their offsets count bytes. `Cuda.NanoSleep` can
-back off a polling loop, and `Cuda.GlobalTimer()` reads `%globaltimer` as an
-`ulong`.
+Mapped-memory polling uses `Volatile.Read` and `Volatile.Write` from
+`System.Threading`, with `__nanosleep` for backoff. `Cuda.GlobalTimer()` reads
+`%globaltimer` as an `ulong`.
 
 ## Shared, dynamic, constant, and inline storage
 
-Shared storage is declared through typed local initializers in a kernel:
+Shared storage is declared through `Supprocom.CSharp2CUDA.Functions` helpers in a kernel:
 
 ```csharp
-int ready = Cuda.Shared<int>();
-int* lanes = Cuda.SharedArray<int>(8);
-byte* bytes = Cuda.DynamicSharedBytes(8);
-double* totals = Cuda.DynamicSharedView<double>(bytes, 0UL);
-int* counts = Cuda.DynamicSharedView<int>(bytes, 16UL);
+ref int ready = ref shared<int>("ready_slot");
+Span<int> lanes = sharedArray<int>("lane_buf", 8);
+Span<double> totals = sharedDynamic<double>();
 ```
 
-`Cuda.SharedArray` needs a positive compile-time length. Dynamic alignment must
-be 1, 2, 4, 8, or 16; dynamic-view offsets count elements of the requested
-type.
+`sharedArray` needs a positive compile-time length, and the name passed to
+`shared` or `sharedArray` must not match a local variable or parameter name
+(`CS2CUDA010`). `sharedDynamic<T>()` exposes `extern __shared__` storage as a
+`Span<T>`.
 
 `[CudaConstant]` on a static read-only `int[]` emits constant storage from a
 nonempty compile-time initializer:
@@ -53,27 +47,24 @@ private static readonly int[] Thresholds = [2, 4, 8, 16];
 Constant storage is deeply read-only. Writes, mutations, and atomics are
 diagnosed before emission.
 
-`[CudaInlineArray(length)]` on a supported pointer field emits exact fixed
-storage in a CUDA structure:
+Use a C# `fixed` buffer field in an `unsafe struct` for exact fixed storage in
+a CUDA structure:
 
 ```csharp
 public unsafe struct EvolutionNode
 {
-    [CudaInlineArray(3)]
-    public int* operands;
+    public fixed int operands[3];
 }
 ```
 
-The field remains a pointer in the compile-checked C# declaration and becomes
-`int operands[3]` in CUDA. The element must be a supported primitive or emitted
-structure; nested pointers, enums, external structures, and managed types are
-not valid inline elements.
+The field becomes `int operands[3]` in CUDA. C#'s `[InlineArray(n)]` is also
+supported and emits bounds-checked indexing.
 
 ## Read-only pointers
 
-`[CudaReadOnly]` gives a pointer parameter a deep read-only contract.
-`Cuda.ReadOnly(pointer)` retains that contract in a local expression. The
-compiler rejects any path that turns the read-only memory writable.
+`[CudaReadOnly]` gives a pointer parameter a deep read-only contract. The
+compiler rejects any path that turns the read-only memory writable. Use
+`new ReadOnlySpan<T>(pointer, length)` for local bounded read-only views.
 
 ```csharp
 [CudaDevice]
@@ -143,15 +134,15 @@ the C# body runs instead. Invalid declarations report `CS2CUDA070`.
 
 ## Exact and named math
 
-`Cuda.DoubleAddRoundNearest`, `DoubleSubtractRoundNearest`,
-`DoubleMultiplyRoundNearest`, and `DoubleDivideRoundNearest` emit CUDA
-round-to-nearest intrinsics so the compiler cannot contract an operation
-boundary. Named methods include `Cuda.Log`, `Log1p`, `Sqrt`, `Exp`, `Pow`, and
-`NaN`. `Cuda.FloatingRemainder` supplies floating-point remainder; ordinary `%`
-is reserved for integral operands.
+Standard C# `+`, `-`, `*`, and `/` on `double` emit `__dadd_rn`, `__dsub_rn`,
+`__dmul_rn`, and `__ddiv_rn` so CUDA compilation cannot contract an operation
+boundary. Use standard C# `%` for floating-point remainder (`fmod`/`fmodf`),
+`Math.Sqrt`, `Math.Round`, and `double.NaN`.
 
-`Cuda.Bool`, `Cuda.Int`, and `Cuda.Unsigned` request explicit generated C++
-conversions.
+When you want CUDA's math functions explicitly, use `log`, `log1p`, `exp`,
+`pow`, and `signbit` from `Supprocom.CSharp2CUDA.Functions` (`signbit` returns
+`int`). For pointer-backed views, use `new Span<T>(p, n)` and
+`new ReadOnlySpan<T>(p, n)`.
 
 ## External CUDA declarations
 
@@ -213,7 +204,7 @@ Supported forms:
 `sharedDynamic<T>` is emitted with view length `2147483647` / `INT_MAX`;
 `CopyTo` requires slicing to the runtime count first. Local-memory atomics
 (`CS2CUDA005`) and writes through read-only memory (`CS2CUDA031`) are enforced
-on these calls just as on `Cuda.*`.
+on these calls.
 
 ## Runtime responsibility
 

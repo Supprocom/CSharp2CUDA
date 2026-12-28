@@ -17,20 +17,21 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>csharp2cuda</ToolCommandName>
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
-    <PackageReleaseNotes>Tool:
-- New option --cache-dir keeps results on disk between runs.
-- New command csharp2cuda transpile writes a project's CUDA file and leaves it untouched when nothing changed.
-
-Translator:
-- [TranspileToCUDA] on a static method makes a CUDA kernel of it. Loops whose steps don't depend on each other run on many threads; Cuda.AnyOrder() before a loop says that its steps don't conflict.
-- New warnings for memory faults and data races: CS2CUDA055 to CS2CUDA060. With TreatWarningsAsErrors, each one stops the build.
-- Changed: the generated file refuses to compile with -use_fast_math, -ftz=true, -prec-div=false or -prec-sqrt=false, because its results would differ from C#. CudaTranspilationOptions.RequireExactMathOptions = false turns this off.
-- More of CUDA: restrict pointers, loop unrolling, launch bounds, grid constants, device, managed, constant and tile memory, and inline PTX.
-- More of Supprocom.CSharp2CUDA.Functions: textures, surfaces, FP8, FP6, FP4, __float128, complex numbers, cooperative groups, barriers, pipelines, semaphores, WMMA and tile kernels.
-- More of C#: [MethodImpl], BitConverter, Unsafe, Volatile, CompareTo, System.Numerics interfaces, static abstract members, goto, stackalloc with a size known at run time, UTF-8 literals and static readonly values.
-- [CudaParameter] fields take their value from CudaTranspilationOptions.Specializations at translation.
-- Repeated translations of the same C# with the same options are cached in memory, up to 256 results. CudaTranspilationOptions.Cache changes or disables this.
-- An optional disk cache keeps results between runs: CudaTranspilationCache, or the MSBuild property SupprocomCSharp2CUDACacheDirectory.
+    <PackageReleaseNotes>Translator:
+- Removed: Cuda.ThreadIdx, Cuda.BlockIdx, Cuda.BlockDim, Cuda.GridDim, and CudaDimension. Use threadIdx, blockIdx, blockDim, and gridDim from Supprocom.CSharp2CUDA.Functions (cast to int where needed).
+- Removed: Cuda.SyncThreads, Cuda.SyncWarp, Cuda.ThreadFence, Cuda.ThreadFenceSystem, Cuda.NanoSleep, and Cuda.ShuffleDownSync. Use __syncthreads, __syncwarp, __threadfence, __threadfence_system, __nanosleep, and __shfl_down_sync from Supprocom.CSharp2CUDA.Functions.
+- Removed: Cuda.VolatileLoad, Cuda.VolatileLoadInt32, Cuda.VolatileLoadUInt64, Cuda.VolatileStore, Cuda.VolatileStoreInt32, and Cuda.VolatileStoreUInt64. Use Volatile.Read and Volatile.Write.
+- Removed: Cuda.Shared, Cuda.SharedArray, Cuda.DynamicSharedBytes, and Cuda.DynamicSharedView. Use shared, sharedArray, and sharedDynamic from Supprocom.CSharp2CUDA.Functions.
+- Removed: Cuda.AtomicAdd, Cuda.AtomicExchange, Cuda.AtomicCompareExchange, Cuda.AtomicXor, Cuda.AtomicMin, and CudaInt32. Use atomicAdd, atomicExch, atomicCAS, atomicXor, and atomicMin from Supprocom.CSharp2CUDA.Functions.
+- Removed: Cuda.DoubleAddRoundNearest, Cuda.DoubleSubtractRoundNearest, Cuda.DoubleMultiplyRoundNearest, and Cuda.DoubleDivideRoundNearest. Use +, -, *, and /.
+- Removed: Cuda.FloatingRemainder, Cuda.NearbyInteger, Cuda.Sqrt, and Cuda.NaN. Use %, Math.Round, Math.Sqrt, and double.NaN.
+- Removed: Cuda.Log, Cuda.Log1p, Cuda.Exp, Cuda.Pow, and Cuda.SignBit. Use log, log1p, exp, pow, and signbit from Supprocom.CSharp2CUDA.Functions.
+- Removed: Cuda.Int, Cuda.Bool, Cuda.Unsigned, Cuda.ReadOnly, Cuda.Array, and Cuda.ReadOnlyArray. Use flag ? 1 : 0, x != 0, (ulong)x, [CudaReadOnly], new Span&lt;T&gt;(p, n), and new ReadOnlySpan&lt;T&gt;(p, n).
+- Removed: CudaTranspiler.TranspileFile. Use CudaTranspiler.TranspileFiles([path]).
+- Removed: CudaFileCompilationOptions.AssemblyName, AllowUnsafe, CheckOverflow, Optimize, OutputKind, LanguageVersion, MainTypeName, Nullable, and UseDefaultReferences. Use CudaTranspiler.Transpile(CSharpCompilation) for custom Roslyn compilation settings.
+- Removed: CudaTranspilationOptions.NewLine. Use the default \n line endings.
+- Removed: CudaTranspilationResult.SourceMap and CudaSourceMapEntry. Use CudaTranspilationOptions.EmitLineDirectives.
+- Removed: CudaInlineArrayAttribute. Use a C# fixed buffer field (such as public fixed double v[3]) or [InlineArray(n)].
 
 This version comes with version 4.1 of the Supprocom Commercial License.
 Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
