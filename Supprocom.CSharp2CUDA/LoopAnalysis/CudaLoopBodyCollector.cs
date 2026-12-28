@@ -1160,6 +1160,9 @@ internal sealed class CudaLoopBodyCollector
                 "CopySign" or "FusedMultiplyAdd" or "Sqrt" or "Floor" or "Ceiling" or "Round" or "Truncate";
         }
 
+        if (CudaLoopFunctionsPurity.IsPureFunctionsMethod(method))
+            return true;
+
         return method.ContainingType?.SpecialType == SpecialType.System_Array &&
             string.Equals(method.Name, "GetLength", StringComparison.Ordinal);
     }
