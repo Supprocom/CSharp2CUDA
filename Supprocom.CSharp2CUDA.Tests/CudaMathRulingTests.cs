@@ -55,11 +55,12 @@ public sealed class CudaMathRulingTests
         var arguments = Arguments(type, name);
         var function = Function(type, name);
         var quoted = message.IndexOf("'[CudaExternal]", StringComparison.Ordinal);
-        var declaration = quoted < 0 ? "" : message[(quoted + 1)..message.LastIndexOf('\'')];
-        var call = quoted < 0 ? $"Cuda.{name}({arguments})" : $"{function}({arguments})";
-        var elsewhere = quoted < 0 ? "" : "internal static class Elsewhere { " +
+        Assert.True(quoted >= 0, message);
+        var declaration = message[(quoted + 1)..message.LastIndexOf('\'')];
+        var call = $"{function}({arguments})";
+        var elsewhere = "internal static class Elsewhere { " +
             declaration.Replace("] static ", "] internal static ", StringComparison.Ordinal) + " }";
-        var fromElsewhere = quoted < 0 ? call : "Elsewhere." + call;
+        var fromElsewhere = "Elsewhere." + call;
 
         foreach (var source in new[]
         {
@@ -338,8 +339,6 @@ public sealed class CudaMathRulingTests
     {
         var start = $"'{type}.{name}'{Reason}";
         var scalar = Scalar(type);
-        if (scalar is "double" && name is "Exp" or "Log" or "Pow")
-            return start + $"Write Cuda.{name} to use CUDA's function.";
         var parameters = string.Join(", ", Entry(name).Parameters.Split(',').Select(item => $"{scalar} {item}"));
         var function = Function(type, name);
         return start + $"To use CUDA's function, declare '{function}' with [CudaExternal] and call that, as in " +

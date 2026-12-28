@@ -10,30 +10,6 @@ public sealed class CudaLogTests
     private const string PairName = "log_and_weekly_formula";
 
     [Fact]
-    public void CudaLogHasOneExactPublicContract()
-    {
-        var methods = typeof(Cuda).GetMethods()
-            .Where(method => string.Equals(method.Name, nameof(Cuda.Log), StringComparison.Ordinal))
-            .ToArray();
-
-#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
-        var method = Assert.Single(methods);
-#pragma warning restore HLQ005
-        Assert.True(method.IsStatic);
-        Assert.Equal(typeof(double), method.ReturnType);
-#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
-        Assert.Equal(typeof(double), Assert.Single(method.GetParameters()).ParameterType);
-#pragma warning restore HLQ005
-    }
-
-    [Theory]
-    [MemberData(nameof(RequiredLogInputs))]
-    public void ManagedLogMatchesMathLog(double value)
-    {
-        AssertPortableResult(Math.Log(value), Cuda.Log(value));
-    }
-
-    [Fact]
     public void TranspileEmitsDirectLogForExactCudaSymbol()
     {
         var result = CudaTestCompiler.Transpile(GeneratedProbeSource);
@@ -42,7 +18,7 @@ public sealed class CudaLogTests
         Assert.Contains("log(value)", result.Source, StringComparison.Ordinal);
         Assert.Contains("log(1.01)", result.Source, StringComparison.Ordinal);
         Assert.Contains("log(0.99)", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Cuda.Log", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("CudaCalls", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -100,27 +76,12 @@ public sealed class CudaLogTests
     public void EveryTranslationPairIsUsed() =>
         CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, [PairName]);
 
-    public static TheoryData<double> RequiredLogInputs => new()
-    {
-        1.01,
-        0.99,
-        0.5,
-        1.0,
-        2.0,
-        -1.0,
-        double.Epsilon,
-        0.0,
-        BitConverter.UInt64BitsToDouble(0x8000000000000000UL),
-        double.PositiveInfinity,
-        double.NegativeInfinity,
-        BitConverter.UInt64BitsToDouble(0x7ff8000000001234UL)
-    };
-
     public static TheoryData<string, string> InvalidLogSources => new()
     {
         {
             """
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             internal static class InvalidModule
@@ -128,7 +89,7 @@ public sealed class CudaLogTests
                 [CudaDevice]
                 private static double Run()
                 {
-                    return Cuda.Log("1.01");
+                    return log("1.01");
                 }
             }
             """,
@@ -137,12 +98,13 @@ public sealed class CudaLogTests
         {
             """
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             internal static class InvalidModule
             {
                 [CudaConstant]
-                private static readonly int[] Values = [(int)Cuda.Log(1.01)];
+                private static readonly int[] Values = [(int)log(1.01)];
 
                 [CudaDevice]
                 private static int Run()
@@ -155,28 +117,13 @@ public sealed class CudaLogTests
         },
     };
 
-    private static void AssertPortableResult(double expected, double actual)
-    {
-        if (double.IsNaN(expected))
-        {
-            Assert.True(double.IsNaN(actual));
-            return;
-        }
-
-        Assert.Equal(double.IsFinite(expected), double.IsFinite(actual));
-        Assert.Equal(double.IsPositiveInfinity(expected), double.IsPositiveInfinity(actual));
-        Assert.Equal(double.IsNegativeInfinity(expected), double.IsNegativeInfinity(actual));
-        Assert.Equal(
-            BitConverter.DoubleToUInt64Bits(expected),
-            BitConverter.DoubleToUInt64Bits(actual));
-    }
-
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
         string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
             diagnostic.ToString()));
 
     private const string GeneratedProbeSource = """
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
         internal static unsafe class LogModule
@@ -184,15 +131,15 @@ public sealed class CudaLogTests
             [CudaGlobal(Name = "transpiled_log")]
             private static void LogValue(double value, double* output)
             {
-                output[0] = Cuda.Log(value);
+                output[0] = log(value);
             }
 
             [CudaGlobal(Name = "transpiled_week_profit")]
             private static void WeekProfit(int wins, int losses, double* output)
             {
-                output[0] = Cuda.Exp(
-                    ((double)wins) * Cuda.Log(1.01) +
-                    ((double)losses) * Cuda.Log(0.99)) * 10000.0 - 10000.0;
+                output[0] = exp(
+                    ((double)wins) * log(1.01) +
+                    ((double)losses) * log(0.99)) * 10000.0 - 10000.0;
             }
         }
         """;

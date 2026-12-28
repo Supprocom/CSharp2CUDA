@@ -9,6 +9,7 @@ public sealed class CudaMaintenanceContractsTests
     public void TranspileEmitsVolatileMappedMemoryAndGlobalTimer()
     {
         const string source = """
+            using System.Threading;
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
@@ -21,14 +22,14 @@ public sealed class CudaMaintenanceContractsTests
                     ulong* typedUInt64,
                     ulong* output)
                 {
-                    int first = Cuda.VolatileLoad(typedInt);
-                    ulong second = Cuda.VolatileLoad(typedUInt64);
-                    int third = Cuda.VolatileLoadInt32(mapped, 4UL);
-                    ulong fourth = Cuda.VolatileLoadUInt64(mapped, 8UL);
-                    Cuda.VolatileStore(typedInt, first);
-                    Cuda.VolatileStore(typedUInt64, second);
-                    Cuda.VolatileStoreInt32(mapped, 16UL, third);
-                    Cuda.VolatileStoreUInt64(mapped, 24UL, fourth);
+                    int first = Volatile.Read(ref *typedInt);
+                    ulong second = Volatile.Read(ref *typedUInt64);
+                    int third = Volatile.Read(ref *(int*)(mapped + 4UL));
+                    ulong fourth = Volatile.Read(ref *(ulong*)(mapped + 8UL));
+                    Volatile.Write(ref *typedInt, first);
+                    Volatile.Write(ref *typedUInt64, second);
+                    Volatile.Write(ref *(int*)(mapped + 16UL), third);
+                    Volatile.Write(ref *(ulong*)(mapped + 24UL), fourth);
                     output[0] = Cuda.GlobalTimer();
                 }
             }
@@ -38,19 +39,19 @@ public sealed class CudaMaintenanceContractsTests
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         Assert.Contains(
-            "return *((const volatile int*)address);",
+            "(int volatile*)(",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "return *((const volatile unsigned long long*)address);",
+            "(unsigned long long volatile*)(",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "csharp2cuda_volatile_load_i32_bytes(mapped, 4ull)",
+            "= (int)(third)",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
-            "csharp2cuda_volatile_store_u64_bytes(mapped, 24ull, fourth);",
+            "= (unsigned long long)(fourth)",
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -62,6 +63,7 @@ public sealed class CudaMaintenanceContractsTests
     }
 
     private const string TranspileEmitsPrimitiveAndStructureInlineArraysSource1 = """
+            using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
@@ -73,28 +75,29 @@ public sealed class CudaMaintenanceContractsTests
                     public ulong cost;
                 }
 
+                [InlineArray(5)]
+                public struct ResearchEvolutionNodeArray
+                {
+                    public ResearchEvolutionNode nodes;
+                }
+
                 public struct ResearchEvolutionOperation
                 {
-                    [CudaInlineArray(3)]
-                    public int* input_kinds;
+                    public fixed int input_kinds[3];
                 }
 
                 public struct ResearchEvolutionEntry
                 {
-                    [CudaInlineArray(3)]
-                    public int* operands;
+                    public fixed int operands[3];
 
-                    [CudaInlineArray(3)]
-                    public int* operand_kinds;
+                    public fixed int operand_kinds[3];
 
-                    [CudaInlineArray(5)]
-                    public ResearchEvolutionNode* nodes;
+                    public ResearchEvolutionNodeArray nodes;
                 }
 
                 public struct ResearchEvolutionState
                 {
-                    [CudaInlineArray(4)]
-                    public ulong* runtime_invalid_by_operation;
+                    public fixed ulong runtime_invalid_by_operation[4];
                 }
 
                 [CudaGlobal(Name = "inline_arrays")]
@@ -103,8 +106,7 @@ public sealed class CudaMaintenanceContractsTests
                     entry->operands[1] = 7;
                     entry->nodes[2].operation = 11;
                     int* operands = entry->operands;
-                    ResearchEvolutionNode* nodes = entry->nodes;
-                    output[0] = operands[1] + nodes[2].operation;
+                    output[0] = operands[1] + entry->nodes[2].operation;
                 }
             }
             """;
@@ -129,25 +131,26 @@ public sealed class CudaMaintenanceContractsTests
             result.Source,
             StringComparison.Ordinal);
         Assert.Contains("int* operands", result.Source, StringComparison.Ordinal);
-        Assert.Contains("ResearchEvolutionNode* nodes", result.Source, StringComparison.Ordinal);
+        Assert.Contains("ResearchEvolutionNodeArray nodes;", result.Source, StringComparison.Ordinal);
         Assert.Contains("(entry)->operands", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("(entry).operands", result.Source, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData("[CudaInlineArray(0)] public int* values;")]
-    [InlineData("[CudaInlineArray(3)] public int value;")]
-    [InlineData("[CudaInlineArray(3)] public void* values;")]
-    [InlineData("[CudaInlineArray(3)] public int** values;")]
-    [InlineData("[CudaInlineArray(3)] public decimal* values;")]
+    [InlineData("public nint values;")]
+    [InlineData("public nuint values;")]
+    [InlineData("public System.Guid values;")]
+    [InlineData("public decimal values;")]
     public void TranspileRejectsInvalidInlineArrays(string field)
     {
         var source = $$"""
+            using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
             internal static unsafe class InvalidInlineArrayModule
             {
+                [InlineArray(3)]
                 public struct InvalidStorage
                 {
                     {{field}}
@@ -169,6 +172,7 @@ public sealed class CudaMaintenanceContractsTests
     public void TranspileRejectsAnExternalStructureInlineArray()
     {
         const string source = """
+            using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
@@ -179,10 +183,10 @@ public sealed class CudaMaintenanceContractsTests
                 {
                 }
 
+                [InlineArray(3)]
                 public struct InvalidStorage
                 {
-                    [CudaInlineArray(3)]
-                    public NativeValue* values;
+                    public NativeValue values;
                 }
 
                 [CudaGlobal]
@@ -198,6 +202,7 @@ public sealed class CudaMaintenanceContractsTests
     }
 
     private const string TranspileAcceptsSupportedInlineArrayElementTypesSource1 = """
+            using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
@@ -208,21 +213,27 @@ public sealed class CudaMaintenanceContractsTests
                     public int value;
                 }
 
+                [InlineArray(2)]
+                public struct ElementArray
+                {
+                    public Element structureValues;
+                }
+
                 public struct SupportedStorage
                 {
-                    [CudaInlineArray(2)] public bool* booleans;
-                    [CudaInlineArray(2)] public sbyte* signedBytes;
-                    [CudaInlineArray(2)] public byte* bytes;
-                    [CudaInlineArray(2)] public short* int16Values;
-                    [CudaInlineArray(2)] public ushort* uint16Values;
-                    [CudaInlineArray(2)] public char* charValues;
-                    [CudaInlineArray(2)] public int* int32Values;
-                    [CudaInlineArray(2)] public uint* uint32Values;
-                    [CudaInlineArray(2)] public long* int64Values;
-                    [CudaInlineArray(2)] public ulong* uint64Values;
-                    [CudaInlineArray(2)] public float* singleValues;
-                    [CudaInlineArray(2)] public double* doubleValues;
-                    [CudaInlineArray(2)] public Element* structureValues;
+                    public fixed bool booleans[2];
+                    public fixed sbyte signedBytes[2];
+                    public fixed byte bytes[2];
+                    public fixed short int16Values[2];
+                    public fixed ushort uint16Values[2];
+                    public fixed char charValues[2];
+                    public fixed int int32Values[2];
+                    public fixed uint uint32Values[2];
+                    public fixed long int64Values[2];
+                    public fixed ulong uint64Values[2];
+                    public fixed float singleValues[2];
+                    public fixed double doubleValues[2];
+                    public ElementArray structureArray;
                 }
 
                 [CudaGlobal]
@@ -316,13 +327,6 @@ public sealed class CudaMaintenanceContractsTests
     public void ManagedDeviceOnlyMaintenanceContractsRejectExecution()
     {
         Assert.Throws<InvalidOperationException>(() => Cuda.GlobalTimer());
-        unsafe
-        {
-            Assert.Throws<InvalidOperationException>(() => Cuda.VolatileLoad((int*)0));
-            Assert.Throws<InvalidOperationException>(() => Cuda.VolatileLoad((ulong*)0));
-            Assert.Throws<InvalidOperationException>(() => Cuda.VolatileLoadInt32((byte*)0, 0UL));
-            Assert.Throws<InvalidOperationException>(() => Cuda.VolatileLoadUInt64((byte*)0, 0UL));
-        }
     }
 
     [Fact]
@@ -352,6 +356,6 @@ public sealed class CudaMaintenanceContractsTests
         var diagnostic = Assert.Single(result.Diagnostics.Where(static diagnostic =>
             diagnostic.Severity == DiagnosticSeverity.Error));
 #pragma warning restore HLQ005
-        Assert.Equal("CS2CUDA024", diagnostic.Id);
+        Assert.Equal("CS2CUDA041", diagnostic.Id);
     }
 }

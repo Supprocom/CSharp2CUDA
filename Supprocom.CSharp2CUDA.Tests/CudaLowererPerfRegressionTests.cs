@@ -29,6 +29,7 @@ public sealed class CudaLowererPerfRegressionTests
         using System.Runtime.CompilerServices;
         using System.Runtime.InteropServices;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [StructLayout(LayoutKind.Sequential, Pack = 1)]
         public struct PackedHeader
@@ -114,12 +115,12 @@ public sealed class CudaLowererPerfRegressionTests
             [CudaGlobal]
             static void Run(float* buffer, int* total, int n, Frame frame)
             {
-                int index = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                int index = (int)(blockIdx.x * blockDim.x + threadIdx.x);
                 if (index >= n)
                     return;
                 var (_, count) = Accumulate(in frame, 1.5f);
                 buffer[index] = frame.Pos.X + frame.Pos.Y + frame.Pos.Z + count;
-                Cuda.AtomicAdd(ref total[0], count);
+                atomicAdd(ref total[0], count);
             }
         }
         """;
