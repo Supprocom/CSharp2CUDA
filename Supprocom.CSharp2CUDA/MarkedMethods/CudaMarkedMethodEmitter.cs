@@ -1,9 +1,12 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Semantics;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 
@@ -21,29 +24,49 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private readonly StringBuilder builder = new();
     private readonly string nl = "\n";
+    private readonly MarkedStringHelpers.StringLiteralPool stringLiteralPool = new();
+    private MarkedStringHelpers.StringHelperKind usedStringHelpers;
+    private bool usesComplexHelper;
+    private bool usesBigIntegerHelper;
+    private bool usesVectorHelper;
+    private bool usesLinqCheckedArithHelpers;
+    private bool usesRecursionStackHelper;
+    private bool usesRecursionDivHelpers;
+    private MarkedRecursionLowerer.RecursionAnalysisResult? recursionAnalysis;
+    private readonly List<string> recursionFrameDefs = [];
+    private readonly List<string> recursionDispatcherDefs = [];
 
     public string Emit()
     {
-        foreach (var method in context.Methods.Values)
-        {
-            if (!method.IsUnspecializedTemplate)
-                RenderMethod(method);
-        }
-        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
-            RenderMethod(context.EmittedSpecializations[i]);
+        if (context.LambdaAnalysis is { } preLambda)
+            SetLambdaAnalysis(preLambda);
+        PrepareRecursionLowering();
+        RenderAllMethods();
         ResolveCatchPlaceholders();
+
         var recordEqHelpers = BuildRecordEqualityHelpers();
         var objectDefs = BuildObjectMemberDefinitions();
+        var (lambdaProtos, lambdaDefs) = BuildLambdaSections();
+        var monomorphizedDefs = RenderMonomorphizedGenericMethods();
 
         EmitHelpers();
         EmitAllUserTypes();
+        EmitInterfaceDeclarationsIfNeeded();
+        EmitRecursionFrameStructs();
         if (recordEqHelpers.Length > 0)
             builder.Append(recordEqHelpers);
         EmitLiteralStatics();
         EmitObjectMemberPrototypes();
         EmitPrototypes();
+        if (lambdaProtos.Length > 0)
+            builder.Append(lambdaProtos);
+        EmitMonomorphizedPrototypesIfNeeded();
+        EmitRecursionDispatchers();
         if (objectDefs.Length > 0)
             builder.Append(objectDefs);
+        if (lambdaDefs.Length > 0)
+            builder.Append(lambdaDefs);
+        EmitMonomorphizedDefinitions(monomorphizedDefs);
         EmitDefinitions();
         return builder.ToString().TrimEnd('\r', '\n');
     }
@@ -55,11 +78,28 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         EmitFunctionsHeaders();
         if (context.Options.RequireExactMathOptions)
             builder.Append(NormalizeNewLines(FloatingPointConfigurationGuard)).Append(nl).Append(nl);
+        EmitFloatFtzHelpers();
         builder.Append("static __device__ __forceinline__ long long csharp2cuda_thread() { return (long long)blockIdx.x * blockDim.x + threadIdx.x; }").Append(nl);
         builder.Append("static __device__ __forceinline__ long long csharp2cuda_threads() { return (long long)gridDim.x * blockDim.x; }").Append(nl).Append(nl);
+        EmitCoreRuntimeHelpers();
+        EmitExactSumAndFloatHelpers();
+        EmitExtendedFeatureHelpers();
+    }
+
+    private void EmitFloatFtzHelpers()
+    {
+        if (context.FloatFtzHelpers.Count == 0)
+            return;
+        var ftzHelpers = CudaFloatFtzMetadata.EmitHelpers(context.FloatFtzHelpers);
+        if (ftzHelpers.Length > 0)
+            builder.Append(NormalizeNewLines(ftzHelpers)).Append(nl).Append(nl);
+    }
+
+    private void EmitCoreRuntimeHelpers()
+    {
         if (context.UsesWait)
             builder.Append(NormalizeNewLines(MarkedHelpers.WaitHelper)).Append(nl).Append(nl);
-        if (context.UsesError)
+        if (context.UsesError || NeedsErrorStructForExtendedHelpers())
         {
             builder.Append(context.UsesMinError
                 ? "struct csharp2cuda_error { int code; long long step; long long value0; long long value1; unsigned long long min_step_key; int has_min_step; };"
@@ -69,7 +109,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (context.UsesMinError)
             builder.Append(NormalizeNewLines(MarkedHelpers.MinErrorHelper)).Append(nl).Append(nl);
-        if (context.UsesMemoryArena)
+        if (NeedsMemoryArenaHelper())
             builder.Append(NormalizeNewLines(MarkedHelpers.MemoryArenaHelpers)).Append(nl).Append(nl);
         if (context.UsesListHelper)
             builder.Append(NormalizeNewLines(MarkedHelpers.ListHelpers)).Append(nl).Append(nl);
@@ -79,15 +119,48 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             builder.Append("template <typename T> struct csharp2cuda_nullable { bool has_value; T value; };").Append(nl).Append(nl);
         if (context.UsesNullableEqualsHelper)
             builder.Append(NormalizeNewLines(MarkedHelpers.NullableEqualsHelper)).Append(nl).Append(nl);
-        if (context.UsesIntHelpers || context.UsesFloatToIntHelpers || context.UsesInt128Helper)
+        if (NeedsIntHelpers())
             builder.Append(NormalizeNewLines(MarkedHelpers.IntHelpers)).Append(nl).Append(nl);
-        EmitExactSumAndFloatHelpers();
     }
+
+    private bool NeedsErrorStructForExtendedHelpers() =>
+        context.UsesMemoryArena ||
+        context.UsesStringHelper ||
+        context.UsesDictionaryHelper ||
+        context.UsesDecimalHelper ||
+        context.UsesInt128ExtendedHelper ||
+        context.UsesRandomHelper ||
+        context.RecursionHelpers.Count > 0 ||
+        usesRecursionStackHelper ||
+        usesRecursionDivHelpers ||
+        usesLinqCheckedArithHelpers ||
+        usesBigIntegerHelper ||
+        usesVectorHelper;
+
+    private bool NeedsMemoryArenaHelper() =>
+        context.UsesMemoryArena ||
+        context.UsesDictionaryHelper ||
+        context.RecursionHelpers.Count > 0 ||
+        usesRecursionStackHelper ||
+        usesBigIntegerHelper ||
+        (context.UsesStringHelper &&
+         (usedStringHelpers == MarkedStringHelpers.StringHelperKind.None ||
+          (usedStringHelpers & (MarkedStringHelpers.StringHelperKind.Substring | MarkedStringHelpers.StringHelperKind.Concat)) != MarkedStringHelpers.StringHelperKind.None));
+
+    private bool NeedsIntHelpers() =>
+        context.UsesIntHelpers ||
+        context.UsesFloatToIntHelpers ||
+        context.UsesInt128Helper ||
+        context.UsesInt128ExtendedHelper ||
+        context.UsesRandomHelper ||
+        context.UsesDecimalHelper;
 
     private void EmitExactSumAndFloatHelpers()
     {
-        if (context.UsesInt128Helper)
+        if (context.UsesInt128Helper || context.UsesInt128ExtendedHelper)
             builder.Append(NormalizeNewLines(MarkedExactSumHelpers.Int128Helper)).Append(nl).Append(nl);
+        if (context.UsesInt128ExtendedHelper)
+            builder.Append(NormalizeNewLines(MarkedNumericTypes.Int128ExtendedHelper)).Append(nl).Append(nl);
         if (context.UsesScratchAllocHelper)
             builder.Append(NormalizeNewLines(MarkedExactSumHelpers.ScratchAllocHelper)).Append(nl).Append(nl);
         if (context.UsesExactDoubleSum)
@@ -104,6 +177,94 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             builder.Append(NormalizeNewLines(MarkedHelpers.FloatToIntHelpers)).Append(nl).Append(nl);
         if (context.UsesFloatCompareHelpers)
             builder.Append(NormalizeNewLines(MarkedHelpers.FloatCompareHelpers)).Append(nl).Append(nl);
+    }
+
+    private void EmitExtendedFeatureHelpers()
+    {
+        EmitStringAndDictionaryHelpers();
+        EmitExtendedNumericAndRandomHelpers();
+        EmitLinqAndRecursionHelpers();
+        EmitExtraHelpersList();
+    }
+
+    private void EmitStringAndDictionaryHelpers()
+    {
+        var emitString = context.UsesStringHelper || stringLiteralPool.Entries.Count > 0;
+        if (emitString)
+        {
+            var flags = usedStringHelpers == MarkedStringHelpers.StringHelperKind.None
+                ? MarkedStringHelpers.StringHelperKind.All
+                : usedStringHelpers;
+            var strCode = MarkedStringHelpers.EmitRequestedHelpers(flags, nl);
+            if (strCode.Length > 0)
+                builder.Append(strCode).Append(nl);
+            if (stringLiteralPool.Entries.Count > 0)
+                builder.Append(stringLiteralPool.EmitDeclarations(nl)).Append(nl);
+        }
+        if (context.UsesDictionaryHelper)
+        {
+            var dictCode = MarkedDictionaryHelpers.EmitRequestedHelpers(includeDictionary: true, includeHashSet: true, nl);
+            if (dictCode.Length > 0)
+                builder.Append(dictCode).Append(nl).Append(nl);
+            if (emitString)
+                EmitDictionaryStringKeyTrait();
+        }
+    }
+
+    private void EmitDictionaryStringKeyTrait()
+    {
+        builder.Append("template <>").Append(nl)
+            .Append("struct csharp2cuda_key_traits<csharp2cuda_string>").Append(nl)
+            .Append('{').Append(nl)
+            .Append("    static __device__ __forceinline__ unsigned int hash(csharp2cuda_string key) { return csharp2cuda_hash_utf16_fixed_seed(key.data, key.length); }").Append(nl)
+            .Append("    static __device__ __forceinline__ bool equals(csharp2cuda_string a, csharp2cuda_string b)").Append(nl)
+            .Append("    {").Append(nl)
+            .Append("        if (a.length != b.length) return false;").Append(nl)
+            .Append("        if (a.data == b.data) return true;").Append(nl)
+            .Append("        if (a.data == nullptr || b.data == nullptr) return a.length == 0;").Append(nl)
+            .Append("        for (int i = 0; i < a.length; i++) { if (a.data[i] != b.data[i]) return false; }").Append(nl)
+            .Append("        return true;").Append(nl)
+            .Append("    }").Append(nl)
+            .Append("};").Append(nl).Append(nl);
+    }
+
+    private void EmitExtendedNumericAndRandomHelpers()
+    {
+        if (context.UsesHalfHelper)
+            builder.Append(NormalizeNewLines(MarkedNumericTypes.HalfHelper)).Append(nl).Append(nl);
+        if (context.UsesDecimalHelper)
+            builder.Append(NormalizeNewLines(MarkedNumericTypes.DecimalHelper)).Append(nl).Append(nl);
+        if (usesComplexHelper)
+            builder.Append(NormalizeNewLines(MarkedNumericTypes.ComplexHelper)).Append(nl).Append(nl);
+        if (usesBigIntegerHelper)
+            builder.Append(NormalizeNewLines(MarkedNumericTypes.BigIntegerHelper)).Append(nl).Append(nl);
+        if (usesVectorHelper)
+            builder.Append(NormalizeNewLines(MarkedNumericTypes.VectorHelper)).Append(nl).Append(nl);
+        if (context.UsesRandomHelper)
+            builder.Append(NormalizeNewLines(MarkedRandomHelper.RandomHelper)).Append(nl).Append(nl);
+    }
+
+    private void EmitLinqAndRecursionHelpers()
+    {
+        if (usesLinqCheckedArithHelpers)
+            builder.Append(NormalizeNewLines(MarkedLinqLowerer.CheckedArithHelpers)).Append(nl).Append(nl);
+        if (usesRecursionStackHelper || context.RecursionHelpers.Count > 0)
+            builder.Append(NormalizeNewLines(MarkedRecursionLowerer.StackHelper)).Append(nl).Append(nl);
+        if (usesRecursionDivHelpers)
+            builder.Append(NormalizeNewLines(MarkedRecursionLowerer.DivHelpers)).Append(nl).Append(nl);
+    }
+
+    private void EmitExtraHelpersList()
+    {
+        if (context.EmittedExtraHelpers.Count == 0)
+            return;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < context.EmittedExtraHelpers.Count; i++)
+        {
+            var helper = context.EmittedExtraHelpers[i];
+            if (!string.IsNullOrWhiteSpace(helper) && seen.Add(helper))
+                builder.Append(NormalizeNewLines(helper)).Append(nl).Append(nl);
+        }
     }
 
     private string NormalizeNewLines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", nl, StringComparison.Ordinal);
@@ -126,23 +287,42 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
     }
 
+    private bool ShouldSkipStandaloneMethod(MarkedMethodPlan method)
+    {
+        if (method.IsUnspecializedTemplate)
+            return true;
+        if (!method.IsEntryPoint && MarkedYieldInliner.IsYieldIteratorMethod(method.Syntax))
+            return true;
+        var activeLambdas = lambdaAnalysis ?? context.LambdaAnalysis;
+        return activeLambdas is not null && activeLambdas.UnspecializedDelegateTemplates.Contains(method.Symbol);
+    }
+
     private void EmitPrototypes()
     {
-        foreach (var method in context.Methods.Values.Where(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate))
+        var emitted = false;
+        foreach (var method in context.Methods.Values)
+        {
+            if (method.IsEntryPoint || ShouldSkipStandaloneMethod(method))
+                continue;
             builder.Append("__device__ ").Append(FormatReturnType(method)).Append(' ').Append(method.EmittedName).Append('(').Append(FormatParams(method)).Append(");").Append(nl);
+            emitted = true;
+        }
         for (var i = 0; i < context.EmittedSpecializations.Count; i++)
         {
             var spec = context.EmittedSpecializations[i];
             builder.Append("__device__ ").Append(FormatReturnType(spec)).Append(' ').Append(spec.EmittedName).Append('(').Append(FormatParams(spec)).Append(");").Append(nl);
+            emitted = true;
         }
-        if (context.Methods.Values.Any(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate) || context.EmittedSpecializations.Count > 0)
+        if (emitted)
             builder.Append(nl);
     }
 
     private void EmitDefinitions()
     {
-        foreach (var method in context.Methods.Values.Where(static m => !m.IsEntryPoint && !m.IsUnspecializedTemplate))
+        foreach (var method in context.Methods.Values)
         {
+            if (method.IsEntryPoint || ShouldSkipStandaloneMethod(method))
+                continue;
             builder.Append("__device__ ").Append(FormatReturnType(method)).Append(' ').Append(method.EmittedName).Append('(').Append(FormatParams(method)).Append(')').Append(nl);
             builder.Append('{').Append(nl).Append(method.RenderedBody).Append('}').Append(nl).Append(nl);
         }
@@ -232,7 +412,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (method.IsInstanceMember && method.OwnerClass is { } owner)
             list.Add(($"{owner.CudaName}*", "c2c_this"));
         foreach (var param in method.Parameters)
-            AddParamSignature(param, list);
+            AddParamSignatureForMethod(param, method.IsEntryPoint, list);
         foreach (var s in context.GetUsedStatics(method))
         {
             if (s.Kind == MarkedStaticKind.ComputedParameter)
@@ -279,6 +459,18 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                     list.Add(($"{FormatType(field.Type)}*", "result_" + field.Name));
                 break;
         }
+    }
+
+    private void AddParamSignatureForMethod(MarkedParam param, bool isEntryPoint, List<(string, string)> list)
+    {
+        if (isEntryPoint && param.Kind == MarkedParamKind.Scalar && MarkedStringHelpers.IsStringType(param.ElementType))
+        {
+            context.UsesStringHelper = true;
+            foreach (var strParam in MarkedStringHelpers.GetKernelStringParameters(param.Name))
+                list.Add(strParam);
+            return;
+        }
+        AddParamSignature(param, list);
     }
 
     private void AddParamSignature(MarkedParam param, List<(string, string)> list)
@@ -335,6 +527,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             context.UsesListHelper = true;
             return $"csharp2cuda_list<{FormatType(listType.TypeArguments[0])}>";
         }
+        if (TryFormatExtendedType(type, out var extendedType))
+            return extendedType;
         if (type is IArrayTypeSymbol { Rank: 1 } arrType)
             return $"{FormatType(arrType.ElementType)}*";
         if (type is IArrayTypeSymbol { Rank: 2 } arr2DType)
@@ -345,7 +539,60 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return clsPlan.NeedsHeap ? $"{clsPlan.CudaName}*" : clsPlan.CudaName;
         if (type is INamedTypeSymbol named && context.StructNames.TryGetValue(named, out var structName))
             return structName;
-        return type.SpecialType switch
+        return FormatPrimitiveSpecialType(type);
+    }
+
+    private bool TryFormatExtendedType(ITypeSymbol type, out string cudaType)
+    {
+        if (MarkedStringHelpers.IsStringType(type))
+        {
+            context.UsesStringHelper = true;
+            cudaType = "csharp2cuda_string";
+            return true;
+        }
+        if (IsDictionaryType(type, out var keyType, out var valType))
+        {
+            context.UsesDictionaryHelper = true;
+            cudaType = $"csharp2cuda_dict<{FormatType(keyType)}, {FormatType(valType)}>";
+            return true;
+        }
+        if (IsHashSetType(type, out var setElemType))
+        {
+            context.UsesDictionaryHelper = true;
+            cudaType = $"csharp2cuda_hashset<{FormatType(setElemType)}>";
+            return true;
+        }
+        if (IsKeyValuePairType(type, out var kvKeyType, out var kvValType))
+        {
+            context.UsesDictionaryHelper = true;
+            cudaType = $"csharp2cuda_dict_entry<{FormatType(kvKeyType)}, {FormatType(kvValType)}>";
+            return true;
+        }
+        if (MarkedRandomHelper.IsRandomType(type))
+        {
+            context.UsesRandomHelper = true;
+            cudaType = MarkedRandomHelper.CudaRandomTypeName;
+            return true;
+        }
+        var numKind = MarkedNumericTypes.ClassifyType(type);
+        if (numKind != MarkedNumericTypes.NumericTypeKind.None &&
+            MarkedNumericTypes.TryFormatCudaType(type, FormatType, out cudaType))
+        {
+            RecordExtendedNumericHelper(numKind);
+            return true;
+        }
+        if (MarkedGenericMathSpecializer.IsUserInterface(type) && type is INamedTypeSymbol iface)
+        {
+            var plan = MarkedGenericMathSpecializer.RegisterUserInterface(iface, context);
+            cudaType = $"{plan.CudaHandleName}*";
+            return true;
+        }
+        cudaType = string.Empty;
+        return false;
+    }
+
+    private static string FormatPrimitiveSpecialType(ITypeSymbol type) =>
+        type.SpecialType switch
         {
             SpecialType.System_Void => "void",
             SpecialType.System_Boolean => "bool",
@@ -362,44 +609,64 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             SpecialType.System_Double => "double",
             _ => type.Name
         };
-    }
 
     private void RenderMethod(MarkedMethodPlan method)
     {
+        if (recursionAnalysis is not null && recursionAnalysis.IsRecursive(method.Symbol))
+        {
+            RenderRecursiveMethod(method);
+            return;
+        }
         var body = new StringBuilder();
         var state = new EmitState(method, body, BuildReservedNames(method));
+        if (method.IsEntryPoint)
+            BindEntryPointStringParameters(method, state);
         if (method.Syntax.Body is { } block)
         {
             EmitStatements(block.Statements, state, "    ");
         }
         else if (method.Syntax.ExpressionBody?.Expression is { } expr)
         {
-            if (method.IsEntryPoint && method.ReturnKind == MarkedReturnKind.Sequence)
-            {
-                var retSym = method.Model.GetSymbolInfo(expr).Symbol;
-                if (method.ReturnedArrayLocal is { } arrLocal && SymbolEqualityComparer.Default.Equals(retSym, arrLocal))
-                {
-                    EmitReturnJump(state, "    ");
-                }
-                else
-                {
-                    context.Diagnostics.Add(Diagnostic.Create(
-                        CudaDiagnostics.NoTranslation,
-                        expr.GetLocation(),
-                        method.Symbol.Name,
-                        "only the array created for 'result' can be returned",
-                        "Allocate the returned array with 'var output = new T[n];' and return 'output'"));
-                }
-            }
-            else
-            {
-                var pre = new List<string>();
-                var rendered = LowerExpression(expr, state, pre);
-                EmitPre(pre, state, "    ");
-                EmitReturnValue(rendered, method, state, "    ");
-            }
+            EmitMethodExpressionBody(method, expr, state);
         }
         method.RenderedBody = body.ToString();
+    }
+
+    private void EmitMethodExpressionBody(MarkedMethodPlan method, ExpressionSyntax expr, EmitState state)
+    {
+        if (method.IsEntryPoint && method.ReturnKind == MarkedReturnKind.Sequence)
+        {
+            var retSym = method.Model.GetSymbolInfo(expr).Symbol;
+            if (method.ReturnedArrayLocal is { } arrLocal && SymbolEqualityComparer.Default.Equals(retSym, arrLocal))
+            {
+                EmitReturnJump(state, "    ");
+                return;
+            }
+            context.Diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.NoTranslation,
+                expr.GetLocation(),
+                method.Symbol.Name,
+                "only the array created for 'result' can be returned",
+                "Allocate the returned array with 'var output = new T[n];' and return 'output'"));
+            return;
+        }
+        var pre = new List<string>();
+        var rendered = LowerExpression(expr, state, pre);
+        EmitPre(pre, state, "    ");
+        EmitReturnValue(rendered, method, state, "    ");
+    }
+
+    private void BindEntryPointStringParameters(MarkedMethodPlan method, EmitState state)
+    {
+        foreach (var param in method.Parameters)
+        {
+            if (param.Kind != MarkedParamKind.Scalar || !MarkedStringHelpers.IsStringType(param.ElementType))
+                continue;
+            context.UsesStringHelper = true;
+            var aliasName = param.Name + "_str";
+            state.Aliases[param.Symbol] = aliasName;
+            state.Body.Append("    ").Append(MarkedStringHelpers.FormatKernelStringBinding(param.Name, aliasName)).Append(nl);
+        }
     }
 
     private HashSet<string> BuildReservedNames(MarkedMethodPlan method)
@@ -417,6 +684,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             reserved.Add(p.Name + "_count");
             reserved.Add(p.Name + "_rows");
             reserved.Add(p.Name + "_columns");
+            if (method.IsEntryPoint && MarkedStringHelpers.IsStringType(p.ElementType))
+                reserved.Add(p.Name + "_str");
         }
         foreach (var s in context.GetUsedStatics(method))
         {
@@ -497,12 +766,22 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case EmptyStatementSyntax:
                 break;
             default:
-                context.Diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.UnsupportedSyntax,
-                    statement.GetLocation(),
-                    statement.Kind().ToString()));
+                EmitSecondaryStatement(statement, state, indent);
                 break;
         }
+    }
+
+    private void EmitSecondaryStatement(StatementSyntax statement, EmitState state, string indent)
+    {
+        if (statement is LocalFunctionStatementSyntax localFunc)
+        {
+            EmitLocalFunctionStatement(localFunc, state, indent);
+            return;
+        }
+        context.Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.UnsupportedSyntax,
+            statement.GetLocation(),
+            statement.Kind().ToString()));
     }
 
     private void EmitPre(List<string> pre, EmitState state, string indent)
@@ -524,6 +803,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             if (state.Method.Model.GetDeclaredSymbol(variable) is not ILocalSymbol local)
                 continue;
             if (context.LockOnlyObjects.Contains(local))
+                continue;
+            if (TryEmitDelegateLocalDeclaration(local, variable, state, indent, pre))
+                continue;
+            if (TryEmitDictionaryOrHashSetLocal(localDecl, local, variable, state, indent, pre))
                 continue;
             if (state.Method.IsEntryPoint &&
                 state.Method.ReturnKind == MarkedReturnKind.Sequence &&
@@ -554,24 +837,52 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 EmitDynamicArray2DLocal(localDecl, local, dynArr2D, dynArr2DType, state, indent, pre);
                 continue;
             }
-            var cudaName = state.RegisterLocal(local);
-            var typeName = FormatType(local.Type);
-            if (variable.Initializer is null)
-            {
-                state.Body.Append(indent).Append(typeName).Append(' ').Append(cudaName).Append(" = {};").Append(nl);
-                continue;
-            }
-            var value = LowerExpression(variable.Initializer.Value, state, pre);
-            EmitPre(pre, state, indent);
-            if (variable.Initializer.Value is InvocationExpressionSyntax initInv &&
-                initInv.Expression is MemberAccessExpressionSyntax initMa &&
-                string.Equals(initMa.Name.Identifier.ValueText, "ToArray", StringComparison.Ordinal) &&
-                CudaMarkedMethodTranspiler.IsListType(state.Method.Model.GetTypeInfo(initMa.Expression).Type))
-            {
-                state.LengthNames[local] = $"{value}_length";
-            }
-            state.Body.Append(indent).Append(typeName).Append(' ').Append(cudaName).Append(" = ").Append(value).Append(';').Append(nl);
+            EmitGeneralLocalVariable(local, variable, state, indent, pre);
         }
+    }
+
+    private void EmitGeneralLocalVariable(
+        ILocalSymbol local,
+        VariableDeclaratorSyntax variable,
+        EmitState state,
+        string indent,
+        List<string> pre)
+    {
+        var cudaName = state.RegisterLocal(local);
+        var typeName = FormatType(local.Type);
+        if (variable.Initializer is null)
+        {
+            state.Body.Append(indent).Append(typeName).Append(' ').Append(cudaName).Append(" = {};").Append(nl);
+            return;
+        }
+        var initExpr = variable.Initializer.Value;
+        string value;
+        if (initExpr is InvocationExpressionSyntax linqInitInv &&
+            TryLowerLinqInvocationToPre(linqInitInv, state, pre, out var linqVal, out var linqLen))
+        {
+            value = linqVal;
+            if (linqLen is not null)
+                state.LengthNames[local] = linqLen;
+            if (CudaMarkedMethodTranspiler.IsListType(local.Type))
+                state.LocalLists.Add(local);
+            else if (local.Type is IArrayTypeSymbol)
+                state.LocalArrays.Add(local);
+        }
+        else
+        {
+            value = LowerExpression(initExpr, state, pre);
+        }
+        value = ConvertValueForTargetType(value, initExpr, local.Type, state, pre);
+        EmitPre(pre, state, indent);
+        if (initExpr is InvocationExpressionSyntax initInv &&
+            initInv.Expression is MemberAccessExpressionSyntax initMa &&
+            string.Equals(initMa.Name.Identifier.ValueText, "ToArray", StringComparison.Ordinal) &&
+            CudaMarkedMethodTranspiler.IsListType(state.Method.Model.GetTypeInfo(initMa.Expression).Type))
+        {
+            state.LengthNames[local] = $"{value}_length";
+            state.LocalArrays.Add(local);
+        }
+        state.Body.Append(indent).Append(typeName).Append(' ').Append(cudaName).Append(" = ").Append(value).Append(';').Append(nl);
     }
 
     private void EmitForDispatch(ForStatementSyntax forStmt, EmitState state, string indent)
@@ -886,6 +1197,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void EmitForEachStatement(ForEachStatementSyntax forEachStmt, EmitState state, string indent)
     {
+        if (TryEmitExtendedForEach(forEachStmt, state, indent))
+            return;
         var pre = new List<string>();
         var srcSym = state.Method.Model.GetSymbolInfo(forEachStmt.Expression).Symbol;
         var src = LowerExpression(forEachStmt.Expression, state, pre);
@@ -1027,9 +1340,9 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case IsPatternExpressionSyntax isPattern:
                 return LowerIsPattern(isPattern, state, pre);
             case ObjectCreationExpressionSyntax creation:
-                return LowerObjectCreation(creation, state, pre);
+                return LowerObjectCreationDispatch(creation, state, pre);
             case ImplicitObjectCreationExpressionSyntax impCreation:
-                return LowerObjectCreation(impCreation, state, pre);
+                return LowerObjectCreationDispatch(impCreation, state, pre);
             case WithExpressionSyntax withExpr:
                 return LowerWithExpression(withExpr, state, pre);
             case ThisExpressionSyntax:
@@ -1050,6 +1363,12 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (lit.IsKind(SyntaxKind.NullLiteralExpression))
         {
             var converted = state.Method.Model.GetTypeInfo(lit).ConvertedType;
+            if (MarkedStringHelpers.IsStringType(converted))
+            {
+                context.UsesStringHelper = true;
+                usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+                return "csharp2cuda_string_null()";
+            }
             if (CudaMarkedMethodTranspiler.IsNullableType(converted))
             {
                 state.Method.UsesNullable = true;
@@ -1060,6 +1379,17 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         var constant = state.Method.Model.GetConstantValue(lit);
         var type = ResolveExpressionType(lit, state);
+        if (constant.HasValue && constant.Value is string strVal)
+        {
+            context.UsesStringHelper = true;
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+            return stringLiteralPool.GetOrAdd(strVal).ValueExpression;
+        }
+        if (constant.HasValue && MarkedNumericTypes.TryFormatLiteral(constant.Value, type, forStaticInitializer: false, out var numLit))
+        {
+            RecordExtendedNumericHelper(ResolveExtendedNumericKindFromValue(constant.Value, type));
+            return numLit;
+        }
         if (constant.HasValue)
             return MarkedLiteralFormatter.Format(constant.Value, type);
         return lit.Token.Text.Replace("_", string.Empty, StringComparison.Ordinal);
@@ -1083,7 +1413,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (symbol is IFieldSymbol { IsStatic: true } field)
         {
             if (field.HasConstantValue)
-                return MarkedLiteralFormatter.Format(field.ConstantValue, field.Type);
+                return FormatConstantValue(field.ConstantValue, field.Type);
             if (context.Statics.TryGetValue(field, out var staticEntry))
             {
                 return staticEntry.Kind == MarkedStaticKind.WrittenParameter && !staticEntry.IsArray
@@ -1113,6 +1443,15 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return LowerHierarchyAsOrCast(cast.Expression, target, throwOnFail: true, cast.GetLocation(), state, pre);
         var source = state.Method.Model.GetTypeInfo(cast.Expression).Type;
         var operand = LowerExpression(cast.Expression, state, pre);
+        if (MarkedGenericMathSpecializer.IsUserInterface(target) &&
+            target is INamedTypeSymbol iface &&
+            source is INamedTypeSymbol srcNamed &&
+            !MarkedGenericMathSpecializer.IsUserInterface(srcNamed))
+        {
+            return EmitInterfaceConversion(iface, srcNamed, operand, cast.GetLocation(), state, pre);
+        }
+        if (TryLowerExtendedNumericCast(operand, source, target, cast.GetLocation(), state, out var extCast))
+            return extCast;
         if (source?.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
             CudaMarkedMethodTranspiler.IsIntegralType(target))
         {
@@ -1222,6 +1561,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
         var left = LowerExpression(binary.Left, state, pre);
         var right = LowerExpression(binary.Right, state, pre);
+        if (TryLowerStringBinary(binary, leftType, rightType, left, right, state, out var strBin))
+            return strBin;
+        if (TryLowerExtendedNumericBinary(binary, resultType, leftType, rightType, left, right, state, out var extBin))
+            return extBin;
         var isDouble = resultType?.SpecialType == SpecialType.System_Double || leftType?.SpecialType == SpecialType.System_Double || rightType?.SpecialType == SpecialType.System_Double;
         var isFloat = !isDouble && (resultType?.SpecialType == SpecialType.System_Single || leftType?.SpecialType == SpecialType.System_Single || rightType?.SpecialType == SpecialType.System_Single);
         if (isDouble || isFloat)
@@ -1385,9 +1728,11 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     {
         var constant = state.Method.Model.GetConstantValue(prefix);
         if (constant.HasValue)
-            return MarkedLiteralFormatter.Format(constant.Value, state.Method.Model.GetTypeInfo(prefix).Type);
+            return FormatConstantValue(constant.Value, state.Method.Model.GetTypeInfo(prefix).Type);
         var operand = LowerExpression(prefix.Operand, state, pre);
         var type = state.Method.Model.GetTypeInfo(prefix.Operand).Type;
+        if (TryLowerExtendedNumericUnary(prefix, type, operand, state, out var extUnary))
+            return extUnary;
         if (prefix.IsKind(SyntaxKind.UnaryMinusExpression) &&
             type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64)
         {
@@ -1465,6 +1810,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string LowerAssignment(AssignmentExpressionSyntax assign, EmitState state, List<string> pre)
     {
+        if (TryLowerDelegateAssignment(assign, state, pre, out var delAssign))
+            return delAssign;
         if (assign.IsKind(SyntaxKind.SimpleAssignmentExpression))
             return LowerSimpleAssignment(assign, state, pre);
         if (TryLowerPropertyCompoundAssign(assign, state, pre, out var propCompound))
@@ -1480,6 +1827,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 state);
             return "0";
         }
+        if (TryLowerExtendedCompoundAssignment(assign, leftType, rightType, state, pre, out var extCompound))
+            return extCompound;
         var rawLeft = LowerExpression(assign.Left, state, pre);
         var isDryRunSkip = state.SkipNonLocalWrites && IsNonLocalWriteTarget(assign.Left, state);
         var lhsTarget = rawLeft;
@@ -1519,10 +1868,15 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     {
         if (assign.Left is TupleExpressionSyntax lhsTuple && assign.Right is TupleExpressionSyntax rhsTuple)
             return LowerTupleSwap(lhsTuple, rhsTuple, state, pre);
+        if (TryLowerDictionaryIndexerSet(assign, state, pre, out var dictSet))
+            return dictSet;
         if (TryLowerPropertySetter(assign, state, pre, out var propSet))
             return propSet;
         var lhs = LowerExpression(assign.Left, state, pre);
         var rhs = LowerExpression(assign.Right, state, pre);
+        var leftType = ResolveExpressionType(assign.Left, state);
+        if (leftType is not null)
+            rhs = ConvertValueForTargetType(rhs, assign.Right, leftType, state, pre);
         if (state.SkipNonLocalWrites && IsNonLocalWriteTarget(assign.Left, state))
         {
             var valType = ResolveExpressionType(assign, state) ?? ResolveExpressionType(assign.Right, state);
@@ -1681,6 +2035,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return $"{baseExpr}[(long long)({y}) * {baseExpr}_columns + ({x})]";
         }
         var idx = LowerExpression(element.ArgumentList.Arguments[0].Expression, state, pre);
+        if (TryLowerExtendedElementAccess(baseType, baseExpr, idx, line, state, out var extElem))
+            return extElem;
         if (exprSym is not null && state.LocalLists.Contains(exprSym))
         {
             state.Method.UsesError = true;
@@ -1714,26 +2070,16 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (TryLowerFunctionsMemberAccess(member, symbol, state, pre, out var funcMember))
             return funcMember;
         var memberName = member.Name.Identifier.ValueText;
-        if (symbol is IFieldSymbol { IsStatic: true } staticField)
-        {
-            if (staticField.HasConstantValue)
-                return MarkedLiteralFormatter.Format(staticField.ConstantValue, staticField.Type);
-            if (context.Statics.TryGetValue(staticField, out var entry))
-            {
-                return entry.Kind is MarkedStaticKind.WrittenParameter or MarkedStaticKind.ComputedParameter && !entry.IsArray
-                    ? (entry.Kind == MarkedStaticKind.WrittenParameter ? $"(*{entry.CudaName})" : entry.CudaName)
-                    : entry.CudaName;
-            }
-        }
-        if (symbol is IPropertySymbol { IsStatic: true } staticProp &&
-            context.Statics.TryGetValue(staticProp, out var propEntry))
-        {
-            return propEntry.CudaName;
-        }
+        if (TryLowerExtendedStaticMemberAccess(member, symbol, memberName, state, out var staticExt))
+            return staticExt;
+        if (TryLowerStaticFieldOrPropAccess(symbol, out var staticVal))
+            return staticVal;
         var targetType = state.Method.Model.GetTypeInfo(member.Expression).Type;
         if (IsUserObjectType(targetType))
             return LowerInstanceMember(member, symbol, state, pre);
         var target = LowerExpression(member.Expression, state, pre);
+        if (TryLowerExtendedInstanceMemberAccess(member, symbol, targetType, target, memberName, state, pre, out var instExt))
+            return instExt;
         if (CudaMarkedMethodTranspiler.IsNullableType(targetType))
             return LowerNullableMember(member, target, memberName, state, pre);
         if (string.Equals(memberName, "Length", StringComparison.Ordinal) && IsLengthOwner(targetType))
@@ -1746,25 +2092,58 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return $"{target}_length";
         }
         if (string.Equals(memberName, "Count", StringComparison.Ordinal) && IsCountOwner(targetType))
+            return LowerSequenceCountMember(member, target, state, pre);
+        return $"{target}.{memberName}";
+    }
+
+    private bool TryLowerStaticFieldOrPropAccess(ISymbol? symbol, out string rendered)
+    {
+        if (symbol is IFieldSymbol { IsStatic: true } staticField)
         {
-            var exprSym = state.Method.Model.GetSymbolInfo(member.Expression).Symbol;
-            if (exprSym is not null && state.LocalLists.Contains(exprSym))
-                return $"{target}.count";
-            if (IsLocalListRefParam(exprSym, state.Method))
-                return $"{target}->count";
-            if (IsInterfaceSequenceParam(exprSym, state.Method))
+            if (staticField.HasConstantValue)
             {
-                EmitInterfaceNullGuard(target, member.GetLocation(), state, pre);
-                return $"{target}_length";
+                rendered = FormatConstantValue(staticField.ConstantValue, staticField.Type);
+                return true;
             }
-            if (exprSym is IParameterSymbol paramSym &&
-                state.Method.Parameters.Any(p => SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym) && p.Kind == MarkedParamKind.WritableList))
+            if (context.Statics.TryGetValue(staticField, out var entry))
             {
-                return $"(*{target}_count)";
+                rendered = entry.Kind is MarkedStaticKind.WrittenParameter or MarkedStaticKind.ComputedParameter && !entry.IsArray
+                    ? (entry.Kind == MarkedStaticKind.WrittenParameter ? $"(*{entry.CudaName})" : entry.CudaName)
+                    : entry.CudaName;
+                return true;
             }
+        }
+        if (symbol is IPropertySymbol { IsStatic: true } staticProp &&
+            context.Statics.TryGetValue(staticProp, out var propEntry))
+        {
+            rendered = propEntry.CudaName;
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private string LowerSequenceCountMember(MemberAccessExpressionSyntax member, string target, EmitState state, List<string> pre)
+    {
+        var exprSym = state.Method.Model.GetSymbolInfo(member.Expression).Symbol;
+        if (exprSym is not null && state.LocalLists.Contains(exprSym))
+            return $"{target}.count";
+        if (IsLocalListRefParam(exprSym, state.Method))
+            return $"{target}->count";
+        if (IsInterfaceSequenceParam(exprSym, state.Method))
+        {
+            EmitInterfaceNullGuard(target, member.GetLocation(), state, pre);
             return $"{target}_length";
         }
-        return $"{target}.{memberName}";
+        if (exprSym is IParameterSymbol paramSym)
+        {
+            foreach (var p in state.Method.Parameters)
+            {
+                if (SymbolEqualityComparer.Default.Equals(p.Symbol, paramSym) && p.Kind == MarkedParamKind.WritableList)
+                    return $"(*{target}_count)";
+            }
+        }
+        return $"{target}_length";
     }
 
     private string LowerNullableMember(MemberAccessExpressionSyntax member, string target, string memberName, EmitState state, List<string> pre)
@@ -1797,12 +2176,30 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     {
         if (state.Method.Model.GetSymbolInfo(invocation).Symbol is not IMethodSymbol method)
         {
+            if (ShouldTryDelegateInvocation(invocation, null, state) &&
+                TryLowerDelegateInvocation(invocation, state, pre, out var fallbackDelCall))
+            {
+                return fallbackDelCall;
+            }
             context.Diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.UnsupportedCall,
                 invocation.GetLocation(),
                 invocation.Expression.ToString()));
             return "0";
         }
+        if (TryLowerExtendedInvocation(invocation, method, state, pre, out var extCall))
+            return extCall;
+        if (TryLowerCommonFrameworkInvocation(invocation, method, state, pre, out var frameworkCall))
+            return frameworkCall;
+        return LowerStandardMarkedInvocation(invocation, method, state, pre);
+    }
+
+    private string LowerStandardMarkedInvocation(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre)
+    {
         var typeName = method.ContainingType?.ToDisplayString();
         if (typeName is "System.Math" or "System.MathF")
             return LowerExactMath(method, invocation, state, pre);
@@ -1854,7 +2251,12 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private string LowerExactMath(IMethodSymbol method, InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
         var isDouble = string.Equals(method.ContainingType?.ToDisplayString(), "System.Math", StringComparison.Ordinal);
-        var args = invocation.ArgumentList.Arguments.Select(a => LowerExpression(a.Expression, state, pre)).ToArray();
+        var rawArgs = invocation.ArgumentList.Arguments;
+        var args = new string[rawArgs.Count];
+        for (var i = 0; i < rawArgs.Count; i++)
+            args[i] = LowerExpression(rawArgs[i].Expression, state, pre);
+        if (TryLowerCommonMathMethod(method, invocation, args, isDouble, state, pre, out var commonMath))
+            return commonMath;
         switch (method.Name)
         {
             case "Sqrt": return $"{(isDouble ? "__dsqrt_rn" : "__fsqrt_rn")}({args[0]})";
@@ -1863,13 +2265,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case "FusedMultiplyAdd": return $"{(isDouble ? "fma" : "fmaf")}({args[0]}, {args[1]}, {args[2]})";
             case "Min":
             case "Max":
-                if (MarkedContext.IsExactMinMaxMethod(method))
-                {
-                    context.UsesFloatMinMaxHelpers = true;
-                    return $"{BuildMinMaxHelperName(method.Parameters[0].Type.SpecialType, string.Equals(method.Name, "Min", StringComparison.Ordinal))}({args[0]}, {args[1]})";
-                }
-                context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Supprocom.CSharp2CUDA.Functions if CUDA rounding is intended");
-                return "0";
+                return LowerMathMinMax(method, invocation, args, state, pre);
             default:
                 context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Supprocom.CSharp2CUDA.Functions if CUDA rounding is intended");
                 return "0";
@@ -2071,6 +2467,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         {
             var argExpr = invocation.ArgumentList.Arguments[i].Expression;
             var lowered = LowerExpression(argExpr, state, pre);
+            lowered = ConvertValueForTargetType(lowered, argExpr, target.Parameters[i].ElementType, state, pre);
             AppendUserCallArg(target.Parameters[i].Kind, argExpr, lowered, state, args);
         }
         foreach (var s in context.GetUsedStatics(target).Where(static x => x.Kind != MarkedStaticKind.LiteralDeviceConst))
@@ -2168,6 +2565,2533 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                     pattern.Kind().ToString()));
                 return "false";
         }
+    }
+
+    private void PrepareRecursionLowering()
+    {
+        recursionAnalysis = MarkedRecursionLowerer.Analyze(context);
+        for (var i = 0; i < recursionAnalysis.RecursiveComponents.Length; i++)
+        {
+            var component = recursionAnalysis.RecursiveComponents[i];
+            if (!component.IsMutual)
+                continue;
+            var mutual = MarkedRecursionLowerer.LowerMutualComponent(component, context, FormatType);
+            ApplyRecursionFlags(null, mutual);
+            if (!string.IsNullOrWhiteSpace(mutual.FrameStructDefinition))
+                recursionFrameDefs.Add(mutual.FrameStructDefinition);
+            if (!string.IsNullOrWhiteSpace(mutual.DispatcherDefinition))
+                recursionDispatcherDefs.Add(mutual.DispatcherDefinition);
+        }
+    }
+
+    private void RenderAllMethods()
+    {
+        foreach (var method in context.Methods.Values)
+        {
+            if (!ShouldSkipStandaloneMethod(method))
+                RenderMethod(method);
+        }
+        for (var i = 0; i < context.EmittedSpecializations.Count; i++)
+            RenderMethod(context.EmittedSpecializations[i]);
+    }
+
+    private void RenderRecursiveMethod(MarkedMethodPlan method)
+    {
+        var lowered = MarkedRecursionLowerer.LowerMethod(method, recursionAnalysis!, context, FormatType);
+        ApplyRecursionFlags(method, lowered);
+        if (!string.IsNullOrWhiteSpace(lowered.FrameStructDefinition))
+            recursionFrameDefs.Add(lowered.FrameStructDefinition);
+        if (!string.IsNullOrWhiteSpace(lowered.DispatcherDefinition))
+            recursionDispatcherDefs.Add(lowered.DispatcherDefinition);
+        method.RenderedBody = lowered.LoweredBody;
+    }
+
+    private void ApplyRecursionFlags(MarkedMethodPlan? method, MarkedRecursionLowerer.RecursionLowerResult lowered)
+    {
+        if (lowered.UsesStackHelper)
+            usesRecursionStackHelper = true;
+        if (lowered.UsesDivHelpers)
+            usesRecursionDivHelpers = true;
+        if (lowered.UsesIntHelpers)
+            context.UsesIntHelpers = true;
+        if (lowered.UsesMemoryArena)
+        {
+            context.UsesMemoryArena = true;
+            if (method is not null)
+                method.UsesMemoryArena = true;
+        }
+        if (lowered.UsesError && method is not null)
+            method.UsesError = true;
+    }
+
+    private (string Protos, string Defs) BuildLambdaSections()
+    {
+        var active = lambdaAnalysis ?? context.LambdaAnalysis;
+        if (active is null || (active.Lambdas.Count == 0 && active.HelperSpecializations.Count == 0))
+            return (string.Empty, string.Empty);
+        SetLambdaAnalysis(active);
+        return (BuildLambdaPrototypes(includeAllLambdas: false), BuildLambdaDefinitions(includeAllLambdas: false));
+    }
+
+    private MarkedGenericMathSpecializer.GenericMathCatalog GetActiveGenericMathCatalog() =>
+        context.GenericMathCatalog ?? MarkedGenericMathSpecializer.GetCatalog(context);
+
+    private List<string> RenderMonomorphizedGenericMethods()
+    {
+        var catalog = GetActiveGenericMathCatalog();
+        var specs = catalog.OrderedSpecializations;
+        if (specs.Count == 0)
+            return [];
+        var beforeFlags = new Dictionary<MarkedGenericMathSpecializer.GenericSpecializationPlan, (bool, bool, bool)>(specs.Count);
+        var rendered = new List<(MarkedGenericMathSpecializer.GenericSpecializationPlan Plan, string Def)>(specs.Count);
+        foreach (ref readonly var spec in CollectionsMarshal.AsSpan(specs))
+        {
+            beforeFlags[spec] = (spec.UsesError, spec.UsesMemoryArena, spec.UsesNullable);
+            rendered.Add((spec, EmitMonomorphizedMethod(spec)));
+        }
+        PropagateGenericSpecializationFlags(catalog);
+        if (!context.HasErrors())
+            ReRenderDirtyMonomorphizations(catalog, beforeFlags, rendered);
+        var defs = new List<string>(rendered.Count);
+        for (var i = 0; i < rendered.Count; i++)
+            defs.Add(rendered[i].Def);
+        return defs;
+    }
+
+    private void ReRenderDirtyMonomorphizations(
+        MarkedGenericMathSpecializer.GenericMathCatalog catalog,
+        Dictionary<MarkedGenericMathSpecializer.GenericSpecializationPlan, (bool, bool, bool)> beforeFlags,
+        List<(MarkedGenericMathSpecializer.GenericSpecializationPlan Plan, string Def)> rendered)
+    {
+        var changed = new HashSet<MarkedGenericMathSpecializer.GenericSpecializationPlan>();
+        foreach (ref readonly var spec in CollectionsMarshal.AsSpan(catalog.OrderedSpecializations))
+        {
+            if (beforeFlags[spec] != (spec.UsesError, spec.UsesMemoryArena, spec.UsesNullable))
+                changed.Add(spec);
+        }
+        if (changed.Count == 0)
+            return;
+        for (var i = 0; i < rendered.Count; i++)
+        {
+            var spec = rendered[i].Plan;
+            if (changed.Contains(spec))
+                rendered[i] = (spec, EmitMonomorphizedMethod(spec));
+        }
+    }
+
+    private void EmitInterfaceDeclarationsIfNeeded()
+    {
+        var catalog = GetActiveGenericMathCatalog();
+        if (catalog.OrderedInterfaces.Count > 0)
+            EmitInterfaceDeclarations(builder);
+    }
+
+    private void EmitMonomorphizedPrototypesIfNeeded()
+    {
+        var catalog = GetActiveGenericMathCatalog();
+        if (catalog.OrderedSpecializations.Count > 0)
+            EmitMonomorphizedPrototypes(builder);
+    }
+
+    private void EmitMonomorphizedDefinitions(List<string> defs)
+    {
+        for (var i = 0; i < defs.Count; i++)
+            builder.Append(defs[i]);
+    }
+
+    private void EmitRecursionFrameStructs()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < recursionFrameDefs.Count; i++)
+        {
+            var def = recursionFrameDefs[i];
+            if (seen.Add(def))
+                builder.Append(NormalizeNewLines(def)).Append(nl).Append(nl);
+        }
+        foreach (var entry in context.RecursionHelpers)
+        {
+            var val = entry.Value;
+            if (!string.IsNullOrWhiteSpace(val) &&
+                val.Contains('{', StringComparison.Ordinal) &&
+                seen.Add(val))
+            {
+                builder.Append(NormalizeNewLines(val)).Append(nl).Append(nl);
+            }
+        }
+    }
+
+    private void EmitRecursionDispatchers()
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < recursionDispatcherDefs.Count; i++)
+        {
+            var def = recursionDispatcherDefs[i];
+            if (seen.Add(def))
+                builder.Append(NormalizeNewLines(def)).Append(nl).Append(nl);
+        }
+    }
+
+    private string FormatConstantValue(object? value, ITypeSymbol? type)
+    {
+        if (value is string strVal)
+        {
+            context.UsesStringHelper = true;
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+            return stringLiteralPool.GetOrAdd(strVal).ValueExpression;
+        }
+        if (value is null && MarkedStringHelpers.IsStringType(type))
+        {
+            context.UsesStringHelper = true;
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+            return "csharp2cuda_string_null()";
+        }
+        if (MarkedNumericTypes.TryFormatLiteral(value, type, forStaticInitializer: false, out var numLit))
+        {
+            RecordExtendedNumericHelper(ResolveExtendedNumericKindFromValue(value, type));
+            return numLit;
+        }
+        return MarkedLiteralFormatter.Format(value, type);
+    }
+
+    private static bool IsDictionaryType(ITypeSymbol? type, out ITypeSymbol keyType, out ITypeSymbol valueType)
+    {
+        if (type is INamedTypeSymbol { TypeArguments.Length: 2, Name: "Dictionary" } named &&
+            string.Equals(named.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal))
+        {
+            keyType = named.TypeArguments[0];
+            valueType = named.TypeArguments[1];
+            return true;
+        }
+        keyType = null!;
+        valueType = null!;
+        return false;
+    }
+
+    private static bool IsHashSetType(ITypeSymbol? type, out ITypeSymbol elemType)
+    {
+        if (type is INamedTypeSymbol { TypeArguments.Length: 1, Name: "HashSet" } named &&
+            string.Equals(named.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal))
+        {
+            elemType = named.TypeArguments[0];
+            return true;
+        }
+        elemType = null!;
+        return false;
+    }
+
+    private static bool IsKeyValuePairType(ITypeSymbol? type, out ITypeSymbol keyType, out ITypeSymbol valueType)
+    {
+        if (type is INamedTypeSymbol { TypeArguments.Length: 2, Name: "KeyValuePair" } named &&
+            string.Equals(named.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal))
+        {
+            keyType = named.TypeArguments[0];
+            valueType = named.TypeArguments[1];
+            return true;
+        }
+        keyType = null!;
+        valueType = null!;
+        return false;
+    }
+
+    private void RecordExtendedNumericHelper(MarkedNumericTypes.NumericTypeKind kind)
+    {
+        switch (kind)
+        {
+            case MarkedNumericTypes.NumericTypeKind.Decimal:
+                context.UsesDecimalHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.Half:
+                context.UsesHalfHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.Int128:
+            case MarkedNumericTypes.NumericTypeKind.UInt128:
+                context.UsesInt128ExtendedHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.Complex:
+                usesComplexHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.BigInteger:
+                usesBigIntegerHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.Vector64:
+            case MarkedNumericTypes.NumericTypeKind.Vector128:
+            case MarkedNumericTypes.NumericTypeKind.Vector256:
+            case MarkedNumericTypes.NumericTypeKind.Vector:
+                usesVectorHelper = true;
+                break;
+        }
+    }
+
+    private static MarkedNumericTypes.NumericTypeKind ResolveExtendedNumericKindFromValue(object? value, ITypeSymbol? type) =>
+        value switch
+        {
+            decimal => MarkedNumericTypes.NumericTypeKind.Decimal,
+            Half => MarkedNumericTypes.NumericTypeKind.Half,
+            Int128 => MarkedNumericTypes.NumericTypeKind.Int128,
+            UInt128 => MarkedNumericTypes.NumericTypeKind.UInt128,
+            _ => MarkedNumericTypes.ClassifyType(type)
+        };
+
+    private static MarkedNumericTypes.NumericTypeKind ResolveExtendedNumericKind(
+        ITypeSymbol? resultType,
+        ITypeSymbol? leftType,
+        ITypeSymbol? rightType)
+    {
+        var r = MarkedNumericTypes.ClassifyType(resultType);
+        if (r != MarkedNumericTypes.NumericTypeKind.None)
+            return r;
+        var l = MarkedNumericTypes.ClassifyType(leftType);
+        return l != MarkedNumericTypes.NumericTypeKind.None ? l : MarkedNumericTypes.ClassifyType(rightType);
+    }
+
+    private void EmitLocalFunctionStatement(LocalFunctionStatementSyntax localFunc, EmitState state, string indent)
+    {
+        if (state.Method.Model.GetDeclaredSymbol(localFunc) is not IMethodSymbol sym)
+            return;
+        var name = state.RegisterLocal(sym);
+        var paramList = new List<string>(sym.Parameters.Length);
+        foreach (var param in sym.Parameters)
+        {
+            var pType = FormatType(param.Type);
+            paramList.Add(param.RefKind is RefKind.Ref or RefKind.Out ? $"{pType}& {param.Name}" : $"{pType} {param.Name}");
+        }
+        var retType = FormatType(sym.ReturnType);
+        var bodySb = new StringBuilder();
+        var innerState = CreateLocalFunctionState(sym, state, bodySb);
+        if (localFunc.Body is { } block)
+        {
+            EmitStatements(block.Statements, innerState, indent + "    ");
+        }
+        else if (localFunc.ExpressionBody?.Expression is { } expr)
+        {
+            var pre = new List<string>();
+            var rendered = LowerExpression(expr, innerState, pre);
+            EmitPre(pre, innerState, indent + "    ");
+            if (sym.ReturnsVoid)
+                bodySb.Append(indent).Append("    ").Append(rendered).Append(';').Append(nl);
+            else
+                bodySb.Append(indent).Append("    return ").Append(rendered).Append(';').Append(nl);
+        }
+        PropagateInlineStateEffects(innerState, state);
+        state.Body.Append(indent).Append("auto ").Append(name).Append(" = [&](")
+            .Append(string.Join(", ", paramList)).Append(") -> ").Append(retType).Append(nl)
+            .Append(indent).Append('{').Append(nl).Append(bodySb).Append(indent).Append("};").Append(nl);
+    }
+
+    private EmitState CreateLocalFunctionState(IMethodSymbol localFunc, EmitState outerState, StringBuilder bodySb)
+    {
+        var synthetic = new MarkedMethodPlan(
+            localFunc,
+            SyntaxFactory.MethodDeclaration(SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword)), localFunc.Name),
+            outerState.Method.Model,
+            localFunc.Name,
+            isEntryPoint: false,
+            [],
+            localFunc.ReturnsVoid ? MarkedReturnKind.Void : MarkedReturnKind.Scalar,
+            localFunc.ReturnsVoid ? null : localFunc.ReturnType,
+            [])
+        {
+            UsesError = outerState.Method.UsesError,
+            UsesMemoryArena = outerState.Method.UsesMemoryArena
+        };
+        var reserved = BuildReservedNames(outerState.Method);
+        foreach (var v in outerState.LocalNames.Values)
+            reserved.Add(v);
+        var child = new EmitState(synthetic, bodySb, reserved);
+        CopyEmitStateMaps(outerState, child);
+        foreach (var param in localFunc.Parameters)
+            child.Aliases[param] = param.Name;
+        return child;
+    }
+
+    private bool TryEmitDictionaryOrHashSetLocal(
+        LocalDeclarationStatementSyntax localDecl,
+        ILocalSymbol local,
+        VariableDeclaratorSyntax variable,
+        EmitState state,
+        string indent,
+        List<string> pre)
+    {
+        if (variable.Initializer?.Value is not BaseObjectCreationExpressionSyntax create)
+            return false;
+        if (IsDictionaryType(local.Type, out var keyType, out var valueType))
+        {
+            EmitDictionaryLocal(localDecl, local, keyType, valueType, create, state, indent, pre);
+            return true;
+        }
+        if (IsHashSetType(local.Type, out var elemType))
+        {
+            EmitHashSetLocal(localDecl, local, elemType, create, state, indent, pre);
+            return true;
+        }
+        return false;
+    }
+
+    private void EmitDictionaryLocal(
+        LocalDeclarationStatementSyntax localDecl,
+        ILocalSymbol local,
+        ITypeSymbol keyType,
+        ITypeSymbol valueType,
+        BaseObjectCreationExpressionSyntax create,
+        EmitState state,
+        string indent,
+        List<string> pre)
+    {
+        context.UsesDictionaryHelper = true;
+        var cudaName = state.RegisterLocal(local);
+        var kType = FormatType(keyType);
+        var vType = FormatType(valueType);
+        if (create.ArgumentList is { Arguments.Count: 1 } argList)
+        {
+            var cap = LowerExpression(argList.Arguments[0].Expression, state, pre);
+            EmitPre(pre, state, indent);
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            var line = localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var negCode = context.RegisterError("ArgumentOutOfRangeException", line, "Capacity cannot be negative.");
+            var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
+            var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+            state.Body.Append(indent).Append("csharp2cuda_dict<").Append(kType).Append(", ").Append(vType).Append("> ")
+                .Append(cudaName).Append(" = csharp2cuda_dict_with_capacity<").Append(kType).Append(", ").Append(vType)
+                .Append(">(").Append(cap).Append(", memory, memory_length, ").Append(memUsed).Append(", error, ")
+                .Append(negCode.ToString(CultureInfo.InvariantCulture)).Append(", ")
+                .Append(oomCode.ToString(CultureInfo.InvariantCulture)).Append(");").Append(nl);
+        }
+        else
+        {
+            state.Body.Append(indent).Append("csharp2cuda_dict<").Append(kType).Append(", ").Append(vType).Append("> ")
+                .Append(cudaName).Append(" = {};").Append(nl)
+                .Append(indent).Append(cudaName).Append(".free_list = -1;").Append(nl);
+        }
+        if (create.Initializer is { Expressions.Count: > 0 } init)
+            EmitDictionaryInitializerItems(cudaName, init, localDecl.GetLocation(), state, indent, pre);
+    }
+
+    private void EmitDictionaryInitializerItems(
+        string cudaName,
+        InitializerExpressionSyntax init,
+        Location location,
+        EmitState state,
+        string indent,
+        List<string> pre)
+    {
+        state.Method.UsesMemoryArena = true;
+        state.Method.UsesError = true;
+        context.UsesMemoryArena = true;
+        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var dupCode = context.RegisterError("ArgumentException", line, "An item with the same key has already been added.");
+        var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        foreach (var item in init.Expressions)
+        {
+            if (item is InitializerExpressionSyntax { Expressions.Count: 2 } pair)
+            {
+                var k = LowerExpression(pair.Expressions[0], state, pre);
+                var v = LowerExpression(pair.Expressions[1], state, pre);
+                EmitPre(pre, state, indent);
+                state.Body.Append(indent).Append("csharp2cuda_dict_add(&").Append(cudaName).Append(", ").Append(k)
+                    .Append(", ").Append(v).Append(", memory, memory_length, ").Append(memUsed).Append(", error, ")
+                    .Append(dupCode.ToString(CultureInfo.InvariantCulture)).Append(", ")
+                    .Append(oomCode.ToString(CultureInfo.InvariantCulture)).Append(");").Append(nl);
+            }
+            else if (item is AssignmentExpressionSyntax { Left: ImplicitElementAccessSyntax { ArgumentList.Arguments.Count: 1 } idx } assign)
+            {
+                var k = LowerExpression(idx.ArgumentList.Arguments[0].Expression, state, pre);
+                var v = LowerExpression(assign.Right, state, pre);
+                EmitPre(pre, state, indent);
+                state.Body.Append(indent).Append("csharp2cuda_dict_set(&").Append(cudaName).Append(", ").Append(k)
+                    .Append(", ").Append(v).Append(", memory, memory_length, ").Append(memUsed).Append(", error, ")
+                    .Append(oomCode.ToString(CultureInfo.InvariantCulture)).Append(");").Append(nl);
+            }
+        }
+    }
+
+    private void EmitHashSetLocal(
+        LocalDeclarationStatementSyntax localDecl,
+        ILocalSymbol local,
+        ITypeSymbol elemType,
+        BaseObjectCreationExpressionSyntax create,
+        EmitState state,
+        string indent,
+        List<string> pre)
+    {
+        context.UsesDictionaryHelper = true;
+        var cudaName = state.RegisterLocal(local);
+        var eType = FormatType(elemType);
+        var line = localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        if (create.ArgumentList is { Arguments.Count: 1 } argList)
+        {
+            var cap = LowerExpression(argList.Arguments[0].Expression, state, pre);
+            EmitPre(pre, state, indent);
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            var negCode = context.RegisterError("ArgumentOutOfRangeException", line, "Capacity cannot be negative.");
+            var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for hashset allocation.");
+            state.Body.Append(indent).Append("csharp2cuda_hashset<").Append(eType).Append("> ")
+                .Append(cudaName).Append(" = csharp2cuda_hashset_with_capacity<").Append(eType).Append(">(")
+                .Append(cap).Append(", memory, memory_length, ").Append(memUsed).Append(", error, ")
+                .Append(negCode.ToString(CultureInfo.InvariantCulture)).Append(", ")
+                .Append(oomCode.ToString(CultureInfo.InvariantCulture)).Append(");").Append(nl);
+        }
+        else
+        {
+            state.Body.Append(indent).Append("csharp2cuda_hashset<").Append(eType).Append("> ")
+                .Append(cudaName).Append(" = {};").Append(nl)
+                .Append(indent).Append(cudaName).Append(".free_list = -1;").Append(nl);
+        }
+        if (create.Initializer is { Expressions.Count: > 0 } init)
+            EmitHashSetInitializerItems(cudaName, init, line, memUsed, state, indent, pre);
+    }
+
+    private void EmitHashSetInitializerItems(
+        string cudaName,
+        InitializerExpressionSyntax init,
+        int line,
+        string memUsed,
+        EmitState state,
+        string indent,
+        List<string> pre)
+    {
+        state.Method.UsesMemoryArena = true;
+        state.Method.UsesError = true;
+        context.UsesMemoryArena = true;
+        var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for hashset allocation.");
+        foreach (var item in init.Expressions)
+        {
+            var v = LowerExpression(item, state, pre);
+            EmitPre(pre, state, indent);
+            state.Body.Append(indent).Append("csharp2cuda_hashset_add(&").Append(cudaName).Append(", ").Append(v)
+                .Append(", memory, memory_length, ").Append(memUsed).Append(", error, ")
+                .Append(oomCode.ToString(CultureInfo.InvariantCulture)).Append(");").Append(nl);
+        }
+    }
+
+    private string ConvertValueForTargetType(
+        string value,
+        ExpressionSyntax sourceExpr,
+        ITypeSymbol targetType,
+        EmitState state,
+        List<string> pre)
+    {
+        var srcType = state.Method.Model.GetTypeInfo(sourceExpr).Type;
+        if (MarkedGenericMathSpecializer.IsUserInterface(targetType) &&
+            targetType is INamedTypeSymbol iface &&
+            srcType is INamedTypeSymbol srcNamed &&
+            !MarkedGenericMathSpecializer.IsUserInterface(srcNamed))
+        {
+            return EmitInterfaceConversion(iface, srcNamed, value, sourceExpr.GetLocation(), state, pre);
+        }
+        if (srcType is not null &&
+            !SymbolEqualityComparer.Default.Equals(srcType, targetType) &&
+            TryLowerExtendedNumericCast(value, srcType, targetType, sourceExpr.GetLocation(), state, out var converted))
+        {
+            return converted;
+        }
+        return value;
+    }
+
+    private bool TryEmitExtendedForEach(ForEachStatementSyntax forEachStmt, EmitState state, string indent)
+    {
+        if (MarkedLinqLowerer.TryLowerLinqForEach(
+                forEachStmt, state.Method.Symbol, state.Method.Model, context, state.Body, indent, BuildLinqLowerOptions(state)))
+        {
+            return true;
+        }
+        if (MarkedYieldInliner.TryInlineForEach(
+                forEachStmt, state.Method.Symbol, state.Method.Model, context, state.Body, indent, BuildYieldInlineOptions(state)))
+        {
+            return true;
+        }
+        var srcType = state.Method.Model.GetTypeInfo(forEachStmt.Expression).Type;
+        if (IsDictionaryType(srcType, out _, out _) || IsHashSetType(srcType, out _))
+        {
+            EmitDictionaryOrHashSetForEach(forEachStmt, srcType!, state, indent);
+            return true;
+        }
+        if (MarkedStringHelpers.IsStringType(srcType))
+        {
+            EmitStringForEach(forEachStmt, state, indent);
+            return true;
+        }
+        return false;
+    }
+
+    private void EmitDictionaryOrHashSetForEach(
+        ForEachStatementSyntax forEachStmt,
+        ITypeSymbol srcType,
+        EmitState state,
+        string indent)
+    {
+        context.UsesDictionaryHelper = true;
+        var pre = new List<string>();
+        var src = LowerExpression(forEachStmt.Expression, state, pre);
+        EmitPre(pre, state, indent);
+        var idx = state.NextTemp("c2c_i");
+        var elemType = state.Method.Model.GetTypeInfo(forEachStmt.Type).Type!;
+        var itemSym = state.Method.Model.GetDeclaredSymbol(forEachStmt);
+        var itemName = itemSym is not null ? state.RegisterLocal(itemSym) : forEachStmt.Identifier.ValueText;
+        var isDict = IsDictionaryType(srcType, out _, out _);
+        var helper = isDict ? "csharp2cuda_dict_next_live_index" : "csharp2cuda_hashset_next_live_index";
+        var itemExpr = isDict ? $"{src}.entries[{idx}]" : $"{src}.entries[{idx}].value";
+        state.Body.Append(indent).Append("for (int ").Append(idx).Append(" = ").Append(helper).Append("(&(").Append(src)
+            .Append("), 0); ").Append(idx).Append(" >= 0; ").Append(idx).Append(" = ").Append(helper)
+            .Append("(&(").Append(src).Append("), ").Append(idx).Append(" + 1))").Append(nl)
+            .Append(indent).Append('{').Append(nl)
+            .Append(indent).Append("    ").Append(FormatType(elemType)).Append(' ').Append(itemName)
+            .Append(" = ").Append(itemExpr).Append(';').Append(nl);
+        state.ControlDepth++;
+        EmitStatement(forEachStmt.Statement, state, indent + "    ");
+        state.ControlDepth--;
+        state.Body.Append(indent).Append('}').Append(nl);
+    }
+
+    private void EmitStringForEach(ForEachStatementSyntax forEachStmt, EmitState state, string indent)
+    {
+        context.UsesStringHelper = true;
+        usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+        state.Method.UsesError = true;
+        var pre = new List<string>();
+        var src = LowerExpression(forEachStmt.Expression, state, pre);
+        EmitPre(pre, state, indent);
+        var line = forEachStmt.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var nullCode = context.RegisterError("NullReferenceException", line, "String reference was null.");
+        state.Body.Append(indent).Append("if (!csharp2cuda_str_check_not_null(").Append(src)
+            .Append(", error, ").Append(nullCode.ToString(CultureInfo.InvariantCulture)).Append(")) ")
+            .Append(ErrorReturnStatement(state)).Append(nl);
+        var idx = state.NextTemp("c2c_i");
+        var itemSym = state.Method.Model.GetDeclaredSymbol(forEachStmt);
+        var itemName = itemSym is not null ? state.RegisterLocal(itemSym) : forEachStmt.Identifier.ValueText;
+        state.Body.Append(indent).Append("for (int ").Append(idx).Append(" = 0; ").Append(idx).Append(" < ")
+            .Append(src).Append(".length; ").Append(idx).Append("++)").Append(nl)
+            .Append(indent).Append('{').Append(nl)
+            .Append(indent).Append("    unsigned short ").Append(itemName).Append(" = ")
+            .Append(src).Append(".data[").Append(idx).Append("];").Append(nl);
+        state.ControlDepth++;
+        EmitStatement(forEachStmt.Statement, state, indent + "    ");
+        state.ControlDepth--;
+        state.Body.Append(indent).Append('}').Append(nl);
+    }
+
+    private MarkedLinqLowerer.LowerOptions BuildLinqLowerOptions(EmitState state)
+    {
+        var localListRefs = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var writableLists = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        foreach (var param in state.Method.Parameters)
+        {
+            if (param.Kind == MarkedParamKind.LocalListRef)
+                localListRefs.Add(param.Symbol);
+            else if (param.Kind == MarkedParamKind.WritableList)
+                writableLists.Add(param.Symbol);
+        }
+        return new MarkedLinqLowerer.LowerOptions
+        {
+            LowerExpression = (expr, bindings, pre) => LowerExpressionWithBindings(expr, bindings, state, pre),
+            FormatType = FormatType,
+            NextTemp = state.NextTemp,
+            BuildErrorAction = code =>
+            {
+                state.Method.UsesError = true;
+                return BuildErrorActionStatement(state, code);
+            },
+            IsEntryPoint = state.Method.IsEntryPoint,
+            NewLine = nl,
+            OuterBindings = BuildOuterBindings(state),
+            LengthNames = state.LengthNames,
+            LocalLists = state.LocalLists,
+            LocalListRefs = localListRefs,
+            WritableLists = writableLists
+        };
+    }
+
+    private MarkedYieldInliner.InlineOptions BuildYieldInlineOptions(EmitState state) =>
+        new()
+        {
+            LowerExpression = (expr, model, bindings, pre) => LowerYieldExpressionWithBindings(expr, model, bindings, state, pre),
+            FormatType = FormatType,
+            NextTemp = state.NextTemp,
+            BuildErrorAction = code =>
+            {
+                state.Method.UsesError = true;
+                return BuildErrorActionStatement(state, code);
+            },
+            IsEntryPoint = state.Method.IsEntryPoint,
+            NewLine = nl,
+            OuterBindings = BuildOuterBindings(state)
+        };
+
+    private static Dictionary<ISymbol, string> BuildOuterBindings(EmitState state)
+    {
+        var map = new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default);
+        foreach (var kv in state.LocalNames)
+            map[kv.Key] = kv.Value;
+        foreach (var kv in state.Aliases)
+            map[kv.Key] = kv.Value;
+        return map;
+    }
+
+    private string LowerExpressionWithBindings(
+        ExpressionSyntax expr,
+        IReadOnlyDictionary<ISymbol, string> bindings,
+        EmitState state,
+        List<string> pre)
+    {
+        var saved = new List<(ISymbol Symbol, bool HadPrevious, string? Previous)>(bindings.Count);
+        foreach (var kv in bindings)
+        {
+            var had = state.Aliases.TryGetValue(kv.Key, out var prev);
+            saved.Add((kv.Key, had, prev));
+            state.Aliases[kv.Key] = kv.Value;
+        }
+        try
+        {
+            return LowerExpression(expr, state, pre);
+        }
+        finally
+        {
+            RestoreSavedAliases(state, saved);
+        }
+    }
+
+    private string LowerYieldExpressionWithBindings(
+        ExpressionSyntax expr,
+        SemanticModel model,
+        IReadOnlyDictionary<ISymbol, string> bindings,
+        EmitState outerState,
+        List<string> pre)
+    {
+        if (model.SyntaxTree == outerState.Method.Model.SyntaxTree)
+            return LowerExpressionWithBindings(expr, bindings, outerState, pre);
+        var synthetic = new MarkedMethodPlan(
+            outerState.Method.Symbol,
+            outerState.Method.Syntax,
+            model,
+            outerState.Method.EmittedName,
+            outerState.Method.IsEntryPoint,
+            outerState.Method.Parameters,
+            outerState.Method.ReturnKind,
+            outerState.Method.ReturnElementType,
+            outerState.Method.TupleFields);
+        var child = new EmitState(synthetic, outerState.Body, BuildReservedNames(outerState.Method));
+        CopyEmitStateMaps(outerState, child);
+        var result = LowerExpressionWithBindings(expr, bindings, child, pre);
+        PropagateInlineStateEffects(child, outerState);
+        return result;
+    }
+
+    private bool TryLowerLinqInvocationToPre(
+        InvocationExpressionSyntax invocation,
+        EmitState state,
+        List<string> pre,
+        out string resultExpr,
+        out string? lengthExpr)
+    {
+        resultExpr = string.Empty;
+        lengthExpr = null;
+        var sym = state.Method.Model.GetSymbolInfo(invocation).Symbol as IMethodSymbol;
+        if (!MarkedLinqLowerer.IsLinqEnumerableMethod(sym))
+            return false;
+        var linqSb = new StringBuilder();
+        if (!MarkedLinqLowerer.TryLowerLinqInvocation(
+                invocation, state.Method.Symbol, state.Method.Model, context, linqSb, string.Empty, out var res, BuildLinqLowerOptions(state)) ||
+            res is null)
+        {
+            return false;
+        }
+        if (res.UsesCheckedIntHelpers)
+            usesLinqCheckedArithHelpers = true;
+        if (res.UsesMemoryArena)
+        {
+            state.Method.UsesMemoryArena = true;
+            context.UsesMemoryArena = true;
+        }
+        if (res.UsesListHelper)
+        {
+            state.Method.UsesListHelper = true;
+            context.UsesListHelper = true;
+        }
+        if (res.UsesError)
+            state.Method.UsesError = true;
+        AppendLinesToPre(linqSb.ToString(), pre);
+        resultExpr = res.ResultExpression;
+        lengthExpr = res.ResultLengthExpression;
+        return true;
+    }
+
+    private static void AppendLinesToPre(string blockText, List<string> pre)
+    {
+        if (string.IsNullOrEmpty(blockText))
+            return;
+        var start = 0;
+        while (start < blockText.Length)
+        {
+            var end = blockText.IndexOf('\n', start);
+            var line = end >= 0 ? blockText[start..end] : blockText[start..];
+            line = line.TrimEnd('\r');
+            if (line.Length > 0)
+                pre.Add(line);
+            if (end < 0)
+                break;
+            start = end + 1;
+        }
+    }
+
+    private string LowerObjectCreationDispatch(
+        BaseObjectCreationExpressionSyntax creation,
+        EmitState state,
+        List<string> pre) =>
+        TryLowerExtendedObjectCreation(creation, state, pre, out var extObj)
+            ? extObj
+            : LowerObjectCreation(creation, state, pre);
+
+    private bool TryLowerExtendedObjectCreation(
+        BaseObjectCreationExpressionSyntax creation,
+        EmitState state,
+        List<string> pre,
+        out string lowered)
+    {
+        var type = state.Method.Model.GetTypeInfo(creation).Type;
+        var ctor = state.Method.Model.GetSymbolInfo(creation).Symbol as IMethodSymbol;
+        if (MarkedRandomHelper.IsRandomType(type))
+        {
+            if (ctor is not null &&
+                !MarkedRandomHelper.TryValidateRandomConstructor(ctor, state.Method.Symbol, creation.GetLocation(), context))
+            {
+                lowered = "{}";
+                return true;
+            }
+            context.UsesRandomHelper = true;
+            context.UsesIntHelpers = true;
+            var seed = LowerExpression(creation.ArgumentList!.Arguments[0].Expression, state, pre);
+            lowered = MarkedRandomHelper.TranslateSeedConstructor(seed);
+            return true;
+        }
+        if (IsDictionaryType(type, out var dictK, out var dictV))
+            return TryLowerDictionaryCreationExpr(creation, dictK, dictV, state, pre, out lowered);
+        if (IsHashSetType(type, out var setElem))
+            return TryLowerHashSetCreationExpr(creation, setElem, state, pre, out lowered);
+        var numKind = MarkedNumericTypes.ClassifyType(type);
+        if (numKind == MarkedNumericTypes.NumericTypeKind.Complex && creation.ArgumentList is { Arguments.Count: 2 } cArgs)
+        {
+            usesComplexHelper = true;
+            var re = LowerExpression(cArgs.Arguments[0].Expression, state, pre);
+            var im = LowerExpression(cArgs.Arguments[1].Expression, state, pre);
+            lowered = $"csharp2cuda_complex{{ {re}, {im} }}";
+            return true;
+        }
+        if (numKind == MarkedNumericTypes.NumericTypeKind.BigInteger && creation.ArgumentList is { Arguments.Count: 1 } bArgs)
+        {
+            return TryLowerBigIntegerCreation(bArgs.Arguments[0].Expression, creation.GetLocation(), state, pre, out lowered);
+        }
+        lowered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerDictionaryCreationExpr(
+        BaseObjectCreationExpressionSyntax creation,
+        ITypeSymbol keyType,
+        ITypeSymbol valType,
+        EmitState state,
+        List<string> pre,
+        out string lowered)
+    {
+        context.UsesDictionaryHelper = true;
+        var kType = FormatType(keyType);
+        var vType = FormatType(valType);
+        var line = creation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        if (creation.ArgumentList is { Arguments.Count: 1 } argList)
+        {
+            var cap = LowerExpression(argList.Arguments[0].Expression, state, pre);
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            var negCode = context.RegisterError("ArgumentOutOfRangeException", line, "Capacity cannot be negative.");
+            var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
+            lowered = string.Create(CultureInfo.InvariantCulture,
+                $"csharp2cuda_dict_with_capacity<{kType}, {vType}>({cap}, memory, memory_length, {memUsed}, error, {negCode}, {oomCode})");
+            return true;
+        }
+        var tmp = state.NextTemp("c2c_dict");
+        pre.Add($"csharp2cuda_dict<{kType}, {vType}> {tmp} = {{}};");
+        pre.Add($"{tmp}.free_list = -1;");
+        lowered = tmp;
+        return true;
+    }
+
+    private bool TryLowerHashSetCreationExpr(
+        BaseObjectCreationExpressionSyntax creation,
+        ITypeSymbol elemType,
+        EmitState state,
+        List<string> pre,
+        out string lowered)
+    {
+        context.UsesDictionaryHelper = true;
+        var eType = FormatType(elemType);
+        var line = creation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        if (creation.ArgumentList is { Arguments.Count: 1 } argList)
+        {
+            var cap = LowerExpression(argList.Arguments[0].Expression, state, pre);
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            var negCode = context.RegisterError("ArgumentOutOfRangeException", line, "Capacity cannot be negative.");
+            var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for hashset allocation.");
+            lowered = string.Create(CultureInfo.InvariantCulture,
+                $"csharp2cuda_hashset_with_capacity<{eType}>({cap}, memory, memory_length, {memUsed}, error, {negCode}, {oomCode})");
+            return true;
+        }
+        var tmp = state.NextTemp("c2c_set");
+        pre.Add($"csharp2cuda_hashset<{eType}> {tmp} = {{}};");
+        pre.Add($"{tmp}.free_list = -1;");
+        lowered = tmp;
+        return true;
+    }
+
+    private bool TryLowerBigIntegerCreation(
+        ExpressionSyntax argExpr,
+        Location location,
+        EmitState state,
+        List<string> pre,
+        out string lowered)
+    {
+        usesBigIntegerHelper = true;
+        state.Method.UsesMemoryArena = true;
+        state.Method.UsesError = true;
+        context.UsesMemoryArena = true;
+        var argType = state.Method.Model.GetTypeInfo(argExpr).Type;
+        var argVal = LowerExpression(argExpr, state, pre);
+        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for BigInteger allocation.");
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        var isUnsigned = argType?.SpecialType is SpecialType.System_Byte or SpecialType.System_UInt16 or
+            SpecialType.System_UInt32 or SpecialType.System_UInt64;
+        lowered = isUnsigned
+            ? string.Create(CultureInfo.InvariantCulture,
+                $"csharp2cuda_bigint_from_u64((unsigned long long)({argVal}), 1, memory, memory_length, {memUsed}, error, {oomCode})")
+            : string.Create(CultureInfo.InvariantCulture,
+                $"csharp2cuda_bigint_from_i64((long long)({argVal}), memory, memory_length, {memUsed}, error, {oomCode})");
+        return true;
+    }
+
+    private bool TryLowerExtendedNumericCast(
+        string operand,
+        ITypeSymbol? source,
+        ITypeSymbol target,
+        Location location,
+        EmitState state,
+        out string rendered)
+    {
+        var srcKind = MarkedNumericTypes.ClassifyType(source);
+        var dstKind = MarkedNumericTypes.ClassifyType(target);
+        if (srcKind == MarkedNumericTypes.NumericTypeKind.None && dstKind == MarkedNumericTypes.NumericTypeKind.None)
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        if (srcKind == dstKind)
+        {
+            rendered = operand;
+            return true;
+        }
+        if (dstKind != MarkedNumericTypes.NumericTypeKind.None)
+            return TryLowerCastToExtendedNumeric(operand, source, srcKind, dstKind, location, state, out rendered);
+        return TryLowerCastFromExtendedNumeric(operand, srcKind, target, location, state, out rendered);
+    }
+
+    private bool TryLowerCastToExtendedNumeric(
+        string operand,
+        ITypeSymbol? source,
+        MarkedNumericTypes.NumericTypeKind srcKind,
+        MarkedNumericTypes.NumericTypeKind dstKind,
+        Location location,
+        EmitState state,
+        out string rendered)
+    {
+        RecordExtendedNumericHelper(dstKind);
+        if (dstKind == MarkedNumericTypes.NumericTypeKind.Half)
+        {
+            rendered = source?.SpecialType == SpecialType.System_Double
+                ? $"csharp2cuda_f64_to_half({operand})"
+                : $"csharp2cuda_f32_to_half((float)({operand}))";
+            return true;
+        }
+        if (dstKind == MarkedNumericTypes.NumericTypeKind.Decimal)
+            return TryLowerCastToDecimal(operand, source, location, state, out rendered);
+        if (dstKind == MarkedNumericTypes.NumericTypeKind.Int128)
+        {
+            rendered = srcKind == MarkedNumericTypes.NumericTypeKind.UInt128
+                ? $"csharp2cuda_u128_to_i128({operand})"
+                : $"csharp2cuda_i128_from_i64((long long)({operand}))";
+            return true;
+        }
+        if (dstKind == MarkedNumericTypes.NumericTypeKind.UInt128)
+        {
+            rendered = srcKind == MarkedNumericTypes.NumericTypeKind.Int128
+                ? $"csharp2cuda_i128_to_u128({operand})"
+                : $"csharp2cuda_u128_from_u64((unsigned long long)({operand}))";
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerCastToDecimal(
+        string operand,
+        ITypeSymbol? source,
+        Location location,
+        EmitState state,
+        out string rendered)
+    {
+        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        switch (source?.SpecialType)
+        {
+            case SpecialType.System_SByte:
+            case SpecialType.System_Int16:
+            case SpecialType.System_Int32:
+                rendered = $"csharp2cuda_decimal_from_i32((int)({operand}))";
+                return true;
+            case SpecialType.System_Byte:
+            case SpecialType.System_UInt16:
+            case SpecialType.System_Char:
+            case SpecialType.System_UInt32:
+                rendered = $"csharp2cuda_decimal_from_u32((unsigned int)({operand}))";
+                return true;
+            case SpecialType.System_Int64:
+                rendered = $"csharp2cuda_decimal_from_i64({operand})";
+                return true;
+            case SpecialType.System_UInt64:
+                rendered = $"csharp2cuda_decimal_from_u64({operand})";
+                return true;
+            case SpecialType.System_Single:
+            case SpecialType.System_Double:
+                state.Method.UsesError = true;
+                var ovfCode = context.RegisterError("OverflowException", line, "Value was either too large or too small for a Decimal.");
+                var fn = source.SpecialType == SpecialType.System_Double ? "csharp2cuda_decimal_from_f64" : "csharp2cuda_decimal_from_f32";
+                rendered = string.Create(CultureInfo.InvariantCulture, $"{fn}({operand}, error, {ovfCode})");
+                return true;
+            default:
+                rendered = string.Empty;
+                return false;
+        }
+    }
+
+    private bool TryLowerCastFromExtendedNumeric(
+        string operand,
+        MarkedNumericTypes.NumericTypeKind srcKind,
+        ITypeSymbol target,
+        Location location,
+        EmitState state,
+        out string rendered)
+    {
+        RecordExtendedNumericHelper(srcKind);
+        if (srcKind == MarkedNumericTypes.NumericTypeKind.Half)
+        {
+            rendered = target.SpecialType == SpecialType.System_Double
+                ? $"csharp2cuda_half_to_f64({operand})"
+                : target.SpecialType == SpecialType.System_Single
+                    ? $"csharp2cuda_half_to_f32({operand})"
+                    : $"(({FormatType(target)})csharp2cuda_half_to_f32({operand}))";
+            return true;
+        }
+        if (srcKind == MarkedNumericTypes.NumericTypeKind.Decimal)
+            return TryLowerCastFromDecimal(operand, target, location, state, out rendered);
+        if (srcKind == MarkedNumericTypes.NumericTypeKind.Int128)
+        {
+            rendered = target.SpecialType == SpecialType.System_Int64
+                ? $"csharp2cuda_i128_to_i64({operand})"
+                : $"(({FormatType(target)})csharp2cuda_i128_to_i64({operand}))";
+            return true;
+        }
+        if (srcKind == MarkedNumericTypes.NumericTypeKind.UInt128)
+        {
+            rendered = $"(({FormatType(target)})({operand}).lo)";
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerCastFromDecimal(
+        string operand,
+        ITypeSymbol target,
+        Location location,
+        EmitState state,
+        out string rendered)
+    {
+        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        if (target.SpecialType == SpecialType.System_Double)
+        {
+            rendered = $"csharp2cuda_decimal_to_f64({operand})";
+            return true;
+        }
+        if (target.SpecialType == SpecialType.System_Single)
+        {
+            rendered = $"csharp2cuda_decimal_to_f32({operand})";
+            return true;
+        }
+        if (target.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64)
+        {
+            state.Method.UsesError = true;
+            var ovfCode = context.RegisterError("OverflowException", line, "Value was either too large or too small for the target integer type.");
+            var fn = target.SpecialType == SpecialType.System_Int64 ? "csharp2cuda_decimal_to_i64" : "csharp2cuda_decimal_to_i32";
+            rendered = string.Create(CultureInfo.InvariantCulture, $"{fn}({operand}, error, {ovfCode})");
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerStringBinary(
+        BinaryExpressionSyntax binary,
+        ITypeSymbol? leftType,
+        ITypeSymbol? rightType,
+        string left,
+        string right,
+        EmitState state,
+        out string rendered)
+    {
+        if (!MarkedStringHelpers.IsStringType(leftType) && !MarkedStringHelpers.IsStringType(rightType))
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        context.UsesStringHelper = true;
+        if (binary.IsKind(SyntaxKind.EqualsExpression) || binary.IsKind(SyntaxKind.NotEqualsExpression))
+        {
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Equals;
+            var eq = $"csharp2cuda_str_equals({left}, {right})";
+            rendered = binary.IsKind(SyntaxKind.EqualsExpression) ? eq : $"(!{eq})";
+            return true;
+        }
+        if (binary.IsKind(SyntaxKind.AddExpression))
+        {
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Concat;
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            var line = binary.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
+            var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+            rendered = string.Create(CultureInfo.InvariantCulture,
+                $"csharp2cuda_str_concat({left}, {right}, memory, memory_length, {memUsed}, error, {oomCode})");
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerExtendedNumericBinary(
+        BinaryExpressionSyntax binary,
+        ITypeSymbol? resultType,
+        ITypeSymbol? leftType,
+        ITypeSymbol? rightType,
+        string left,
+        string right,
+        EmitState state,
+        out string rendered)
+    {
+        var kind = ResolveExtendedNumericKind(resultType, leftType, rightType);
+        if (kind == MarkedNumericTypes.NumericTypeKind.None)
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        RecordExtendedNumericHelper(kind);
+        var line = binary.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var op = binary.OperatorToken.Text;
+        var (ovfCode, divCode, oomCode, memArgs) = PrepareExtendedNumericOpArgs(kind, op, line, state);
+        if (leftType is not null && MarkedNumericTypes.ClassifyType(leftType) != kind &&
+            TryLowerCastToExtendedNumeric(left, leftType, MarkedNumericTypes.ClassifyType(leftType), kind, binary.Left.GetLocation(), state, out var convL))
+        {
+            left = convL;
+        }
+        if (op is not ("<<" or ">>" or ">>>") &&
+            rightType is not null && MarkedNumericTypes.ClassifyType(rightType) != kind &&
+            TryLowerCastToExtendedNumeric(right, rightType, MarkedNumericTypes.ClassifyType(rightType), kind, binary.Right.GetLocation(), state, out var convR))
+        {
+            right = convR;
+        }
+        return MarkedNumericTypes.TryTranslateBinaryOperator(
+            kind, op, left, right, isChecked: false, "error", ovfCode, divCode, memArgs, oomCode, out rendered);
+    }
+
+    private (string Ovf, string Div0, string Oom, string MemArgs) PrepareExtendedNumericOpArgs(
+        MarkedNumericTypes.NumericTypeKind kind,
+        string op,
+        int line,
+        EmitState state)
+    {
+        var ovf = "0";
+        var div0 = "0";
+        var oom = "0";
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        var memArgs = $"memory, memory_length, {memUsed}";
+        if (kind == MarkedNumericTypes.NumericTypeKind.Decimal && op is "+" or "-" or "*" or "/" or "%")
+        {
+            state.Method.UsesError = true;
+            ovf = context.RegisterError("OverflowException", line, "Decimal arithmetic overflow.").ToString(CultureInfo.InvariantCulture);
+            if (op is "/" or "%")
+                div0 = context.RegisterError("DivideByZeroException", line, "Attempted to divide by zero.").ToString(CultureInfo.InvariantCulture);
+        }
+        else if (kind is MarkedNumericTypes.NumericTypeKind.Int128 or MarkedNumericTypes.NumericTypeKind.UInt128 && op is "/" or "%")
+        {
+            state.Method.UsesError = true;
+            div0 = context.RegisterError("DivideByZeroException", line, "Attempted to divide by zero.").ToString(CultureInfo.InvariantCulture);
+            ovf = context.RegisterError("OverflowException", line, "Arithmetic operation resulted in an overflow.").ToString(CultureInfo.InvariantCulture);
+        }
+        else if (kind == MarkedNumericTypes.NumericTypeKind.BigInteger)
+        {
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for BigInteger operation.").ToString(CultureInfo.InvariantCulture);
+            if (op is "/" or "%")
+                div0 = context.RegisterError("DivideByZeroException", line, "Attempted to divide by zero.").ToString(CultureInfo.InvariantCulture);
+        }
+        return (ovf, div0, oom, memArgs);
+    }
+
+    private bool TryLowerExtendedNumericUnary(
+        PrefixUnaryExpressionSyntax prefix,
+        ITypeSymbol? type,
+        string operand,
+        EmitState state,
+        out string rendered)
+    {
+        var kind = MarkedNumericTypes.ClassifyType(type);
+        if (kind == MarkedNumericTypes.NumericTypeKind.None)
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        RecordExtendedNumericHelper(kind);
+        var line = prefix.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        var memArgs = $"memory, memory_length, {memUsed}";
+        var oom = "0";
+        if (kind == MarkedNumericTypes.NumericTypeKind.BigInteger && prefix.IsKind(SyntaxKind.BitwiseNotExpression))
+        {
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for BigInteger operation.").ToString(CultureInfo.InvariantCulture);
+        }
+        return MarkedNumericTypes.TryTranslateUnaryOperator(
+            kind, prefix.OperatorToken.Text, operand, isChecked: false, "error", "0", memArgs, oom, out rendered);
+    }
+
+    private bool TryLowerExtendedCompoundAssignment(
+        AssignmentExpressionSyntax assign,
+        ITypeSymbol leftType,
+        ITypeSymbol rightType,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        if (assign.IsKind(SyntaxKind.AddAssignmentExpression) && MarkedStringHelpers.IsStringType(leftType))
+        {
+            context.UsesStringHelper = true;
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Concat;
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            var lhs = LowerExpression(assign.Left, state, pre);
+            var rhs = LowerExpression(assign.Right, state, pre);
+            var line = assign.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
+            var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+            rendered = string.Create(CultureInfo.InvariantCulture,
+                $"{lhs} = csharp2cuda_str_concat({lhs}, {rhs}, memory, memory_length, {memUsed}, error, {oomCode})");
+            return true;
+        }
+        var kind = MarkedNumericTypes.ClassifyType(leftType);
+        if (kind != MarkedNumericTypes.NumericTypeKind.None)
+        {
+            RecordExtendedNumericHelper(kind);
+            var (_, opText) = MapCompoundAssignKind(assign.Kind());
+            var lhs = LowerExpression(assign.Left, state, pre);
+            var rhs = LowerExpression(assign.Right, state, pre);
+            if (opText is not ("<<" or ">>" or ">>>") &&
+                MarkedNumericTypes.ClassifyType(rightType) != kind &&
+                TryLowerCastToExtendedNumeric(rhs, rightType, MarkedNumericTypes.ClassifyType(rightType), kind, assign.Right.GetLocation(), state, out var convR))
+            {
+                rhs = convR;
+            }
+            var line = assign.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var (ovf, div0, oom, memArgs) = PrepareExtendedNumericOpArgs(kind, opText, line, state);
+            if (MarkedNumericTypes.TryTranslateBinaryOperator(kind, opText, lhs, rhs, isChecked: false, "error", ovf, div0, memArgs, oom, out var computed))
+            {
+                rendered = $"{lhs} = {computed}";
+                return true;
+            }
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerDictionaryIndexerSet(
+        AssignmentExpressionSyntax assign,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        if (assign.Left is ElementAccessExpressionSyntax { ArgumentList.Arguments.Count: 1 } elem &&
+            IsDictionaryType(state.Method.Model.GetTypeInfo(elem.Expression).Type, out _, out _))
+        {
+            context.UsesDictionaryHelper = true;
+            state.Method.UsesMemoryArena = true;
+            state.Method.UsesError = true;
+            context.UsesMemoryArena = true;
+            var dict = LowerExpression(elem.Expression, state, pre);
+            var key = LowerExpression(elem.ArgumentList.Arguments[0].Expression, state, pre);
+            var val = LowerExpression(assign.Right, state, pre);
+            var line = assign.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
+            var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+            rendered = string.Create(CultureInfo.InvariantCulture,
+                $"csharp2cuda_dict_set(&({dict}), {key}, {val}, memory, memory_length, {memUsed}, error, {oomCode})");
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerExtendedElementAccess(
+        ITypeSymbol? baseType,
+        string baseExpr,
+        string idx,
+        int line,
+        EmitState state,
+        out string rendered)
+    {
+        if (MarkedStringHelpers.IsStringType(baseType))
+        {
+            context.UsesStringHelper = true;
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+            state.Method.UsesError = true;
+            var nullCode = context.RegisterError("NullReferenceException", line, "String reference was null.");
+            var oobCode = context.RegisterError("IndexOutOfRangeException", line, "Index was outside the bounds of the string.");
+            rendered = string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_get_char({baseExpr}, {idx}, error, {nullCode}, {oobCode})");
+            return true;
+        }
+        if (IsDictionaryType(baseType, out _, out _))
+        {
+            context.UsesDictionaryHelper = true;
+            state.Method.UsesError = true;
+            var notFoundCode = context.RegisterError("KeyNotFoundException", line, "The given key was not present in the dictionary.");
+            rendered = string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_dict_get(&({baseExpr}), {idx}, error, {notFoundCode})");
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerExtendedStaticMemberAccess(
+        MemberAccessExpressionSyntax member,
+        ISymbol? symbol,
+        string memberName,
+        EmitState state,
+        out string rendered)
+    {
+        if (symbol is IPropertySymbol propSym && MarkedRandomHelper.IsSharedRandomProperty(propSym))
+        {
+            MarkedRandomHelper.RefuseSharedRandom(propSym, state.Method.Symbol, member.GetLocation(), context);
+            rendered = "{}";
+            return true;
+        }
+        if (symbol is IFieldSymbol { IsStatic: true } emptyField &&
+            MarkedStringHelpers.IsStringType(emptyField.ContainingType) &&
+            string.Equals(memberName, "Empty", StringComparison.Ordinal))
+        {
+            context.UsesStringHelper = true;
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+            rendered = "csharp2cuda_string_empty()";
+            return true;
+        }
+        if (symbol is IPropertySymbol { IsStatic: true } vecProp &&
+            MarkedNumericTypes.TryTranslateVectorStaticProperty(vecProp, out rendered))
+        {
+            if (MarkedNumericTypes.ClassifyType(vecProp.ContainingType) != MarkedNumericTypes.NumericTypeKind.None)
+                usesVectorHelper = true;
+            return true;
+        }
+        var ownerType = symbol?.ContainingType;
+        if (ownerType is not null && TryLowerExtendedNumericStaticMember(ownerType, memberName, out rendered))
+            return true;
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerExtendedNumericStaticMember(ITypeSymbol ownerType, string memberName, out string rendered)
+    {
+        var kind = MarkedNumericTypes.ClassifyType(ownerType);
+        if (kind == MarkedNumericTypes.NumericTypeKind.None)
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        RecordExtendedNumericHelper(kind);
+        rendered = (kind, memberName) switch
+        {
+            (MarkedNumericTypes.NumericTypeKind.Decimal, "Zero") => MarkedNumericTypes.FormatDecimalLiteral(0m),
+            (MarkedNumericTypes.NumericTypeKind.Decimal, "One") => MarkedNumericTypes.FormatDecimalLiteral(1m),
+            (MarkedNumericTypes.NumericTypeKind.Decimal, "MinusOne") => MarkedNumericTypes.FormatDecimalLiteral(-1m),
+            (MarkedNumericTypes.NumericTypeKind.Decimal, "MinValue") => MarkedNumericTypes.FormatDecimalLiteral(decimal.MinValue),
+            (MarkedNumericTypes.NumericTypeKind.Decimal, "MaxValue") => MarkedNumericTypes.FormatDecimalLiteral(decimal.MaxValue),
+            (MarkedNumericTypes.NumericTypeKind.Half, "Zero") => MarkedNumericTypes.FormatHalfLiteral((Half)0.0f),
+            (MarkedNumericTypes.NumericTypeKind.Half, "One") => MarkedNumericTypes.FormatHalfLiteral((Half)1.0f),
+            (MarkedNumericTypes.NumericTypeKind.Half, "NaN") => MarkedNumericTypes.FormatHalfLiteral(Half.NaN),
+            (MarkedNumericTypes.NumericTypeKind.Half, "PositiveInfinity") => MarkedNumericTypes.FormatHalfLiteral(Half.PositiveInfinity),
+            (MarkedNumericTypes.NumericTypeKind.Half, "NegativeInfinity") => MarkedNumericTypes.FormatHalfLiteral(Half.NegativeInfinity),
+            (MarkedNumericTypes.NumericTypeKind.Int128, "Zero") => MarkedNumericTypes.FormatInt128Literal(Int128.Zero),
+            (MarkedNumericTypes.NumericTypeKind.Int128, "One") => MarkedNumericTypes.FormatInt128Literal(Int128.One),
+            (MarkedNumericTypes.NumericTypeKind.Int128, "MinValue") => MarkedNumericTypes.FormatInt128Literal(Int128.MinValue),
+            (MarkedNumericTypes.NumericTypeKind.Int128, "MaxValue") => MarkedNumericTypes.FormatInt128Literal(Int128.MaxValue),
+            (MarkedNumericTypes.NumericTypeKind.UInt128, "Zero") => MarkedNumericTypes.FormatUInt128Literal(UInt128.Zero),
+            (MarkedNumericTypes.NumericTypeKind.UInt128, "One") => MarkedNumericTypes.FormatUInt128Literal(UInt128.One),
+            (MarkedNumericTypes.NumericTypeKind.UInt128, "MinValue") => MarkedNumericTypes.FormatUInt128Literal(UInt128.MinValue),
+            (MarkedNumericTypes.NumericTypeKind.UInt128, "MaxValue") => MarkedNumericTypes.FormatUInt128Literal(UInt128.MaxValue),
+            (MarkedNumericTypes.NumericTypeKind.Complex, "Zero") => "csharp2cuda_complex{ 0.0, 0.0 }",
+            (MarkedNumericTypes.NumericTypeKind.Complex, "One") => "csharp2cuda_complex{ 1.0, 0.0 }",
+            (MarkedNumericTypes.NumericTypeKind.Complex, "ImaginaryOne") => "csharp2cuda_complex{ 0.0, 1.0 }",
+            _ => string.Empty
+        };
+        return rendered.Length > 0;
+    }
+
+    private bool TryLowerExtendedInstanceMemberAccess(
+        MemberAccessExpressionSyntax member,
+        ISymbol? symbol,
+        ITypeSymbol? targetType,
+        string target,
+        string memberName,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        if (MarkedStringHelpers.IsStringType(targetType) && string.Equals(memberName, "Length", StringComparison.Ordinal))
+        {
+            context.UsesStringHelper = true;
+            usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
+            state.Method.UsesError = true;
+            var line = member.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var nullCode = context.RegisterError("NullReferenceException", line, "String reference was null.");
+            rendered = string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_length({target}, error, {nullCode})");
+            return true;
+        }
+        if (TryLowerCollectionOrComplexMember(targetType, target, memberName, out rendered))
+            return true;
+        if (MarkedGenericMathSpecializer.IsUserInterface(targetType) &&
+            targetType is INamedTypeSymbol iface &&
+            symbol is IPropertySymbol ifaceProp)
+        {
+            rendered = LowerInterfacePropertyGet(
+                iface, ifaceProp, target, member.Expression, member.GetLocation(),
+                ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol>.Empty, state, pre);
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerCollectionOrComplexMember(ITypeSymbol? targetType, string target, string memberName, out string rendered)
+    {
+        if (string.Equals(memberName, "Count", StringComparison.Ordinal))
+        {
+            if (IsDictionaryType(targetType, out _, out _))
+            {
+                context.UsesDictionaryHelper = true;
+                rendered = $"csharp2cuda_dict_count(&({target}))";
+                return true;
+            }
+            if (IsHashSetType(targetType, out _))
+            {
+                context.UsesDictionaryHelper = true;
+                rendered = $"csharp2cuda_hashset_count(&({target}))";
+                return true;
+            }
+        }
+        if (IsKeyValuePairType(targetType, out _, out _))
+        {
+            if (string.Equals(memberName, "Key", StringComparison.Ordinal)) { rendered = $"({target}).key"; return true; }
+            if (string.Equals(memberName, "Value", StringComparison.Ordinal)) { rendered = $"({target}).value"; return true; }
+        }
+        if (MarkedNumericTypes.ClassifyType(targetType) == MarkedNumericTypes.NumericTypeKind.Complex)
+        {
+            usesComplexHelper = true;
+            if (string.Equals(memberName, "Real", StringComparison.Ordinal)) { rendered = $"({target}).real"; return true; }
+            if (string.Equals(memberName, "Imaginary", StringComparison.Ordinal)) { rendered = $"({target}).imag"; return true; }
+            if (string.Equals(memberName, "Magnitude", StringComparison.Ordinal)) { rendered = $"csharp2cuda_complex_magnitude({target})"; return true; }
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerExtendedInvocation(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        if (ShouldTryDelegateInvocation(invocation, method, state) &&
+            TryLowerDelegateInvocation(invocation, state, pre, out rendered))
+        {
+            return true;
+        }
+        if (TryLowerLinqInvocationToPre(invocation, state, pre, out rendered, out _))
+            return true;
+        var catalog = GetActiveGenericMathCatalog();
+        if (catalog.GenericCallTargets.TryGetValue((state.Method.Symbol, state.Method.SpecializationKey, invocation), out var genericSpec))
+        {
+            rendered = LowerMonomorphizedCallFromNonGeneric(genericSpec, invocation, state, pre);
+            return true;
+        }
+        if (TryLowerUserInterfaceInvocation(invocation, method, state, pre, out rendered))
+            return true;
+        if (method.MethodKind == MethodKind.LocalFunction)
+        {
+            rendered = LowerLocalFunctionCall(method, invocation, state, pre);
+            return true;
+        }
+        if (TryLowerStringCall(invocation, method, state, pre, out rendered))
+            return true;
+        if (TryLowerDictionaryOrHashSetCall(invocation, method, state, pre, out rendered))
+            return true;
+        if (TryLowerRandomCall(invocation, method, state, pre, out rendered))
+            return true;
+        return TryLowerExtendedNumericCall(invocation, method, state, pre, out rendered);
+    }
+
+    private bool ShouldTryDelegateInvocation(InvocationExpressionSyntax invocation, IMethodSymbol? method, EmitState state)
+    {
+        if (context.LambdaAnalysis is not null || lambdaAnalysis is not null || activeDelegateSpecializations.Count > 0)
+            return true;
+        if (method?.MethodKind == MethodKind.DelegateInvoke)
+            return true;
+        foreach (var arg in invocation.ArgumentList.Arguments)
+        {
+            if (arg.Expression is AnonymousFunctionExpressionSyntax)
+                return true;
+            var argType = state.Method.Model.GetTypeInfo(arg.Expression).ConvertedType;
+            if (argType?.TypeKind == TypeKind.Delegate)
+                return true;
+        }
+        return false;
+    }
+
+    private string LowerMonomorphizedCallFromNonGeneric(
+        MarkedGenericMathSpecializer.GenericSpecializationPlan target,
+        InvocationExpressionSyntax inv,
+        EmitState state,
+        List<string> pre)
+    {
+        var args = new List<string>();
+        var rawArgs = inv.ArgumentList.Arguments;
+        for (var i = 0; i < rawArgs.Count && i < target.Parameters.Length; i++)
+        {
+            var param = target.Parameters[i];
+            var argExpr = rawArgs[i].Expression;
+            var lowered = LowerExpression(argExpr, state, pre);
+            lowered = ConvertValueForTargetType(lowered, argExpr, param.ElementType, state, pre);
+            AppendUserCallArg(param.Kind, argExpr, lowered, state, args);
+        }
+        if (target.UsesError)
+            state.Method.UsesError = true;
+        if (target.UsesMemoryArena)
+        {
+            state.Method.UsesMemoryArena = true;
+            context.UsesMemoryArena = true;
+        }
+        if (target.UsesNullable)
+        {
+            state.Method.UsesNullable = true;
+            context.UsesNullable = true;
+        }
+        AppendObjectExtraArgs(args, target.UsesMemoryArena, target.UsesError, state);
+        return $"{target.EmittedName}({string.Join(", ", args)})";
+    }
+
+    private bool TryLowerUserInterfaceInvocation(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        if (!method.IsStatic &&
+            invocation.Expression is MemberAccessExpressionSyntax ma &&
+            state.Method.Model.GetTypeInfo(ma.Expression).Type is INamedTypeSymbol iface &&
+            MarkedGenericMathSpecializer.IsUserInterface(iface))
+        {
+            var rawRecv = LowerExpression(ma.Expression, state, pre);
+            var rawArgs = LowerInvocationArguments(invocation, state, pre);
+            rendered = LowerInterfaceMethodCallCore(
+                iface, method, rawRecv, ma.Expression, rawArgs, invocation.GetLocation(),
+                ImmutableDictionary<ITypeParameterSymbol, ITypeSymbol>.Empty, state, pre);
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private string LowerLocalFunctionCall(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        EmitState state,
+        List<string> pre)
+    {
+        var name = state.LocalNames.TryGetValue(method, out var mapped) ? mapped : method.Name;
+        var args = LowerInvocationArguments(invocation, state, pre);
+        return $"{name}({string.Join(", ", args)})";
+    }
+
+    private bool TryLowerStringCall(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        rendered = string.Empty;
+        if (!MarkedStringHelpers.IsStringType(method.ContainingType))
+            return false;
+        if (state.Method.Model.GetOperation(invocation) is not IInvocationOperation op)
+            return false;
+        if (!MarkedStringHelpers.TryClassifyStringCall(op, state.Method.Symbol, context, out var strOp))
+        {
+            if (context.HasErrors())
+            {
+                rendered = "0";
+                return true;
+            }
+            return false;
+        }
+        context.UsesStringHelper = true;
+        usedStringHelpers |= MarkedStringHelpers.GetRequiredHelpers(strOp);
+        if (MarkedStringHelpers.RequiresMemoryArena(strOp))
+        {
+            state.Method.UsesMemoryArena = true;
+            context.UsesMemoryArena = true;
+        }
+        string? recv = null;
+        if (!method.IsStatic && invocation.Expression is MemberAccessExpressionSyntax ma)
+            recv = LowerExpression(ma.Expression, state, pre);
+        var args = LowerStringCallArguments(invocation, method, state, pre);
+        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        rendered = BuildStringCallExpression(strOp, method, recv, args, line, state);
+        return true;
+    }
+
+    private List<string> LowerStringCallArguments(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre)
+    {
+        var args = new List<string>(invocation.ArgumentList.Arguments.Count);
+        for (var i = 0; i < invocation.ArgumentList.Arguments.Count; i++)
+        {
+            if (i < method.Parameters.Length && MarkedStringHelpers.IsStringComparisonType(method.Parameters[i].Type))
+                continue;
+            args.Add(LowerExpression(invocation.ArgumentList.Arguments[i].Expression, state, pre));
+        }
+        return args;
+    }
+
+    private string BuildStringCallExpression(
+        MarkedStringHelpers.StringOperationKind op,
+        IMethodSymbol method,
+        string? recv,
+        List<string> args,
+        int line,
+        EmitState state)
+    {
+        switch (op)
+        {
+            case MarkedStringHelpers.StringOperationKind.Equals:
+                return method.IsStatic
+                    ? $"csharp2cuda_str_equals({args[0]}, {args[1]})"
+                    : $"csharp2cuda_str_equals({recv}, {args[0]})";
+            case MarkedStringHelpers.StringOperationKind.CompareOrdinal:
+                return $"csharp2cuda_str_compare_ordinal({args[0]}, {args[1]})";
+            case MarkedStringHelpers.StringOperationKind.IsNullOrEmpty:
+                return $"csharp2cuda_str_is_null_or_empty({args[0]})";
+            case MarkedStringHelpers.StringOperationKind.IsNullOrWhiteSpace:
+                return $"csharp2cuda_str_is_null_or_whitespace({args[0]})";
+            default:
+                return BuildGuardedStringCallExpression(op, recv, args, line, state);
+        }
+    }
+
+    private string BuildGuardedStringCallExpression(
+        MarkedStringHelpers.StringOperationKind op,
+        string? recv,
+        List<string> args,
+        int line,
+        EmitState state)
+    {
+        state.Method.UsesError = true;
+        var nullCode = context.RegisterError("NullReferenceException", line, "String reference was null.");
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        switch (op)
+        {
+            case MarkedStringHelpers.StringOperationKind.StartsWith:
+            case MarkedStringHelpers.StringOperationKind.EndsWith:
+            case MarkedStringHelpers.StringOperationKind.ContainsString:
+            {
+                var argNull = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
+                var fn = op == MarkedStringHelpers.StringOperationKind.StartsWith
+                    ? "starts_with"
+                    : op == MarkedStringHelpers.StringOperationKind.EndsWith ? "ends_with" : "contains";
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_{fn}({recv}, {args[0]}, error, {nullCode}, {argNull})");
+            }
+            case MarkedStringHelpers.StringOperationKind.StartsWithChar:
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_starts_with_char({recv}, {args[0]}, error, {nullCode})");
+            case MarkedStringHelpers.StringOperationKind.EndsWithChar:
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_ends_with_char({recv}, {args[0]}, error, {nullCode})");
+            case MarkedStringHelpers.StringOperationKind.ContainsChar:
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_contains_char({recv}, {args[0]}, error, {nullCode})");
+            case MarkedStringHelpers.StringOperationKind.Trim:
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_trim({recv}, error, {nullCode})");
+            case MarkedStringHelpers.StringOperationKind.TrimStart:
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_trim_start({recv}, error, {nullCode})");
+            case MarkedStringHelpers.StringOperationKind.TrimEnd:
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_trim_end({recv}, error, {nullCode})");
+            default:
+                return BuildComplexStringCallExpression(op, recv, args, line, nullCode, memUsed);
+        }
+    }
+
+    private string BuildComplexStringCallExpression(
+        MarkedStringHelpers.StringOperationKind op,
+        string? recv,
+        List<string> args,
+        int line,
+        int nullCode,
+        string memUsed)
+    {
+        switch (op)
+        {
+            case MarkedStringHelpers.StringOperationKind.IndexOfChar:
+            {
+                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Start index was out of range.");
+                var start = args.Count >= 2 ? args[1] : "0";
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_index_of_char({recv}, {args[0]}, {start}, error, {nullCode}, {oor})");
+            }
+            case MarkedStringHelpers.StringOperationKind.IndexOfString:
+            {
+                var argNull = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
+                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Start index was out of range.");
+                var start = args.Count >= 2 ? args[1] : "0";
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_index_of_str({recv}, {args[0]}, {start}, error, {nullCode}, {argNull}, {oor})");
+            }
+            case MarkedStringHelpers.StringOperationKind.Substring:
+            {
+                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Substring range was out of bounds.");
+                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for substring.");
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_substring({recv}, {args[0]}, {args[1]}, memory, memory_length, {memUsed}, error, {nullCode}, {oor}, {oom})");
+            }
+            case MarkedStringHelpers.StringOperationKind.SubstringFrom:
+            {
+                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Substring start index was out of bounds.");
+                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for substring.");
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_substring_from({recv}, {args[0]}, memory, memory_length, {memUsed}, error, {nullCode}, {oor}, {oom})");
+            }
+            case MarkedStringHelpers.StringOperationKind.Concat2:
+            {
+                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_concat({args[0]}, {args[1]}, memory, memory_length, {memUsed}, error, {oom})");
+            }
+            case MarkedStringHelpers.StringOperationKind.Concat3:
+            {
+                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
+                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_concat3({args[0]}, {args[1]}, {args[2]}, memory, memory_length, {memUsed}, error, {oom})");
+            }
+            default:
+                return "csharp2cuda_string_null()";
+        }
+    }
+
+    private bool TryLowerDictionaryOrHashSetCall(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        rendered = string.Empty;
+        if (method.IsStatic || invocation.Expression is not MemberAccessExpressionSyntax ma)
+            return false;
+        if (IsDictionaryType(method.ContainingType, out _, out _))
+        {
+            context.UsesDictionaryHelper = true;
+            var recv = LowerExpression(ma.Expression, state, pre);
+            return TryLowerDictionaryMethod(method, invocation, recv, state, pre, out rendered);
+        }
+        if (IsHashSetType(method.ContainingType, out _))
+        {
+            context.UsesDictionaryHelper = true;
+            var recv = LowerExpression(ma.Expression, state, pre);
+            return TryLowerHashSetMethod(method, invocation, recv, state, pre, out rendered);
+        }
+        return false;
+    }
+
+    private bool TryLowerDictionaryMethod(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        string recv,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        var rawArgs = invocation.ArgumentList.Arguments;
+        if (method.Name is "Add" or "TryAdd" && rawArgs.Count == 2)
+        {
+            rendered = LowerDictionaryInsertMethod(
+                string.Equals(method.Name, "Add", StringComparison.Ordinal),
+                recv, rawArgs[0].Expression, rawArgs[1].Expression, invocation.GetLocation(), state, pre);
+            return true;
+        }
+        switch (method.Name)
+        {
+            case "TryGetValue" when rawArgs.Count == 2:
+            {
+                var k = LowerExpression(rawArgs[0].Expression, state, pre);
+                var outVal = LowerExpression(rawArgs[1].Expression, state, pre);
+                rendered = $"csharp2cuda_dict_try_get_value(&({recv}), {k}, &({outVal}))";
+                return true;
+            }
+            case "ContainsKey" when rawArgs.Count == 1:
+                rendered = $"csharp2cuda_dict_contains_key(&({recv}), {LowerExpression(rawArgs[0].Expression, state, pre)})";
+                return true;
+            case "Remove" when rawArgs.Count == 1:
+                rendered = $"csharp2cuda_dict_remove(&({recv}), {LowerExpression(rawArgs[0].Expression, state, pre)})";
+                return true;
+            case "Remove" when rawArgs.Count == 2:
+            {
+                var k = LowerExpression(rawArgs[0].Expression, state, pre);
+                var outVal = LowerExpression(rawArgs[1].Expression, state, pre);
+                rendered = $"csharp2cuda_dict_remove(&({recv}), {k}, &({outVal}))";
+                return true;
+            }
+            case "Clear" when rawArgs.Count == 0:
+                rendered = $"csharp2cuda_dict_clear(&({recv}))";
+                return true;
+            default:
+                rendered = string.Empty;
+                return false;
+        }
+    }
+
+    private string LowerDictionaryInsertMethod(
+        bool throwOnDuplicate,
+        string recv,
+        ExpressionSyntax keyExpr,
+        ExpressionSyntax valExpr,
+        Location location,
+        EmitState state,
+        List<string> pre)
+    {
+        state.Method.UsesMemoryArena = true;
+        state.Method.UsesError = true;
+        context.UsesMemoryArena = true;
+        var k = LowerExpression(keyExpr, state, pre);
+        var v = LowerExpression(valExpr, state, pre);
+        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
+        if (throwOnDuplicate)
+        {
+            var dup = context.RegisterError("ArgumentException", line, "An item with the same key has already been added.");
+            return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_dict_add(&({recv}), {k}, {v}, memory, memory_length, {memUsed}, error, {dup}, {oom})");
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_dict_try_add(&({recv}), {k}, {v}, memory, memory_length, {memUsed}, error, {oom})");
+    }
+
+    private bool TryLowerHashSetMethod(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        string recv,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        var rawArgs = invocation.ArgumentList.Arguments;
+        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        switch (method.Name)
+        {
+            case "Add" when rawArgs.Count == 1:
+            {
+                state.Method.UsesMemoryArena = true;
+                state.Method.UsesError = true;
+                context.UsesMemoryArena = true;
+                var val = LowerExpression(rawArgs[0].Expression, state, pre);
+                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for hashset allocation.");
+                rendered = string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_hashset_add(&({recv}), {val}, memory, memory_length, {memUsed}, error, {oom})");
+                return true;
+            }
+            case "Contains" when rawArgs.Count == 1:
+                rendered = $"csharp2cuda_hashset_contains(&({recv}), {LowerExpression(rawArgs[0].Expression, state, pre)})";
+                return true;
+            case "Remove" when rawArgs.Count == 1:
+                rendered = $"csharp2cuda_hashset_remove(&({recv}), {LowerExpression(rawArgs[0].Expression, state, pre)})";
+                return true;
+            case "Clear" when rawArgs.Count == 0:
+                rendered = $"csharp2cuda_hashset_clear(&({recv}))";
+                return true;
+            default:
+                rendered = string.Empty;
+                return false;
+        }
+    }
+
+    private bool TryLowerRandomCall(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        rendered = string.Empty;
+        if (!MarkedRandomHelper.IsRandomType(method.ContainingType) ||
+            method.IsStatic ||
+            invocation.Expression is not MemberAccessExpressionSyntax ma)
+        {
+            return false;
+        }
+        context.UsesRandomHelper = true;
+        context.UsesIntHelpers = true;
+        var recv = LowerExpression(ma.Expression, state, pre);
+        var recvPtr = $"&({recv})";
+        var rawArgs = invocation.ArgumentList.Arguments;
+        var args = new List<string>(rawArgs.Count + 1);
+        if (string.Equals(method.Name, "NextBytes", StringComparison.Ordinal) && rawArgs.Count == 1)
+        {
+            var bufExpr = rawArgs[0].Expression;
+            var buf = LowerExpression(bufExpr, state, pre);
+            var bufSym = state.Method.Model.GetSymbolInfo(bufExpr).Symbol;
+            var lenExpr = bufSym is not null && state.LengthNames.TryGetValue(bufSym, out var ln) ? ln : $"{buf}_length";
+            args.Add(buf);
+            args.Add(lenExpr);
+        }
+        else
+        {
+            for (var i = 0; i < rawArgs.Count; i++)
+                args.Add(LowerExpression(rawArgs[i].Expression, state, pre));
+        }
+        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var needsError = (method.Name is "Next" or "NextInt64" && rawArgs.Count > 0) ||
+            (string.Equals(method.Name, "NextBytes", StringComparison.Ordinal) && method.Parameters.Length == 1 &&
+             method.Parameters[0].Type is not INamedTypeSymbol { Name: "Span" });
+        var argOor = "0";
+        var argNull = "0";
+        if (needsError)
+        {
+            state.Method.UsesError = true;
+            argOor = context.RegisterError("ArgumentOutOfRangeException", line, "Random range argument is invalid.").ToString(CultureInfo.InvariantCulture);
+            argNull = context.RegisterError("ArgumentNullException", line, "Buffer cannot be null.").ToString(CultureInfo.InvariantCulture);
+        }
+        return MarkedRandomHelper.TryTranslateRandomMethod(method, recvPtr, args, "error", argOor, argNull, out rendered);
+    }
+
+    private bool TryLowerExtendedNumericCall(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        rendered = string.Empty;
+        var owner = method.ContainingType;
+        if (owner is null)
+            return false;
+        var ownerName = owner.ConstructedFrom.ToDisplayString();
+        if (ownerName is "System.Numerics.Vector" or "System.Runtime.Intrinsics.Vector64" or
+            "System.Runtime.Intrinsics.Vector128" or "System.Runtime.Intrinsics.Vector256")
+        {
+            return TryLowerVectorStaticCall(invocation, method, state, pre, out rendered);
+        }
+        var kind = MarkedNumericTypes.ClassifyType(owner);
+        if (kind == MarkedNumericTypes.NumericTypeKind.None)
+            return false;
+        RecordExtendedNumericHelper(kind);
+        var args = LowerInvocationArguments(invocation, state, pre);
+        if (!method.IsStatic && invocation.Expression is MemberAccessExpressionSyntax ma)
+            args.Insert(0, LowerExpression(ma.Expression, state, pre));
+        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
+        var memArgs = $"memory, memory_length, {memUsed}";
+        return DispatchExtendedNumericMethod(kind, method.Name, args, line, memArgs, state, out rendered);
+    }
+
+    private bool DispatchExtendedNumericMethod(
+        MarkedNumericTypes.NumericTypeKind kind,
+        string methodName,
+        List<string> args,
+        int line,
+        string memArgs,
+        EmitState state,
+        out string rendered)
+    {
+        switch (kind)
+        {
+            case MarkedNumericTypes.NumericTypeKind.Decimal:
+            {
+                var argErr = "0";
+                if (string.Equals(methodName, "Round", StringComparison.Ordinal))
+                {
+                    state.Method.UsesError = true;
+                    argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Decimal.Round argument out of range.").ToString(CultureInfo.InvariantCulture);
+                }
+                if (string.Equals(methodName, "CompareTo", StringComparison.Ordinal) && args.Count == 2)
+                {
+                    rendered = $"csharp2cuda_decimal_compare({args[0]}, {args[1]})";
+                    return true;
+                }
+                return MarkedNumericTypes.TryTranslateDecimalMethod(methodName, args, "error", argErr, out rendered);
+            }
+            case MarkedNumericTypes.NumericTypeKind.Half:
+                return TryLowerHalfMethod(methodName, args, out rendered);
+            case MarkedNumericTypes.NumericTypeKind.Int128:
+            case MarkedNumericTypes.NumericTypeKind.UInt128:
+                return TryLowerInt128Method(kind == MarkedNumericTypes.NumericTypeKind.Int128, methodName, args, out rendered);
+            case MarkedNumericTypes.NumericTypeKind.Complex:
+                return MarkedNumericTypes.TryTranslateComplexMethod(methodName, args, out rendered);
+            case MarkedNumericTypes.NumericTypeKind.BigInteger:
+            {
+                state.Method.UsesMemoryArena = true;
+                state.Method.UsesError = true;
+                context.UsesMemoryArena = true;
+                var div0 = context.RegisterError("DivideByZeroException", line, "Attempted to divide by zero.").ToString(CultureInfo.InvariantCulture);
+                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for BigInteger operation.").ToString(CultureInfo.InvariantCulture);
+                return MarkedNumericTypes.TryTranslateBigIntegerMethod(methodName, args, memArgs, "error", div0, oom, out rendered);
+            }
+            default:
+                rendered = string.Empty;
+                return false;
+        }
+    }
+
+    private static bool TryLowerHalfMethod(string methodName, List<string> args, out string rendered)
+    {
+        rendered = (methodName, args.Count) switch
+        {
+            ("Abs", 1) => $"csharp2cuda_half_abs({args[0]})",
+            ("Sqrt", 1) => $"csharp2cuda_half_sqrt({args[0]})",
+            ("IsNaN", 1) => $"csharp2cuda_half_is_nan({args[0]})",
+            ("Equals", 2) => $"csharp2cuda_half_eq({args[0]}, {args[1]})",
+            _ => string.Empty
+        };
+        return rendered.Length > 0;
+    }
+
+    private static bool TryLowerInt128Method(bool isSigned, string methodName, List<string> args, out string rendered)
+    {
+        var p = isSigned ? "i128" : "u128";
+        rendered = (methodName, args.Count) switch
+        {
+            ("CompareTo", 2) or ("Compare", 2) => $"csharp2cuda_{p}_compare({args[0]}, {args[1]})",
+            ("Equals", 2) => $"csharp2cuda_{p}_eq({args[0]}, {args[1]})",
+            _ => string.Empty
+        };
+        return rendered.Length > 0;
+    }
+
+    private bool TryLowerVectorStaticCall(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        usesVectorHelper = true;
+        var vecType = method.ReturnType;
+        var kind = MarkedNumericTypes.ClassifyType(vecType);
+        if (kind == MarkedNumericTypes.NumericTypeKind.None && method.Parameters.Length > 0)
+        {
+            vecType = method.Parameters[0].Type;
+            kind = MarkedNumericTypes.ClassifyType(vecType);
+        }
+        if (kind == MarkedNumericTypes.NumericTypeKind.None || vecType is not INamedTypeSymbol { TypeArguments.Length: 1 } vecNamed)
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        var elemCuda = FormatType(vecNamed.TypeArguments[0]);
+        var args = LowerInvocationArguments(invocation, state, pre);
+        var argErr = "0";
+        if (method.Name is "GetElement" or "WithElement")
+        {
+            state.Method.UsesError = true;
+            var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Vector element index out of range.").ToString(CultureInfo.InvariantCulture);
+        }
+        return MarkedNumericTypes.TryTranslateVectorMethod(kind, elemCuda, method.Name, args, "error", argErr, out rendered);
+    }
+
+    private bool TryLowerCommonFrameworkInvocation(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        var typeName = method.ContainingType?.ToDisplayString();
+        if (string.Equals(typeName, "System.Numerics.BitOperations", StringComparison.Ordinal))
+            return TryLowerBitOperations(method, invocation, state, pre, out rendered);
+        if (string.Equals(typeName, "System.BitConverter", StringComparison.Ordinal))
+            return TryLowerBitConverter(method, invocation, state, pre, out rendered);
+        if (string.Equals(typeName, "System.Threading.Volatile", StringComparison.Ordinal))
+            return TryLowerVolatile(method, invocation, state, pre, out rendered);
+        if (!method.IsStatic && method.Name is "CompareTo" or "Equals")
+            return TryLowerPrimitiveCompareOrEquals(method, invocation, state, pre, out rendered);
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerCommonMathMethod(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        string[] args,
+        bool isDouble,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        var paramType = method.Parameters.Length > 0 ? method.Parameters[0].Type : null;
+        if (paramType?.SpecialType == SpecialType.System_Decimal)
+            return TryLowerDecimalMathMethod(method, invocation, args, state, pre, out rendered);
+        switch (method.Name)
+        {
+            case "Abs" when args.Length == 1 && paramType is not null:
+                rendered = LowerMathAbs(paramType, args[0], invocation.GetLocation(), state, pre);
+                return true;
+            case "Sign" when args.Length == 1 && paramType is not null:
+                rendered = LowerMathSign(paramType, args[0], invocation.GetLocation(), state, pre);
+                return true;
+            case "Clamp" when args.Length == 3 && paramType is not null:
+                rendered = LowerMathClamp(paramType, args, invocation.GetLocation(), state, pre);
+                return true;
+            case "Truncate" when args.Length == 1:
+                rendered = $"{(isDouble ? "trunc" : "truncf")}({args[0]})";
+                return true;
+            case "CopySign" when args.Length == 2:
+                rendered = $"{(isDouble ? "copysign" : "copysignf")}({args[0]}, {args[1]})";
+                return true;
+            case "Round":
+                return TryLowerMathRound(method, invocation, args, isDouble, state, out rendered);
+            default:
+                rendered = string.Empty;
+                return false;
+        }
+    }
+
+    private bool TryLowerDecimalMathMethod(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        string[] args,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        context.UsesDecimalHelper = true;
+        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        switch (method.Name)
+        {
+            case "Abs" when args.Length == 1:
+                rendered = $"csharp2cuda_decimal_abs({args[0]})";
+                return true;
+            case "Sign" when args.Length == 1:
+                rendered = $"csharp2cuda_decimal_compare({args[0]}, csharp2cuda_decimal{{ 0u, 0u, 0u, 0x00000000u }})";
+                return true;
+            case "Min" or "Max" when args.Length == 2:
+            {
+                var a = state.NextTemp("c2c_a");
+                var b = state.NextTemp("c2c_b");
+                pre.Add($"csharp2cuda_decimal {a} = {args[0]};");
+                pre.Add($"csharp2cuda_decimal {b} = {args[1]};");
+                var cmpOp = string.Equals(method.Name, "Min", StringComparison.Ordinal) ? "<=" : ">=";
+                rendered = $"((csharp2cuda_decimal_compare({a}, {b}) {cmpOp} 0) ? {a} : {b})";
+                return true;
+            }
+            case "Clamp" when args.Length == 3:
+            {
+                state.Method.UsesError = true;
+                var v = state.NextTemp("c2c_v");
+                var lo = state.NextTemp("c2c_lo");
+                var hi = state.NextTemp("c2c_hi");
+                var argCode = context.RegisterError("ArgumentException", line, "min cannot be greater than max.");
+                pre.Add($"csharp2cuda_decimal {v} = {args[0]};");
+                pre.Add($"csharp2cuda_decimal {lo} = {args[1]};");
+                pre.Add($"csharp2cuda_decimal {hi} = {args[2]};");
+                pre.Add($"if (csharp2cuda_decimal_compare({lo}, {hi}) > 0) {BuildErrorActionStatement(state, argCode)}");
+                rendered = $"((csharp2cuda_decimal_compare({v}, {lo}) < 0) ? {lo} : ((csharp2cuda_decimal_compare({v}, {hi}) > 0) ? {hi} : {v}))";
+                return true;
+            }
+            default:
+            {
+                var argErr = "0";
+                if (string.Equals(method.Name, "Round", StringComparison.Ordinal))
+                {
+                    state.Method.UsesError = true;
+                    argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Math.Round argument out of range.").ToString(CultureInfo.InvariantCulture);
+                }
+                return MarkedNumericTypes.TryTranslateDecimalMethod(method.Name, args, "error", argErr, out rendered);
+            }
+        }
+    }
+
+    private string LowerMathAbs(ITypeSymbol paramType, string arg, Location location, EmitState state, List<string> pre)
+    {
+        if (paramType.SpecialType == SpecialType.System_Double)
+            return $"fabs({arg})";
+        if (paramType.SpecialType == SpecialType.System_Single)
+            return $"fabsf({arg})";
+        var isSigned = paramType.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or
+            SpecialType.System_Int32 or SpecialType.System_Int64;
+        if (!isSigned)
+            return $"({arg})";
+        state.Method.UsesError = true;
+        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var ovCode = context.RegisterError("OverflowException", line, "Negating the minimum value of a twos complement number is invalid.");
+        var cType = FormatType(paramType);
+        var tmp = state.NextTemp("c2c_abs");
+        var (minLit, negExpr) = paramType.SpecialType switch
+        {
+            SpecialType.System_SByte => ("((signed char)-128)", $"((signed char)(-(int)({tmp})))"),
+            SpecialType.System_Int16 => ("((short)-32768)", $"((short)(-(int)({tmp})))"),
+            SpecialType.System_Int64 => ("(-9223372036854775807LL - 1LL)", $"csharp2cuda_i64_neg({tmp})"),
+            _ => ("(-2147483647 - 1)", $"csharp2cuda_i32_neg({tmp})")
+        };
+        if (paramType.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64)
+            context.UsesIntHelpers = true;
+        pre.Add($"{cType} {tmp} = {arg};");
+        pre.Add($"if ({tmp} == {minLit}) {BuildErrorActionStatement(state, ovCode)}");
+        return $"(({tmp} < 0) ? {negExpr} : {tmp})";
+    }
+
+    private string LowerMathSign(ITypeSymbol paramType, string arg, Location location, EmitState state, List<string> pre)
+    {
+        var cType = FormatType(paramType);
+        var tmp = state.NextTemp("c2c_sign");
+        pre.Add($"{cType} {tmp} = {arg};");
+        if (paramType.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+        {
+            state.Method.UsesError = true;
+            var line = location.GetLineSpan().StartLinePosition.Line + 1;
+            var nanCode = context.RegisterError("ArithmeticException", line, "Function does not accept floating point Not-a-Number values.");
+            var zero = paramType.SpecialType == SpecialType.System_Double ? "0.0" : "0.0f";
+            pre.Add($"if (isnan({tmp})) {BuildErrorActionStatement(state, nanCode)}");
+            return $"(({tmp} < {zero}) ? -1 : (({tmp} > {zero}) ? 1 : 0))";
+        }
+        return $"(({tmp} < 0) ? -1 : (({tmp} > 0) ? 1 : 0))";
+    }
+
+    private string LowerMathClamp(ITypeSymbol paramType, string[] args, Location location, EmitState state, List<string> pre)
+    {
+        var cType = FormatType(paramType);
+        var v = state.NextTemp("c2c_v");
+        var lo = state.NextTemp("c2c_lo");
+        var hi = state.NextTemp("c2c_hi");
+        state.Method.UsesError = true;
+        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var argCode = context.RegisterError("ArgumentException", line, "min cannot be greater than max.");
+        pre.Add($"{cType} {v} = {args[0]};");
+        pre.Add($"{cType} {lo} = {args[1]};");
+        pre.Add($"{cType} {hi} = {args[2]};");
+        pre.Add($"if ({lo} > {hi}) {BuildErrorActionStatement(state, argCode)}");
+        return $"(({v} < {lo}) ? {lo} : (({v} > {hi}) ? {hi} : {v}))";
+    }
+
+    private static bool TryLowerMathRound(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        string[] args,
+        bool isDouble,
+        EmitState state,
+        out string rendered)
+    {
+        if (args.Length == 1)
+        {
+            rendered = $"{(isDouble ? "nearbyint" : "nearbyintf")}({args[0]})";
+            return true;
+        }
+        if (args.Length == 2 &&
+            method.Parameters.Length == 2 &&
+            string.Equals(method.Parameters[1].Type.ToDisplayString(), "System.MidpointRounding", StringComparison.Ordinal))
+        {
+            var modeConst = state.Method.Model.GetConstantValue(invocation.ArgumentList.Arguments[1].Expression);
+            if (modeConst.HasValue && modeConst.Value is int mode)
+            {
+                var fn = mode switch
+                {
+                    0 => isDouble ? "nearbyint" : "nearbyintf",
+                    1 => isDouble ? "round" : "roundf",
+                    2 => isDouble ? "trunc" : "truncf",
+                    3 => isDouble ? "floor" : "floorf",
+                    4 => isDouble ? "ceil" : "ceilf",
+                    _ => null
+                };
+                if (fn is not null)
+                {
+                    rendered = $"{fn}({args[0]})";
+                    return true;
+                }
+            }
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private string LowerMathMinMax(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        string[] args,
+        EmitState state,
+        List<string> pre)
+    {
+        if (MarkedContext.IsExactMinMaxMethod(method))
+        {
+            context.UsesFloatMinMaxHelpers = true;
+            return $"{BuildMinMaxHelperName(method.Parameters[0].Type.SpecialType, string.Equals(method.Name, "Min", StringComparison.Ordinal))}({args[0]}, {args[1]})";
+        }
+        if (method.Parameters.Length == 2 &&
+            CudaMarkedMethodTranspiler.IsIntegralType(method.Parameters[0].Type) &&
+            method.Parameters[0].Type.SpecialType == method.Parameters[1].Type.SpecialType)
+        {
+            var cType = FormatType(method.Parameters[0].Type);
+            var a = state.NextTemp("c2c_a");
+            var b = state.NextTemp("c2c_b");
+            pre.Add($"{cType} {a} = {args[0]};");
+            pre.Add($"{cType} {b} = {args[1]};");
+            var op = string.Equals(method.Name, "Min", StringComparison.Ordinal) ? "<" : ">";
+            return $"(({a} {op} {b}) ? {a} : {b})";
+        }
+        context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Supprocom.CSharp2CUDA.Functions if CUDA rounding is intended");
+        return "0";
+    }
+
+    private bool TryLowerBitOperations(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        var rawArgs = invocation.ArgumentList.Arguments;
+        if (rawArgs.Count == 0 || method.Parameters.Length == 0)
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        var p0 = method.Parameters[0].Type.SpecialType;
+        var is64 = p0 is SpecialType.System_UInt64 or SpecialType.System_Int64;
+        var x = LowerExpression(rawArgs[0].Expression, state, pre);
+        switch (method.Name)
+        {
+            case "PopCount" when rawArgs.Count == 1:
+                rendered = is64 ? $"__popcll((unsigned long long)({x}))" : $"__popc((unsigned int)({x}))";
+                return true;
+            case "LeadingZeroCount" when rawArgs.Count == 1:
+                rendered = is64 ? $"__clzll((long long)(unsigned long long)({x}))" : $"__clz((int)(unsigned int)({x}))";
+                return true;
+            case "TrailingZeroCount" when rawArgs.Count == 1:
+                rendered = LowerBitOpTrailingZeroCount(x, is64, state, pre);
+                return true;
+            case "Log2" when rawArgs.Count == 1:
+                rendered = LowerBitOpLog2(x, is64, state, pre);
+                return true;
+            case "IsPow2" when rawArgs.Count == 1:
+                rendered = LowerBitOpIsPow2(x, method.Parameters[0].Type, state, pre);
+                return true;
+            case "RotateLeft" or "RotateRight" when rawArgs.Count == 2:
+                rendered = LowerBitOpRotate(x, LowerExpression(rawArgs[1].Expression, state, pre), is64, string.Equals(method.Name, "RotateLeft", StringComparison.Ordinal), state, pre);
+                return true;
+            default:
+                rendered = string.Empty;
+                return false;
+        }
+    }
+
+    private static string LowerBitOpTrailingZeroCount(string x, bool is64, EmitState state, List<string> pre)
+    {
+        var tmp = state.NextTemp("c2c_tzc");
+        if (is64)
+        {
+            pre.Add($"unsigned long long {tmp} = (unsigned long long)({x});");
+            return $"(({tmp} == 0ull) ? 64 : (__ffsll((long long){tmp}) - 1))";
+        }
+        pre.Add($"unsigned int {tmp} = (unsigned int)({x});");
+        return $"(({tmp} == 0u) ? 32 : (__ffs((int){tmp}) - 1))";
+    }
+
+    private static string LowerBitOpLog2(string x, bool is64, EmitState state, List<string> pre)
+    {
+        var tmp = state.NextTemp("c2c_l2");
+        if (is64)
+        {
+            pre.Add($"unsigned long long {tmp} = (unsigned long long)({x});");
+            return $"(({tmp} == 0ull) ? 0 : (63 - __clzll((long long){tmp})))";
+        }
+        pre.Add($"unsigned int {tmp} = (unsigned int)({x});");
+        return $"(({tmp} == 0u) ? 0 : (31 - __clz((int){tmp})))";
+    }
+
+    private string LowerBitOpIsPow2(string x, ITypeSymbol paramType, EmitState state, List<string> pre)
+    {
+        var cType = FormatType(paramType);
+        var tmp = state.NextTemp("c2c_pow2");
+        pre.Add($"{cType} {tmp} = {x};");
+        var isSigned = paramType.SpecialType is SpecialType.System_Int32 or SpecialType.System_Int64;
+        var guard = isSigned ? $"{tmp} > 0" : $"{tmp} != 0";
+        return $"(({guard}) && (({tmp} & ({tmp} - 1)) == 0))";
+    }
+
+    private static string LowerBitOpRotate(string x, string offset, bool is64, bool isLeft, EmitState state, List<string> pre)
+    {
+        var v = state.NextTemp("c2c_rot");
+        var s = state.NextTemp("c2c_s");
+        var uType = is64 ? "unsigned long long" : "unsigned int";
+        var mask = is64 ? "63u" : "31u";
+        var width = is64 ? "64u" : "32u";
+        pre.Add($"{uType} {v} = ({uType})({x});");
+        pre.Add($"unsigned int {s} = (unsigned int)({offset}) & {mask};");
+        return isLeft
+            ? $"(({s} == 0u) ? {v} : (({v} << {s}) | ({v} >> ({width} - {s}))))"
+            : $"(({s} == 0u) ? {v} : (({v} >> {s}) | ({v} << ({width} - {s}))))";
+    }
+
+    private bool TryLowerBitConverter(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        if (invocation.ArgumentList.Arguments.Count != 1)
+        {
+            rendered = string.Empty;
+            return false;
+        }
+        var x = LowerExpression(invocation.ArgumentList.Arguments[0].Expression, state, pre);
+        switch (method.Name)
+        {
+            case "SingleToInt32Bits": rendered = $"__float_as_int({x})"; return true;
+            case "Int32BitsToSingle": rendered = $"__int_as_float({x})"; return true;
+            case "SingleToUInt32Bits": rendered = $"__float_as_uint({x})"; return true;
+            case "UInt32BitsToSingle": rendered = $"__uint_as_float({x})"; return true;
+            case "DoubleToInt64Bits": rendered = $"__double_as_longlong({x})"; return true;
+            case "Int64BitsToDouble": rendered = $"__longlong_as_double({x})"; return true;
+            case "DoubleToUInt64Bits": rendered = $"((unsigned long long)__double_as_longlong({x}))"; return true;
+            case "UInt64BitsToDouble": rendered = $"__longlong_as_double((long long)({x}))"; return true;
+            case "HalfToUInt16Bits":
+                context.UsesHalfHelper = true;
+                rendered = $"({x}).bits";
+                return true;
+            case "UInt16BitsToHalf":
+                context.UsesHalfHelper = true;
+                rendered = $"csharp2cuda_half{{ (unsigned short)({x}) }}";
+                return true;
+            case "HalfToInt16Bits":
+                context.UsesHalfHelper = true;
+                context.UsesIntHelpers = true;
+                rendered = $"csharp2cuda_i16_from_bits((unsigned int)({x}).bits)";
+                return true;
+            case "Int16BitsToHalf":
+                context.UsesHalfHelper = true;
+                rendered = $"csharp2cuda_half{{ (unsigned short)({x}) }}";
+                return true;
+            default:
+                rendered = string.Empty;
+                return false;
+        }
+    }
+
+    private bool TryLowerVolatile(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        var rawArgs = invocation.ArgumentList.Arguments;
+        if (string.Equals(method.Name, "Read", StringComparison.Ordinal) && rawArgs.Count == 1)
+        {
+            var loc = LowerExpression(rawArgs[0].Expression, state, pre);
+            var elemType = FormatType(method.ReturnType);
+            rendered = $"(*(({elemType} const volatile*)(&({loc}))))";
+            return true;
+        }
+        if (string.Equals(method.Name, "Write", StringComparison.Ordinal) && rawArgs.Count == 2)
+        {
+            var loc = LowerExpression(rawArgs[0].Expression, state, pre);
+            var val = LowerExpression(rawArgs[1].Expression, state, pre);
+            var elemType = FormatType(method.Parameters[1].Type);
+            rendered = $"(*(({elemType} volatile*)(&({loc}))) = ({elemType})({val}))";
+            return true;
+        }
+        rendered = string.Empty;
+        return false;
+    }
+
+    private bool TryLowerPrimitiveCompareOrEquals(
+        IMethodSymbol method,
+        InvocationExpressionSyntax invocation,
+        EmitState state,
+        List<string> pre,
+        out string rendered)
+    {
+        rendered = string.Empty;
+        var owner = method.ContainingType;
+        if (owner is null ||
+            invocation.ArgumentList.Arguments.Count != 1 ||
+            invocation.Expression is not MemberAccessExpressionSyntax ma)
+        {
+            return false;
+        }
+        var st = owner.SpecialType;
+        var isPrimitive = st is SpecialType.System_Boolean or SpecialType.System_Char or
+            SpecialType.System_SByte or SpecialType.System_Byte or
+            SpecialType.System_Int16 or SpecialType.System_UInt16 or
+            SpecialType.System_Int32 or SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or SpecialType.System_UInt64 or
+            SpecialType.System_Single or SpecialType.System_Double;
+        if (!isPrimitive)
+            return false;
+        var a = LowerExpression(ma.Expression, state, pre);
+        var b = LowerExpression(invocation.ArgumentList.Arguments[0].Expression, state, pre);
+        var isFp = st is SpecialType.System_Double or SpecialType.System_Single;
+        if (string.Equals(method.Name, "Equals", StringComparison.Ordinal))
+        {
+            if (isFp)
+            {
+                context.UsesFloatCompareHelpers = true;
+                rendered = $"csharp2cuda_{(st == SpecialType.System_Double ? "f64" : "f32")}_equals({a}, {b})";
+                return true;
+            }
+            rendered = $"(({a}) == ({b}))";
+            return true;
+        }
+        if (isFp)
+        {
+            context.UsesFloatCompareHelpers = true;
+            rendered = $"csharp2cuda_{(st == SpecialType.System_Double ? "f64" : "f32")}_compare_to({a}, {b})";
+            return true;
+        }
+        var cType = FormatType(owner);
+        var ta = state.NextTemp("c2c_cmp_a");
+        var tb = state.NextTemp("c2c_cmp_b");
+        pre.Add($"{cType} {ta} = {a};");
+        pre.Add($"{cType} {tb} = {b};");
+        rendered = $"(({ta} < {tb}) ? -1 : (({ta} > {tb}) ? 1 : 0))";
+        return true;
     }
 
     private sealed class EmitState(MarkedMethodPlan method, StringBuilder body, HashSet<string> reservedNames)
