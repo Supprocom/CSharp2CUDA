@@ -163,6 +163,17 @@ internal sealed class MarkedContext(
     public Dictionary<(IMethodSymbol Caller, string? SpecKey, InvocationExpressionSyntax Invocation), MarkedMethodPlan> CallTargets { get; } = [];
     public HashSet<INamedTypeSymbol> RecordEqualityTypes { get; } = new(SymbolEqualityComparer.Default);
     public HashSet<string> FunctionsHeaders { get; } = new(StringComparer.Ordinal);
+    public HashSet<string> FloatFtzHelpers { get; } = new(StringComparer.Ordinal);
+    public MarkedLambdaAnalyzer.MarkedLambdaAnalysisResult? LambdaAnalysis { get; set; }
+    public MarkedGenericMathSpecializer.GenericMathCatalog? GenericMathCatalog { get; set; }
+    public bool UsesStringHelper { get; set; }
+    public bool UsesDictionaryHelper { get; set; }
+    public bool UsesHalfHelper { get; set; }
+    public bool UsesInt128ExtendedHelper { get; set; }
+    public bool UsesDecimalHelper { get; set; }
+    public bool UsesRandomHelper { get; set; }
+    public Dictionary<IMethodSymbol, string> RecursionHelpers { get; } = new(SymbolEqualityComparer.Default);
+    public List<string> EmittedExtraHelpers { get; } = [];
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
     public List<PendingCatch> PendingCatches { get; } = [];
 
