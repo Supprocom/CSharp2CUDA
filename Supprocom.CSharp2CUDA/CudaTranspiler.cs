@@ -13,10 +13,7 @@ public static class CudaTranspiler
     private const int MaxCachedReferences = 1024;
     private const int MaxCachedSyntaxTrees = 512;
     private const int MaxCachedBaseCompilations = 16;
-
-    private static readonly ConcurrentDictionary<ReferenceFileKey, MetadataReference> ReferenceCache = new();
-    private static readonly BoundedCache<SyntaxTreeKey, SyntaxTree> SyntaxTreeCache = new(MaxCachedSyntaxTrees);
-    private static readonly BoundedCache<BaseCompilationKey, CSharpCompilation> BaseCompilationCache = new(MaxCachedBaseCompilations);
+    private const int ParallelParseThreshold = 4;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
@@ -25,8 +22,37 @@ public static class CudaTranspiler
         ? StringComparison.OrdinalIgnoreCase
         : StringComparison.Ordinal;
 
-    private static readonly Lazy<ImmutableArray<string>> DefaultReferencePaths =
-        new(ComputeDefaultReferencePaths, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly ConcurrentDictionary<string, MetadataReference> ImmutableReferenceCache = new(PathComparer);
+    private static readonly ConcurrentDictionary<ReferenceFileKey, MetadataReference> ReferenceCache = new();
+    private static readonly BoundedCache<SyntaxTreeKey, SyntaxTree> SyntaxTreeCache = new(MaxCachedSyntaxTrees);
+    private static readonly BoundedCache<BaseCompilationKey, CSharpCompilation> BaseCompilationCache = new(MaxCachedBaseCompilations);
+
+    private static readonly string? ProductAssemblyPath =
+        string.IsNullOrWhiteSpace(typeof(TranspileToCUDAAttribute).Assembly.Location)
+            ? null
+            : Path.GetFullPath(typeof(TranspileToCUDAAttribute).Assembly.Location);
+    private static readonly string? ProductAssemblyFileName =
+        ProductAssemblyPath is null ? null : Path.GetFileName(ProductAssemblyPath);
+
+    private static readonly HashSet<string> MinimalCoreAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "System.Private.CoreLib",
+        "System.Runtime",
+        "System.Numerics.Vectors",
+        "System.Runtime.CompilerServices.Unsafe",
+        "System.Memory",
+        "System.Runtime.InteropServices",
+        "System.Collections",
+        "System.Linq",
+        "System.Console",
+        "System.Threading",
+        "System.Buffers",
+        "System.Numerics",
+        "System.Text.RegularExpressions",
+        "System.Private.Uri",
+        "netstandard",
+        "mscorlib"
+    };
 
     private const string DefaultAssemblyName = "Supprocom.CSharp2CUDA.Input";
 
@@ -35,7 +61,23 @@ public static class CudaTranspiler
         optimizationLevel: OptimizationLevel.Release,
         checkOverflow: false,
         allowUnsafe: true,
-        nullableContextOptions: NullableContextOptions.Enable);
+        nullableContextOptions: NullableContextOptions.Enable,
+        concurrentBuild: true);
+
+    private static readonly CSharpParseOptions DefaultParseOptions = new(LanguageVersion.CSharp14);
+    private static readonly string DefaultParseOptionsKey =
+        CudaTranspilationCacheKey.ComputeParseOptionsKey(DefaultParseOptions);
+
+    private static readonly Lazy<ImmutableArray<string>> DefaultReferencePaths =
+        new(ComputeDefaultReferencePaths, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<HashSet<string>> DefaultReferencePathSet =
+        new(CreateDefaultReferencePathSet, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<byte[]?> DefaultReferenceKeyBytes =
+        new(ComputeDefaultReferenceKeyBytes, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<DefaultCompilationBundle> MinimalBundle =
+        new(CreateMinimalBundle, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<DefaultCompilationBundle> FullBundle =
+        new(CreateFullBundle, LazyThreadSafetyMode.ExecutionAndPublication);
 
     private const string TranspileAttributeName =
         "Supprocom.CSharp2CUDA.TranspileToCUDAAttribute";
@@ -73,52 +115,89 @@ public static class CudaTranspiler
         ValidateOptions(options);
 
         var parseOptions = CreateParseOptions(compilationOptions);
-        var referencePaths = ResolveReferencePaths(compilationOptions);
+        var resolvedReferences = ResolveReferencePaths(compilationOptions);
         var cache = options.Cache ?? CudaTranspilationCache.Default;
         var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
-        if (cacheEnabled &&
-            CudaTranspilationCacheKey.TryComputeForSources(
+        if (cacheEnabled)
+        {
+            var precomputedReferenceBytes = resolvedReferences.UseDefaultReferenceKeyBytes
+                ? DefaultReferenceKeyBytes.Value
+                : null;
+            if (CudaTranspilationCacheKey.TryComputeForSources(
                 sources,
                 parseOptions,
                 DefaultAssemblyName,
                 DefaultRoslynOptions,
-                referencePaths,
+                resolvedReferences.CacheKeyReferencePaths,
                 options,
-                out var cacheKey))
-        {
-            var result = cache.GetOrCompute(
-                cacheKey,
-                () => ParseCachedSourceInputs(sources, parseOptions),
-                () =>
-                {
-                    var trees = ParseCachedSourceInputs(sources, parseOptions);
-                    var compilation = CreateCompilationForSourceInputs(
-                        trees,
-                        referencePaths,
-                        DefaultAssemblyName,
-                        DefaultRoslynOptions);
-                    return (TranspileUncached(compilation, options), trees);
-                },
-                out var diskError);
-            if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
-                return AppendCacheWarning(result, diskDirectory, diskError);
-            return result;
+                out var cacheKey,
+                precomputedReferenceBytes))
+            {
+                var result = cache.GetOrCompute(
+                    cacheKey,
+                    () => ParseCachedSourceInputs(sources, parseOptions),
+                    () => ComputeForSourceInputs(
+                        sources,
+                        parseOptions,
+                        resolvedReferences.ExtraReferencePaths,
+                        options),
+                    out var diskError);
+                if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
+                    return AppendCacheWarning(result, diskDirectory, diskError);
+                return result;
+            }
         }
 
-        var uncachedTrees = ParseCachedSourceInputs(sources, parseOptions);
-        var uncachedCompilation = CreateCompilationForSourceInputs(
-            uncachedTrees,
-            referencePaths,
-            DefaultAssemblyName,
-            DefaultRoslynOptions);
-        return TranspileUncached(uncachedCompilation, options);
+        var (uncachedResult, _) = ComputeForSourceInputs(
+            sources,
+            parseOptions,
+            resolvedReferences.ExtraReferencePaths,
+            options);
+        return uncachedResult;
+    }
+
+    private static (CudaTranspilationResult Result, ImmutableArray<SyntaxTree> Trees) ComputeForSourceInputs(
+        List<CudaTranspilationCacheKey.SourceInput> sources,
+        CSharpParseOptions parseOptions,
+        ImmutableArray<string> extraReferencePaths,
+        CudaTranspilationOptions options)
+    {
+        var trees = ParseCachedSourceInputs(sources, parseOptions);
+        var minimalCompilation = CreateCompilationFromBundle(
+            MinimalBundle.Value,
+            trees,
+            extraReferencePaths);
+        var result = TranspileUncached(
+            minimalCompilation,
+            options,
+            precomputedCompilerDiagnostics: null,
+            out var hasMissingReferenceError);
+        if (hasMissingReferenceError)
+        {
+            var fullCompilation = CreateCompilationFromBundle(
+                FullBundle.Value,
+                trees,
+                extraReferencePaths);
+            result = TranspileUncached(fullCompilation, options);
+        }
+        return (result, trees);
     }
 
     private static ImmutableArray<SyntaxTree> ParseCachedSourceInputs(
         List<CudaTranspilationCacheKey.SourceInput> sources,
         CSharpParseOptions parseOptions)
     {
-        var parseOptionsKey = CudaTranspilationCacheKey.ComputeParseOptionsKey(parseOptions);
+        var parseOptionsKey = ReferenceEquals(parseOptions, DefaultParseOptions)
+            ? DefaultParseOptionsKey
+            : CudaTranspilationCacheKey.ComputeParseOptionsKey(parseOptions);
+        if (sources.Count >= ParallelParseThreshold)
+        {
+            var parsed = new SyntaxTree[sources.Count];
+            _ = Parallel.For(0, sources.Count, index =>
+                parsed[index] = ParseCachedSourceInput(sources[index], parseOptions, parseOptionsKey));
+            return ImmutableCollectionsMarshal.AsImmutableArray(parsed);
+        }
+
         var syntaxTrees = ImmutableArray.CreateBuilder<SyntaxTree>(sources.Count);
         foreach (ref readonly var source in CollectionsMarshal.AsSpan(sources))
             syntaxTrees.Add(ParseCachedSourceInput(source, parseOptions, parseOptionsKey));
@@ -142,38 +221,44 @@ public static class CudaTranspiler
         return parsed;
     }
 
-    private static CSharpCompilation CreateCompilationForSourceInputs(
+    private static CSharpCompilation CreateCompilationFromBundle(
+        DefaultCompilationBundle bundle,
         ImmutableArray<SyntaxTree> syntaxTrees,
-        List<string> referencePaths,
-        string assemblyName,
-        CSharpCompilationOptions roslynOptions)
+        ImmutableArray<string> extraReferencePaths)
     {
-        var references = ImmutableArray.CreateBuilder<MetadataReference>(referencePaths.Count);
-        foreach (ref readonly var path in CollectionsMarshal.AsSpan(referencePaths))
-            references.Add(GetCachedReference(path));
-        var baseCompilation = GetOrCreateBaseCompilation(
-            assemblyName,
-            references.MoveToImmutable(),
-            roslynOptions);
+        if (extraReferencePaths.IsEmpty)
+            return bundle.BaseCompilation.AddSyntaxTrees(syntaxTrees);
+
+        var addedReferences = ImmutableArray.CreateBuilder<MetadataReference>();
+        foreach (var path in extraReferencePaths)
+        {
+            if (!bundle.ReferencePathSet.Contains(path))
+                addedReferences.Add(GetCachedReference(path));
+        }
+
+        if (addedReferences.Count == 0)
+            return bundle.BaseCompilation.AddSyntaxTrees(syntaxTrees);
+
+        var baseCompilation = GetOrCreateExtendedBaseCompilation(
+            bundle,
+            addedReferences.ToImmutable());
         return baseCompilation.AddSyntaxTrees(syntaxTrees);
     }
 
-    private static CSharpCompilation GetOrCreateBaseCompilation(
-        string assemblyName,
-        ImmutableArray<MetadataReference> references,
-        CSharpCompilationOptions roslynOptions)
+    private static CSharpCompilation GetOrCreateExtendedBaseCompilation(
+        DefaultCompilationBundle bundle,
+        ImmutableArray<MetadataReference> addedReferences)
     {
-        if (CudaTranspilationCacheKey.TryComputeReferencesKey(references, out var referencesKey))
+        if (CudaTranspilationCacheKey.TryComputeReferencesKey(addedReferences, out var addedKey))
         {
-            var optionsKey = CudaTranspilationCacheKey.ComputeCompilationOptionsKey(assemblyName, roslynOptions);
-            var key = new BaseCompilationKey(optionsKey, referencesKey);
+            var key = new BaseCompilationKey(bundle.Kind, addedKey);
             if (BaseCompilationCache.TryGet(key, out var cached))
                 return cached;
-            var created = CSharpCompilation.Create(assemblyName, syntaxTrees: null, references, roslynOptions);
+            var created = bundle.BaseCompilation.AddReferences(addedReferences);
             BaseCompilationCache.Set(key, created);
             return created;
         }
-        return CSharpCompilation.Create(assemblyName, syntaxTrees: null, references, roslynOptions);
+        return bundle.BaseCompilation.AddReferences(addedReferences);
     }
 
     private static List<string> ResolveSourcePaths(IEnumerable<string> sourcePaths)
@@ -207,9 +292,11 @@ public static class CudaTranspiler
     }
 
     private static CSharpParseOptions CreateParseOptions(CudaFileCompilationOptions compilationOptions) =>
-        new(
-            LanguageVersion.CSharp14,
-            preprocessorSymbols: compilationOptions.PreprocessorSymbols);
+        compilationOptions.PreprocessorSymbols.Count == 0
+            ? DefaultParseOptions
+            : new CSharpParseOptions(
+                LanguageVersion.CSharp14,
+                preprocessorSymbols: compilationOptions.PreprocessorSymbols);
 
     public static CudaTranspilationResult Transpile(
         CSharpCompilation compilation,
@@ -222,7 +309,7 @@ public static class CudaTranspiler
         ImmutableArray<Diagnostic>? compilerDiagnostics = null;
         if (compilation.Options.SyntaxTreeOptionsProvider is not null)
         {
-            var visibleDiagnostics = GetVisibleCompilerDiagnostics(compilation);
+            var visibleDiagnostics = GetAllVisibleCompilerDiagnostics(compilation);
             if (!visibleDiagnostics.IsEmpty)
                 return TranspileUncached(compilation, options, visibleDiagnostics);
             compilerDiagnostics = visibleDiagnostics;
@@ -245,7 +332,49 @@ public static class CudaTranspiler
         return TranspileUncached(compilation, options, compilerDiagnostics);
     }
 
-    private static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(CSharpCompilation compilation)
+    private static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(
+        CSharpCompilation compilation,
+        Dictionary<SyntaxTree, SemanticModel> semanticModels)
+    {
+        if (compilation.Options.SyntaxTreeOptionsProvider is not null ||
+            compilation.Options.OutputKind is not OutputKind.DynamicallyLinkedLibrary and not OutputKind.NetModule)
+        {
+            return GetAllVisibleCompilerDiagnostics(compilation);
+        }
+
+        ImmutableArray<Diagnostic>.Builder? builder = null;
+        if (AppendVisibleDiagnostics(compilation.GetParseDiagnostics(), ref builder))
+            return builder is null ? [] : builder.ToImmutable();
+        if (AppendVisibleDiagnostics(compilation.GetDeclarationDiagnostics(), ref builder))
+            return builder is null ? [] : builder.ToImmutable();
+
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            var model = GetSemanticModel(compilation, semanticModels, tree);
+            _ = AppendVisibleDiagnostics(model.GetMethodBodyDiagnostics(), ref builder);
+        }
+
+        return builder is null ? [] : builder.ToImmutable();
+    }
+
+    private static bool AppendVisibleDiagnostics(
+        ImmutableArray<Diagnostic> source,
+        ref ImmutableArray<Diagnostic>.Builder? destination)
+    {
+        var hasError = false;
+        foreach (var diagnostic in source)
+        {
+            if (diagnostic.Severity == DiagnosticSeverity.Hidden)
+                continue;
+            destination ??= ImmutableArray.CreateBuilder<Diagnostic>();
+            destination.Add(diagnostic);
+            if (diagnostic.Severity == DiagnosticSeverity.Error)
+                hasError = true;
+        }
+        return hasError;
+    }
+
+    private static ImmutableArray<Diagnostic> GetAllVisibleCompilerDiagnostics(CSharpCompilation compilation)
     {
         var all = compilation.GetDiagnostics();
         if (all.IsEmpty)
@@ -257,6 +386,19 @@ public static class CudaTranspiler
                 builder.Add(diagnostic);
         }
         return builder.Count == all.Length ? all : builder.ToImmutable();
+    }
+
+    private static SemanticModel GetSemanticModel(
+        CSharpCompilation compilation,
+        Dictionary<SyntaxTree, SemanticModel> semanticModels,
+        SyntaxTree tree)
+    {
+        if (!semanticModels.TryGetValue(tree, out var model))
+        {
+            model = compilation.GetSemanticModel(tree);
+            semanticModels[tree] = model;
+        }
+        return model;
     }
 
     private static CudaTranspilationResult AppendCacheWarning(
@@ -275,16 +417,26 @@ public static class CudaTranspiler
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics = null)
+        ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics = null) =>
+        TranspileUncached(compilation, options, precomputedCompilerDiagnostics, out _);
+
+    private static CudaTranspilationResult TranspileUncached(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options,
+        ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics,
+        out bool hasMissingReferenceError)
     {
-        var diagnostics = (precomputedCompilerDiagnostics ?? GetVisibleCompilerDiagnostics(compilation)).ToBuilder();
+        hasMissingReferenceError = false;
+        var semanticModels = new Dictionary<SyntaxTree, SemanticModel>(compilation.SyntaxTrees.Length);
+        var diagnostics = (precomputedCompilerDiagnostics ??
+            GetVisibleCompilerDiagnostics(compilation, semanticModels)).ToBuilder();
         if (compilation.Options.CheckOverflow)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.CheckedOverflowCompilation,
                 Location.None));
         }
-        if (diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+        if (HasCompilerErrors(diagnostics, out hasMissingReferenceError))
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
 
         var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
@@ -293,17 +445,38 @@ public static class CudaTranspiler
             attribute,
             validateInvalidTargets: true,
             diagnostics);
-        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, diagnostics) is { } markedResult)
+        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, semanticModels, diagnostics) is { } markedResult)
             return markedResult;
         var selection = FindTranslationUnits(
             compilation,
             attribute,
             options.TranspileAttributedClassesOnly,
+            semanticModels,
             diagnostics);
         if (selection.Units.Count == 0)
             return EmptyUnitsResult(options, diagnostics);
         return EmitClassUnits(compilation, selection, options, diagnostics);
     }
+
+    private static bool HasCompilerErrors(
+        ImmutableArray<Diagnostic>.Builder diagnostics,
+        out bool hasMissingReferenceError)
+    {
+        var hasError = false;
+        hasMissingReferenceError = false;
+        foreach (var diagnostic in diagnostics)
+        {
+            if (diagnostic.Severity != DiagnosticSeverity.Error)
+                continue;
+            hasError = true;
+            if (IsMissingReferenceDiagnostic(diagnostic.Id))
+                hasMissingReferenceError = true;
+        }
+        return hasError;
+    }
+
+    private static bool IsMissingReferenceDiagnostic(string diagnosticId) =>
+        diagnosticId is "CS0012" or "CS0103" or "CS0234" or "CS0246" or "CS0518" or "CS0656" or "CS1061" or "CS1069" or "CS1705";
 
     private static CudaTranspilationResult EmptyUnitsResult(
         CudaTranspilationOptions options,
@@ -345,11 +518,12 @@ public static class CudaTranspiler
         List<MethodDeclarationSyntax> markedMethods,
         INamedTypeSymbol? attribute,
         CudaTranspilationOptions options,
+        Dictionary<SyntaxTree, SemanticModel> semanticModels,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         if (markedMethods.Count == 0)
             return null;
-        if (HasAttributedClass(compilation, attribute))
+        if (HasAttributedClass(compilation, attribute, semanticModels))
         {
             foreach (ref readonly var markedMethod in CollectionsMarshal.AsSpan(markedMethods))
             {
@@ -369,15 +543,21 @@ public static class CudaTranspiler
             diagnostics);
     }
 
-    private static bool HasAttributedClass(CSharpCompilation compilation, INamedTypeSymbol? attribute)
+    private static bool HasAttributedClass(
+        CSharpCompilation compilation,
+        INamedTypeSymbol? attribute,
+        Dictionary<SyntaxTree, SemanticModel> semanticModels)
     {
         if (attribute is null)
             return false;
         foreach (var tree in compilation.SyntaxTrees)
         {
-            var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
-            foreach (var candidate in tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
+            SemanticModel? model = null;
+            foreach (var node in tree.GetRoot().DescendantNodes())
             {
+                if (node is not ClassDeclarationSyntax candidate || candidate.AttributeLists.Count == 0)
+                    continue;
+                model ??= GetSemanticModel(compilation, semanticModels, tree);
                 if (model.GetDeclaredSymbol(candidate) is ISymbol symbol &&
                     GetMarker(symbol, attribute) is not null)
                 {
@@ -396,19 +576,16 @@ public static class CudaTranspiler
 
         foreach (var tree in compilation.SyntaxTrees)
         {
-            var root = tree.GetRoot();
-            var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
-            foreach (var candidate in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+            SemanticModel? model = null;
+            foreach (var node in tree.GetRoot().DescendantNodes())
             {
-                if (model.GetDeclaredSymbol(candidate) is ISymbol symbol &&
-                    GetMarker(symbol, attribute) is not null)
+                if (node is not (TypeDeclarationSyntax { AttributeLists.Count: > 0 } or
+                    MethodDeclarationSyntax { AttributeLists.Count: > 0 }))
                 {
-                    return true;
+                    continue;
                 }
-            }
-            foreach (var candidate in root.DescendantNodes().OfType<MethodDeclarationSyntax>())
-            {
-                if (model.GetDeclaredSymbol(candidate) is ISymbol symbol &&
+                model ??= compilation.GetSemanticModel(tree);
+                if (model.GetDeclaredSymbol(node) is ISymbol symbol &&
                     GetMarker(symbol, attribute) is not null)
                 {
                     return true;
@@ -442,32 +619,40 @@ public static class CudaTranspiler
         bool attributedClassesOnly,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
+        if (!attributedClassesOnly && member is not InterfaceDeclarationSyntax)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedSyntax,
+                member.GetLocation(),
+                member.Kind().ToString()));
+            return;
+        }
+
+        if (attribute is null ||
+            (member.AttributeLists.Count == 0 && !IsPartialTypeDeclaration(member)))
+        {
+            return;
+        }
+
         var declaredSymbol = model.GetDeclaredSymbol(member);
-        var nonClassMarker = declaredSymbol is null
-            ? null
-            : GetMarker(declaredSymbol, attribute);
-        if (declaredSymbol is not null &&
-            nonClassMarker is not null &&
-            (attributedClassesOnly || member is InterfaceDeclarationSyntax))
+        if (declaredSymbol is not null && GetMarker(declaredSymbol, attribute) is not null)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidTranslationUnit,
                 member.GetLocation(),
                 declaredSymbol.Name));
         }
-        else if (!attributedClassesOnly && member is not InterfaceDeclarationSyntax)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.UnsupportedSyntax,
-                member.GetLocation(),
-                member.Kind().ToString()));
-        }
     }
+
+    private static bool IsPartialTypeDeclaration(MemberDeclarationSyntax member) =>
+        member is TypeDeclarationSyntax typeDeclaration &&
+        typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword);
 
     private static TranslationUnitSelection FindTranslationUnits(
         CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
         bool attributedClassesOnly,
+        Dictionary<SyntaxTree, SemanticModel> semanticModels,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         var units = new List<ClassDeclarationSyntax>();
@@ -477,7 +662,7 @@ public static class CudaTranspiler
         foreach (var tree in compilation.SyntaxTrees)
         {
             var root = tree.GetRoot();
-            var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
+            var model = GetSemanticModel(compilation, semanticModels, tree);
             if (attributedClassesOnly)
                 ValidateNestedTranslationUnitMarkers(root, model, attribute, diagnostics);
 
@@ -495,27 +680,54 @@ public static class CudaTranspiler
                     continue;
                 }
 
-                if (model.GetDeclaredSymbol(candidate) is not INamedTypeSymbol symbol)
-                    continue;
-                if (!attributedClassesOnly)
-                {
-                    units.Add(candidate);
-                    continue;
-                }
-
-                var marker = GetMarker(symbol, attribute);
-                if (marker is null)
-                    continue;
-                units.Add(candidate);
-                ValidateRequestedOutputPath(
-                    marker,
+                TrySelectClassUnit(
                     candidate,
+                    model,
+                    attribute,
+                    attributedClassesOnly,
+                    units,
                     diagnostics,
                     ref requestedOutputPath);
             }
         }
 
         return new TranslationUnitSelection(units, structures, requestedOutputPath);
+    }
+
+    private static void TrySelectClassUnit(
+        ClassDeclarationSyntax candidate,
+        SemanticModel model,
+        INamedTypeSymbol? attribute,
+        bool attributedClassesOnly,
+        List<ClassDeclarationSyntax> units,
+        ImmutableArray<Diagnostic>.Builder diagnostics,
+        ref string? requestedOutputPath)
+    {
+        if (attributedClassesOnly &&
+            (attribute is null ||
+             (candidate.AttributeLists.Count == 0 &&
+              !candidate.Modifiers.Any(SyntaxKind.PartialKeyword))))
+        {
+            return;
+        }
+
+        if (model.GetDeclaredSymbol(candidate) is not INamedTypeSymbol symbol)
+            return;
+        if (!attributedClassesOnly)
+        {
+            units.Add(candidate);
+            return;
+        }
+
+        var marker = GetMarker(symbol, attribute);
+        if (marker is null)
+            return;
+        units.Add(candidate);
+        ValidateRequestedOutputPath(
+            marker,
+            candidate,
+            diagnostics,
+            ref requestedOutputPath);
     }
 
     private static bool TryGetStructDeclaration(
@@ -540,11 +752,15 @@ public static class CudaTranspiler
         INamedTypeSymbol? attribute,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        foreach (var candidate in root.DescendantNodes().OfType<ClassDeclarationSyntax>()
-                     .Where(candidate => candidate.Ancestors()
-                         .OfType<TypeDeclarationSyntax>()
-                         .Any()))
+        if (attribute is null)
+            return;
+
+        foreach (var node in root.DescendantNodes())
         {
+            if (node is not ClassDeclarationSyntax candidate || candidate.Parent is not TypeDeclarationSyntax)
+                continue;
+            if (candidate.AttributeLists.Count == 0 && !candidate.Modifiers.Any(SyntaxKind.PartialKeyword))
+                continue;
             if (model.GetDeclaredSymbol(candidate) is not INamedTypeSymbol nestedSymbol)
                 continue;
             if (GetMarker(nestedSymbol, attribute) is null)
@@ -557,11 +773,17 @@ public static class CudaTranspiler
         }
     }
 
-    private static AttributeData? GetMarker(ISymbol symbol, INamedTypeSymbol? attribute) =>
-        attribute is null
-            ? null
-            : symbol.GetAttributes().FirstOrDefault(item =>
-                SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute));
+    private static AttributeData? GetMarker(ISymbol symbol, INamedTypeSymbol? attribute)
+    {
+        if (attribute is null)
+            return null;
+        foreach (var item in symbol.GetAttributes())
+        {
+            if (SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute))
+                return item;
+        }
+        return null;
+    }
 
     private static IEnumerable<MemberDeclarationSyntax> EnumerateTopLevelMembers(
         SyntaxNode root)
@@ -644,32 +866,45 @@ public static class CudaTranspiler
         ArgumentNullException.ThrowIfNull(options.PreprocessorSymbols, nameof(options));
     }
 
-    private static List<string> ResolveReferencePaths(CudaFileCompilationOptions options)
+    private static ResolvedReferences ResolveReferencePaths(CudaFileCompilationOptions options)
     {
-        var paths = new Dictionary<string, string>(PathComparer);
-        foreach (var path in DefaultReferencePaths.Value)
-            paths[path] = path;
+        var defaultPaths = DefaultReferencePaths.Value;
+        if (options.MetadataReferencePaths.Count == 0)
+            return new ResolvedReferences(defaultPaths, [], UseDefaultReferenceKeyBytes: true);
 
-        var productPath = Path.GetFullPath(typeof(TranspileToCUDAAttribute).Assembly.Location);
-        var productFileName = Path.GetFileName(productPath);
+        var defaultPathSet = DefaultReferencePathSet.Value;
+        var seenExtra = new HashSet<string>(PathComparer);
+        var extraPaths = ImmutableArray.CreateBuilder<string>();
+        List<string>? cacheKeyPaths = null;
+
         foreach (var referencePath in options.MetadataReferencePaths)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(referencePath, nameof(options));
             var path = Path.GetFullPath(referencePath);
             if (!File.Exists(path))
                 throw new FileNotFoundException("The metadata reference does not exist.", path);
-            if (string.Equals(
+            if (ProductAssemblyFileName is not null &&
+                string.Equals(
                     Path.GetFileName(path),
-                    productFileName,
+                    ProductAssemblyFileName,
                     StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
-            paths[path] = path;
+            if (!seenExtra.Add(path))
+                continue;
+
+            extraPaths.Add(path);
+            if (!defaultPathSet.Contains(path))
+            {
+                cacheKeyPaths ??= [.. defaultPaths];
+                cacheKeyPaths.Add(path);
+            }
         }
 
-        paths[productPath] = productPath;
-        return [.. paths.Values];
+        if (cacheKeyPaths is null)
+            return new ResolvedReferences(defaultPaths, extraPaths.ToImmutable(), UseDefaultReferenceKeyBytes: true);
+        return new ResolvedReferences(cacheKeyPaths, extraPaths.ToImmutable(), UseDefaultReferenceKeyBytes: false);
     }
 
     private static ImmutableArray<string> ComputeDefaultReferencePaths()
@@ -681,18 +916,74 @@ public static class CudaTranspiler
             foreach (var path in trustedAssemblies.Split(Path.PathSeparator))
             {
                 if (string.Equals(Path.GetDirectoryName(path), runtimeDirectory, PathComparison))
-                    paths[path] = Path.GetFullPath(path);
+                {
+                    var fullPath = Path.GetFullPath(path);
+                    paths[fullPath] = fullPath;
+                }
             }
         }
 
-        var assemblyPath = typeof(TranspileToCUDAAttribute).Assembly.Location;
-        paths[assemblyPath] = Path.GetFullPath(assemblyPath);
+        if (ProductAssemblyPath is not null)
+            paths[ProductAssemblyPath] = ProductAssemblyPath;
         return paths.Values.ToImmutableArray();
+    }
+
+    private static HashSet<string> CreateDefaultReferencePathSet() =>
+        new(DefaultReferencePaths.Value, PathComparer);
+
+    private static byte[]? ComputeDefaultReferenceKeyBytes() =>
+        CudaTranspilationCacheKey.TrySerializeReferencePaths(DefaultReferencePaths.Value, out var bytes)
+            ? bytes
+            : null;
+
+    private static DefaultCompilationBundle CreateMinimalBundle()
+    {
+        var minimalPaths = ImmutableArray.CreateBuilder<string>();
+        foreach (var path in DefaultReferencePaths.Value)
+        {
+            if ((ProductAssemblyPath is not null && PathComparer.Equals(path, ProductAssemblyPath)) ||
+                MinimalCoreAssemblyNames.Contains(Path.GetFileNameWithoutExtension(path)))
+            {
+                minimalPaths.Add(path);
+            }
+        }
+
+        return CreateCompilationBundle("minimal", minimalPaths.ToImmutable());
+    }
+
+    private static DefaultCompilationBundle CreateFullBundle() =>
+        CreateCompilationBundle("full", DefaultReferencePaths.Value);
+
+    private static DefaultCompilationBundle CreateCompilationBundle(
+        string kind,
+        ImmutableArray<string> referencePaths)
+    {
+        var references = ImmutableArray.CreateBuilder<MetadataReference>(referencePaths.Length);
+        foreach (var path in referencePaths)
+            references.Add(GetCachedReference(path));
+        var baseCompilation = CSharpCompilation.Create(
+            DefaultAssemblyName,
+            syntaxTrees: null,
+            references.MoveToImmutable(),
+            DefaultRoslynOptions);
+        return new DefaultCompilationBundle(
+            kind,
+            new HashSet<string>(referencePaths, PathComparer),
+            baseCompilation);
     }
 
     private static MetadataReference GetCachedReference(string fullPath)
     {
+        if (ImmutableReferenceCache.TryGetValue(fullPath, out var immutableCached))
+            return immutableCached;
+
         fullPath = Path.GetFullPath(fullPath);
+        if (ImmutableReferenceCache.TryGetValue(fullPath, out immutableCached))
+            return immutableCached;
+
+        if (CudaTranspilationCacheKey.IsImmutableReferencePath(fullPath))
+            return ImmutableReferenceCache.GetOrAdd(fullPath, CreateMetadataReferenceFromFile);
+
         var info = new FileInfo(fullPath);
         if (!info.Exists)
             throw new FileNotFoundException("The metadata reference does not exist.", fullPath);
@@ -707,6 +998,23 @@ public static class CudaTranspiler
         return ReferenceCache.GetOrAdd(key, created);
     }
 
+    private static MetadataReference CreateMetadataReferenceFromFile(string fullPath)
+    {
+        if (!File.Exists(fullPath))
+            throw new FileNotFoundException("The metadata reference does not exist.", fullPath);
+        return MetadataReference.CreateFromFile(fullPath);
+    }
+
+    private sealed record DefaultCompilationBundle(
+        string Kind,
+        HashSet<string> ReferencePathSet,
+        CSharpCompilation BaseCompilation);
+
+    private readonly record struct ResolvedReferences(
+        IReadOnlyList<string> CacheKeyReferencePaths,
+        ImmutableArray<string> ExtraReferencePaths,
+        bool UseDefaultReferenceKeyBytes);
+
     private readonly record struct ReferenceFileKey(
         string Path,
         long Length,
@@ -719,7 +1027,7 @@ public static class CudaTranspiler
         string ParseOptionsKey);
 
     private readonly record struct BaseCompilationKey(
-        string CompilationOptionsKey,
+        string BundleKind,
         string ReferencesKey);
 
     private sealed class BoundedCache<TKey, TValue>(int maxEntries)

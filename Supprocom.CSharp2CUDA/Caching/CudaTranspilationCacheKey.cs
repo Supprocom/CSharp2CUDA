@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
@@ -15,18 +16,25 @@ internal static class CudaTranspilationCacheKey
 {
     private const string SchemaId = "supprocom-csharp2cuda-cache-v4";
     private const int MaxFileHashEntries = 1024;
+    private const int MaxStackStringBytes = 512;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
         : StringComparer.Ordinal;
     private static readonly string? RuntimeDirectory =
         GetNormalizedDirectory(typeof(object).Assembly.Location);
+    private static readonly string? ProductAssemblyPath =
+        GetNormalizedFullPath(typeof(CudaTranspiler).Assembly.Location);
+    private static readonly HashSet<string> TrustedPlatformAssemblyPaths =
+        BuildTrustedPlatformAssemblyPaths();
     private static readonly string RuntimeCoreLibMvid =
         typeof(object).Assembly.ManifestModule.ModuleVersionId.ToString("N", CultureInfo.InvariantCulture);
 
     private static readonly Lazy<string> TranspilerIdentity =
         new(ComputeTranspilerIdentity, LazyThreadSafetyMode.ExecutionAndPublication);
 
+    private static readonly ConcurrentDictionary<string, CachedReferenceIdentity> ImmutableReferenceIdentityCache =
+        new(PathComparer);
     private static readonly ConcurrentDictionary<FileIdentityKey, string> FileHashCache = new();
 
     internal readonly record struct SourceInput(string Path, SourceText Text);
@@ -64,7 +72,26 @@ internal static class CudaTranspilationCacheKey
         CSharpCompilationOptions compilationOptions,
         IReadOnlyList<string> referencePaths,
         CudaTranspilationOptions options,
-        out string key)
+        out string key) =>
+        TryComputeForSources(
+            sources,
+            parseOptions,
+            assemblyName,
+            compilationOptions,
+            referencePaths,
+            options,
+            out key,
+            precomputedReferenceBytes: null);
+
+    public static bool TryComputeForSources(
+        IReadOnlyList<SourceInput> sources,
+        CSharpParseOptions parseOptions,
+        string assemblyName,
+        CSharpCompilationOptions compilationOptions,
+        IReadOnlyList<string> referencePaths,
+        CudaTranspilationOptions options,
+        out string key,
+        byte[]? precomputedReferenceBytes)
     {
         key = string.Empty;
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -77,11 +104,48 @@ internal static class CudaTranspilationCacheKey
 
         AppendCompilationOptions(hash, assemblyName, compilationOptions);
 
-        if (!TryAppendReferencePaths(hash, referencePaths))
+        if (precomputedReferenceBytes is not null)
+        {
+            hash.AppendData(precomputedReferenceBytes);
+        }
+        else if (!TryAppendReferencePaths(hash, referencePaths))
+        {
             return false;
+        }
 
         AppendSourceInputs(hash, sources, parseOptions);
         key = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return true;
+    }
+
+    public static bool IsImmutableReferencePath(string fullPath) =>
+        IsInRuntimeDirectory(fullPath) || IsImmutableNonRuntimeReferencePath(fullPath);
+
+    public static bool TrySerializeReferencePaths(
+        IReadOnlyList<string> referencePaths,
+        out byte[] serialized)
+    {
+        if (!TryCollectReferencePathEntries(referencePaths, out var entries))
+        {
+            serialized = [];
+            return false;
+        }
+
+        entries.Sort(CompareReferenceEntries);
+        var buffer = new ArrayBufferWriter<byte>(Math.Max(entries.Count * 96, 64));
+        WriteInt32(buffer, entries.Count);
+        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(entries))
+        {
+            if (entry.SerializedHash is not null)
+                WriteBytes(buffer, entry.SerializedHash);
+            else
+                WriteString(buffer, entry.Hash);
+            WriteInt32(buffer, entry.Kind);
+            WriteBoolean(buffer, entry.EmbedInteropTypes);
+            WriteString(buffer, entry.Aliases);
+        }
+
+        serialized = buffer.WrittenSpan.ToArray();
         return true;
     }
 
@@ -313,13 +377,14 @@ internal static class CudaTranspilationCacheKey
         {
             if (reference is not PortableExecutableReference peReference ||
                 string.IsNullOrWhiteSpace(peReference.FilePath) ||
-                !TryGetReferenceIdentity(peReference.FilePath, out var identity))
+                !TryGetReferenceIdentity(peReference.FilePath, out var identity, out var serializedIdentity))
             {
                 return false;
             }
             var aliases = FormatSortedAliases(peReference.Properties.Aliases);
             entries.Add(new ReferenceKeyEntry(
                 identity,
+                serializedIdentity,
                 (int)peReference.Properties.Kind,
                 peReference.Properties.EmbedInteropTypes,
                 aliases));
@@ -333,22 +398,32 @@ internal static class CudaTranspilationCacheKey
         IncrementalHash hash,
         IReadOnlyList<string> referencePaths)
     {
-        var entries = new List<ReferenceKeyEntry>(referencePaths.Count);
+        if (!TryCollectReferencePathEntries(referencePaths, out var entries))
+            return false;
+
+        AppendSortedReferenceEntries(hash, entries);
+        return true;
+    }
+
+    private static bool TryCollectReferencePathEntries(
+        IReadOnlyList<string> referencePaths,
+        out List<ReferenceKeyEntry> entries)
+    {
+        entries = new List<ReferenceKeyEntry>(referencePaths.Count);
         foreach (var referencePath in referencePaths)
         {
             if (string.IsNullOrWhiteSpace(referencePath) ||
-                !TryGetReferenceIdentity(referencePath, out var identity))
+                !TryGetReferenceIdentity(referencePath, out var identity, out var serializedIdentity))
             {
                 return false;
             }
             entries.Add(new ReferenceKeyEntry(
                 identity,
+                serializedIdentity,
                 (int)MetadataImageKind.Assembly,
                 false,
                 string.Empty));
         }
-
-        AppendSortedReferenceEntries(hash, entries);
         return true;
     }
 
@@ -360,7 +435,10 @@ internal static class CudaTranspilationCacheKey
         AppendInt32(hash, entries.Count);
         foreach (ref readonly var entry in CollectionsMarshal.AsSpan(entries))
         {
-            AppendString(hash, entry.Hash);
+            if (entry.SerializedHash is not null)
+                hash.AppendData(entry.SerializedHash);
+            else
+                AppendString(hash, entry.Hash);
             AppendInt32(hash, entry.Kind);
             AppendBoolean(hash, entry.EmbedInteropTypes);
             AppendString(hash, entry.Aliases);
@@ -484,11 +562,59 @@ internal static class CudaTranspilationCacheKey
 
     private static void AppendString(IncrementalHash hash, string value)
     {
+        if (Encoding.UTF8.GetMaxByteCount(value.Length) <= MaxStackStringBytes)
+        {
+            Span<byte> buffer = stackalloc byte[sizeof(long) + MaxStackStringBytes];
+            var byteCount = Encoding.UTF8.GetBytes(value, buffer[sizeof(long)..]);
+            BinaryPrimitives.WriteInt64LittleEndian(buffer, byteCount);
+            hash.AppendData(buffer[..(sizeof(long) + byteCount)]);
+            return;
+        }
+
         var bytes = Encoding.UTF8.GetBytes(value);
         Span<byte> length = stackalloc byte[sizeof(long)];
         BinaryPrimitives.WriteInt64LittleEndian(length, bytes.LongLength);
         hash.AppendData(length);
         hash.AppendData(bytes);
+    }
+
+    private static void WriteBytes(ArrayBufferWriter<byte> buffer, ReadOnlySpan<byte> bytes)
+    {
+        var span = buffer.GetSpan(bytes.Length);
+        bytes.CopyTo(span);
+        buffer.Advance(bytes.Length);
+    }
+
+    private static void WriteString(ArrayBufferWriter<byte> buffer, string value)
+    {
+        var maxByteCount = Encoding.UTF8.GetMaxByteCount(value.Length);
+        var span = buffer.GetSpan(sizeof(long) + maxByteCount);
+        var byteCount = Encoding.UTF8.GetBytes(value, span[sizeof(long)..]);
+        BinaryPrimitives.WriteInt64LittleEndian(span, byteCount);
+        buffer.Advance(sizeof(long) + byteCount);
+    }
+
+    private static void WriteInt32(ArrayBufferWriter<byte> buffer, int value)
+    {
+        var span = buffer.GetSpan(sizeof(int));
+        BinaryPrimitives.WriteInt32LittleEndian(span, value);
+        buffer.Advance(sizeof(int));
+    }
+
+    private static void WriteBoolean(ArrayBufferWriter<byte> buffer, bool value)
+    {
+        var span = buffer.GetSpan(1);
+        span[0] = value ? (byte)1 : (byte)0;
+        buffer.Advance(1);
+    }
+
+    private static byte[] CreateLengthPrefixedUtf8Bytes(string value)
+    {
+        var byteCount = Encoding.UTF8.GetByteCount(value);
+        var result = new byte[sizeof(long) + byteCount];
+        BinaryPrimitives.WriteInt64LittleEndian(result, byteCount);
+        _ = Encoding.UTF8.GetBytes(value, result.AsSpan(sizeof(long)));
+        return result;
     }
 
     private static void AppendInt32(IncrementalHash hash, int value)
@@ -514,24 +640,44 @@ internal static class CudaTranspilationCacheKey
         return Convert.ToHexStringLower(buffer);
     }
 
-    private static bool TryGetReferenceIdentity(string filePath, out string identity)
+    private static bool TryGetReferenceIdentity(
+        string filePath,
+        out string identity,
+        out byte[]? serializedIdentity)
     {
+        if (ImmutableReferenceIdentityCache.TryGetValue(filePath, out var cached))
+        {
+            identity = cached.Identity;
+            serializedIdentity = cached.LengthPrefixedUtf8Bytes;
+            return true;
+        }
+
         identity = string.Empty;
+        serializedIdentity = null;
         try
         {
             var fullPath = Path.GetFullPath(filePath);
-            var info = new FileInfo(fullPath);
-            if (!info.Exists)
-                return false;
-
-            if (IsInRuntimeDirectory(fullPath))
+            if (ImmutableReferenceIdentityCache.TryGetValue(fullPath, out cached))
             {
-                identity = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"rt:{RuntimeCoreLibMvid}:{Path.GetFileName(fullPath)}:{info.Length}:{info.LastWriteTimeUtc.Ticks}");
+                identity = cached.Identity;
+                serializedIdentity = cached.LengthPrefixedUtf8Bytes;
                 return true;
             }
-            return TryHashFile(fullPath, out identity);
+
+            if (IsInRuntimeDirectory(fullPath))
+                return TryGetRuntimeReferenceIdentity(fullPath, out identity, out serializedIdentity);
+
+            if (!TryHashFile(fullPath, out identity))
+                return false;
+
+            if (IsImmutableNonRuntimeReferencePath(fullPath))
+            {
+                serializedIdentity = CreateLengthPrefixedUtf8Bytes(identity);
+                _ = ImmutableReferenceIdentityCache.TryAdd(
+                    fullPath,
+                    new CachedReferenceIdentity(identity, serializedIdentity));
+            }
+            return true;
         }
         catch (IOException)
         {
@@ -542,6 +688,50 @@ internal static class CudaTranspilationCacheKey
             return false;
         }
     }
+
+    private static bool TryGetRuntimeReferenceIdentity(
+        string fullPath,
+        out string identity,
+        out byte[]? serializedIdentity)
+    {
+        var info = new FileInfo(fullPath);
+        if (!info.Exists)
+        {
+            identity = string.Empty;
+            serializedIdentity = null;
+            return false;
+        }
+
+        identity = string.Create(
+            CultureInfo.InvariantCulture,
+            $"rt:{RuntimeCoreLibMvid}:{Path.GetFileName(fullPath)}:{info.Length}:{info.LastWriteTimeUtc.Ticks}");
+        serializedIdentity = CreateLengthPrefixedUtf8Bytes(identity);
+        _ = ImmutableReferenceIdentityCache.TryAdd(
+            fullPath,
+            new CachedReferenceIdentity(identity, serializedIdentity));
+        return true;
+    }
+
+    private static string? GetNormalizedFullPath(string? filePath) =>
+        string.IsNullOrWhiteSpace(filePath) ? null : Path.GetFullPath(filePath);
+
+    private static HashSet<string> BuildTrustedPlatformAssemblyPaths()
+    {
+        var paths = new HashSet<string>(PathComparer);
+        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedAssemblies)
+        {
+            foreach (var path in trustedAssemblies.Split(Path.PathSeparator))
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                    _ = paths.Add(Path.GetFullPath(path));
+            }
+        }
+        return paths;
+    }
+
+    private static bool IsImmutableNonRuntimeReferencePath(string fullPath) =>
+        (ProductAssemblyPath is not null && PathComparer.Equals(fullPath, ProductAssemblyPath)) ||
+        TrustedPlatformAssemblyPaths.Contains(fullPath);
 
     private static string? GetNormalizedDirectory(string? filePath)
     {
@@ -617,6 +807,10 @@ internal static class CudaTranspilationCacheKey
             assembly.FullName ?? string.Empty);
     }
 
+    private readonly record struct CachedReferenceIdentity(
+        string Identity,
+        byte[] LengthPrefixedUtf8Bytes);
+
     private readonly record struct FileIdentityKey(
         string Path,
         long Length,
@@ -624,6 +818,7 @@ internal static class CudaTranspilationCacheKey
 
     private readonly record struct ReferenceKeyEntry(
         string Hash,
+        byte[]? SerializedHash,
         int Kind,
         bool EmbedInteropTypes,
         string Aliases);
