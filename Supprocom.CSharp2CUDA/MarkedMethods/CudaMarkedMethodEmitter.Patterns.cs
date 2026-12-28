@@ -933,6 +933,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         MarkedLoopPatternSpec spec, string emitVar, string startExpr, string endExpr, string idxVar, string runVar,
         string wideType, string initRun, string stepOut, string toTarget, string accName, bool is64, int ovCode, EmitState state, string indent)
     {
+        EmitPendingUnrollPragma(state, indent);
         state.Body.Append(indent).Append("for (long long ").Append(idxVar).Append(" = (long long)(").Append(startExpr).Append("); ").Append(idxVar).Append(" < (long long)(").Append(endExpr).Append("); ").Append(idxVar).Append("++)").Append(nl);
         state.Body.Append(indent).Append('{').Append(nl);
         state.Body.Append(indent).Append("    int ").Append(emitVar).Append(" = (int)").Append(idxVar).Append(';').Append(nl);
@@ -1156,6 +1157,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         s.Body.Append(ind).Append('{').Append(nl);
         EmitPieceRangeHeader(s, ind + "    ", pVar, startVar, endVar, out var firstVar, out var lastVar);
         s.Body.Append(ind).Append("    ").Append(cType).Append(' ').Append(localVar).Append(" = ").Append(zeroLit).Append(';').Append(nl);
+        EmitPendingUnrollPragma(s, ind + "    ");
         s.Body.Append(ind).Append("    for (long long ").Append(idxVar).Append(" = ").Append(firstVar).Append("; ").Append(idxVar).Append(" < ").Append(lastVar).Append("; ").Append(idxVar).Append("++)").Append(nl);
         s.Body.Append(ind).Append("    {").Append(nl);
         s.Body.Append(ind).Append("        int ").Append(ctx.EmitVar).Append(" = (int)").Append(idxVar).Append(';').Append(nl);
@@ -1404,6 +1406,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         s.Body.Append(ind).Append('{').Append(nl);
         EmitPieceRangeHeader(s, ind + "    ", pVar, startVar, endVar, out var firstVar, out var lastVar);
         s.Body.Append(ind).Append("    ").Append(cType).Append(' ').Append(localVar).Append(" = 0;").Append(nl);
+        EmitPendingUnrollPragma(s, ind + "    ");
         s.Body.Append(ind).Append("    for (long long ").Append(idxVar).Append(" = ").Append(firstVar).Append("; ").Append(idxVar).Append(" < ").Append(lastVar).Append("; ").Append(idxVar).Append("++)").Append(nl);
         s.Body.Append(ind).Append("    {").Append(nl);
         s.Body.Append(ind).Append("        int ").Append(ctx.EmitVar).Append(" = (int)").Append(idxVar).Append(';').Append(nl);
@@ -1473,6 +1476,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         var wideType = is64 ? "csharp2cuda_i128" : "long long";
         var zero = is64 ? "csharp2cuda_i128_from_i64(0LL)" : "0LL";
         s.Body.Append(ind).Append("    ").Append(wideType).Append(' ').Append(totVar).Append(" = ").Append(zero).Append("; ").Append(wideType).Append(' ').Append(minVar).Append(" = ").Append(zero).Append("; ").Append(wideType).Append(' ').Append(maxVar).Append(" = ").Append(zero).Append(';').Append(nl);
+        EmitPendingUnrollPragma(s, ind + "    ");
         s.Body.Append(ind).Append("    for (long long ").Append(idxVar).Append(" = ").Append(firstVar).Append("; ").Append(idxVar).Append(" < ").Append(lastVar).Append("; ").Append(idxVar).Append("++)").Append(nl);
         s.Body.Append(ind).Append("    {").Append(nl);
         s.Body.Append(ind).Append("        int ").Append(ctx.EmitVar).Append(" = (int)").Append(idxVar).Append(';').Append(nl);
@@ -1578,6 +1582,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         s.Body.Append(ind).Append('{').Append(nl);
         EmitPieceRangeHeader(s, ind + "    ", pVar, startVar, endVar, out var firstVar, out var lastVar);
         s.Body.Append(ind).Append("    ").Append(cType).Append(' ').Append(localVar).Append(" = 0;").Append(nl);
+        EmitPendingUnrollPragma(s, ind + "    ");
         s.Body.Append(ind).Append("    for (long long ").Append(idxVar).Append(" = ").Append(firstVar).Append("; ").Append(idxVar).Append(" < ").Append(lastVar).Append("; ").Append(idxVar).Append("++)").Append(nl);
         s.Body.Append(ind).Append("    {").Append(nl);
         s.Body.Append(ind).Append("        int ").Append(ctx.EmitVar).Append(" = (int)").Append(idxVar).Append(';').Append(nl);
@@ -1733,6 +1738,7 @@ internal sealed partial class CudaMarkedMethodEmitter
         s.Body.Append(ind).Append('{').Append(nl);
         EmitPieceRangeHeader(s, ind + "    ", pVar, startVar, endVar, out var firstVar, out var lastVar);
         s.Body.Append(ind).Append("    ").Append(cType).Append(' ').Append(locBest).Append(" = {}; int ").Append(locHas).Append(" = 0;").Append(nl);
+        EmitPendingUnrollPragma(s, ind + "    ");
         s.Body.Append(ind).Append("    for (long long ").Append(idxVar).Append(" = ").Append(firstVar).Append("; ").Append(idxVar).Append(" < ").Append(lastVar).Append("; ").Append(idxVar).Append("++)").Append(nl);
         s.Body.Append(ind).Append("    {").Append(nl);
         s.Body.Append(ind).Append("        int ").Append(ctx.EmitVar).Append(" = (int)").Append(idxVar).Append(';').Append(nl);
