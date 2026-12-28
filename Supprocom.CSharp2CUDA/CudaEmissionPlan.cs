@@ -1524,25 +1524,27 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         IArrayCreationOperation { DimensionSizes: [{ ConstantValue: { HasValue: true, Value: 0 } }] } => true,
         _ => false
     };
+
     private bool ShouldRegisterConstantArray(SemanticModel model, FieldDeclarationSyntax syntax)
     {
-        if (syntax.Declaration.Variables.Count != 1 ||
-            syntax.Modifiers.Any(modifier => !ConstantFieldModifiers.Contains(modifier.Kind())) ||
-            !syntax.Modifiers.Any(SyntaxKind.StaticKeyword) ||
-            !syntax.Modifiers.Any(SyntaxKind.ReadOnlyKeyword) ||
-            !HasOnlyAttributes(syntax.AttributeLists, ConstantAttributeName))
+        if (syntax.Declaration.Variables.Count != 1)
+            return syntax.Declaration.Type is ArrayTypeSyntax;
+        var variable = syntax.Declaration.Variables[0];
+        if (model.GetDeclaredSymbol(variable) is not IFieldSymbol { Type: IArrayTypeSymbol arrayType } symbol ||
+            GetAttribute(symbol, ConstantAttributeName) is not { } constantAttribute)
         {
             return false;
         }
-        var variable = syntax.Declaration.Variables[0];
-        return model.GetDeclaredSymbol(variable) is IFieldSymbol
-            {
-                Type: IArrayTypeSymbol { Rank: 1 } arrayType
-            } &&
-            GetParameterClrType(arrayType.ElementType.SpecialType) is not null &&
-            variable.Initializer?.Value is { } initializer &&
-            TryGetConstantValues(initializer, model, arrayType.ElementType, out var values) &&
-            values.Length > 0;
+        if (GetOptionalNamedInt(constantAttribute, "Length") is not null)
+            return false;
+        if (symbol.IsStatic &&
+            symbol.IsReadOnly &&
+            arrayType.Rank == 1 &&
+            arrayType.ElementType is { IsUnmanagedType: true, SpecialType: SpecialType.None, TypeKind: TypeKind.Struct })
+        {
+            return false;
+        }
+        return true;
     }
 
     private void RegisterConstantArray(
