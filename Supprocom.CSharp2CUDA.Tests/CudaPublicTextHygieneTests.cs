@@ -42,7 +42,7 @@ public sealed partial class CudaPublicTextHygieneTests
                 [CudaGlobal]
                 public static void Add(float* a, float* b, float* o)
                 {
-                    uint i = Cuda.ThreadIdx.X;
+                    int i = Cuda.ThreadIdx.X;
                     o[i] = a[i] + b[i];
                 }
             }
@@ -149,7 +149,7 @@ public sealed partial class CudaPublicTextHygieneTests
             public static class ReturnParamSample
             {
                 [TranspileToCUDA]
-                public static int[] Echo(int[] values) => values;
+                public static int[] Echo(int[] values) { return values; }
             }
             """);
         AssertRefusalClean("linq-set-refused", "has no CUDA translation", """
@@ -182,7 +182,7 @@ public sealed partial class CudaPublicTextHygieneTests
                 [CudaGlobal]
                 public static void Add(float* a, float* b, float* o)
                 {
-                    uint i = Cuda.ThreadIdx.X;
+                    int i = Cuda.ThreadIdx.X;
                     o[i] = a[i] + b[i];
                 }
             }

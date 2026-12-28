@@ -41,11 +41,10 @@ public sealed class CudaAddressStoragePerfRegressionTests
             {
                 var total = 0;
                 var bias = h.Bias;
-                Func<int, int> scale = x => x + bias;
                 for (var i = 0; i < count; i++)
                 {
                     var idx = i & 3;
-                    h.Items[idx] = scale(i);
+                    h.Items[idx] = ((Func<int, int>)(x => x + bias))(i);
                     total += h.Items[idx];
                 }
                 return total;
@@ -97,11 +96,11 @@ public sealed class CudaAddressStoragePerfRegressionTests
             public static unsafe class OrderingModule
             {
                 [CudaGlobal(Name = "bad_order")]
-                public static void BadOrder(int* output)
+                public static void BadOrder([CudaReadOnly] int* input, int* output)
                 {
-                    var a = stackalloc int[2];
-                    var b = stackalloc int[2];
-                    output[0] = a < b ? 1 : 0;
+                    int* a = stackalloc int[2];
+                    int* b = stackalloc int[2];
+                    output[0] = (a < b ? 1 : 0) + input[0];
                 }
             }
             """);
@@ -113,7 +112,7 @@ public sealed class CudaAddressStoragePerfRegressionTests
             public static unsafe class NullOrderingModule
             {
                 [CudaGlobal(Name = "bad_null_order")]
-                public static void BadNullOrder(int* p, int* output)
+                public static void BadNullOrder([CudaReadOnly] int* p, int* output)
                 {
                     int* q = null;
                     output[0] = p < q ? 1 : 0;
@@ -165,8 +164,7 @@ public sealed class CudaAddressStoragePerfRegressionTests
                         x += v;
                         return x;
                     }
-                    Func<int, int> lam = v => x + v;
-                    output[0] = Local(n) + lam(2);
+                    output[0] = Local(n) + ((Func<int, int>)(v => x + v))(2);
                 }
 
                 [CudaGlobal(Name = "check_inline_write")]

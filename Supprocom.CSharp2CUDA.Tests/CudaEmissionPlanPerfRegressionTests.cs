@@ -98,19 +98,21 @@ public sealed class CudaEmissionPlanPerfRegressionTests
             {
                 [CudaGlobal(Name = "multi_kernel")]
                 public static void Run(
-                    ReadOnlySpan<int> input,
-                    Span<int> output,
+                    int* input,
+                    int* output,
                     Pair<int>* pairs,
                     Pair<float> fp,
                     int count)
                 {
+                    var inputSpan = new ReadOnlySpan<int>(input, count);
+                    var outputSpan = new Span<int>(output, count);
                     var local = new int[4];
                     for (int i = 0; i < count; i++)
                     {
                         var pair = pairs[i];
-                        var t = FirstUnit.MakeTuple(FirstUnit.PickFirst(pair) + input[i], FirstUnit.PickFirst(fp));
+                        var t = FirstUnit.MakeTuple(FirstUnit.PickFirst(pair) + inputSpan[i], FirstUnit.PickFirst(fp));
                         local[i & 3] = t.Item1 + pair.Second;
-                        output[i] = local[i & 3];
+                        outputSpan[i] = local[i & 3];
                     }
                 }
             }
@@ -147,9 +149,9 @@ public sealed class CudaEmissionPlanPerfRegressionTests
             {
                 [CudaNoUniqueAddress]
                 public EmptyTag Tag;
-                public float2 Pair;
+                public float X;
+                public float Y;
                 public Half H;
-                public BFloat16 B;
             }
 
             [TranspileToCUDA]
@@ -167,10 +169,14 @@ public sealed class CudaEmissionPlanPerfRegressionTests
 
                 [ClusterDims(2, 1, 1)]
                 [CudaGlobal(Name = "fn_kernel")]
-                public static void Run(AlignedPayload* items, int* counter, int index)
+                public static void Run(AlignedPayload* items, float2* pairs, BFloat16* bfloats, int* counter, int index)
                 {
-                    var scaled = Scale(items[index].Pair, 2.0f);
-                    items[index].Pair = scaled;
+                    var scaled = Scale(pairs[index], 2.0f);
+                    pairs[index] = scaled;
+                    items[index].X = scaled.x;
+                    items[index].Y = scaled.y;
+                    var bf = bfloats[index];
+                    bfloats[index] = bf;
                     var atom = new CudaAtomicRef<int>(ref counter[0]);
                     _ = atom.fetch_add(1);
                 }
@@ -186,7 +192,7 @@ public sealed class CudaEmissionPlanPerfRegressionTests
         Assert.Contains("#include <cuda_fp16.h>", first.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda_bf16.h>", first.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda/atomic>", first.Source, StringComparison.Ordinal);
-        Assert.Contains("alignas(16)", first.Source, StringComparison.Ordinal);
+        Assert.Contains("__align__(16)", first.Source, StringComparison.Ordinal);
         Assert.Contains("cuda::atomic_ref<int>", first.Source, StringComparison.Ordinal);
     }
 
@@ -236,10 +242,10 @@ public sealed class CudaEmissionPlanPerfRegressionTests
         var count = 0;
         foreach (var diagnostic in result.Diagnostics)
         {
-            if (string.Equals(diagnostic.Id, "CS2CUDA026", StringComparison.Ordinal))
+            if (string.Equals(diagnostic.Id, "CS2CUDA007", StringComparison.Ordinal))
                 count++;
         }
-        Assert.True(count >= 2, $"Expected at least 2 CS2CUDA026 diagnostics, got {count}: {string.Join(Environment.NewLine, result.Diagnostics)}");
+        Assert.True(count >= 2, $"Expected at least 2 CS2CUDA007 diagnostics, got {count}: {string.Join(Environment.NewLine, result.Diagnostics)}");
     }
 
     private static string Sha256Hex(string text) =>

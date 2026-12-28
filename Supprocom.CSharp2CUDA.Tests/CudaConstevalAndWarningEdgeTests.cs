@@ -151,7 +151,9 @@ public sealed class CudaConstevalAndWarningEdgeTests
             public static void K055(int* result)
             {
                 int* lanes = Cuda.SharedArray<int>(16);
-                lanes[16] = 3;
+                if (Cuda.ThreadIdx.X == 0)
+                    lanes[16] = 3;
+                Cuda.SyncThreads();
                 result[Cuda.ThreadIdx.X] = lanes[0];
             }
 

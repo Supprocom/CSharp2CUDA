@@ -236,7 +236,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
     }
 
     [Fact]
-    public void CacheInvalidatesOnRoslynOptionsAndSkipsSyntaxTreeOptionsProvider()
+    public void CacheInvalidatesOnRoslynOptionsAndSupportsSyntaxTreeOptionsProvider()
     {
         var cache = new CudaTranspilationCache();
         var options = new CudaTranspilationOptions { Cache = cache };
@@ -259,8 +259,44 @@ public sealed class CudaTranspilationCacheTests : IDisposable
             baseComp.Options.WithSyntaxTreeOptionsProvider(new TestSyntaxTreeOptionsProvider()));
         Assert.True(CudaTranspiler.Transpile(providerComp, options).Succeeded);
         Assert.True(CudaTranspiler.Transpile(providerComp, options).Succeeded);
+        Assert.Equal(1, cache.GetStatistics().MemoryHits);
+        Assert.Equal(4, cache.GetStatistics().Misses);
+
+        var generatedComp = baseComp.WithOptions(
+            baseComp.Options.WithSyntaxTreeOptionsProvider(
+                new TestSyntaxTreeOptionsProvider(GeneratedKind.Generated)));
+        Assert.True(CudaTranspiler.Transpile(generatedComp, options).Succeeded);
+        Assert.Equal(5, cache.GetStatistics().Misses);
+    }
+
+    [Fact]
+    public void SyntaxTreeOptionsProviderDiagnosticSeverityChangesAreNotServedFromStaleCache()
+    {
+        var cache = new CudaTranspilationCache();
+        var options = new CudaTranspilationOptions { Cache = cache };
+        var source = SimpleKernelSource("int unusedLocal = 1; output[0] = 1;");
+        var baseComp = CudaTestCompiler.CreateCompilation(source, "diag-provider.cs");
+
+        var suppressedComp = baseComp.WithOptions(
+            baseComp.Options.WithSyntaxTreeOptionsProvider(
+                new TestSyntaxTreeOptionsProvider(GeneratedKind.NotGenerated, "CS0219", ReportDiagnostic.Suppress)));
+        var suppressedResult = CudaTranspiler.Transpile(suppressedComp, options);
+        Assert.True(suppressedResult.Succeeded, FormatDiagnostics(suppressedResult));
+        Assert.Equal(1, cache.GetStatistics().Misses);
+
+        var errorComp = baseComp.WithOptions(
+            baseComp.Options.WithSyntaxTreeOptionsProvider(
+                new TestSyntaxTreeOptionsProvider(GeneratedKind.NotGenerated, "CS0219", ReportDiagnostic.Error)));
+        var errorResult = CudaTranspiler.Transpile(errorComp, options);
+        Assert.False(errorResult.Succeeded);
+        var errorDiag = FindDiagnostic(errorResult.Diagnostics, "CS0219");
+        Assert.Equal(DiagnosticSeverity.Error, errorDiag.Severity);
+
+        var defaultResult = CudaTranspiler.Transpile(baseComp, options);
+        Assert.True(defaultResult.Succeeded, FormatDiagnostics(defaultResult));
+        var warnDiag = FindDiagnostic(defaultResult.Diagnostics, "CS0219");
+        Assert.Equal(DiagnosticSeverity.Warning, warnDiag.Severity);
         Assert.Equal(0, cache.GetStatistics().MemoryHits);
-        Assert.Equal(3, cache.GetStatistics().Misses);
     }
 
     [Fact]
@@ -657,8 +693,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         Assert.Equal(expected.Source, actual.Source);
         Assert.Equal(Sha256Hex(expected.Source), Sha256Hex(actual.Source));
         Assert.Equal(expected.RequestedOutputPath, actual.RequestedOutputPath);
-        Assert.Equal(expected.EntryPoints, actual.EntryPoints);
-        Assert.Equal(expected.SourceMap, actual.SourceMap);
+        AssertEntryPointsEqual(expected.EntryPoints, actual.EntryPoints);
+        AssertSourceMapEqual(expected.SourceMap, actual.SourceMap);
         Assert.Equal(expected.Diagnostics.Length, actual.Diagnostics.Length);
 
         var index = 0;
@@ -679,6 +715,35 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         }
     }
 
+    private static void AssertEntryPointsEqual(
+        ImmutableArray<CudaEntryPoint> expected,
+        ImmutableArray<CudaEntryPoint> actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        var index = 0;
+        foreach (var expectedItem in expected)
+        {
+            var actualItem = actual[index++];
+            Assert.Equal(expectedItem.ManagedName, actualItem.ManagedName);
+            Assert.Equal(expectedItem.CudaName, actualItem.CudaName);
+        }
+    }
+
+    private static void AssertSourceMapEqual(
+        ImmutableArray<CudaSourceMapEntry> expected,
+        ImmutableArray<CudaSourceMapEntry> actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        var index = 0;
+        foreach (var expectedItem in expected)
+        {
+            var actualItem = actual[index++];
+            Assert.Equal(expectedItem.SourcePath, actualItem.SourcePath);
+            Assert.Equal(expectedItem.SourceLine, actualItem.SourceLine);
+            Assert.Equal(expectedItem.GeneratedLine, actualItem.GeneratedLine);
+        }
+    }
+
     private static string Sha256Hex(string text) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
@@ -696,10 +761,13 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         return builder.ToString();
     }
 
-    private sealed class TestSyntaxTreeOptionsProvider : SyntaxTreeOptionsProvider
+    private sealed class TestSyntaxTreeOptionsProvider(
+        GeneratedKind generatedKind = GeneratedKind.NotGenerated,
+        string? overriddenDiagnosticId = null,
+        ReportDiagnostic overriddenSeverity = ReportDiagnostic.Default) : SyntaxTreeOptionsProvider
     {
         public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken) =>
-            GeneratedKind.NotGenerated;
+            generatedKind;
 
         public override bool TryGetDiagnosticValue(
             SyntaxTree tree,
@@ -707,6 +775,12 @@ public sealed class CudaTranspilationCacheTests : IDisposable
             CancellationToken cancellationToken,
             out ReportDiagnostic severity)
         {
+            if (overriddenDiagnosticId is not null &&
+                string.Equals(diagnosticId, overriddenDiagnosticId, StringComparison.Ordinal))
+            {
+                severity = overriddenSeverity;
+                return true;
+            }
             severity = ReportDiagnostic.Default;
             return false;
         }

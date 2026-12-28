@@ -1115,16 +1115,11 @@ internal static class CudaMarkedMethodTranspiler
         Queue<MarkedMethodPlan> queue)
     {
         var method = invocation.TargetMethod;
-        if (CudaMarkedLoopAdapter.IsCudaLoopDirectiveMethod(method))
+        if (TryRefuseKnownUnsupportedMethod(invocation, method, current, context))
             return;
-        if (MarkedContext.IsNonExactMathMethod(method))
+        if (CudaMarkedLoopAdapter.IsCudaLoopDirectiveMethod(method) ||
+            TryHandleConstructorInvocation(method, current, context))
         {
-            context.RefuseMethod(
-                method,
-                current.Symbol,
-                invocation.Syntax.GetLocation(),
-                $".NET's {method.ContainingType.Name}.{method.Name} differs from CUDA's version in the last digits and has no C# source",
-                $"Use Cuda.{method.Name} if CUDA's rounding is intended");
             return;
         }
         if (CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var callPlan) &&
@@ -1157,6 +1152,52 @@ internal static class CudaMarkedMethodTranspiler
             invocation.Syntax.GetLocation(),
             "it has no C# source available to translate",
             "Call it before the marked method and pass the result as a parameter");
+    }
+
+    private static bool TryRefuseKnownUnsupportedMethod(
+        IInvocationOperation invocation,
+        IMethodSymbol method,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        if (CudaFunctionsMetadata.IsRefusedFunctionsCall(method))
+        {
+            context.RefuseMethod(
+                method,
+                current.Symbol,
+                invocation.Syntax.GetLocation(),
+                "it has no CUDA translation in device code",
+                "Use a supported device function or move the call outside the marked method");
+            return true;
+        }
+        if (MarkedContext.IsNonExactMathMethod(method))
+        {
+            context.RefuseMethod(
+                method,
+                current.Symbol,
+                invocation.Syntax.GetLocation(),
+                $".NET's {method.ContainingType.Name}.{method.Name} differs from CUDA's version in the last digits and has no C# source",
+                $"Use Cuda.{method.Name} if CUDA's rounding is intended");
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryHandleConstructorInvocation(
+        IMethodSymbol method,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        if (method.MethodKind != MethodKind.Constructor)
+            return false;
+        if (method.ContainingType?.SpecialType == SpecialType.System_Object)
+            return true;
+        if (!IsUserObjectType(method.ContainingType))
+            return false;
+        var owner = RegisterUserType(method.ContainingType, context);
+        if (owner is not null)
+            HandleUserConstructorDiscovery(method, owner, current, context);
+        return true;
     }
 
     private static bool IsSupportedFunctionsCallKind(CudaCallKind kind) => kind is

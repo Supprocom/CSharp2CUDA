@@ -125,7 +125,7 @@ public sealed class CudaMarkedMethodSlice2BTests
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
         Assert.Contains("#include <cooperative_groups.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cooperative kernel", result.Source, StringComparison.Ordinal);
+        Assert.Contains("needs a cooperative launch", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
         Assert.Contains("double* c2c_swap_", result.Source, StringComparison.Ordinal);
     }
@@ -191,7 +191,7 @@ public sealed class CudaMarkedMethodSlice2BTests
 
         var result = CudaTestCompiler.Transpile(source);
         Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("cooperative kernel", result.Source, StringComparison.Ordinal);
+        Assert.Contains("needs a cooperative launch", result.Source, StringComparison.Ordinal);
         Assert.Contains("Phase 1: agree on earliest failing step", result.Source, StringComparison.Ordinal);
         Assert.Contains("Phase 2: execute writes strictly before earliest failing step", result.Source, StringComparison.Ordinal);
         Assert.Contains("atomicMin(&error->min_step_key,", result.Source, StringComparison.Ordinal);
@@ -284,7 +284,7 @@ public sealed class CudaMarkedMethodSlice2BTests
 
         var scatter = CudaTestCompiler.Transpile(scatterSource);
         Assert.True(scatter.Succeeded, Format(scatter));
-        Assert.Contains("cooperative kernel", scatter.Source, StringComparison.Ordinal);
+        Assert.Contains("needs a cooperative launch", scatter.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_thread()", scatter.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_threads()", scatter.Source, StringComparison.Ordinal);
 
@@ -419,15 +419,13 @@ public sealed class CudaMarkedMethodSlice2BTests
             public static class StepTwoSample
             {
                 [TranspileToCUDA]
-                public static void Fill(double[] pixels, int width, int height)
+                public static void Fill(double[,] pixels, int width, int height)
                 {
-                    Cuda.AnyOrder();
                     for (int y = 0; y < height; y += 2)
                     {
-                        Cuda.AnyOrder();
                         for (int x = 0; x < width; x += 2)
                         {
-                            pixels[y * width + x] = 1.0;
+                            pixels[y, x] = 1.0;
                         }
                     }
                 }

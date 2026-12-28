@@ -366,15 +366,17 @@ public sealed class CudaCacheStressAndDeterminismTests
         var cache = new CudaTranspilationCache();
         var (compilationRef, treeRef, expectedSource, expectedSha) = TranspileWithEphemeralCompilation(cache);
 
-        for (var attempt = 0; attempt < 6 && (compilationRef.TryGetTarget(out _) || treeRef.TryGetTarget(out _)); attempt++)
+        for (var attempt = 0; attempt < 6; attempt++)
         {
-            GC.Collect();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
             GC.WaitForPendingFinalizers();
-            GC.Collect();
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            if (!IsAlive(compilationRef) && !IsAlive(treeRef))
+                break;
         }
 
-        Assert.False(compilationRef.TryGetTarget(out _));
-        Assert.False(treeRef.TryGetTarget(out _));
+        Assert.False(IsAlive(compilationRef));
+        Assert.False(IsAlive(treeRef));
 
         var freshCompilation = CudaTestCompiler.CreateCompilation(HandWrittenKernelSource, "Ephemeral.cs");
         var hit = CudaTranspiler.Transpile(freshCompilation, new CudaTranspilationOptions { Cache = cache });
@@ -535,6 +537,11 @@ public sealed class CudaCacheStressAndDeterminismTests
             result.Source,
             Sha256Hex(result.Source));
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool IsAlive<T>(WeakReference<T> reference)
+        where T : class =>
+        reference.TryGetTarget(out _);
 
     private static byte[] CorruptBytes(byte[] original, string mutationKind) => mutationKind switch
     {

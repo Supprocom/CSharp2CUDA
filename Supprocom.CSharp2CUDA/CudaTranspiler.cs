@@ -175,9 +175,9 @@ public static class CudaTranspiler
         ImmutableArray<MetadataReference> references,
         CSharpCompilationOptions roslynOptions)
     {
-        if (CudaTranspilationCacheKey.TryComputeCompilationOptionsKey(assemblyName, roslynOptions, out var optionsKey) &&
-            CudaTranspilationCacheKey.TryComputeReferencesKey(references, out var referencesKey))
+        if (CudaTranspilationCacheKey.TryComputeReferencesKey(references, out var referencesKey))
         {
+            var optionsKey = CudaTranspilationCacheKey.ComputeCompilationOptionsKey(assemblyName, roslynOptions);
             var key = new BaseCompilationKey(optionsKey, referencesKey);
             if (BaseCompilationCache.TryGet(key, out var cached))
                 return cached;
@@ -241,6 +241,15 @@ public static class CudaTranspiler
         options ??= new CudaTranspilationOptions();
         ValidateOptions(options);
 
+        ImmutableArray<Diagnostic>? compilerDiagnostics = null;
+        if (compilation.Options.SyntaxTreeOptionsProvider is not null)
+        {
+            var visibleDiagnostics = GetVisibleCompilerDiagnostics(compilation);
+            if (!visibleDiagnostics.IsEmpty)
+                return TranspileUncached(compilation, options, visibleDiagnostics);
+            compilerDiagnostics = visibleDiagnostics;
+        }
+
         var cache = options.Cache ?? CudaTranspilationCache.Default;
         var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
         if (cacheEnabled &&
@@ -249,13 +258,27 @@ public static class CudaTranspiler
             var result = cache.GetOrCompute(
                 cacheKey,
                 () => compilation.SyntaxTrees,
-                () => (TranspileUncached(compilation, options), compilation.SyntaxTrees),
+                () => (TranspileUncached(compilation, options, compilerDiagnostics), compilation.SyntaxTrees),
                 out var diskError);
             if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
                 return AppendCacheWarning(result, diskDirectory, diskError);
             return result;
         }
-        return TranspileUncached(compilation, options);
+        return TranspileUncached(compilation, options, compilerDiagnostics);
+    }
+
+    private static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(CSharpCompilation compilation)
+    {
+        var all = compilation.GetDiagnostics();
+        if (all.IsEmpty)
+            return all;
+        var builder = ImmutableArray.CreateBuilder<Diagnostic>(all.Length);
+        foreach (var diagnostic in all)
+        {
+            if (diagnostic.Severity != DiagnosticSeverity.Hidden)
+                builder.Add(diagnostic);
+        }
+        return builder.Count == all.Length ? all : builder.ToImmutable();
     }
 
     private static CudaTranspilationResult AppendCacheWarning(
@@ -274,9 +297,10 @@ public static class CudaTranspiler
 
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
-        CudaTranspilationOptions options)
+        CudaTranspilationOptions options,
+        ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics = null)
     {
-        var diagnostics = compilation.GetDiagnostics().ToBuilder();
+        var diagnostics = (precomputedCompilerDiagnostics ?? GetVisibleCompilerDiagnostics(compilation)).ToBuilder();
         if (compilation.Options.CheckOverflow)
         {
             diagnostics.Add(Diagnostic.Create(

@@ -375,10 +375,30 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         else if (method.Syntax.ExpressionBody?.Expression is { } expr)
         {
-            var pre = new List<string>();
-            var rendered = LowerExpression(expr, state, pre);
-            EmitPre(pre, state, "    ");
-            EmitReturnValue(rendered, method, state, "    ");
+            if (method.IsEntryPoint && method.ReturnKind == MarkedReturnKind.Sequence)
+            {
+                var retSym = method.Model.GetSymbolInfo(expr).Symbol;
+                if (method.ReturnedArrayLocal is { } arrLocal && SymbolEqualityComparer.Default.Equals(retSym, arrLocal))
+                {
+                    EmitReturnJump(state, "    ");
+                }
+                else
+                {
+                    context.Diagnostics.Add(Diagnostic.Create(
+                        CudaDiagnostics.NoTranslation,
+                        expr.GetLocation(),
+                        method.Symbol.Name,
+                        "only the array created for 'result' can be returned",
+                        "Allocate the returned array with 'var output = new T[n];' and return 'output'"));
+                }
+            }
+            else
+            {
+                var pre = new List<string>();
+                var rendered = LowerExpression(expr, state, pre);
+                EmitPre(pre, state, "    ");
+                EmitReturnValue(rendered, method, state, "    ");
+            }
         }
         method.RenderedBody = body.ToString();
     }

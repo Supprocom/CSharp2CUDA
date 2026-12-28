@@ -245,9 +245,8 @@ internal sealed partial class CudaOperationLowerer
         IConversionOperation { Conversion.IsIdentity: true } conversion =>
             FindConstantMemoryField(conversion.Operand),
         IFieldReferenceOperation field when field.Field.IsStatic &&
-            ((plan.TryGetDeviceVariable(field.Field, out var variable) &&
-              variable.Kind == CudaDeviceVariableKind.ConstantMemory) ||
-             plan.TryGetConstantArray(field.Field, out _)) => field.Field,
+            plan.TryGetDeviceVariable(field.Field, out var variable) &&
+            variable.Kind == CudaDeviceVariableKind.ConstantMemory => field.Field,
         IFieldReferenceOperation { Instance: { } instance } field when
             !CudaStorageAnalysis.IsPointerMember(field) &&
             instance.Type is not IPointerTypeSymbol => FindConstantMemoryField(instance),

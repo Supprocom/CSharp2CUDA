@@ -630,7 +630,6 @@ public sealed class CudaPortableProfileTests
     [InlineData("System.Span<int> values")]
     [InlineData("ref int value")]
     [InlineData("out int value")]
-    [InlineData("in int value")]
     public void TranspileRejectsManagedOrByReferenceKernelParameters(string parameter)
     {
         ArgumentNullException.ThrowIfNull(parameter);

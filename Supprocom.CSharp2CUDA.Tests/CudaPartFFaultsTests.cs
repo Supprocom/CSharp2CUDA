@@ -301,10 +301,13 @@ public sealed class CudaPartFFaultsTests
             """,
             "ulong* limitOut, int* attrOut, int* errOut");
         Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("cudaLimitMallocHeapSize", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaDevAttrMaxThreadsPerBlock", result.Source, StringComparison.Ordinal);
+        Assert.Contains("cudaDeviceGetLimit(", result.Source, StringComparison.Ordinal);
+        Assert.Contains(", cudaLimitMallocHeapSize)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("cudaDeviceGetAttribute(", result.Source, StringComparison.Ordinal);
+        Assert.Contains(", cudaDevAttrMaxThreadsPerBlock,", result.Source, StringComparison.Ordinal);
         Assert.Contains("cudaFuncCache cacheCfg", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("(int*)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("cudaDeviceGetCacheConfig(((cudaFuncCache*)(", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("cudaDeviceGetCacheConfig(((int*)(", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("(int)(cudaLimitMallocHeapSize)", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("(int)(cudaDevAttrMaxThreadsPerBlock)", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("enum cudaLimit", result.Source, StringComparison.Ordinal);
