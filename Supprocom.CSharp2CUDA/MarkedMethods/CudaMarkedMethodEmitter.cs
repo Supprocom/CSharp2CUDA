@@ -1060,7 +1060,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return "nullptr";
         }
         var constant = state.Method.Model.GetConstantValue(lit);
-        var type = state.Method.Model.GetTypeInfo(lit).Type ?? state.Method.Model.GetTypeInfo(lit).ConvertedType;
+        var type = ResolveExpressionType(lit, state);
         if (constant.HasValue)
             return MarkedLiteralFormatter.Format(constant.Value, type);
         return lit.Token.Text.Replace("_", string.Empty, StringComparison.Ordinal);
@@ -1157,12 +1157,35 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var whenFalse = LowerExpression(cond.WhenFalse, state, falsePre);
         if (truePre.Count == 0 && falsePre.Count == 0)
             return $"(({condition}) ? ({whenTrue}) : ({whenFalse}))";
-        var resultType = state.Method.Model.GetTypeInfo(cond).Type!;
+        var resultType = ResolveExpressionType(cond, state);
+        if (resultType is null)
+        {
+            ReportUnresolvedExpressionType(
+                cond,
+                "conditional expression has no resolved result type",
+                "Add an explicit target type or cast one branch to the common type",
+                state);
+            return "0";
+        }
         var temp = state.NextTemp("c2c_sel");
         pre.Add($"{FormatType(resultType)} {temp} = {{}};");
         pre.Add($"if ({condition}) {{ {string.Join(" ", truePre)} {temp} = {whenTrue}; }} else {{ {string.Join(" ", falsePre)} {temp} = {whenFalse}; }}");
         return temp;
     }
+
+    private static ITypeSymbol? ResolveExpressionType(ExpressionSyntax expr, EmitState state)
+    {
+        var typeInfo = state.Method.Model.GetTypeInfo(expr);
+        return typeInfo.Type ?? typeInfo.ConvertedType;
+    }
+
+    private void ReportUnresolvedExpressionType(SyntaxNode node, string reason, string fix, EmitState state) =>
+        context.Diagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.NoTranslation,
+            node.GetLocation(),
+            state.Method.Symbol.Name,
+            reason,
+            fix));
 
     private string LowerBinary(BinaryExpressionSyntax binary, EmitState state, List<string> pre)
     {
@@ -1447,8 +1470,17 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return LowerSimpleAssignment(assign, state, pre);
         if (TryLowerPropertyCompoundAssign(assign, state, pre, out var propCompound))
             return propCompound;
-        var leftType = state.Method.Model.GetTypeInfo(assign.Left).Type!;
-        var rightType = state.Method.Model.GetTypeInfo(assign.Right).Type!;
+        var leftType = ResolveExpressionType(assign.Left, state);
+        var rightType = ResolveExpressionType(assign.Right, state);
+        if (leftType is null || rightType is null)
+        {
+            ReportUnresolvedExpressionType(
+                assign,
+                "compound assignment operand has no resolved type",
+                "Add an explicit type to the compound assignment operand",
+                state);
+            return "0";
+        }
         var rawLeft = LowerExpression(assign.Left, state, pre);
         var isDryRunSkip = state.SkipNonLocalWrites && IsNonLocalWriteTarget(assign.Left, state);
         var lhsTarget = rawLeft;
@@ -1494,7 +1526,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var rhs = LowerExpression(assign.Right, state, pre);
         if (state.SkipNonLocalWrites && IsNonLocalWriteTarget(assign.Left, state))
         {
-            var valType = state.Method.Model.GetTypeInfo(assign).Type ?? state.Method.Model.GetTypeInfo(assign.Right).Type;
+            var valType = ResolveExpressionType(assign, state) ?? ResolveExpressionType(assign.Right, state);
             var valTemp = state.NextTemp("c2c_val");
             pre.Add($"{(valType is not null ? FormatType(valType) : "int")} {valTemp} = {rhs};");
             return valTemp;
@@ -1882,7 +1914,12 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private string LowerThrowIfRange(IMethodSymbol method, InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
         var aExpr = invocation.ArgumentList.Arguments[0].Expression;
-        var aType = state.Method.Model.GetTypeInfo(aExpr).Type!;
+        var aType = ResolveExpressionType(aExpr, state);
+        if (aType is null)
+        {
+            ReportUnresolvedExpressionType(aExpr, "guard argument has no resolved type", "Add an explicit type to the guard argument", state);
+            return string.Empty;
+        }
         var isDouble = aType.SpecialType == SpecialType.System_Double;
         var isFloat = aType.SpecialType == SpecialType.System_Single;
         var aRaw = LowerExpression(aExpr, state, pre);
@@ -1892,7 +1929,12 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (invocation.ArgumentList.Arguments.Count >= 2)
         {
             var bExpr = invocation.ArgumentList.Arguments[1].Expression;
-            var bType = state.Method.Model.GetTypeInfo(bExpr).Type!;
+            var bType = ResolveExpressionType(bExpr, state);
+            if (bType is null)
+            {
+                ReportUnresolvedExpressionType(bExpr, "guard argument has no resolved type", "Add an explicit type to the guard argument", state);
+                return string.Empty;
+            }
             var bRaw = LowerExpression(bExpr, state, pre);
             var bTemp = state.NextTemp("c2c_b");
             pre.Add($"{FormatType(bType)} {bTemp} = {bRaw};");
