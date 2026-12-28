@@ -309,7 +309,7 @@ public sealed class CudaFunctionsTests
         Assert.DoesNotContain(absent1, result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain(absent2, result.Source, StringComparison.Ordinal);
         var withoutHeader = result.Source[(required.Length + 2)..];
-        var trimmed = new CudaTranspilationResult(withoutHeader, result.Diagnostics, result.RequestedOutputPath, result.EntryPoints, result.SourceMap);
+        var trimmed = new CudaTranspilationResult(withoutHeader, result.Diagnostics, result.RequestedOutputPath, result.EntryPoints);
         CudaTranslationPairs.AssertPair(Pairs, name, code, trimmed);
     }
 

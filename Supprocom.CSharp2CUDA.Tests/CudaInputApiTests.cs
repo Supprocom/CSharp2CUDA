@@ -1,19 +1,24 @@
+using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
 using Supprocom.CSharp2CUDA.Tests.FileInputs;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// These tests read the small checked-in FileInputs fixtures because they test the file-path API itself (TranspileFile, TranspileFiles).
+// These tests read the small checked-in FileInputs fixtures because they test the file-path API itself (TranspileFiles).
 public sealed class CudaInputApiTests
 {
+    private static readonly string[] UseAltSymbols = ["USE_ALT"];
+
     [Fact]
-    public void TranspileFileReadsACompileCheckedCSharpFile()
+    public void TranspileFilesReadsASingleCompileCheckedCSharpFile()
     {
         Assert.Equal(6, ManualKernel.Double(3));
         var path = GetInputPath("ManualKernel.cs");
 
-        var result = CudaTranspiler.TranspileFile(path);
+        var result = CudaTranspiler.TranspileFiles([path]);
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
         Assert.Contains("__device__ int Double(int value)", result.Source, StringComparison.Ordinal);
@@ -130,20 +135,160 @@ public sealed class CudaInputApiTests
     }
 
     [Fact]
-    public void TranspileFileRejectsANonCSharpPath()
+    public void TranspileFilesHonorsPreprocessorSymbolsAndMetadataReferencePaths()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "cs2cuda-input-api-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "ConditionalKernel.cs");
+            File.WriteAllText(
+                path,
+                """
+                using Supprocom.CSharp2CUDA;
+
+                public static class ConditionalKernel
+                {
+                    [CudaDevice]
+                    public static int Pick()
+                    {
+                #if USE_ALT
+                        return 42;
+                #else
+                        return 7;
+                #endif
+                    }
+                }
+                """,
+                Encoding.UTF8);
+
+            var options = new CudaFileCompilationOptions
+            {
+                PreprocessorSymbols = UseAltSymbols,
+                MetadataReferencePaths = [typeof(object).Assembly.Location]
+            };
+
+            var withSymbol = CudaTranspiler.TranspileFiles([path], options);
+            var withoutSymbol = CudaTranspiler.TranspileFiles([path]);
+
+            Assert.True(withSymbol.Succeeded, FormatDiagnostics(withSymbol.Diagnostics));
+            Assert.True(withoutSymbol.Succeeded, FormatDiagnostics(withoutSymbol.Diagnostics));
+            Assert.Contains("return 42;", withSymbol.Source, StringComparison.Ordinal);
+            Assert.Contains("return 7;", withoutSymbol.Source, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void TranspileAcceptsCustomCSharpCompilationOptions()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            public static class EntryKernel
+            {
+                public static void Main()
+                {
+                }
+
+                [CudaDevice]
+                public static int Identity(int value) => value;
+            }
+            """;
+        var references = CudaTestCompiler.CreateCompilation(source).References;
+        var tree = CSharpSyntaxTree.ParseText(
+            SourceText.From(source, Encoding.UTF8),
+            new CSharpParseOptions(LanguageVersion.CSharp13),
+            "EntryKernel.cs");
+        var compilation = CSharpCompilation.Create(
+            "CustomCudaAssembly",
+            [tree],
+            references,
+            new CSharpCompilationOptions(
+                OutputKind.ConsoleApplication,
+                mainTypeName: "EntryKernel",
+                optimizationLevel: OptimizationLevel.Debug,
+                checkOverflow: false,
+                allowUnsafe: false,
+                nullableContextOptions: NullableContextOptions.Disable));
+
+        var result = CudaTranspiler.Transpile(compilation);
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.Contains("__device__ int Identity(int value)", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TranspileRejectsCheckedOverflowCompilationOption()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            public static class CheckedKernel
+            {
+                [CudaDevice]
+                public static int Add(int left, int right) => left + right;
+            }
+            """;
+        var compilation = CudaTestCompiler.CreateCompilation(source);
+        compilation = compilation.WithOptions(compilation.Options.WithOverflowChecks(true));
+
+        var result = CudaTranspiler.Transpile(compilation);
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Source);
+        Assert.Contains(
+            result.Diagnostics,
+            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA012", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TranspileRejectsUnsafeCodeWhenAllowUnsafeIsDisabled()
+    {
+        const string source = """
+            using Supprocom.CSharp2CUDA;
+
+            public static unsafe class UnsafeKernel
+            {
+                [CudaGlobal]
+                public static void Write(int* output)
+                {
+                    output[0] = 1;
+                }
+            }
+            """;
+        var compilation = CudaTestCompiler.CreateCompilation(source);
+        compilation = compilation.WithOptions(new CSharpCompilationOptions(
+            OutputKind.DynamicallyLinkedLibrary,
+            allowUnsafe: false));
+
+        var result = CudaTranspiler.Transpile(compilation);
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Source);
+        Assert.Contains(
+            result.Diagnostics,
+            static diagnostic => string.Equals(diagnostic.Id, "CS0227", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TranspileFilesRejectsANonCSharpPath()
     {
         var exception = Assert.Throws<ArgumentException>(() =>
-            CudaTranspiler.TranspileFile(GetInputPath("ManualKernel.cs") + ".txt"));
+            CudaTranspiler.TranspileFiles([GetInputPath("ManualKernel.cs") + ".txt"]));
 
         Assert.Contains(".cs file", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void TranspileFileRejectsAMissingFile()
+    public void TranspileFilesRejectsAMissingFile()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "FileInputs", "Missing.cs");
 
-        Assert.Throws<FileNotFoundException>(() => CudaTranspiler.TranspileFile(path));
+        Assert.Throws<FileNotFoundException>(() => CudaTranspiler.TranspileFiles([path]));
     }
 
     [Fact]

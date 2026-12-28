@@ -567,8 +567,7 @@ public sealed class CudaFunctionsLayoutTests
 
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions
         {
-            EmitLineDirectives = false,
-            NewLine = "\n"
+            EmitLineDirectives = false
         });
         AssertSucceeded(result);
         Assert.Contains("struct ExternalPadded", result.Source, StringComparison.Ordinal);
@@ -590,8 +589,7 @@ public sealed class CudaFunctionsLayoutTests
             """;
         return CudaTestCompiler.Transpile(source, new CudaTranspilationOptions
         {
-            EmitLineDirectives = false,
-            NewLine = "\n"
+            EmitLineDirectives = false
         });
     }
 
