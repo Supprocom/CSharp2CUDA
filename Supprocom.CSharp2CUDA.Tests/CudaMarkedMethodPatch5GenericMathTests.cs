@@ -358,10 +358,11 @@ public sealed class CudaMarkedMethodPatch5GenericMathTests
         var callerPlan = BuildMethodPlan(compilation, "Compute", context);
         var dispatchCuda = emitter.EmitInterfaceMethodDispatch(iface, areaMethod, "shape", [], Location.None, callerPlan, out var usesError);
         Assert.True(usesError);
-        Assert.Contains("if (shape == nullptr)", dispatchCuda, StringComparison.Ordinal);
-        Assert.Contains("switch (shape->type)", dispatchCuda, StringComparison.Ordinal);
-        Assert.Contains("case 1: c2c_iface_0 = Circle_Area((Circle*)(shape)); break;", dispatchCuda, StringComparison.Ordinal);
-        Assert.Contains("case 2: c2c_iface_0 = Square_Area(&(((c2c_box_Square*)(shape))->value)); break;", dispatchCuda, StringComparison.Ordinal);
+        Assert.Contains("c2c_iface_IShape* c2c_obj_0 = shape;", dispatchCuda, StringComparison.Ordinal);
+        Assert.Contains("if (c2c_obj_0 == nullptr)", dispatchCuda, StringComparison.Ordinal);
+        Assert.Contains("switch (c2c_obj_0->type)", dispatchCuda, StringComparison.Ordinal);
+        Assert.Contains("case 1: c2c_iface_1 = Circle_Area((Circle*)(c2c_obj_0)); break;", dispatchCuda, StringComparison.Ordinal);
+        Assert.Contains("case 2: c2c_iface_1 = Square_Area(&(((c2c_box_Square*)(c2c_obj_0))->value)); break;", dispatchCuda, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -465,7 +466,9 @@ public sealed class CudaMarkedMethodPatch5GenericMathTests
 
         Assert.Contains("__device__ double DoubleMeasure_PointMetric(PointMetric item)", output, StringComparison.Ordinal);
         Assert.Contains("__dmul_rn(PointMetric_Measure(&(item)), 2.0)", output, StringComparison.Ordinal);
-        Assert.Contains("__device__ double DoubleMeasure_CircleMetric(CircleMetric item)", output, StringComparison.Ordinal);
+        Assert.Contains("__device__ double DoubleMeasure_CircleMetric(CircleMetric* item, csharp2cuda_error* error)", output, StringComparison.Ordinal);
+        Assert.Contains("if (item == nullptr)", output, StringComparison.Ordinal);
+        Assert.Contains("__dmul_rn(CircleMetric_Measure(item), 2.0)", output, StringComparison.Ordinal);
         Assert.DoesNotContain("switch (", output, StringComparison.Ordinal);
     }
 

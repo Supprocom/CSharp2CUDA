@@ -444,7 +444,7 @@ internal static class MarkedLambdaAnalyzer
         if (anon is SimpleLambdaExpressionSyntax simple)
         {
             AddSingleLambdaParameter(simple.Parameter, 0, model, invokeMethod, builder);
-            return builder.MoveToImmutable();
+            return builder.ToImmutable();
         }
         var paramList = anon switch
         {
@@ -456,7 +456,7 @@ internal static class MarkedLambdaAnalyzer
         {
             foreach (var invParam in invokeMethod.Parameters)
                 builder.Add(new MarkedLambdaParameter(invParam.Name, invParam, invParam.Type, invParam.RefKind));
-            return builder.MoveToImmutable();
+            return builder.ToImmutable();
         }
         var index = 0;
         foreach (var paramSyntax in paramList.Parameters)
@@ -464,7 +464,7 @@ internal static class MarkedLambdaAnalyzer
             AddSingleLambdaParameter(paramSyntax, index, model, invokeMethod, builder);
             index++;
         }
-        return builder.MoveToImmutable();
+        return builder.ToImmutable();
     }
 
     private static void AddSingleLambdaParameter(
@@ -1494,7 +1494,7 @@ internal static class MarkedLambdaAnalyzer
         }
 
         var (normalizedBindings, injectedCaptures, usesError, usesArena) =
-            CollectSpecializationCapturesAndEffects(template, bindings.MoveToImmutable());
+            CollectSpecializationCapturesAndEffects(template, bindings.ToImmutable());
         var emittedName = MakeUnique($"{template.EmittedName}_{shortKey}", usedNames);
         specPlan = new MarkedDelegateHelperSpecializationPlan(
             template,

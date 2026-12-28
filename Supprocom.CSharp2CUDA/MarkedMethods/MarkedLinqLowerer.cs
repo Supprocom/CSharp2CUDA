@@ -2512,7 +2512,17 @@ internal static class MarkedLinqLowerer
     {
         var orig = method.ReducedFrom ?? method;
         if (orig.Parameters.Length > 0 && TryGetSequenceElementType(orig.Parameters[0].Type, out var elem))
+        {
+            if (elem is ITypeParameterSymbol tp &&
+                tp.Ordinal >= 0 &&
+                tp.Ordinal < method.TypeArguments.Length &&
+                tp.Ordinal < orig.TypeParameters.Length &&
+                SymbolEqualityComparer.Default.Equals(orig.TypeParameters[tp.Ordinal], tp))
+            {
+                return method.TypeArguments[tp.Ordinal];
+            }
             return elem;
+        }
         if (method.TypeArguments.Length > 0)
             return method.TypeArguments[0];
         return model.Compilation.GetSpecialType(SpecialType.System_Int32);
