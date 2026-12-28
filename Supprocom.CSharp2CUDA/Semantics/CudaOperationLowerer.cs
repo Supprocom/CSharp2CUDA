@@ -7520,7 +7520,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return;
         }
 
-
         if (target is IFieldReferenceOperation field &&
             plan.TryGetField(field.Field, out var fieldPlan) &&
             fieldPlan.InlineArrayLength > 0)

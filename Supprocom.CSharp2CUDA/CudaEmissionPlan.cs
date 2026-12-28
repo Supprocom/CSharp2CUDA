@@ -885,7 +885,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             _ => null
         };
 
-
     public bool IsPureCall(IMethodSymbol method)
     {
         if (functionPlans.ContainsKey(method))
@@ -2563,7 +2562,6 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
         foreach (var member in syntax.Members)
             ValidateStructMember(structure, member);
     }
-
 
     private static IFieldSymbol? FindInstanceField(INamedTypeSymbol symbol)
     {

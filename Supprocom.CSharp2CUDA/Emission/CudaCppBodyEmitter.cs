@@ -221,9 +221,7 @@ internal sealed class CudaCppBodyEmitter(
 
         if (array.BindingName is not null)
             EmitArrayBinding(array);
-
     }
-
 
     private void EmitBlock(CudaBlockStatementIr block)
     {

@@ -889,8 +889,17 @@ internal static class CudaMarkedMethodTranspiler
                     (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression, method.Model,
                     method.UsesMemoryArena, method.UsesError, out var ma, out var er, context))
                 {
-                    if (ma && !method.UsesMemoryArena) { method.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
-                    if (er && !method.UsesError) { method.UsesError = true; changed = true; }
+                    if (ma && !method.UsesMemoryArena)
+                    {
+                        method.UsesMemoryArena = true;
+                        context.UsesMemoryArena = true;
+                        changed = true;
+                    }
+                    if (er && !method.UsesError)
+                    {
+                        method.UsesError = true;
+                        changed = true;
+                    }
                 }
             }
             for (var i = 0; i < context.EmittedSpecializations.Count; i++)
@@ -905,8 +914,17 @@ internal static class CudaMarkedMethodTranspiler
                     (SyntaxNode?)spec.Syntax.Body ?? spec.Syntax.ExpressionBody?.Expression, spec.Model,
                     spec.UsesMemoryArena, spec.UsesError, out var ma, out var er, context))
                 {
-                    if (ma && !spec.UsesMemoryArena) { spec.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
-                    if (er && !spec.UsesError) { spec.UsesError = true; changed = true; }
+                    if (ma && !spec.UsesMemoryArena)
+                    {
+                        spec.UsesMemoryArena = true;
+                        context.UsesMemoryArena = true;
+                        changed = true;
+                    }
+                    if (er && !spec.UsesError)
+                    {
+                        spec.UsesError = true;
+                        changed = true;
+                    }
                 }
             }
             if (PropagateCtorAndPropHeapFlags(context))
@@ -919,7 +937,11 @@ internal static class CudaMarkedMethodTranspiler
         var changed = false;
         foreach (var ctor in context.ConstructorPlans.Values)
         {
-            if (ctor.Owner.NeedsHeap && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+            if (ctor.Owner.NeedsHeap && !ctor.UsesError)
+            {
+                ctor.UsesError = true;
+                changed = true;
+            }
             if (PropagateBaseChainFlags(ctor, context))
                 changed = true;
             if (ScanCtorInitAndFields(ctor, context))
@@ -927,11 +949,24 @@ internal static class CudaMarkedMethodTranspiler
         }
         foreach (var prop in context.PropertyPlans.Values)
         {
-            if (prop.Owner.NeedsHeap && !prop.UsesError) { prop.UsesError = true; changed = true; }
+            if (prop.Owner.NeedsHeap && !prop.UsesError)
+            {
+                prop.UsesError = true;
+                changed = true;
+            }
             if (ScanBodyHeapAndObjectFlags(prop.Syntax, prop.Model, prop.UsesMemoryArena, prop.UsesError, out var ma, out var er, context))
             {
-                if (ma && !prop.UsesMemoryArena) { prop.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
-                if (er && !prop.UsesError) { prop.UsesError = true; changed = true; }
+                if (ma && !prop.UsesMemoryArena)
+                {
+                    prop.UsesMemoryArena = true;
+                    context.UsesMemoryArena = true;
+                    changed = true;
+                }
+                if (er && !prop.UsesError)
+                {
+                    prop.UsesError = true;
+                    changed = true;
+                }
             }
             if (PropagateVirtualPropertyFlags(prop, context))
                 changed = true;
@@ -948,8 +983,16 @@ internal static class CudaMarkedMethodTranspiler
             {
                 if (baseCtor.Owner == bp && baseCtor.Symbol.Parameters.Length == 0)
                 {
-                    if (baseCtor.UsesMemoryArena && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; changed = true; }
-                    if (baseCtor.UsesError && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+                    if (baseCtor.UsesMemoryArena && !ctor.UsesMemoryArena)
+                    {
+                        ctor.UsesMemoryArena = true;
+                        changed = true;
+                    }
+                    if (baseCtor.UsesError && !ctor.UsesError)
+                    {
+                        ctor.UsesError = true;
+                        changed = true;
+                    }
                 }
             }
             if (ScanFieldInitializersHeapFlags(bp, ctor, context))
@@ -969,8 +1012,17 @@ internal static class CudaMarkedMethodTranspiler
             var over = FindPropertyOverrideOnType(concrete.Symbol, prop.Symbol);
             if (over is null || !context.PropertyPlans.TryGetValue(over, out var overPlan))
                 continue;
-            if (overPlan.UsesMemoryArena && !prop.UsesMemoryArena) { prop.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
-            if (overPlan.UsesError && !prop.UsesError) { prop.UsesError = true; changed = true; }
+            if (overPlan.UsesMemoryArena && !prop.UsesMemoryArena)
+            {
+                prop.UsesMemoryArena = true;
+                context.UsesMemoryArena = true;
+                changed = true;
+            }
+            if (overPlan.UsesError && !prop.UsesError)
+            {
+                prop.UsesError = true;
+                changed = true;
+            }
         }
         return changed;
     }
@@ -981,14 +1033,31 @@ internal static class CudaMarkedMethodTranspiler
         var root = (SyntaxNode?)ctor.Syntax.Body ?? ctor.Syntax.ExpressionBody?.Expression;
         if (ScanBodyHeapAndObjectFlags(root, ctor.Model, ctor.UsesMemoryArena, ctor.UsesError, out var ma, out var er, context))
         {
-            if (ma && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
-            if (er && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+            if (ma && !ctor.UsesMemoryArena)
+            {
+                ctor.UsesMemoryArena = true;
+                context.UsesMemoryArena = true;
+                changed = true;
+            }
+            if (er && !ctor.UsesError)
+            {
+                ctor.UsesError = true;
+                changed = true;
+            }
         }
         if (ctor.Syntax.Initializer is { } init && ctor.Model.GetSymbolInfo(init).Symbol is IMethodSymbol target &&
             context.ConstructorPlans.TryGetValue(target, out var tp))
         {
-            if (tp.UsesMemoryArena && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; changed = true; }
-            if (tp.UsesError && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+            if (tp.UsesMemoryArena && !ctor.UsesMemoryArena)
+            {
+                ctor.UsesMemoryArena = true;
+                changed = true;
+            }
+            if (tp.UsesError && !ctor.UsesError)
+            {
+                ctor.UsesError = true;
+                changed = true;
+            }
         }
         if (ScanFieldInitializersHeapFlags(ctor.Owner, ctor, context))
             changed = true;
@@ -1007,8 +1076,17 @@ internal static class CudaMarkedMethodTranspiler
                 : ctor.Model.Compilation.GetSemanticModel(fInit.SyntaxTree);
             if (ScanBodyHeapAndObjectFlags(fInit, fModel, ctor.UsesMemoryArena, ctor.UsesError, out var fma, out var fer, context))
             {
-                if (fma && !ctor.UsesMemoryArena) { ctor.UsesMemoryArena = true; context.UsesMemoryArena = true; changed = true; }
-                if (fer && !ctor.UsesError) { ctor.UsesError = true; changed = true; }
+                if (fma && !ctor.UsesMemoryArena)
+                {
+                    ctor.UsesMemoryArena = true;
+                    context.UsesMemoryArena = true;
+                    changed = true;
+                }
+                if (fer && !ctor.UsesError)
+                {
+                    ctor.UsesError = true;
+                    changed = true;
+                }
             }
         }
         return changed;
@@ -1032,7 +1110,11 @@ internal static class CudaMarkedMethodTranspiler
         if (node is BaseObjectCreationExpressionSyntax create)
         {
             var ct = model.GetTypeInfo(create).Type;
-            if (IsHeapClass(ct, context) || IsListType(ct)) { needArena = true; needError = true; }
+            if (IsHeapClass(ct, context) || IsListType(ct))
+            {
+                needArena = true;
+                needError = true;
+            }
             if (model.GetSymbolInfo(create).Symbol is IMethodSymbol cs && context.ConstructorPlans.TryGetValue(cs, out var cp))
             {
                 needArena |= cp.UsesMemoryArena;
@@ -1547,10 +1629,26 @@ internal static class CudaMarkedMethodTranspiler
     private static bool PropagateCalleeFlags(MarkedMethodPlan method, MarkedMethodPlan callee)
     {
         var changed = false;
-        if (callee.UsesError && !method.UsesError) { method.UsesError = true; changed = true; }
-        if (callee.UsesMemoryArena && !method.UsesMemoryArena) { method.UsesMemoryArena = true; changed = true; }
-        if (callee.UsesListHelper && !method.UsesListHelper) { method.UsesListHelper = true; changed = true; }
-        if (callee.WritesAnyStatic && !method.WritesAnyStatic) { method.WritesAnyStatic = true; changed = true; }
+        if (callee.UsesError && !method.UsesError)
+        {
+            method.UsesError = true;
+            changed = true;
+        }
+        if (callee.UsesMemoryArena && !method.UsesMemoryArena)
+        {
+            method.UsesMemoryArena = true;
+            changed = true;
+        }
+        if (callee.UsesListHelper && !method.UsesListHelper)
+        {
+            method.UsesListHelper = true;
+            changed = true;
+        }
+        if (callee.WritesAnyStatic && !method.WritesAnyStatic)
+        {
+            method.WritesAnyStatic = true;
+            changed = true;
+        }
         foreach (var sym in callee.UsedStaticSymbols)
         {
             if (method.UsedStaticSymbols.Add(sym))

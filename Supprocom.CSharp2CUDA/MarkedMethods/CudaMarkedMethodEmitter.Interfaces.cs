@@ -71,9 +71,21 @@ internal sealed partial class CudaMarkedMethodEmitter
                     continue;
                 }
                 var callee = entry.Value;
-                if (callee.UsesError && !caller.UsesError) { caller.UsesError = true; changed = true; }
-                if (callee.UsesMemoryArena && !caller.UsesMemoryArena) { caller.UsesMemoryArena = true; changed = true; }
-                if (callee.UsesNullable && !caller.UsesNullable) { caller.UsesNullable = true; changed = true; }
+                if (callee.UsesError && !caller.UsesError)
+                {
+                    caller.UsesError = true;
+                    changed = true;
+                }
+                if (callee.UsesMemoryArena && !caller.UsesMemoryArena)
+                {
+                    caller.UsesMemoryArena = true;
+                    changed = true;
+                }
+                if (callee.UsesNullable && !caller.UsesNullable)
+                {
+                    caller.UsesNullable = true;
+                    changed = true;
+                }
             }
         }
     }

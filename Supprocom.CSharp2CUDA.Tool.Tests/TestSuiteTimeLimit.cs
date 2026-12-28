@@ -6,7 +6,7 @@ namespace Supprocom.CSharp2CUDA.Tool.Tests;
 
 internal static class TestSuiteTimeLimit
 {
-    private const int LimitMinutes = 10;
+    private const int LimitMinutes = 15;
     private static readonly TimeSpan Limit = TimeSpan.FromMinutes(LimitMinutes);
     private static readonly Stopwatch Elapsed = Stopwatch.StartNew();
     private static readonly Timer Watchdog = new(

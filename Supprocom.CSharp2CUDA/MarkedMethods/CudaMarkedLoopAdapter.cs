@@ -738,12 +738,12 @@ internal static class CudaMarkedLoopAdapter
         if (sym is IFieldSymbol { IsStatic: true } field)
             return context.Statics.TryGetValue(field, out var staticEntry) && staticEntry.IsArray;
         return sym is ILocalSymbol local &&
-               local.DeclaringSyntaxReferences.Length > 0 &&
-               local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax
-               {
-                   Initializer.Value: ArrayCreationExpressionSyntax { Type.RankSpecifiers.Count: 1 } ac
-               } &&
-               ac.Type.RankSpecifiers[0].Sizes.Count == 1;
+            local.DeclaringSyntaxReferences.Length > 0 &&
+            local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax
+            {
+                Initializer.Value: ArrayCreationExpressionSyntax { Type.RankSpecifiers.Count: 1 } ac
+            } &&
+            ac.Type.RankSpecifiers[0].Sizes.Count == 1;
     }
 
     private static bool BoundMayEmitPre(ExpressionSyntax expr, SemanticModel model)

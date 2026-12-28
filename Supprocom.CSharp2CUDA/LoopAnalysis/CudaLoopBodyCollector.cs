@@ -1151,6 +1151,12 @@ internal sealed class CudaLoopBodyCollector
         if (containingType is "System.Math" or "System.MathF")
             return true;
 
+        if (string.Equals(containingType, "Supprocom.CSharp2CUDA.Cuda", StringComparison.Ordinal) &&
+            method.Name is "AnyOrder" or "Unroll")
+        {
+            return true;
+        }
+
         if (method.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single or
             SpecialType.System_Int32 or SpecialType.System_Int64 or SpecialType.System_UInt32 or SpecialType.System_UInt64)
         {

@@ -277,10 +277,18 @@ internal static class MarkedObjectLayout
             {
                 if (plan.IsValueType || !plan.NeedsHeap)
                     continue;
-                if (plan.BasePlan is { NeedsHeap: false } bp) { bp.NeedsHeap = true; changed = true; }
+                if (plan.BasePlan is { NeedsHeap: false } bp)
+                {
+                    bp.NeedsHeap = true;
+                    changed = true;
+                }
                 foreach (ref readonly var dp in CollectionsMarshal.AsSpan(plan.DerivedPlans))
                 {
-                    if (!dp.NeedsHeap) { dp.NeedsHeap = true; changed = true; }
+                    if (!dp.NeedsHeap)
+                    {
+                        dp.NeedsHeap = true;
+                        changed = true;
+                    }
                 }
                 foreach (ref readonly var field in CollectionsMarshal.AsSpan(plan.DeclaredFields))
                 {
