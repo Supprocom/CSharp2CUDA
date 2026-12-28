@@ -120,7 +120,7 @@ internal sealed partial class CudaOperationLowerer
                 new CudaValueIr(ptrCode, ResolveType(invocation.Type), CudaEffectIr.None, false, location));
         }
         var receiver = LowerFunctionsInstanceReceiver(invocation, targetMethod, prefix);
-        IReadOnlySet<int> templateParamOrdinals = ImmutableHashSet<int>.Empty;
+        HashSet<int>? templateParamOrdinals = null;
         var templateSuffix = string.Empty;
         if (targetMethod.IsGenericMethod ||
             call.Name.StartsWith("cuda::tiles::", StringComparison.Ordinal) ||
@@ -160,7 +160,7 @@ internal sealed partial class CudaOperationLowerer
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         string callName,
-        IReadOnlySet<int> templateParamOrdinals,
+        HashSet<int>? templateParamOrdinals,
         ImmutableArray<CudaStatementIr>.Builder prefix,
         Location location)
     {
@@ -178,7 +178,8 @@ internal sealed partial class CudaOperationLowerer
                 continue;
             }
             var parameter = targetMethod.Parameters[argument.Parameter.Ordinal];
-            if (templateParamOrdinals.Contains(parameter.Ordinal) || CudaFunctionsMetadata.IsCallerInfoParameter(parameter))
+            if ((templateParamOrdinals is not null && templateParamOrdinals.Contains(parameter.Ordinal)) ||
+                CudaFunctionsMetadata.IsCallerInfoParameter(parameter))
                 continue;
             if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || parameter.IsParams)
             {
@@ -207,13 +208,13 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         string?[] arguments,
         List<string>? paramsExpanded,
-        IReadOnlySet<int> templateParamOrdinals,
+        HashSet<int>? templateParamOrdinals,
         Location location)
     {
         var result = new List<string>(arguments.Length + (paramsExpanded?.Count ?? 0));
         for (var index = 0; index < targetMethod.Parameters.Length; index++)
         {
-            if (templateParamOrdinals.Contains(index))
+            if (templateParamOrdinals is not null && templateParamOrdinals.Contains(index))
                 continue;
             var parameter = targetMethod.Parameters[index];
             if (CudaFunctionsMetadata.IsCallerInfoParameter(parameter))

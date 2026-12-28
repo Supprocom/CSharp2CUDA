@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -495,23 +496,23 @@ internal sealed class CudaSymbolCatalog
         INamedTypeSymbol? doubleType,
         INamedTypeSymbol? singleType)
     {
-        var runtimeFields = builder.RuntimeFields;
-        AddRuntimeField(runtimeFields, mathType, "E");
-        AddRuntimeField(runtimeFields, mathType, "PI");
-        AddRuntimeField(runtimeFields, mathType, "Tau");
-        AddRuntimeField(runtimeFields, mathFType, "E");
-        AddRuntimeField(runtimeFields, mathFType, "PI");
-        AddRuntimeField(runtimeFields, mathFType, "Tau");
+        var fieldMap = builder.RuntimeFields;
+        AddRuntimeField(fieldMap, mathType, "E");
+        AddRuntimeField(fieldMap, mathType, "PI");
+        AddRuntimeField(fieldMap, mathType, "Tau");
+        AddRuntimeField(fieldMap, mathFType, "E");
+        AddRuntimeField(fieldMap, mathFType, "PI");
+        AddRuntimeField(fieldMap, mathFType, "Tau");
         foreach (var name in FloatConstantNames)
         {
-            AddRuntimeField(runtimeFields, doubleType, name);
-            AddRuntimeField(runtimeFields, singleType, name);
+            AddRuntimeField(fieldMap, doubleType, name);
+            AddRuntimeField(fieldMap, singleType, name);
         }
         foreach (var typeName in IntegralBoundTypeNames)
         {
             var boundType = builder.ResolveCoreType(typeName);
-            AddRuntimeField(runtimeFields, boundType, "MinValue");
-            AddRuntimeField(runtimeFields, boundType, "MaxValue");
+            AddRuntimeField(fieldMap, boundType, "MinValue");
+            AddRuntimeField(fieldMap, boundType, "MaxValue");
         }
     }
 
@@ -1054,7 +1055,7 @@ internal sealed class CudaSymbolCatalog
                 return;
             }
             extraAssemblies ??= [];
-            foreach (var existing in extraAssemblies)
+            foreach (ref readonly var existing in CollectionsMarshal.AsSpan(extraAssemblies))
             {
                 if (SymbolEqualityComparer.Default.Equals(existing, assembly))
                     return;

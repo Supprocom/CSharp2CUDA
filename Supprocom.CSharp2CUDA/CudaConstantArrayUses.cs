@@ -75,13 +75,13 @@ internal sealed class CudaConstantArrayUses
     {
         if (symbol is not (ILocalSymbol or IParameterSymbol))
         {
-            foreach (var name in source.NamedSpan(symbol.Name))
+            foreach (ref readonly var name in source.NamedSpan(symbol.Name))
                 VisitReference(name, symbol, isPlace);
             return;
         }
         foreach (var root in DeclaringMembers(symbol))
         {
-            foreach (var name in source.NamedIn(symbol.Name, root))
+            foreach (ref readonly var name in source.NamedIn(symbol.Name, root))
                 VisitReference(name, symbol, isPlace);
         }
     }

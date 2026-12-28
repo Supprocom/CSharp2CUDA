@@ -420,7 +420,7 @@ internal sealed class CudaModuleEmitter(
 
         const int separatorLength = 2;
         var totalLength = separatorLength * (totalCount - 1);
-        foreach (var item in CollectionsMarshal.AsSpan(preamble))
+        foreach (ref readonly var item in CollectionsMarshal.AsSpan(preamble))
             totalLength += item.Length;
         foreach (ref readonly var section in CollectionsMarshal.AsSpan(sections))
         {
@@ -433,7 +433,7 @@ internal sealed class CudaModuleEmitter(
         {
             var offset = 0;
             var hasWritten = false;
-            foreach (var item in CollectionsMarshal.AsSpan(state.preamble))
+            foreach (ref readonly var item in CollectionsMarshal.AsSpan(state.preamble))
             {
                 if (hasWritten)
                 {

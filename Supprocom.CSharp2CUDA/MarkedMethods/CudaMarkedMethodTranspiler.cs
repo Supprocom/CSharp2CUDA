@@ -59,9 +59,9 @@ internal static class CudaMarkedMethodTranspiler
 
     private static bool HasTranspileAttributeAlias(ImmutableArray<SyntaxTree> trees)
     {
-        for (var i = 0; i < trees.Length; i++)
+        foreach (var tree in trees)
         {
-            if (trees[i].GetRoot() is CompilationUnitSyntax cu &&
+            if (tree.GetRoot() is CompilationUnitSyntax cu &&
                 (HasTranspileAliasInUsings(cu.Usings) || HasTranspileAliasInMembers(cu.Members)))
             {
                 return true;
@@ -105,9 +105,8 @@ internal static class CudaMarkedMethodTranspiler
     {
         var result = new List<(SyntaxTree, List<MethodDeclarationSyntax>)>();
         hasDirectCandidate = false;
-        for (var i = 0; i < trees.Length; i++)
+        foreach (var tree in trees)
         {
-            var tree = trees[i];
             if (tree.GetRoot() is not CompilationUnitSyntax cu)
                 continue;
             List<MethodDeclarationSyntax>? candidates = null;
@@ -3212,10 +3211,9 @@ internal static class CudaMarkedMethodTranspiler
 
     private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attribute)
     {
-        var attributes = symbol.GetAttributes();
-        for (var i = 0; i < attributes.Length; i++)
+        foreach (var attr in symbol.GetAttributes())
         {
-            if (SymbolEqualityComparer.Default.Equals(attributes[i].AttributeClass, attribute))
+            if (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attribute))
                 return true;
         }
         return false;

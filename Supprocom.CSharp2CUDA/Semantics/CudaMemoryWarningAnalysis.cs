@@ -1373,8 +1373,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                     ReportDangling(target, location, state);
                 break;
             case ILocalReferenceOperation localRef when state.TryGetPointsTo(localRef.Local, out var existing):
-                foreach (var target in existing)
-                    ReportDangling(target, location, state);
+                foreach (var pointedTarget in existing)
+                    ReportDangling(pointedTarget, location, state);
                 break;
             case IConditionalOperation conditional:
                 ReportLocalTargetsAsDangling(conditional.WhenTrue, location, state);

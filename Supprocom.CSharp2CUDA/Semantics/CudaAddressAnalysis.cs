@@ -103,9 +103,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         var built = new (IMethodSymbol? Declared, ControlFlowGraph? Graph)[work.Count];
         Parallel.For(0, work.Count, index =>
             built[index] = BuildRootGraph(work[index].Member, work[index].Model));
-        for (var index = 0; index < built.Length; index++)
+        foreach (var (declared, root) in built)
         {
-            var (declared, root) = built[index];
             if (root is null)
                 continue;
             if (declared is not null)
@@ -2689,8 +2688,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 return;
             }
             var hash = new HashCode();
-            for (var i = 0; i < entries.Length; i++)
-                hash.Add(entries[i]);
+            foreach (var entry in entries)
+                hash.Add(entry);
             hashCode = hash.ToHashCode();
         }
 

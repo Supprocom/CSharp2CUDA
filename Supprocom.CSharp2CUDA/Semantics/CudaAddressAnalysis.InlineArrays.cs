@@ -37,7 +37,7 @@ internal sealed partial class CudaAddressAnalysis
         {
             if (structure.InlineArrayLength > 0)
                 return true;
-            foreach (var field in structure.Fields)
+            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
             {
                 if (!field.Symbol.IsFixedSizeBuffer && field.InlineArrayLength > 0)
                     return true;

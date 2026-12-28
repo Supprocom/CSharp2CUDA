@@ -376,7 +376,7 @@ internal sealed partial class CudaOperationLowerer(
         return new CudaReturnStatementIr(expression, syntax.GetLocation());
     }
 
-    private CudaStatementIr LowerLocalDeclaration(LocalDeclarationStatementSyntax syntax)
+    private CudaStatementGroupIr LowerLocalDeclaration(LocalDeclarationStatementSyntax syntax)
     {
         if (plan.TryGetFixedLocalArray(syntax, out var fixedArray))
             return LowerFixedArray(syntax, fixedArray);
@@ -7198,9 +7198,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         var nonDefaultCount = 0;
         var inSourceOrder = true;
         var previousStart = int.MinValue;
-        for (var index = 0; index < arguments.Length; index++)
+        foreach (var argument in arguments)
         {
-            var argument = arguments[index];
             if (skipDefaultArguments && argument.ArgumentKind == ArgumentKind.DefaultValue)
                 continue;
             nonDefaultCount++;

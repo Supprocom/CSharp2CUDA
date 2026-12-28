@@ -35,7 +35,7 @@ internal sealed class CudaSourceNames
     // Internal names can then be used by another assembly.
     public bool HasFriendAssemblies { get; }
 
-    public IEnumerable<SimpleNameSyntax> Named(string name) =>
+    public IReadOnlyList<SimpleNameSyntax> Named(string name) =>
         byName.TryGetValue(name, out var entries) ? entries.Nodes : [];
 
     public ReadOnlySpan<SimpleNameSyntax> NamedSpan(string name)

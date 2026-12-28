@@ -858,15 +858,15 @@ internal sealed partial class CudaEmissionPlan
         var flags = cached.Flags;
         if (flags != CallPlanFlags.None)
         {
-            if ((flags & CallPlanFlags.UsesArrayViews) != 0)
+            if ((flags & CallPlanFlags.UsesArrayViews) != CallPlanFlags.None)
                 usesArrayViews = true;
-            if ((flags & CallPlanFlags.UsesAtomics) != 0)
+            if ((flags & CallPlanFlags.UsesAtomics) != CallPlanFlags.None)
                 usesAtomics = true;
-            if ((flags & CallPlanFlags.UsesReadOnly) != 0)
+            if ((flags & CallPlanFlags.UsesReadOnly) != CallPlanFlags.None)
                 usesReadOnly = true;
-            if ((flags & CallPlanFlags.UsesPointerComparison) != 0)
+            if ((flags & CallPlanFlags.UsesPointerComparison) != CallPlanFlags.None)
                 usesPointerComparison = true;
-            if ((flags & CallPlanFlags.UsesGlobalTimer) != 0)
+            if ((flags & CallPlanFlags.UsesGlobalTimer) != CallPlanFlags.None)
                 usesGlobalTimer = true;
         }
         if (cached.FtzPlan is { } ftzPlan)
@@ -2452,6 +2452,17 @@ internal sealed partial class CudaEmissionPlan
         if (function.IsClosureFunction)
             hasClosureFunctions = true;
 
+        RegisterFunctionIdentifiers(syntax, model, symbol, definitionSymbol, external, function.HasAsmAttribute);
+    }
+
+    private void RegisterFunctionIdentifiers(
+        CudaFunctionSource syntax,
+        SemanticModel model,
+        IMethodSymbol symbol,
+        IMethodSymbol definitionSymbol,
+        bool external,
+        bool hasAsmAttribute)
+    {
         var valueNames = new Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)>(StringComparer.Ordinal);
         var labelNames = new Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)>(StringComparer.Ordinal);
         foreach (var parameter in symbol.Parameters)
@@ -2464,8 +2475,8 @@ internal sealed partial class CudaEmissionPlan
             identifierNames[definitionSymbol.Parameters[parameter.Ordinal]] = parameterName;
         }
 
-        var collectedDesignations = !external && !function.HasAsmAttribute && syntax.Body is not null && !syntax.IsConstructor;
-        if (!external && !function.HasAsmAttribute && syntax.Body is not null)
+        var collectedDesignations = !external && !hasAsmAttribute && syntax.Body is not null && !syntax.IsConstructor;
+        if (!external && !hasAsmAttribute && syntax.Body is not null)
         {
             RegisterBodyDeclarations(syntax, model, valueNames, labelNames, collectedDesignations);
         }
@@ -4136,18 +4147,10 @@ internal sealed partial class CudaEmissionPlan
     private bool IsStorageHandleType(ITypeSymbol? type) =>
         type is IPointerTypeSymbol || IsArrayViewType(type);
 
-    private void AnalyzeCaptures(IEnumerable<CudaFunctionPlan> functions)
+    private void CollectDirectCaptures(
+        CudaFunctionPlan[] localFunctions,
+        Dictionary<CudaFunctionPlan, Dictionary<ISymbol, bool>> captures)
     {
-        if (!hasClosureFunctions)
-            return;
-        var localFunctions = functions.Where(static function =>
-            function.IsClosureFunction && !function.IsExternal).ToArray();
-        if (localFunctions.Length == 0)
-            return;
-        var captures = localFunctions.ToDictionary(
-            static function => function,
-            static _ => new Dictionary<ISymbol, bool>(SymbolEqualityComparer.Default));
-
         foreach (var localFunction in localFunctions)
         {
             var operations = localFunction.Syntax.GetBodyOperations(localFunction.Model);
@@ -4180,6 +4183,21 @@ internal sealed partial class CudaEmissionPlan
                     captures[localFunction].Add(symbol, byReference);
             }
         }
+    }
+
+    private void AnalyzeCaptures(IEnumerable<CudaFunctionPlan> functions)
+    {
+        if (!hasClosureFunctions)
+            return;
+        var localFunctions = functions.Where(static function =>
+            function.IsClosureFunction && !function.IsExternal).ToArray();
+        if (localFunctions.Length == 0)
+            return;
+        var captures = localFunctions.ToDictionary(
+            static function => function,
+            static _ => new Dictionary<ISymbol, bool>(SymbolEqualityComparer.Default));
+
+        CollectDirectCaptures(localFunctions, captures);
 
         bool changed;
         do

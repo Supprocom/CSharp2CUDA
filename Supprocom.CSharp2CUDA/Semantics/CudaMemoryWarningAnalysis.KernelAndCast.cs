@@ -95,7 +95,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
         List<ILocalSymbol> referencedLocals,
         ILocalSymbol target)
     {
-        foreach (var source in CollectionsMarshal.AsSpan(referencedLocals))
+        foreach (ref readonly var source in CollectionsMarshal.AsSpan(referencedLocals))
         {
             if (!dependents.TryGetValue(source, out var list))
             {
@@ -116,7 +116,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
             var current = worklist.Dequeue();
             if (!dependents.TryGetValue(current, out var targets))
                 continue;
-            foreach (var dependent in CollectionsMarshal.AsSpan(targets))
+            foreach (ref readonly var dependent in CollectionsMarshal.AsSpan(targets))
             {
                 if (varying.Add(dependent))
                     worklist.Enqueue(dependent);
