@@ -706,7 +706,8 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             return new CudaCallPlan(CudaCallKind.AsSpanView, "as_span");
         }
 
-        if (CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionsCall))
+        if (!CudaFunctionsMetadata.IsRefusedFunctionsCall(method) &&
+            CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionsCall))
         {
             if (functionsCall.Kind == CudaCallKind.FunctionsAtomicRefMethod ||
                 CudaFunctionsMetadata.IsAtomicTargetCall(functionsCall.Name))
@@ -6223,14 +6224,15 @@ string.Equals(method.Name, nameof(Cuda.DynamicSharedView), StringComparison.Ordi
         if (functionPlans.TryGetValue(target, out targetFunction!))
             return true;
 
+        if (CudaFunctionsMetadata.IsRefusedFunctionsCall(target))
+        {
+            ReportUnsupportedSyntax(invocation.Syntax);
+            return false;
+        }
+
         if (target.MethodKind is MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet &&
             CudaFunctionsMetadata.IsInFunctionsNamespace(target.ContainingType))
         {
-            if (CudaFunctionsMetadata.IsRefusedFunctionsCall(target))
-            {
-                ReportUnsupportedSyntax(invocation.Syntax);
-                return false;
-            }
             var callPath = BuildCallPath(caller.Symbol, target, parents);
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.MissingReachableBody,
