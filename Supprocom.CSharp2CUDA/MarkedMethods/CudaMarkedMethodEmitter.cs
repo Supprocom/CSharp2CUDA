@@ -53,6 +53,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     {
         if (context.UsesWait)
             builder.Append("#include <cooperative_groups.h>").Append(nl).Append(nl);
+        EmitFunctionsHeaders();
         if (context.Options.RequireExactMathOptions)
             builder.Append(NormalizeNewLines(FloatingPointConfigurationGuard)).Append(nl).Append(nl);
         builder.Append("static __device__ __forceinline__ long long csharp2cuda_thread() { return (long long)blockIdx.x * blockDim.x + threadIdx.x; }").Append(nl);
@@ -339,6 +340,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return $"{FormatType(arrType.ElementType)}*";
         if (type is IArrayTypeSymbol { Rank: 2 } arr2DType)
             return $"{FormatType(arr2DType.ElementType)}*";
+        if (TryFormatFunctionsType(type, out var funcType))
+            return funcType;
         if (type is INamedTypeSymbol clsNamed && context.ClassPlans.TryGetValue(clsNamed, out var clsPlan))
             return clsPlan.NeedsHeap ? $"{clsPlan.CudaName}*" : clsPlan.CudaName;
         if (type is INamedTypeSymbol named && context.StructNames.TryGetValue(named, out var structName))
@@ -1005,9 +1008,9 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case IsPatternExpressionSyntax isPattern:
                 return LowerIsPattern(isPattern, state, pre);
             case ObjectCreationExpressionSyntax creation:
-                return LowerUserObjectCreation(creation, state, pre);
+                return LowerObjectCreation(creation, state, pre);
             case ImplicitObjectCreationExpressionSyntax impCreation:
-                return LowerUserObjectCreation(impCreation, state, pre);
+                return LowerObjectCreation(impCreation, state, pre);
             case WithExpressionSyntax withExpr:
                 return LowerWithExpression(withExpr, state, pre);
             case ThisExpressionSyntax:
@@ -1056,6 +1059,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             var paramName = mapped?.Name ?? param.Name;
             return mapped?.Kind == MarkedParamKind.RefOrOutScalar ? $"(*{paramName})" : paramName;
         }
+        if (TryLowerFunctionsIdentifier(symbol, out var funcId))
+            return funcId;
         if (symbol is IFieldSymbol { IsStatic: true } field)
         {
             if (field.HasConstantValue)
@@ -1655,6 +1660,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private string LowerMemberAccess(MemberAccessExpressionSyntax member, EmitState state, List<string> pre)
     {
         var symbol = state.Method.Model.GetSymbolInfo(member).Symbol;
+        if (TryLowerFunctionsMemberAccess(member, symbol, state, pre, out var funcMember))
+            return funcMember;
         var memberName = member.Name.Identifier.ValueText;
         if (symbol is IFieldSymbol { IsStatic: true } staticField)
         {
@@ -1786,6 +1793,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return LowerInstanceCall(method, invocation, state, pre);
         if (context.Methods.TryGetValue(method, out var targetPlan))
             return LowerUserCall(targetPlan, invocation, state, pre);
+        if (TryLowerFunctionsInvocation(invocation, method, state, pre, out var funcCall))
+            return funcCall;
 
         context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "no emitter lowering exists for this call", "Call it outside the marked method");
         return "0";
