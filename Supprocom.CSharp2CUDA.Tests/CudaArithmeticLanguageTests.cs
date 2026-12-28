@@ -3,7 +3,6 @@ using Xunit;
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // Integer and floating-point arithmetic translation tests.
-// sizeof_long is still excluded because CudaCalls.@sizeof<CLong>() is not in dev yet (waiting on Functions Patch 1).
 public sealed class CudaArithmeticLanguageTests
 {
     internal static readonly string[] CaseNames =
