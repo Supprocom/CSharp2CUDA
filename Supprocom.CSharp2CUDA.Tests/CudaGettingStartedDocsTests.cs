@@ -7,6 +7,7 @@ public sealed class CudaGettingStartedDocsTests
 {
     private const string GlobalExample = """
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         internal static unsafe class HelloCuda
         {
@@ -19,13 +20,14 @@ public sealed class CudaGettingStartedDocsTests
             [CudaGlobal(Name = "hello_kernel")]
             private static void Kernel(int* output)
             {
-                output[Cuda.ThreadIdx.X] = Add(Cuda.ThreadIdx.X, 1);
+                output[(int)threadIdx.x] = Add((int)threadIdx.x, 1);
             }
         }
         """;
 
     private const string MarkedClassExample = """
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA("cuda/HelloCuda.cu")]
         internal static unsafe class HelloCuda
@@ -33,7 +35,7 @@ public sealed class CudaGettingStartedDocsTests
             [CudaGlobal(Name = "hello_kernel")]
             private static void Kernel(int* output)
             {
-                output[Cuda.ThreadIdx.X] = Cuda.ThreadIdx.X + 1;
+                output[(int)threadIdx.x] = (int)threadIdx.x + 1;
             }
         }
         """;
@@ -64,7 +66,6 @@ public sealed class CudaGettingStartedDocsTests
         var options = new CudaTranspilationOptions
         {
             EmitLineDirectives = false,
-            NewLine = "\n",
             TranspileAttributedClassesOnly = attributedOnly
         };
         var result = attributedOnly

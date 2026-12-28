@@ -140,6 +140,7 @@ public sealed class CudaFormComparisonTests
     private const string Frame = """
         using System;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         {{top}}
 
@@ -153,7 +154,7 @@ public sealed class CudaFormComparisonTests
             [CudaGlobal(Name = "k")]
             private static void K(int* input, int* output, int n)
             {
-                int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                int i = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
                 if (i < n) output[i] = F(input[i]);
             }
         }

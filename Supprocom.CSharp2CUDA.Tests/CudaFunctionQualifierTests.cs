@@ -6,8 +6,7 @@ public sealed class CudaFunctionQualifierTests
 {
     private static readonly CudaTranspilationOptions NoLineDirectives = new()
     {
-        EmitLineDirectives = false,
-        NewLine = "\n"
+        EmitLineDirectives = false
     };
 
     private static CudaTranspilationResult TranspileModule(string members, CudaTranspilationOptions? options = null) =>

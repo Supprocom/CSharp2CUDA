@@ -154,8 +154,7 @@ public sealed class CudaFunctionsLowererPerfRegressionTests
 
     private static readonly CudaTranspilationOptions Options = new()
     {
-        EmitLineDirectives = false,
-        NewLine = "\n"
+        EmitLineDirectives = false
     };
 
     [Fact]
