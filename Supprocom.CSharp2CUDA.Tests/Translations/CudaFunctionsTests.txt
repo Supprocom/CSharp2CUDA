@@ -128,7 +128,7 @@ public static unsafe class M
         CudaCalls.__stcg(ref data[1], v);
         CudaCalls.__stcs(ref data[2], v);
         CudaCalls.__stwt(ref data[3], v);
-        f[0] = CudaFloat.__fadd_rn(1f, 2f) + CudaFloatFtz.__fadd_rn(3f, 4f);
+        f[0] = CudaFloat.__fadd_rn(1f, 2f) + CudaFloat.__fadd_rn(3f, 4f);
         if (v < 0) CudaCalls.__trap();
     }
 }

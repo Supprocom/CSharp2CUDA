@@ -635,19 +635,23 @@ public sealed class CudaFunctionsPatch3To5Tests
     }
 
     [Fact]
-    public void TexturesSurfacesBlockCompressedAndSparseDriverCallsWork()
+    public void TexturesAndSurfacesDeviceCallsAndEnumConstantsWork()
     {
         var result = TranspileModule("""
             [TranspileToCUDA]
-            public static unsafe class TextureSparseModule
+            public static unsafe class TextureSurfaceModule
             {
                 [CudaGlobal(Name = "k")]
-                public static void K(float* output, cudaTextureObject_t tex, cudaSurfaceObject_t surf)
+                public static void K(
+                    float* output,
+                    cudaTextureObject_t tex,
+                    cudaSurfaceObject_t surf,
+                    cudaChannelFormatKind* kindOut,
+                    CUarraySparseSubresourceType* sparseOut)
                 {
-                    cudaTextureObject_t created;
-                    _ = CudaCalls.cudaCreateTextureObject(out created, cudaChannelFormatKind.cudaChannelFormatKindSignedBlockCompressed4);
-                    _ = CudaCalls.cuMemMapArrayAsync(CUarraySparseSubresourceType.CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL);
-                    output[0] = CudaCalls.tex2D(tex, 0.5f, 0.5f) + CudaCalls.surf2Dread(surf, 0, 0) + CudaCalls.tex2D(created, 0f, 0f);
+                    kindOut[0] = cudaChannelFormatKind.cudaChannelFormatKindSignedBlockCompressed4;
+                    sparseOut[0] = CUarraySparseSubresourceType.CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL;
+                    output[0] = CudaCalls.tex2D(tex, 0.5f, 0.5f) + CudaCalls.surf2Dread(surf, 0, 0);
                 }
             }
             """);
@@ -655,7 +659,53 @@ public sealed class CudaFunctionsPatch3To5Tests
         Assert.Contains("#include <cuda.h>", result.Source, StringComparison.Ordinal);
         Assert.Contains("cudaChannelFormatKindSignedBlockCompressed4", result.Source, StringComparison.Ordinal);
         Assert.Contains("CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuMemMapArrayAsync(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("tex2D(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("surf2Dread(", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HostOnlyTextureDriverAndTensorMapApisAreRefusedInDeviceCode()
+    {
+        var texCreate = TranspileModule("""
+            [TranspileToCUDA]
+            public static class HostTexCreateModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K()
+                {
+                    cudaTextureObject_t created;
+                    _ = CudaCalls.cudaCreateTextureObject(out created, cudaChannelFormatKind.cudaChannelFormatKindSignedBlockCompressed4);
+                }
+            }
+            """);
+        CudaTestCompiler.AssertRefused(texCreate, "CS2CUDA005");
+
+        var sparseMap = TranspileModule("""
+            [TranspileToCUDA]
+            public static class HostSparseMapModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K()
+                {
+                    _ = CudaCalls.cuMemMapArrayAsync(CUarraySparseSubresourceType.CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL);
+                }
+            }
+            """);
+        CudaTestCompiler.AssertRefused(sparseMap, "CS2CUDA005");
+
+        var tmaEncode = TranspileModule("""
+            [TranspileToCUDA]
+            public static class HostTensorMapEncodeModule
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K()
+                {
+                    CUtensorMap map;
+                    _ = CudaCalls.cuTensorMapEncodeTiled(out map, CUtensorMapDataType.CU_TENSOR_MAP_DATA_TYPE_FLOAT32);
+                }
+            }
+            """);
+        CudaTestCompiler.AssertRefused(tmaEncode, "CS2CUDA005");
     }
 
     [Fact]
@@ -801,7 +851,7 @@ public sealed class CudaFunctionsPatch3To5Tests
             public static unsafe class SyncTmaPtxModule
             {
                 [CudaGlobal(Name = "k")]
-                public static void K(void* dst, void* src, nuint bytes, ref __mbarrier_t mbar, ref CudaBarrier bar)
+                public static void K(void* dst, void* src, nuint bytes, in CUtensorMap map, ref __mbarrier_t mbar, ref CudaBarrier bar)
                 {
                     CudaCalls.__mbarrier_init(ref mbar, 1u);
                     long maxBar = CudaBarrier.max();
@@ -815,8 +865,6 @@ public sealed class CudaFunctionsPatch3To5Tests
                     var pipe = CudaCalls.make_pipeline();
                     CudaCalls.memcpy_async(dst, src, align, ref pipe);
                     CudaCalls.memcpy_async(dst, src, new aligned_size_t(16, bytes), ref pipe);
-                    CUtensorMap map;
-                    _ = CudaCalls.cuTensorMapEncodeTiled(out map, CUtensorMapDataType.CU_TENSOR_MAP_DATA_TYPE_FLOAT32);
                     CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 0, ref bar);
                     CudaCalls.fence_proxy_async_shared_cta();
                     CudaCalls.fence_proxy_async();
