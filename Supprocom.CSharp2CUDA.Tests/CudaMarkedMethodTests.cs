@@ -569,11 +569,12 @@ public sealed class CudaMarkedMethodTests
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
             [TranspileToCUDA]
             public static class ClassUnit
             {
                 [CudaGlobal]
-                public static unsafe void K(int* r) { r[Cuda.ThreadIdx.X] = 1; }
+                public static unsafe void K(int* r) { r[(int)threadIdx.x] = 1; }
             }
             public static class MethodUnit
             {

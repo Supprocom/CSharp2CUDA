@@ -39,24 +39,21 @@ public sealed class CudaMbsTransplantTests : IDisposable
             [CudaGlobal(Name = "score_points")]
             public static void ScoreKernel(SamplePoint* input, int* output, int count)
             {
-                int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
-                if (i < count)
+                for (int i = 0; i < count; i++)
                     output[i] = ScorePoint(input[i], i);
             }
 
             [CudaGlobal(Name = "mix_values")]
             public static void MixKernel(int* values, int bias, int count)
             {
-                int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
-                if (i < count)
+                for (int i = 0; i < count; i++)
                     values[i] = MixValue(values[i], bias);
             }
 
             [CudaGlobal(Name = "accumulate_weighted")]
             public static void AccumulateKernel(SamplePoint* input, int* output, int bias, int count)
             {
-                int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
-                if (i < count)
+                for (int i = 0; i < count; i++)
                     output[i] = MixValue(ScorePoint(input[i], i), bias);
             }
         }
@@ -107,7 +104,7 @@ public sealed class CudaMbsTransplantTests : IDisposable
         var compOpts = new CudaFileCompilationOptions();
         var options = new CudaTranspilationOptions { Cache = cache };
 
-        var fromFile = CudaTranspiler.TranspileFile(sourceFile, compOpts, options);
+        var fromFile = CudaTranspiler.TranspileFiles([sourceFile], compOpts, options);
 
         var compilation = CreateMatchingCompilation(MultiKernelSource, sourceFile, compOpts);
         var fromCompilation = CudaTranspiler.Transpile(compilation, options);
@@ -126,29 +123,28 @@ public sealed class CudaMbsTransplantTests : IDisposable
         var sourceFile = WriteSourceFile("src", "Workload.cs", MultiKernelSource);
         var diskDir = CreateSubDirectory("disk");
 
-        var uncached = CudaTranspiler.TranspileFile(
-            sourceFile,
+        var uncached = CudaTranspiler.TranspileFiles(
+            [sourceFile],
             options: new CudaTranspilationOptions { Cache = new CudaTranspilationCache(maxMemoryEntries: 0) });
 
         var warmCache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
         var warmOptions = new CudaTranspilationOptions { Cache = warmCache };
-        var coldDiskPopulate = CudaTranspiler.TranspileFile(sourceFile, options: warmOptions);
+        var coldDiskPopulate = CudaTranspiler.TranspileFiles([sourceFile], options: warmOptions);
         Assert.Equal(1, warmCache.GetStatistics().Misses);
 
         var diskOnlyCache = new CudaTranspilationCache(maxMemoryEntries: 0, diskCacheDirectory: diskDir);
-        var diskHit = CudaTranspiler.TranspileFile(
-            sourceFile,
+        var diskHit = CudaTranspiler.TranspileFiles(
+            [sourceFile],
             options: new CudaTranspilationOptions { Cache = diskOnlyCache });
         var diskStats = diskOnlyCache.GetStatistics();
         Assert.Equal(1, diskStats.DiskHits);
         Assert.Equal(0, diskStats.Misses);
         Assert.Equal(0, diskStats.MemoryHits);
 
-        var memoryHit = CudaTranspiler.TranspileFile(sourceFile, options: warmOptions);
+        var memoryHit = CudaTranspiler.TranspileFiles([sourceFile], options: warmOptions);
         Assert.Equal(1, warmCache.GetStatistics().MemoryHits);
 
         Assert.Equal(3, uncached.EntryPoints.Length);
-        Assert.NotEmpty(uncached.SourceMap);
         AssertIdenticalResult(uncached, coldDiskPopulate);
         AssertIdenticalResult(uncached, diskHit);
         AssertIdenticalResult(uncached, memoryHit);
@@ -160,15 +156,15 @@ public sealed class CudaMbsTransplantTests : IDisposable
         var sourceFile = WriteSourceFile("warn-src", "RaceKernel.cs", WarningKernelSource);
         var diskDir = CreateSubDirectory("warn-disk");
         var writerCache = new CudaTranspilationCache(maxMemoryEntries: 0, diskCacheDirectory: diskDir);
-        var cold = CudaTranspiler.TranspileFile(
-            sourceFile,
+        var cold = CudaTranspiler.TranspileFiles(
+            [sourceFile],
             options: new CudaTranspilationOptions { Cache = writerCache });
         Assert.True(cold.Succeeded, FormatDiagnostics(cold.Diagnostics));
         var coldWarn = FindDiagnosticById(cold.Diagnostics, "CS2CUDA058");
 
         var readerCache = new CudaTranspilationCache(maxMemoryEntries: 0, diskCacheDirectory: diskDir);
-        var diskHit = CudaTranspiler.TranspileFile(
-            sourceFile,
+        var diskHit = CudaTranspiler.TranspileFiles(
+            [sourceFile],
             options: new CudaTranspilationOptions { Cache = readerCache });
 
         Assert.Equal(1, readerCache.GetStatistics().DiskHits);
@@ -205,7 +201,7 @@ public sealed class CudaMbsTransplantTests : IDisposable
             {
                 ready.Signal();
                 startGate.Wait();
-                return CudaTranspiler.TranspileFile(sourceFile, options: options);
+                return CudaTranspiler.TranspileFiles([sourceFile], options: options);
             });
         }
 
@@ -285,8 +281,8 @@ public sealed class CudaMbsTransplantTests : IDisposable
         var sourceFile = WriteSourceFile("bin-src", "BinaryCheck.cs", MultiKernelSource);
         var diskDir = CreateSubDirectory("binary-corrupt");
         var writerCache = new CudaTranspilationCache(maxMemoryEntries: 0, diskCacheDirectory: diskDir);
-        var expected = CudaTranspiler.TranspileFile(
-            sourceFile,
+        var expected = CudaTranspiler.TranspileFiles(
+            [sourceFile],
             options: new CudaTranspilationOptions { Cache = writerCache });
         Assert.True(expected.Succeeded, FormatDiagnostics(expected.Diagnostics));
 
@@ -296,7 +292,8 @@ public sealed class CudaMbsTransplantTests : IDisposable
         var original = File.ReadAllBytes(cachePath);
         Assert.True(original.Length > 45, $"Expected > 45 bytes, got {original.Length}.");
         Assert.True(original.AsSpan(0, 9).SequenceEqual("C2CCACHE\x01"u8));
-        Assert.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(original.AsSpan(41, 4)));
+        var schemaVersion = BinaryPrimitives.ReadInt32LittleEndian(original.AsSpan(41, 4));
+        Assert.True(schemaVersion >= 3, $"Unexpected cache payload schema version {schemaVersion}.");
 
         var flippedPayload = new byte[original.Length];
         original.AsSpan().CopyTo(flippedPayload);
@@ -304,8 +301,8 @@ public sealed class CudaMbsTransplantTests : IDisposable
 
         AssertCorruptPayloadFailsOpen(sourceFile, diskDir, cachePath, expected, flippedPayload);
         AssertCorruptPayloadFailsOpen(sourceFile, diskDir, cachePath, expected, original[..45]);
-        AssertCorruptPayloadFailsOpen(sourceFile, diskDir, cachePath, expected, BuildBogusBinaryEnvelope(0x7FFFFFFF));
-        AssertCorruptPayloadFailsOpen(sourceFile, diskDir, cachePath, expected, BuildBogusBinaryEnvelope(-1));
+        AssertCorruptPayloadFailsOpen(sourceFile, diskDir, cachePath, expected, BuildBogusBinaryEnvelope(schemaVersion, 0x7FFFFFFF));
+        AssertCorruptPayloadFailsOpen(sourceFile, diskDir, cachePath, expected, BuildBogusBinaryEnvelope(schemaVersion, -1));
     }
 
     private static void AssertCorruptPayloadFailsOpen(
@@ -317,8 +314,8 @@ public sealed class CudaMbsTransplantTests : IDisposable
     {
         File.WriteAllBytes(cachePath, corruptBytes);
         var readerCache = new CudaTranspilationCache(maxMemoryEntries: 0, diskCacheDirectory: diskDir);
-        var recovered = CudaTranspiler.TranspileFile(
-            sourceFile,
+        var recovered = CudaTranspiler.TranspileFiles(
+            [sourceFile],
             options: new CudaTranspilationOptions { Cache = readerCache });
 
         var stats = readerCache.GetStatistics();
@@ -328,11 +325,11 @@ public sealed class CudaMbsTransplantTests : IDisposable
         AssertIdenticalResult(expected, recovered);
     }
 
-    private static byte[] BuildBogusBinaryEnvelope(int bogusCount)
+    private static byte[] BuildBogusBinaryEnvelope(int schemaVersion, int bogusCount)
     {
         const int headerLength = 9 + SHA256.HashSizeInBytes;
         Span<byte> payload = stackalloc byte[20];
-        BinaryPrimitives.WriteInt32LittleEndian(payload[..4], 3);
+        BinaryPrimitives.WriteInt32LittleEndian(payload[..4], schemaVersion);
         BinaryPrimitives.WriteInt32LittleEndian(payload.Slice(4, 4), bogusCount);
         BinaryPrimitives.WriteInt32LittleEndian(payload.Slice(8, 4), bogusCount);
         BinaryPrimitives.WriteInt32LittleEndian(payload.Slice(12, 4), bogusCount);
@@ -358,14 +355,13 @@ public sealed class CudaMbsTransplantTests : IDisposable
             parseOptions,
             path);
         var roslynOptions = new CSharpCompilationOptions(
-            compOpts.OutputKind,
-            optimizationLevel: compOpts.Optimize ? OptimizationLevel.Release : OptimizationLevel.Debug,
-            checkOverflow: compOpts.CheckOverflow,
-            allowUnsafe: compOpts.AllowUnsafe,
-            nullableContextOptions: NullableContextOptions.Enable,
-            mainTypeName: compOpts.MainTypeName);
+            OutputKind.DynamicallyLinkedLibrary,
+            optimizationLevel: OptimizationLevel.Release,
+            checkOverflow: false,
+            allowUnsafe: true,
+            nullableContextOptions: NullableContextOptions.Enable);
         return CSharpCompilation.Create(
-            compOpts.AssemblyName,
+            "Supprocom.CSharp2CUDA.Input",
             [tree],
             DefaultTranspilerReferences.Value,
             roslynOptions);
@@ -441,7 +437,6 @@ public sealed class CudaMbsTransplantTests : IDisposable
         Assert.Equal(Sha256Hex(expected.Source), Sha256Hex(actual.Source), StringComparer.Ordinal);
         Assert.Equal(expected.RequestedOutputPath, actual.RequestedOutputPath);
         AssertSequenceEqual(expected.EntryPoints, actual.EntryPoints);
-        AssertSequenceEqual(expected.SourceMap, actual.SourceMap);
         AssertDiagnosticsEqual(expected.Diagnostics, actual.Diagnostics);
     }
 

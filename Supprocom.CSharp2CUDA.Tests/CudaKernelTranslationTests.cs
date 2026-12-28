@@ -57,6 +57,7 @@ public sealed class CudaKernelTranslationTests
     private const string IntegrationSource = """
         using System;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         internal readonly record struct PortableScore(int Value)
         {
@@ -122,9 +123,9 @@ public sealed class CudaKernelTranslationTests
 
         internal static class ParameterViewAlgorithm
         {
-            public static int Update(int[] values, int replacement)
+            public static int Update(Span<int> values, int replacement)
             {
-                Span<int> all = values.AsSpan();
+                Span<int> all = values;
                 Span<int> middle = all[1..^1];
                 middle.Fill(replacement);
                 Span<int> destination = all[..middle.Length];
@@ -186,13 +187,13 @@ public sealed class CudaKernelTranslationTests
             [CudaGlobal(Name = "fixed_shared")]
             private static void FixedShared(int* output)
             {
-                int lane = Cuda.ThreadIdx.X;
-                int sharedTotal = Cuda.Shared<int>();
-                int* sharedValues = Cuda.SharedArray<int>(8);
+                int lane = (int)threadIdx.x;
+                ref int sharedTotal = ref shared<int>("shared_total");
+                Span<int> sharedValues = sharedArray<int>("shared_values", 8);
                 sharedValues[lane] = lane + 1;
                 if (lane == 0)
                     sharedTotal = 0;
-                Cuda.SyncThreads();
+                __syncthreads();
                 if (lane == 0)
                 {
                     for (int index = 0; index < 8; index++)
@@ -204,13 +205,12 @@ public sealed class CudaKernelTranslationTests
             [CudaGlobal(Name = "dynamic_shared")]
             private static void DynamicShared(double* output)
             {
-                int lane = Cuda.ThreadIdx.X;
-                byte* storage = Cuda.DynamicSharedBytes(8);
-                double* doubles = Cuda.DynamicSharedView<double>(storage, 0UL);
-                int* integers = Cuda.DynamicSharedView<int>(storage, 16UL);
+                int lane = (int)threadIdx.x;
+                Span<double> doubles = sharedDynamic<double>();
+                Span<int> integers = sharedDynamic<int>();
                 doubles[lane] = lane + 0.5;
                 integers[lane] = lane * 2;
-                Cuda.SyncThreads();
+                __syncthreads();
                 if (lane == 0)
                 {
                     double doubleTotal = 0.0;
@@ -232,58 +232,58 @@ public sealed class CudaKernelTranslationTests
                 long* signed64,
                 ulong* unsigned64)
             {
-                int lane = Cuda.ThreadIdx.X;
-                Cuda.AtomicAdd(ref signed32[0], 1);
-                Cuda.AtomicExchange(ref signed32[1], 7);
-                Cuda.AtomicCompareExchange(ref signed32[2], 0, 9);
-                Cuda.AtomicXor(ref signed32[3], 1);
-                Cuda.AtomicMin(ref signed32[4], lane);
+                int lane = (int)threadIdx.x;
+                atomicAdd(ref signed32[0], 1);
+                atomicExch(ref signed32[1], 7);
+                atomicCAS(ref signed32[2], 0, 9);
+                atomicXor(ref signed32[3], 1);
+                atomicMin(ref signed32[4], lane);
 
-                Cuda.AtomicAdd(ref unsigned32[0], 1u);
-                Cuda.AtomicExchange(ref unsigned32[1], 7u);
-                Cuda.AtomicCompareExchange(ref unsigned32[2], 0u, 9u);
-                Cuda.AtomicXor(ref unsigned32[3], 1u);
-                Cuda.AtomicMin(ref unsigned32[4], (uint)lane);
+                atomicAdd(ref unsigned32[0], 1u);
+                atomicExch(ref unsigned32[1], 7u);
+                atomicCAS(ref unsigned32[2], 0u, 9u);
+                atomicXor(ref unsigned32[3], 1u);
+                atomicMin(ref unsigned32[4], (uint)lane);
 
-                Cuda.AtomicAdd(ref signed64[0], 1L);
-                Cuda.AtomicExchange(ref signed64[1], 7L);
-                Cuda.AtomicCompareExchange(ref signed64[2], 0L, 9L);
-                Cuda.AtomicXor(ref signed64[3], 1L);
-                Cuda.AtomicMin(ref signed64[4], (long)lane);
+                atomicAdd(ref *(ulong*)&signed64[0], 1UL);
+                atomicExch(ref *(ulong*)&signed64[1], 7UL);
+                atomicCAS(ref *(ulong*)&signed64[2], 0UL, 9UL);
+                atomicXor(ref *(ulong*)&signed64[3], 1UL);
+                atomicMin(ref signed64[4], (long)lane);
 
-                Cuda.AtomicAdd(ref unsigned64[0], 1UL);
-                Cuda.AtomicExchange(ref unsigned64[1], 7UL);
-                Cuda.AtomicCompareExchange(ref unsigned64[2], 0UL, 9UL);
-                Cuda.AtomicXor(ref unsigned64[3], 1UL);
-                Cuda.AtomicMin(ref unsigned64[4], (ulong)(uint)lane);
+                atomicAdd(ref unsigned64[0], 1UL);
+                atomicExch(ref unsigned64[1], 7UL);
+                atomicCAS(ref unsigned64[2], 0UL, 9UL);
+                atomicXor(ref unsigned64[3], 1UL);
+                atomicMin(ref unsigned64[4], (ulong)(uint)lane);
             }
 
             [CudaGlobal(Name = "device_checkpoint")]
             private static void DeviceCheckpoint(int* output)
             {
                 output[0] = 42;
-                Cuda.ThreadFence();
+                __threadfence();
                 output[1] = 1;
-                Cuda.NanoSleep(32u);
+                __nanosleep(32u);
             }
 
             [CudaGlobal(Name = "system_checkpoint")]
             private static void SystemCheckpoint(int* output)
             {
                 output[0] = 84;
-                Cuda.ThreadFenceSystem();
+                __threadfence_system();
                 output[1] = 1;
-                Cuda.NanoSleep(32u);
+                __nanosleep(32u);
             }
 
             [CudaGlobal(Name = "partial_warp")]
             private static void PartialWarp(int* output)
             {
-                int lane = Cuda.ThreadIdx.X;
+                int lane = (int)threadIdx.x;
                 if (lane < 16)
                 {
-                    Cuda.SyncWarp(0x0000ffffu);
-                    output[lane] = Cuda.ShuffleDownSync(
+                    __syncwarp(0x0000ffffu);
+                    output[lane] = __shfl_down_sync(
                         0x0000ffffu,
                         lane + 1,
                         1u,
@@ -302,29 +302,27 @@ public sealed class CudaKernelTranslationTests
                 double third,
                 double* output)
             {
-                output[0] = Cuda.DoubleAddRoundNearest(left, right);
-                output[1] = Cuda.DoubleSubtractRoundNearest(left, right);
-                output[2] = Cuda.DoubleMultiplyRoundNearest(left, right);
-                output[3] = Cuda.DoubleDivideRoundNearest(left, right);
-                output[4] = Cuda.DoubleAddRoundNearest(
-                    Cuda.DoubleMultiplyRoundNearest(left, right),
-                    third);
+                output[0] = left + right;
+                output[1] = left - right;
+                output[2] = left * right;
+                output[3] = left / right;
+                output[4] = (left * right) + third;
             }
 
             [CudaGlobal(Name = "named_math")]
             private static void NamedMath(double value, double* output)
             {
-                output[0] = Cuda.Log1p(value);
-                output[1] = Cuda.Sqrt(value);
-                output[2] = Cuda.Exp(value);
-                output[3] = Cuda.Pow(value, 3.0);
-                output[4] = Cuda.NaN();
+                output[0] = log1p(value);
+                output[1] = Math.Sqrt(value);
+                output[2] = exp(value);
+                output[3] = pow(value, 3.0);
+                output[4] = double.NaN;
             }
 
             [CudaGlobal(Name = "constant_array")]
             private static void ConstantArray(int* output)
             {
-                int lane = Cuda.ThreadIdx.X;
+                int lane = (int)threadIdx.x;
                 if (lane < 3)
                     output[lane] = ConstantValues[lane];
             }
@@ -343,21 +341,23 @@ public sealed class CudaKernelTranslationTests
                 int* output)
             {
                 output[0] = ParameterViewAlgorithm.Update(
-                    Cuda.Array(values, count),
+                    new Span<int>(values, count),
                     replacement);
             }
 
             [CudaGlobal(Name = "parameter_range_copy")]
             private static void ParameterRangeCopy(int* values, int count, int* output)
             {
-                output[0] = ParameterViewAlgorithm.CopyAndMutate(
-                    Cuda.Array(values, count));
+                Span<int> span = new Span<int>(values, count);
+                int[] copy = [span[0], span[1], span[2], span[3]];
+                output[0] = ParameterViewAlgorithm.CopyAndMutate(copy);
             }
 
             [CudaGlobal(Name = "closure_view_captures")]
             private static void ClosureViewCaptures(int* values, int count, int* output)
             {
-                int[] view = Cuda.Array(values, count);
+                Span<int> span = new Span<int>(values, count);
+                int[] view = [span[0], span[1], span[2], span[3]];
                 output[0] = CapturedViewAlgorithm.Update(view);
                 output[1] = CapturedViewAlgorithm.ReadOnly(view);
             }
