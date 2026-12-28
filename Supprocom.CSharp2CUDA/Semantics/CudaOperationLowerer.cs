@@ -7211,15 +7211,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return $"({MaterializeAddress(container with { Prefix = [] }, prefix).Code})->{packed.Name}";
     }
 
-    private static CudaValueIr ApplyConversion(CudaValueIr value, string? typeName) =>
-        typeName is null
-            ? value
-            : value with
-            {
-                Code = $"(({typeName})({value.Code}))",
-                IsSimple = false
-            };
-
     private static CudaExpressionIr ValueExpression(CudaValueIr value) => new([], value);
 
     private static CudaExpressionIr ReferenceExpression(
@@ -7857,9 +7848,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         BinaryOperatorKind.GreaterThanOrEqual => ">=",
         _ => throw new InvalidOperationException($"Unknown binary operator '{kind}'.")
     };
-
-    private static string GetCompoundOperator(BinaryOperatorKind kind) =>
-        GetBinaryOperator(kind) + "=";
 
     private static string GetUnaryOperator(UnaryOperatorKind kind) => kind switch
     {

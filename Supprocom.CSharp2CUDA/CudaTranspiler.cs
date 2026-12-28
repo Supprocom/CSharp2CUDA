@@ -268,8 +268,8 @@ public static class CudaTranspiler
         return new CudaTranspilationResult(
             result.Source,
             result.Diagnostics.Add(warning),
-            result.EntryPoints,
-            result.RequestedOutputPath);
+            requestedOutputPath: result.RequestedOutputPath,
+            entryPoints: result.EntryPoints);
     }
 
     private static CudaTranspilationResult TranspileUncached(
@@ -336,8 +336,8 @@ public static class CudaTranspiler
         return new CudaTranspilationResult(
             failed ? string.Empty : emission.Source,
             completedDiagnostics,
-            failed ? [] : emission.EntryPoints,
-            selection.RequestedOutputPath);
+            requestedOutputPath: selection.RequestedOutputPath,
+            entryPoints: failed ? [] : emission.EntryPoints);
     }
 
     private static CudaTranspilationResult? TryHandleMarkedMethods(

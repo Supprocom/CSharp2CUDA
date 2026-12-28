@@ -17,15 +17,6 @@ public sealed class CudaTranspilationResult
         EntryPoints = entryPoints.IsDefault ? [] : entryPoints;
     }
 
-    internal CudaTranspilationResult(
-        string source,
-        ImmutableArray<Diagnostic> diagnostics,
-        ImmutableArray<CudaEntryPoint> entryPoints,
-        string? requestedOutputPath = null)
-        : this(source, diagnostics, requestedOutputPath, entryPoints)
-    {
-    }
-
     public string Source { get; }
     public ImmutableArray<Diagnostic> Diagnostics { get; }
     public ImmutableArray<CudaEntryPoint> EntryPoints { get; }

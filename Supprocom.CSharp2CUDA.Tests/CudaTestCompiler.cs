@@ -7,7 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
-#pragma warning disable IDE0161 // This file declares both the test compiler helper and the internal Functions stub for compiled fixtures.
+#pragma warning disable IDE0161 // This file declares both the test compiler helper and the Functions stub for compiled fixtures.
 namespace Supprocom.CSharp2CUDA.Tests
 {
     internal static class CudaTestCompiler
@@ -194,17 +194,22 @@ namespace Supprocom.CSharp2CUDA.Tests
         {
             var references = new Dictionary<string, MetadataReference>(
                 StringComparer.OrdinalIgnoreCase);
-            var testAssemblyPath = typeof(CudaTestCompiler).Assembly.Location;
+            var testAssemblyPath = Path.GetFullPath(typeof(CudaTestCompiler).Assembly.Location);
+            var testAssemblyFileName = Path.GetFileName(testAssemblyPath);
             if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedAssemblies)
             {
                 foreach (var path in trustedAssemblies.Split(Path.PathSeparator))
                 {
-                    if (!string.Equals(path, testAssemblyPath, StringComparison.OrdinalIgnoreCase))
-                        references[path] = MetadataReference.CreateFromFile(path);
+                    var fullPath = Path.GetFullPath(path);
+                    if (!string.Equals(fullPath, testAssemblyPath, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(Path.GetFileName(fullPath), testAssemblyFileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        references[fullPath] = MetadataReference.CreateFromFile(fullPath);
+                    }
                 }
             }
 
-            var assemblyPath = typeof(Cuda).Assembly.Location;
+            var assemblyPath = Path.GetFullPath(typeof(Cuda).Assembly.Location);
             references[assemblyPath] = MetadataReference.CreateFromFile(assemblyPath);
             return references.Values.ToImmutableArray();
         }
@@ -243,7 +248,7 @@ namespace Supprocom.CSharp2CUDA.Tests
     }
 }
 
-#pragma warning disable CS8981, CA1018, CA1019, CA1024, CA1034, CA1707, CA1711, CA1720, CA1801, CA1811, CA1812, CA1815, CA1822, IDE0051, IDE0060, IDE0130, IDE1006, MA0008, MA0048, RCS1163, RCS1213 // Test-only Functions stub mirroring Supprocom.CSharp2CUDA.Functions CUDA names for compiled fixtures.
+#pragma warning disable CS8981, CA1004, CA1018, CA1019, CA1024, CA1026, CA1034, CA1045, CA1051, CA1062, CA1515, CA1707, CA1711, CA1716, CA1720, CA1801, CA1811, CA1812, CA1815, CA1822, IDE0051, IDE0060, IDE0130, IDE1006, MA0008, MA0048, RCS1163, RCS1213 // Test-only Functions stub mirroring Supprocom.CSharp2CUDA.Functions CUDA names for compiled fixtures.
 namespace Supprocom.CSharp2CUDA.Functions
 {
     [AttributeUsage(AttributeTargets.All)]
@@ -254,7 +259,7 @@ namespace Supprocom.CSharp2CUDA.Functions
 
     [CudaName("uint3")]
     [StructLayout(LayoutKind.Sequential)]
-    internal struct uint3
+    public struct uint3
     {
         public uint x;
         public uint y;
@@ -270,7 +275,7 @@ namespace Supprocom.CSharp2CUDA.Functions
 
     [CudaName("dim3")]
     [StructLayout(LayoutKind.Sequential)]
-    internal struct dim3
+    public struct dim3
     {
         public uint x;
         public uint y;
@@ -284,7 +289,7 @@ namespace Supprocom.CSharp2CUDA.Functions
         }
     }
 
-    internal static unsafe class CudaCalls
+    public static unsafe class CudaCalls
     {
         [CudaName("threadIdx")] public static uint3 threadIdx => default;
         [CudaName("blockIdx")] public static uint3 blockIdx => default;
@@ -327,5 +332,5 @@ namespace Supprocom.CSharp2CUDA.Functions
         [CudaName("atomicXor")] public static ulong atomicXor(ref ulong address, ulong val) => address;
     }
 }
-#pragma warning restore CS8981, CA1018, CA1019, CA1024, CA1034, CA1707, CA1711, CA1720, CA1801, CA1811, CA1812, CA1815, CA1822, IDE0051, IDE0060, IDE0130, IDE1006, MA0008, MA0048, RCS1163, RCS1213
+#pragma warning restore CS8981, CA1004, CA1018, CA1019, CA1024, CA1026, CA1034, CA1045, CA1051, CA1062, CA1515, CA1707, CA1711, CA1716, CA1720, CA1801, CA1811, CA1812, CA1815, CA1822, IDE0051, IDE0060, IDE0130, IDE1006, MA0008, MA0048, RCS1163, RCS1213
 #pragma warning restore IDE0161
