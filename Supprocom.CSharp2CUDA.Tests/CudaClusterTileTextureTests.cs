@@ -140,8 +140,7 @@ public sealed class CudaClusterTileTextureTests
     [Fact]
     public void Row3Surf2DReadPreserves039EnumDefault()
     {
-        // Preserves published 0.3.9 behavior for omitted trailing optional arg (with enum [CudaName]);
-        // documented under "Not as ordered" against work order item 4 row 3.
+        // Preserves published 0.3.9 behavior for omitted trailing optional arg (with enum [CudaName]).
         var result = TranspileModule("[CudaGlobal(Name = \"k\")] public static void K(cudaSurfaceObject_t s, float* o) { CudaCalls.surf2Dread(out float d, s, 1, 2); o[0] = d; }");
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("float d;", result.Source, StringComparison.Ordinal);

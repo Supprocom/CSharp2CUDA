@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch4Tests
+public sealed class CudaMarkedMethodClassesAndRecordsTests
 {
     [Fact]
     public void RuntimeSized1DAnd2DArraysAllocateInMemoryWithBoundsAndOverflowChecks()

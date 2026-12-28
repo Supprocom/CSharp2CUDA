@@ -734,12 +734,12 @@ internal static class CudaMarkedMethodTranspiler
                 current.UsesError = true;
                 break;
             default:
-                InspectPatch4Node(node, current, context);
+                InspectObjectAndTypeNode(node, current, context);
                 break;
         }
     }
 
-    private static void InspectPatch4Node(IOperation node, MarkedMethodPlan current, MarkedContext context)
+    private static void InspectObjectAndTypeNode(IOperation node, MarkedMethodPlan current, MarkedContext context)
     {
         switch (node)
         {

@@ -6,8 +6,8 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Phase 2 bonus bug fixes and exhaustive edge-case coverage for newly lowered language features.
-public sealed class CudaPhase2BonusLanguageTests
+// Exhaustive edge-case coverage for lowered C# language features.
+public sealed class CudaLanguageFeatureCoverageTests
 {
     private static CudaTranspilationResult Transpile(string body, bool allowUnsafe = false)
     {

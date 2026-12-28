@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodSlice2BTests
+public sealed class CudaMarkedMethodParallelLoopTests
 {
     [Fact]
     public void VectorScaleEmitsThreadStridedParallelLoop()

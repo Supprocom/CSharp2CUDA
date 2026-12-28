@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch3Tests
+public sealed class CudaMarkedMethodExactSumAndArrayTests
 {
     [Fact]
     public void Cs2Cuda062DescriptorMatchesExactMetadataAndMessage()

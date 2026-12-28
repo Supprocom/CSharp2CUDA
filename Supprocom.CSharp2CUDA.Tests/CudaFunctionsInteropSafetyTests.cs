@@ -3,7 +3,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaPartFFaultsTests
+public sealed class CudaFunctionsInteropSafetyTests
 {
     private const string FunctionsStubs = """
         using System;

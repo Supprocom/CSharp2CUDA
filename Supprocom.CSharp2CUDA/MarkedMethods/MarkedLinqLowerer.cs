@@ -211,7 +211,7 @@ internal static class MarkedLinqLowerer
             "ToDictionary" or "ToHashSet" or "Union" or "UnionBy" or
             "Intersect" or "IntersectBy" or "Except" or "ExceptBy" or "ToLookup";
 
-    public static bool CanHandOffToPatch3ExactSum(LinqChainPlan plan) =>
+    public static bool CanHandOffToExactSum(LinqChainPlan plan) =>
         plan.Terminal.Kind is LinqTerminalKind.Sum or LinqTerminalKind.Average &&
         plan.Terminal.InputElementType.SpecialType is SpecialType.System_Double or SpecialType.System_Single &&
         plan.Source.Kind == LinqSourceKind.Sequence &&

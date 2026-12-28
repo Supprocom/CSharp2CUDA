@@ -7,7 +7,7 @@ using static Supprocom.CSharp2CUDA.BclSources.BclSourceCatalog;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch6DictionaryAndBclTests
+public sealed class CudaMarkedMethodDictionaryAndBclTests
 {
     private static readonly string[] AllRefusedMathMethods =
     [

@@ -221,8 +221,7 @@ public sealed class CudaFunctionsNameTests
     [Fact]
     public void Row16OptionalDefaultPreserves039DefaultEmission()
     {
-        // Preserves published 0.3.9 behavior tested by CudaFunctionsTests.OptionalParametersEmitDefaultValues;
-        // documented under "Not as ordered" against work order item 2 rule 9.
+        // Preserves published 0.3.9 behavior tested by CudaFunctionsTests.OptionalParametersEmitDefaultValues.
         var result = Transpile("a[0] = CudaCalls.f(a[1]);");
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
