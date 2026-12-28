@@ -89,3 +89,129 @@ Supprocom.CSharp2CUDA.CudaTranspilationCache.CudaTranspilationCache(int maxMemor
 static Supprocom.CSharp2CUDA.CudaTranspilationCache.Default.get -> Supprocom.CSharp2CUDA.CudaTranspilationCache!
 Supprocom.CSharp2CUDA.CudaTranspilationCache.GetStatistics() -> Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics!
 Supprocom.CSharp2CUDA.CudaTranspilationCache.ClearMemory() -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaDimension
+*REMOVED*Supprocom.CSharp2CUDA.CudaDimension.CudaDimension() -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaDimension.X.get -> int
+*REMOVED*Supprocom.CSharp2CUDA.CudaDimension.Y.get -> int
+*REMOVED*Supprocom.CSharp2CUDA.CudaDimension.Z.get -> int
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.AllowUnsafe.get -> bool
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.AllowUnsafe.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.AssemblyName.get -> string!
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.AssemblyName.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.CheckOverflow.get -> bool
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.CheckOverflow.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.LanguageVersion.get -> string!
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.LanguageVersion.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.MainTypeName.get -> string?
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.MainTypeName.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.Nullable.get -> string!
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.Nullable.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.Optimize.get -> bool
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.Optimize.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.OutputKind.get -> Microsoft.CodeAnalysis.OutputKind
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.OutputKind.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.UseDefaultReferences.get -> bool
+*REMOVED*Supprocom.CSharp2CUDA.CudaFileCompilationOptions.UseDefaultReferences.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaInlineArrayAttribute
+*REMOVED*Supprocom.CSharp2CUDA.CudaInlineArrayAttribute.CudaInlineArrayAttribute(int length) -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaInlineArrayAttribute.Length.get -> int
+*REMOVED*Supprocom.CSharp2CUDA.CudaInt32
+*REMOVED*Supprocom.CSharp2CUDA.CudaInt32.CudaInt32() -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaInt32.Equals(Supprocom.CSharp2CUDA.CudaInt32 other) -> bool
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.<Clone>$() -> Supprocom.CSharp2CUDA.CudaSourceMapEntry!
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.CudaSourceMapEntry(string! SourcePath, int SourceLine, int GeneratedLine) -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.Deconstruct(out string! SourcePath, out int SourceLine, out int GeneratedLine) -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.Equals(Supprocom.CSharp2CUDA.CudaSourceMapEntry? other) -> bool
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.GeneratedLine.get -> int
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.GeneratedLine.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourceLine.get -> int
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourceLine.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourcePath.get -> string!
+*REMOVED*Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourcePath.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaTranspilationOptions.NewLine.get -> string!
+*REMOVED*Supprocom.CSharp2CUDA.CudaTranspilationOptions.NewLine.init -> void
+*REMOVED*Supprocom.CSharp2CUDA.CudaTranspilationResult.SourceMap.get -> System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaSourceMapEntry!>
+*REMOVED*override Supprocom.CSharp2CUDA.CudaInt32.Equals(object? instance) -> bool
+*REMOVED*override Supprocom.CSharp2CUDA.CudaInt32.GetHashCode() -> int
+*REMOVED*override Supprocom.CSharp2CUDA.CudaSourceMapEntry.Equals(object? obj) -> bool
+*REMOVED*override Supprocom.CSharp2CUDA.CudaSourceMapEntry.GetHashCode() -> int
+*REMOVED*override Supprocom.CSharp2CUDA.CudaSourceMapEntry.ToString() -> string!
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Array<T>(T* address, int length) -> T[]!
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicAdd(ref Supprocom.CSharp2CUDA.CudaInt32 location, int value) -> Supprocom.CSharp2CUDA.CudaInt32
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicAdd(ref int location, int value) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicAdd(ref long location, long value) -> long
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicAdd(ref uint location, uint value) -> uint
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicAdd(ref ulong location, ulong value) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicAdd<T>(ref T location, T value) -> T
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicCompareExchange(ref int location, int compare, int value) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicCompareExchange(ref long location, long compare, long value) -> long
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicCompareExchange(ref uint location, uint compare, uint value) -> uint
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicCompareExchange(ref ulong location, ulong compare, ulong value) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicCompareExchange<T>(ref T location, T compare, T value) -> T
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicExchange(ref Supprocom.CSharp2CUDA.CudaInt32 location, int value) -> Supprocom.CSharp2CUDA.CudaInt32
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicExchange(ref int location, int value) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicExchange(ref long location, long value) -> long
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicExchange(ref uint location, uint value) -> uint
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicExchange(ref ulong location, ulong value) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicExchange<T>(ref T location, T value) -> T
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicMin(ref int location, int value) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicMin(ref long location, long value) -> long
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicMin(ref uint location, uint value) -> uint
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicMin(ref ulong location, ulong value) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicMin<T>(ref T location, T value) -> T
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicXor(ref int location, int value) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicXor(ref long location, long value) -> long
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicXor(ref uint location, uint value) -> uint
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicXor(ref ulong location, ulong value) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.AtomicXor<T>(ref T location, T value) -> T
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.BlockDim.get -> Supprocom.CSharp2CUDA.CudaDimension
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.BlockIdx.get -> Supprocom.CSharp2CUDA.CudaDimension
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Bool(int value) -> bool
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.DoubleAddRoundNearest(double left, double right) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.DoubleDivideRoundNearest(double left, double right) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.DoubleMultiplyRoundNearest(double left, double right) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.DoubleSubtractRoundNearest(double left, double right) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.DynamicSharedBytes(int alignment) -> byte*
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.DynamicSharedView<T>(byte* storage, ulong elementOffset) -> T*
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Exp(double value) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.FloatingRemainder(double left, double right) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.GridDim.get -> Supprocom.CSharp2CUDA.CudaDimension
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Int(bool value) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Log(double value) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Log1p(double value) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.NaN() -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.NanoSleep(uint nanoseconds) -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.NearbyInteger(double value) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Pow(double value, double power) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.ReadOnly<T>(T* pointer) -> T*
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.ReadOnlyArray<T>(T* address, int length) -> T[]!
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Shared<T>() -> T
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.SharedArray<T>(int length) -> T*
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.ShuffleDownSync(uint mask, int value, uint delta, int width) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.SignBit(double value) -> bool
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Sqrt(double value) -> double
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.SyncThreads() -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.SyncWarp() -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.SyncWarp(uint mask) -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.ThreadFence() -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.ThreadFenceSystem() -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.ThreadIdx.get -> Supprocom.CSharp2CUDA.CudaDimension
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.Unsigned(long value) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileLoad(int* address) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileLoad(ulong* address) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileLoadInt32(byte* address, ulong byteOffset) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileLoadUInt64(byte* address, ulong byteOffset) -> ulong
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileStore(int* address, int value) -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileStore(ulong* address, ulong value) -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileStoreInt32(byte* address, ulong byteOffset, int value) -> void
+*REMOVED*static Supprocom.CSharp2CUDA.Cuda.VolatileStoreUInt64(byte* address, ulong byteOffset, ulong value) -> void
+*REMOVED*static Supprocom.CSharp2CUDA.CudaInt32.implicit operator Supprocom.CSharp2CUDA.CudaInt32(bool value) -> Supprocom.CSharp2CUDA.CudaInt32
+*REMOVED*static Supprocom.CSharp2CUDA.CudaInt32.implicit operator Supprocom.CSharp2CUDA.CudaInt32(int value) -> Supprocom.CSharp2CUDA.CudaInt32
+*REMOVED*static Supprocom.CSharp2CUDA.CudaInt32.implicit operator bool(Supprocom.CSharp2CUDA.CudaInt32 value) -> bool
+*REMOVED*static Supprocom.CSharp2CUDA.CudaInt32.implicit operator int(Supprocom.CSharp2CUDA.CudaInt32 value) -> int
+*REMOVED*static Supprocom.CSharp2CUDA.CudaInt32.operator !=(Supprocom.CSharp2CUDA.CudaInt32 left, Supprocom.CSharp2CUDA.CudaInt32 right) -> bool
+*REMOVED*static Supprocom.CSharp2CUDA.CudaInt32.operator ==(Supprocom.CSharp2CUDA.CudaInt32 left, Supprocom.CSharp2CUDA.CudaInt32 right) -> bool
+*REMOVED*static Supprocom.CSharp2CUDA.CudaSourceMapEntry.operator !=(Supprocom.CSharp2CUDA.CudaSourceMapEntry? left, Supprocom.CSharp2CUDA.CudaSourceMapEntry? right) -> bool
+*REMOVED*static Supprocom.CSharp2CUDA.CudaSourceMapEntry.operator ==(Supprocom.CSharp2CUDA.CudaSourceMapEntry? left, Supprocom.CSharp2CUDA.CudaSourceMapEntry? right) -> bool
+*REMOVED*static Supprocom.CSharp2CUDA.CudaTranspiler.TranspileFile(string! sourcePath, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
