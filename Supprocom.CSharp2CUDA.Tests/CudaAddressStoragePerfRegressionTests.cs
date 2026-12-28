@@ -77,7 +77,7 @@ public sealed class CudaAddressStoragePerfRegressionTests
     [Fact]
     public void DeepLoopsInlineArraysStructsAndLambdasProduceDeterministicOutput()
     {
-        var options = new CudaTranspilationOptions { EmitLineDirectives = false, NewLine = "\n" };
+        var options = new CudaTranspilationOptions { EmitLineDirectives = false };
         var first = CudaTestCompiler.Transpile(DeepSource, options);
         var second = CudaTestCompiler.Transpile(DeepSource, options);
 
@@ -179,8 +179,7 @@ public sealed class CudaAddressStoragePerfRegressionTests
 
         var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions
         {
-            EmitLineDirectives = false,
-            NewLine = "\n"
+            EmitLineDirectives = false
         });
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
         Assert.Contains("check_escape(", result.Source, StringComparison.Ordinal);

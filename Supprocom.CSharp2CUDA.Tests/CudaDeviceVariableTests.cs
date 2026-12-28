@@ -392,7 +392,8 @@ public sealed class CudaDeviceVariableTests
             """);
         CudaTestCompiler.AssertRefused(byRefResult, "CS2CUDA031");
 
-        var atomicScalarResult = TranspileModule("""
+        var atomicScalarResult = TranspileModule(
+            """
             public struct Item { public int x; }
 
             [CudaConstant]
@@ -401,12 +402,14 @@ public sealed class CudaDeviceVariableTests
             [CudaGlobal(Name = "k")]
             public static void K(int* o)
             {
-                o[0] = Cuda.AtomicAdd(ref C.x, 1);
+                o[0] = Supprocom.CSharp2CUDA.Functions.CudaCalls.atomicAdd(ref C.x, 1);
             }
-            """);
+            """,
+            AtomicStub);
         CudaTestCompiler.AssertRefused(atomicScalarResult, "CS2CUDA031");
 
-        var atomicArrayResult = TranspileModule("""
+        var atomicArrayResult = TranspileModule(
+            """
             public struct Item { public int x; }
 
             [CudaConstant(Length = 4)]
@@ -415,9 +418,10 @@ public sealed class CudaDeviceVariableTests
             [CudaGlobal(Name = "k")]
             public static void K(int* o)
             {
-                o[0] = Cuda.AtomicAdd(ref Arr[0].x, 1);
+                o[0] = Supprocom.CSharp2CUDA.Functions.CudaCalls.atomicAdd(ref Arr[0].x, 1);
             }
-            """);
+            """,
+            AtomicStub);
         CudaTestCompiler.AssertRefused(atomicArrayResult, "CS2CUDA031");
     }
 

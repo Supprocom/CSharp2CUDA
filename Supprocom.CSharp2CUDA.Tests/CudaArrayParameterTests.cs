@@ -9,7 +9,9 @@ public sealed class CudaArrayParameterTests
 
     private static string Module(string members, string field = "[CudaParameter] public static double[] Weights = [1.5, 2.5, 3.5];") =>
         $$"""
+        using System;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         namespace Demo;
 
@@ -172,10 +174,10 @@ public sealed class CudaArrayParameterTests
             [CudaGlobal]
             private static void Run(double* output)
             {
-                int* shared = Cuda.SharedArray<int>(Weights.Length);
+                Span<int> buf = sharedArray<int>("shared_buf", Weights.Length);
                 int* stack = stackalloc int[Weights.Length * 2 + 1];
-                shared[0] = stack[0];
-                output[0] = shared[0];
+                buf[0] = stack[0];
+                output[0] = buf[0];
             }
             """;
 
