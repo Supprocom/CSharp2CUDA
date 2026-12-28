@@ -199,7 +199,7 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
 
             Assert.Equal(first.AllLoops.Length, second.AllLoops.Length);
             Assert.Equal(first.NeedsCooperativeKernel, second.NeedsCooperativeKernel);
-            Assert.Equal(first.CrossLoopRewrites, second.CrossLoopRewrites);
+            AssertRewritesEqual(first.CrossLoopRewrites, second.CrossLoopRewrites);
 
             var index = 0;
             foreach (var expected in first.AllLoops)
@@ -212,9 +212,19 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
                 Assert.Equal(expected.DiagnosticKind, actual.DiagnosticKind);
                 Assert.Equal(expected.DiagnosticMessage, actual.DiagnosticMessage);
                 AssertKnownPatternsEqual(expected.KnownPatterns, actual.KnownPatterns);
-                Assert.Equal(expected.Rewrites, actual.Rewrites);
+                AssertRewritesEqual(expected.Rewrites, actual.Rewrites);
             }
         }
+    }
+
+    private static void AssertRewritesEqual(
+        ImmutableArray<CudaLoopRewriteMatch> expected,
+        ImmutableArray<CudaLoopRewriteMatch> actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        var index = 0;
+        foreach (var expectedItem in expected)
+            Assert.Equal(expectedItem, actual[index++]);
     }
 
     private static void AssertKnownPatternsEqual(

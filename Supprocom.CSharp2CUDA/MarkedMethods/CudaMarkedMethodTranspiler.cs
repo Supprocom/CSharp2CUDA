@@ -354,34 +354,34 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void AssignSingleMethodParameterNames(MarkedMethodPlan method, MarkedContext context)
     {
-            var reserved = new HashSet<string>(StringComparer.Ordinal)
-            {
-                "result", "result_length", "result_count", "error"
-            };
-            foreach (var field in method.TupleFields)
-                reserved.Add("result_" + field.Name);
-            foreach (var s in context.GetUsedStatics(method))
-            {
-                reserved.Add(s.CudaName);
-                reserved.Add(s.CudaName + "_length");
-            }
+        var reserved = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "result", "result_length", "result_count", "error"
+        };
+        foreach (var field in method.TupleFields)
+            reserved.Add("result_" + field.Name);
+        foreach (var s in context.GetUsedStatics(method))
+        {
+            reserved.Add(s.CudaName);
+            reserved.Add(s.CudaName + "_length");
+        }
 
-            var updated = ImmutableArray.CreateBuilder<MarkedParam>(method.Parameters.Length);
-            foreach (var p in method.Parameters)
-            {
-                var candidate = reserved.Contains(p.Name) ||
-                    p.Name.StartsWith("c2c_", StringComparison.Ordinal) ||
-                    p.Name.StartsWith("csharp2cuda_", StringComparison.Ordinal)
-                    ? $"param_{p.Name}"
-                    : p.Name;
-                var name = MakeUnique(candidate, reserved);
-                reserved.Add(name + "_length");
-                reserved.Add(name + "_count");
-                reserved.Add(name + "_rows");
-                reserved.Add(name + "_columns");
-                updated.Add(p with { Name = name });
-            }
-            method.Parameters = updated.MoveToImmutable();
+        var updated = ImmutableArray.CreateBuilder<MarkedParam>(method.Parameters.Length);
+        foreach (var p in method.Parameters)
+        {
+            var candidate = reserved.Contains(p.Name) ||
+                p.Name.StartsWith("c2c_", StringComparison.Ordinal) ||
+                p.Name.StartsWith("csharp2cuda_", StringComparison.Ordinal)
+                ? $"param_{p.Name}"
+                : p.Name;
+            var name = MakeUnique(candidate, reserved);
+            reserved.Add(name + "_length");
+            reserved.Add(name + "_count");
+            reserved.Add(name + "_rows");
+            reserved.Add(name + "_columns");
+            updated.Add(p with { Name = name });
+        }
+        method.Parameters = updated.MoveToImmutable();
     }
 
     private static void AssignEntryNames(MarkedContext context)

@@ -62,8 +62,9 @@ public sealed class CudaAddressStoragePerfRegressionTests
                 var (biasCopy, countCopy) = (h.Bias, n);
                 if (countCopy > 1)
                 {
-                    var diff = second - first;
+                    var diff = Unsafe.ByteOffset(ref h.Items[0], ref h.Items[2]);
                     first[0] = Accumulate(ref h, countCopy) + ov.AsInt + biasCopy + (int)diff;
+                    second[0] = first[0];
                 }
                 else
                 {

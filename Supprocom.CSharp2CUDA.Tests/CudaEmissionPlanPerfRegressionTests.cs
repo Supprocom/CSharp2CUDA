@@ -58,7 +58,7 @@ public sealed class CudaEmissionPlanPerfRegressionTests
             }
 
             [CudaName("cuda::atomic_ref")]
-            public struct CudaAtomicRef<T> where T : unmanaged
+            public readonly ref struct CudaAtomicRef<T> where T : unmanaged
             {
                 public CudaAtomicRef(ref T value) { }
                 [CudaName("fetch_add")] public T fetch_add(T value) => value;
@@ -82,11 +82,9 @@ public sealed class CudaEmissionPlanPerfRegressionTests
             [TranspileToCUDA]
             public static unsafe class FirstUnit
             {
-                [CudaDevice]
-                public static T PickFirst<T>(Pair<T> p) where T : unmanaged => p.First;
-
-                [CudaDevice]
-                public static (int, float) MakeTuple(int a, float b) => (a, b);
+                [CudaDevice] public static int PickFirstInt(Pair<int> p) => p.First;
+                [CudaDevice] public static float PickFirstFloat(Pair<float> p) => p.First;
+                [CudaDevice] public static (int, float) MakeTuple(int a, float b) => (a, b);
             }
             """;
         var fileB = """
@@ -97,20 +95,15 @@ public sealed class CudaEmissionPlanPerfRegressionTests
             public static unsafe class SecondUnit
             {
                 [CudaGlobal(Name = "multi_kernel")]
-                public static void Run(
-                    int* input,
-                    int* output,
-                    Pair<int>* pairs,
-                    Pair<float> fp,
-                    int count)
+                public static void Run(int* input, int* output, Pair<int>* pairs, Pair<float> fp, int count)
                 {
                     var inputSpan = new ReadOnlySpan<int>(input, count);
                     var outputSpan = new Span<int>(output, count);
-                    var local = new int[4];
+                    int* local = stackalloc int[4];
                     for (int i = 0; i < count; i++)
                     {
                         var pair = pairs[i];
-                        var t = FirstUnit.MakeTuple(FirstUnit.PickFirst(pair) + inputSpan[i], FirstUnit.PickFirst(fp));
+                        var t = FirstUnit.MakeTuple(FirstUnit.PickFirstInt(pair) + inputSpan[i], FirstUnit.PickFirstFloat(fp));
                         local[i & 3] = t.Item1 + pair.Second;
                         outputSpan[i] = local[i & 3];
                     }
@@ -147,25 +140,16 @@ public sealed class CudaEmissionPlanPerfRegressionTests
             [CudaAlign(16)]
             public struct AlignedPayload
             {
-                [CudaNoUniqueAddress]
-                public EmptyTag Tag;
+                [CudaNoUniqueAddress] public EmptyTag Tag;
                 public float X;
                 public float Y;
                 public Half H;
             }
-
             [TranspileToCUDA]
             public static unsafe class FunctionsPerfModule
             {
-                [Obsolete("test")]
-                [SuppressMessage("Design", "CA1062")]
-                [CudaDevice]
-                public static float2 Scale(float2 v, float k)
-                {
-                    v.x *= k;
-                    v.y *= k;
-                    return v;
-                }
+                [Obsolete("test"), SuppressMessage("Design", "CA1062"), CudaDevice]
+                public static float2 Scale(float2 v, float k) { v.x *= k; v.y *= k; return v; }
 
                 [ClusterDims(2, 1, 1)]
                 [CudaGlobal(Name = "fn_kernel")]

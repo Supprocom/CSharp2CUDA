@@ -587,7 +587,17 @@ public sealed class CudaMarkedMethodPatch5LambdasTests
         Assert.Contains("const int* roParam, int roParam_length", proto, StringComparison.Ordinal);
 
         var host = FindMethodPlan(context, "Process");
-        var call = emitter.EmitDelegateInvocationForTest(FindFirstNode<InvocationExpressionSyntax>(host.Syntax), host);
+        InvocationExpressionSyntax? invokeFn = null;
+        foreach (var node in host.Syntax.DescendantNodes().OfType<InvocationExpressionSyntax>())
+        {
+            if (node.Expression is IdentifierNameSyntax { Identifier.ValueText: "fn" })
+            {
+                invokeFn = node;
+                break;
+            }
+        }
+        Assert.NotNull(invokeFn);
+        var call = emitter.EmitDelegateInvocationForTest(invokeFn, host);
         Assert.Contains("&localList, roParam, roParam_length", call, StringComparison.Ordinal);
         Assert.DoesNotContain("&roParam", call, StringComparison.Ordinal);
     }

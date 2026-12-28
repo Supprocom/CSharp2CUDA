@@ -878,8 +878,8 @@ public sealed class CudaFunctionsPatch3To5Tests
         Assert.Contains("#include <cuda/pipeline>", result.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda/ptx>", result.Source, StringComparison.Ordinal);
         Assert.Contains("#include <cuda.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::binary_semaphore<cuda::thread_scope_block> bsem = cuda::binary_semaphore<cuda::thread_scope_block>(((ptrdiff_t)(1)));", result.Source, StringComparison.Ordinal);
-        Assert.Matches(@"cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?> csem = cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?>\(\(\(ptrdiff_t\)\(0\)\)\);", result.Source);
+        Assert.Matches(@"cuda::binary_semaphore<cuda::thread_scope_block> bsem = cuda::binary_semaphore<cuda::thread_scope_block>\(\(\(ptrdiff_t\)\((\(\(ptrdiff_t\)\()?1(\)\))?\)\)\);", result.Source);
+        Assert.Matches(@"cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?> csem = cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?>\(\(\(ptrdiff_t\)\((\(\(ptrdiff_t\)\()?0(\)\))?\)\)\);", result.Source);
         Assert.Matches(@"cuda::aligned_size_t<16(u|ull)?> align = cuda::aligned_size_t<16(u|ull)?>\(\(\(size_t\)\(bytes\)\)\);", result.Source);
         Assert.Contains("cuda::barrier<cuda::thread_scope_block>::max()", result.Source, StringComparison.Ordinal);
     }

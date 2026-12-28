@@ -264,7 +264,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
 
         var generatedComp = baseComp.WithOptions(
             baseComp.Options.WithSyntaxTreeOptionsProvider(
-                new TestSyntaxTreeOptionsProvider(GeneratedKind.Generated)));
+                new TestSyntaxTreeOptionsProvider(GeneratedKind.MarkedGenerated)));
         Assert.True(CudaTranspiler.Transpile(generatedComp, options).Succeeded);
         Assert.Equal(5, cache.GetStatistics().Misses);
     }
