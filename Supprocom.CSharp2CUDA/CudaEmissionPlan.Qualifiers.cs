@@ -27,6 +27,7 @@ internal sealed partial class CudaEmissionPlan
     private readonly Dictionary<IFieldSymbol, CudaDeviceVariablePlan> deviceVariablePlans =
         new(SymbolEqualityComparer.Default);
     private readonly List<CudaDeviceVariablePlan> pendingDeviceVariables = [];
+    private bool hasManagedVariables;
 
     public ImmutableArray<CudaDeviceVariablePlan> DeviceVariables { get; private set; } = [];
 
@@ -178,9 +179,8 @@ internal sealed partial class CudaEmissionPlan
         for (var owner = symbol.ContainingType; owner is not null; owner = owner.ContainingType)
             parts.Push(NormalizeIdentifierPart(owner.Name));
         var baseName = string.Join("_", parts);
-        var taken = identifierNames.Values.ToHashSet(StringComparer.Ordinal);
         var candidate = baseName;
-        for (var suffix = 2; taken.Contains(candidate); suffix++)
+        for (var suffix = 2; usedIdentifierNames.Contains(candidate); suffix++)
             candidate = $"{baseName}_{suffix.ToString(CultureInfo.InvariantCulture)}";
         return candidate;
     }
@@ -222,6 +222,8 @@ internal sealed partial class CudaEmissionPlan
         var plan = new CudaDeviceVariablePlan(syntax, variable, symbol, name, kind, string.Empty, literal);
         pendingDeviceVariables.Add(plan);
         deviceVariablePlans[symbol] = plan;
+        if (kind == CudaDeviceVariableKind.Managed)
+            hasManagedVariables = true;
     }
 
     private void RegisterDeviceArrayVariable(
@@ -285,6 +287,8 @@ internal sealed partial class CudaEmissionPlan
         var plan = new CudaDeviceVariablePlan(syntax, variable, symbol, name, kind, string.Empty, literal, arrayType.ElementType, length.Value);
         pendingDeviceVariables.Add(plan);
         deviceVariablePlans[symbol] = plan;
+        if (kind == CudaDeviceVariableKind.Managed)
+            hasManagedVariables = true;
     }
 
     private static bool TryFormatScalarInitializer(
@@ -450,7 +454,7 @@ internal sealed partial class CudaEmissionPlan
 
     private void ValidateManagedVariableAddresses()
     {
-        if (deviceVariablePlans.Count == 0)
+        if (!hasManagedVariables)
             return;
         foreach (var unit in Units)
             ValidateManagedAddressesInNode(unit.Syntax);
@@ -511,6 +515,8 @@ internal sealed partial class CudaEmissionPlan
 
     private void ValidateTileCrossKindCalls(List<CudaFunctionPlan> allFunctions)
     {
+        if (!hasTileFunctions)
+            return;
         foreach (ref readonly var caller in CollectionsMarshal.AsSpan(allFunctions))
         {
             if (caller.IsExternal || caller.HasAsmAttribute)
@@ -1028,21 +1034,21 @@ internal sealed partial class CudaEmissionPlan
     }
 
     private void ReportInvalidQualifier(CudaFunctionPlan function, string reason) =>
-        diagnostics.Add(Diagnostic.Create(
+        AddDiagnostic(Diagnostic.Create(
             CudaDiagnostics.InvalidQualifierOrLaunch,
             function.Syntax.Identifier.GetLocation(),
             function.Symbol.Name,
             reason));
 
     private void ReportInvalidAsm(CudaFunctionPlan function, string reason) =>
-        diagnostics.Add(Diagnostic.Create(
+        AddDiagnostic(Diagnostic.Create(
             CudaDiagnostics.InvalidAsmMethod,
             function.Syntax.Identifier.GetLocation(),
             function.Symbol.Name,
             reason));
 
     private void ReportInvalidDeviceVariable(SyntaxNode node, string name, string reason) =>
-        diagnostics.Add(Diagnostic.Create(
+        AddDiagnostic(Diagnostic.Create(
             CudaDiagnostics.InvalidDeviceVariable,
             node.GetLocation(),
             name,

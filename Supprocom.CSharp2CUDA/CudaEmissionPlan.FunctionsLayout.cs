@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -21,7 +22,7 @@ internal sealed partial class CudaEmissionPlan
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<ISymbol> noUniqueAddressFields =
         new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<IMethodSymbol, ImmutableArray<int>> templateParameterOrdinals =
+    private readonly ConcurrentDictionary<IMethodSymbol, ImmutableArray<int>> templateParameterOrdinals =
         new(SymbolEqualityComparer.Default);
 
     public bool TryGetFunctionsStructAlign(CudaStructPlan structure, out int bytes) =>
@@ -107,7 +108,7 @@ internal sealed partial class CudaEmissionPlan
             parameter.RefKind != RefKind.None ||
             !IsSupportedTemplateParameterType(parameter.Type))
         {
-            diagnostics.Add(Diagnostic.Create(
+            AddDiagnostic(Diagnostic.Create(
                 CudaDiagnostics.UnsupportedSyntax,
                 location,
                 $"CudaTemplateArgument {parameter.Name}"));
