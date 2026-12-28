@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Supprocom.CSharp2CUDA.LoopAnalysis;
+using Supprocom.CSharp2CUDA.Semantics;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
@@ -161,8 +162,201 @@ internal sealed class MarkedContext(
     public List<MarkedMethodPlan> EmittedSpecializations { get; } = [];
     public Dictionary<(IMethodSymbol Caller, string? SpecKey, InvocationExpressionSyntax Invocation), MarkedMethodPlan> CallTargets { get; } = [];
     public HashSet<INamedTypeSymbol> RecordEqualityTypes { get; } = new(SymbolEqualityComparer.Default);
+    public HashSet<string> FunctionsHeaders { get; } = new(StringComparer.Ordinal);
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
     public List<PendingCatch> PendingCatches { get; } = [];
+
+    public void RecordFunctionsTypeHeaders(ITypeSymbol? type)
+    {
+        if (type is null)
+            return;
+        if (type is IPointerTypeSymbol ptr)
+        {
+            RecordFunctionsTypeHeaders(ptr.PointedAtType);
+            return;
+        }
+        if (type is IArrayTypeSymbol arr)
+        {
+            RecordFunctionsTypeHeaders(arr.ElementType);
+            return;
+        }
+        if (CudaFunctionsMetadata.TryGetBuiltInTypeName(type, out var cudaName))
+            RecordFunctionsHeadersForTypeName(cudaName);
+        if (type is INamedTypeSymbol { IsGenericType: true } named)
+        {
+            foreach (var arg in named.TypeArguments)
+                RecordFunctionsTypeHeaders(arg);
+        }
+    }
+
+    public void RecordFunctionsCallHeaders(IMethodSymbol method, string cudaName)
+    {
+        RecordPrecisionAndLibraryHeaders(cudaName);
+        RecordNamespaceHeaders(cudaName);
+        RecordFunctionsTypeHeaders(method.ReturnType);
+        foreach (var parameter in method.Parameters)
+            RecordFunctionsTypeHeaders(parameter.Type);
+    }
+
+    public void RecordFunctionsHeadersForTypeName(string cudaName)
+    {
+        if (CudaFunctionsMetadata.IsHalfHeaderTypeName(cudaName))
+            FunctionsHeaders.Add("<cuda_fp16.h>");
+        else if (CudaFunctionsMetadata.IsBFloat16HeaderTypeName(cudaName))
+            FunctionsHeaders.Add("<cuda_bf16.h>");
+        else if (CudaFunctionsMetadata.IsComplexTypeName(cudaName))
+            RecordComplexTypeHeaders(cudaName);
+        else if (string.Equals(cudaName, "__float128", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<crt/device_fp128_functions.h>");
+        else if (string.Equals(cudaName, "__nv_saturation_t", StringComparison.Ordinal) ||
+                 cudaName.StartsWith("__nv_fp8", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp8.h>");
+        else if (cudaName.StartsWith("__nv_fp6", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp6.h>");
+        else if (cudaName.StartsWith("__nv_fp4", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp4.h>");
+        else if (cudaName is "__mbarrier_t" or "__mbarrier_token_t")
+            FunctionsHeaders.Add("<cuda_awbarrier_primitives.h>");
+        else if (IsDriverHeaderName(cudaName))
+            FunctionsHeaders.Add("<cuda.h>");
+        else
+            RecordNamespaceHeaders(cudaName);
+    }
+
+    private void RecordComplexTypeHeaders(string cudaName)
+    {
+        FunctionsHeaders.Add("<cuda/std/complex>");
+        if (string.Equals(cudaName, "cuda::std::complex<__half>", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp16.h>");
+        else if (string.Equals(cudaName, "cuda::std::complex<__nv_bfloat16>", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_bf16.h>");
+    }
+
+    private static bool IsDriverHeaderName(string cudaName) =>
+        cudaName is
+            "CUtensorMap" or "CUtensorMapDataType" or "CUtensorMapFloatOOBfill" or
+            "CUtensorMapInterleave" or "CUtensorMapL2promotion" or "CUtensorMapSwizzle" or
+            "CUarrayMapInfo" or "CUarraySparseSubresourceType" or
+            "CUmemHandleType" or "CUmemOperationType" or "CUresourcetype" or
+            "cuTensorMapEncodeTiled" or "cuMemMapArrayAsync" ||
+        cudaName.StartsWith("CU_TENSOR_MAP_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_ARRAY_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_MEM_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_RESOURCE_", StringComparison.Ordinal);
+
+    private void RecordPrecisionAndLibraryHeaders(string cudaName)
+    {
+        if (string.Equals(cudaName, "printf", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<stdio.h>");
+        else if (string.Equals(cudaName, "assert", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<assert.h>");
+        if (cudaName.Contains("fp8", StringComparison.Ordinal) ||
+            cudaName.Contains("e8m0", StringComparison.Ordinal) ||
+            cudaName.Contains("ue5m3", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp8.h>");
+        if (cudaName.Contains("fp6", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp6.h>");
+        if (cudaName.Contains("fp4", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp4.h>");
+        if (cudaName.Contains("bf16", StringComparison.Ordinal) ||
+            cudaName.Contains("bfloat16", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_bf16.h>");
+        if (cudaName.Contains("half", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_fp16.h>");
+        if (cudaName.StartsWith("__pipeline_", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_pipeline.h>");
+        if (cudaName.StartsWith("__mbarrier_", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda_awbarrier_primitives.h>");
+        if (CudaFunctionsMetadata.IsComplexHeaderFunction(cudaName))
+            FunctionsHeaders.Add("<cuComplex.h>");
+        if (IsDriverHeaderName(cudaName))
+            FunctionsHeaders.Add("<cuda.h>");
+        if (cudaName.StartsWith("__nv_fp128_", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<crt/device_fp128_functions.h>");
+    }
+
+    private void RecordNamespaceHeaders(string cudaName)
+    {
+        if (cudaName.StartsWith("cooperative_groups::", StringComparison.Ordinal))
+            RecordCooperativeGroupsHeaders(cudaName);
+        if (cudaName.StartsWith("cuda::barrier", StringComparison.Ordinal) ||
+            string.Equals(cudaName, "cuda::aligned_size_t", StringComparison.Ordinal) ||
+            string.Equals(cudaName, "cuda::memcpy_async", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::device::barrier_", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::device::experimental::cp_async_bulk_tensor_", StringComparison.Ordinal) ||
+            string.Equals(cudaName, "cuda::device::experimental::fence_proxy_async_shared_cta", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/barrier>");
+        if (cudaName.StartsWith("cuda::pipeline", StringComparison.Ordinal) ||
+            string.Equals(cudaName, "cuda::make_pipeline", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/pipeline>");
+        if (cudaName is "cuda::binary_semaphore" or "cuda::counting_semaphore")
+            FunctionsHeaders.Add("<cuda/semaphore>");
+        if (cudaName.StartsWith("cuda::ptx::", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/ptx>");
+        if (cudaName.StartsWith("cuda::device::warp_", StringComparison.Ordinal) ||
+            string.Equals(cudaName, "cuda::device::lane_mask", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/warp>");
+        if (string.Equals(cudaName, "cuda::atomic_thread_fence", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::thread_scope", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::std::memory_order", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/atomic>");
+        RecordStdAndMemoryHeaders(cudaName);
+    }
+
+    private void RecordStdAndMemoryHeaders(string cudaName)
+    {
+        if (cudaName.StartsWith("cuda::std::bit", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/std/bit>");
+        else if (string.Equals(cudaName, "cuda::std::assume_aligned", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/std/memory>");
+        else if (string.Equals(cudaName, "cuda::std::terminate", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<cuda/std/exception>");
+        else if (CudaFunctionsMetadata.IsStdComplexFunction(cudaName))
+            FunctionsHeaders.Add("<cuda/std/complex>");
+        if (cudaName.StartsWith("cuda::memory", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::device::address_space", StringComparison.Ordinal) ||
+            cudaName is "cuda::device::is_address_from" or "cuda::device::is_object_from")
+            FunctionsHeaders.Add("<cuda/memory>");
+        if (cudaName is "cuda::arch_traits" or "cuda::device::current_arch_traits")
+            FunctionsHeaders.Add("<cuda/devices>");
+        if (cudaName.StartsWith("cuda::tiles::", StringComparison.Ordinal))
+            FunctionsHeaders.Add("\"cuda_tile.h\"");
+        if (cudaName.StartsWith("nvcuda::wmma::", StringComparison.Ordinal))
+            FunctionsHeaders.Add("<mma.h>");
+    }
+
+    private void RecordCooperativeGroupsHeaders(string cudaName)
+    {
+        FunctionsHeaders.Add("<cooperative_groups.h>");
+        if (cudaName is
+            "cooperative_groups::reduce" or
+            "cooperative_groups::reduce_store_async" or
+            "cooperative_groups::reduce_update_async" or
+            "cooperative_groups::plus" or
+            "cooperative_groups::less" or
+            "cooperative_groups::greater" or
+            "cooperative_groups::bit_and" or
+            "cooperative_groups::bit_or" or
+            "cooperative_groups::bit_xor")
+        {
+            FunctionsHeaders.Add("<cooperative_groups/reduce.h>");
+        }
+        else if (cudaName is
+            "cooperative_groups::inclusive_scan" or
+            "cooperative_groups::exclusive_scan" or
+            "cooperative_groups::inclusive_scan_update" or
+            "cooperative_groups::exclusive_scan_update")
+        {
+            FunctionsHeaders.Add("<cooperative_groups/scan.h>");
+        }
+        else if (cudaName is
+            "cooperative_groups::memcpy_async" or
+            "cooperative_groups::wait" or
+            "cooperative_groups::wait_prior")
+        {
+            FunctionsHeaders.Add("<cooperative_groups/memcpy_async.h>");
+        }
+    }
 
     public string GetStructName(INamedTypeSymbol symbol) =>
         StructNames.TryGetValue(symbol, out var name) ? name : symbol.Name;
