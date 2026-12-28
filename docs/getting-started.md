@@ -9,7 +9,7 @@ Install the .NET 10 SDK. Use Visual Studio 2026 or the `dotnet` command when you
 
 You do not need the CUDA toolkit to translate C# source. You need a CUDA toolchain later when you compile and run the generated `.cu` file.
 
-Add the `Supprocom.CSharp2CUDA` package to a .NET 10 project.
+Add the `Supprocom.CSharp2CUDA` package to a .NET 10 project. Add `Supprocom.CSharp2CUDA.Functions` when kernels use CUDA built-ins such as `threadIdx`, `__syncthreads`, or `atomicAdd`.
 
 Add the package directly to each project that uses automatic build transpilation.
 
@@ -48,6 +48,7 @@ The file is ordinary C# source, and the editor checks it as C#.
 
 ```csharp
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class HelloCuda
 {
@@ -60,7 +61,7 @@ internal static unsafe class HelloCuda
     [CudaGlobal(Name = "hello_kernel")]
     private static void Kernel(int* output)
     {
-        output[Cuda.ThreadIdx.X] = Add(Cuda.ThreadIdx.X, 1);
+        output[(int)threadIdx.x] = Add((int)threadIdx.x, 1);
     }
 }
 ```
@@ -108,6 +109,7 @@ entry points, or directly on an ordinary static method:
 
 ```csharp
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA("cuda/HelloCuda.cu")]
 internal static unsafe class HelloCuda
@@ -115,7 +117,7 @@ internal static unsafe class HelloCuda
     [CudaGlobal(Name = "hello_kernel")]
     private static void Kernel(int* output)
     {
-        output[Cuda.ThreadIdx.X] = Cuda.ThreadIdx.X + 1;
+        output[(int)threadIdx.x] = (int)threadIdx.x + 1;
     }
 }
 ```
@@ -158,11 +160,11 @@ Their nonempty custom paths must match.
 
 ## Select files manually
 
-Use `TranspileFile` for one normal C# file.
-Use `TranspileFiles` when one CUDA module spans multiple files.
+Use `CudaTranspiler.TranspileFiles` to translate one or more C# files into a
+single CUDA module.
 
 ```csharp
-var result = CudaTranspiler.TranspileFile("HelloCuda.cs");
+var result = CudaTranspiler.TranspileFiles(["HelloCuda.cs"]);
 if (!result.Succeeded)
 {
     foreach (var diagnostic in result.Diagnostics)
@@ -176,24 +178,23 @@ The source is empty when an error diagnostic exists.
 `result.Diagnostics` contains Roslyn diagnostics and CSharp2CUDA diagnostics.
 Always inspect the diagnostics when translation fails.
 
-The manual file APIs select all top-level classes in the supplied files.
-They ignore class marker selection and output paths.
+`TranspileFiles` selects all top-level classes in the supplied files.
+It ignores class marker selection and output paths.
 
 ```csharp
 var module = CudaTranspiler.TranspileFiles(
     ["Kernel.cs", "DeviceFunctions.cs"]);
 ```
 
-Use `CudaFileCompilationOptions` when selected files need extra metadata
-references, preprocessor symbols, or compilation settings.
+Use `CudaFileCompilationOptions` when selected files need extra
+`MetadataReferencePaths` or `PreprocessorSymbols`.
 Manual APIs return source and never write an output file.
 
-Set `OutputKind` and `MainTypeName` when executable source needs those Roslyn compilation settings.
-
-Use `CudaTranspiler.Transpile(CSharpCompilation)` when another Roslyn-based tool
-already owns the selected syntax trees, references, and compilation options.
+Use `CudaTranspiler.Transpile(CSharpCompilation)` when you need custom Roslyn
+compilation settings, or when another Roslyn-based tool already owns the
+selected syntax trees, references, and compilation options.
 This overload includes source-generator trees that the compilation owner added.
-`TranspileFile` and `TranspileFiles` do not run project source generators.
+`TranspileFiles` does not run project source generators.
 
 ## Caching
 
@@ -210,8 +211,8 @@ var cache = new CudaTranspilationCache(
     maxMemoryEntries: 256,
     diskCacheDirectory: "obj/cuda-cache");
 
-var result = CudaTranspiler.TranspileFile(
-    "HelloCuda.cs",
+var result = CudaTranspiler.TranspileFiles(
+    ["HelloCuda.cs"],
     options: new CudaTranspilationOptions { Cache = cache });
 
 cache.ClearMemory();
@@ -257,74 +258,69 @@ The emitter writes struct forward declarations before struct definitions. It wri
 
 The `Add` method becomes a `__device__` function. The `Kernel` method becomes an `extern "C" __global__` function named `hello_kernel`.
 
-The assignment to `output[Cuda.ThreadIdx.X]` becomes a CUDA pointer write; `Cuda.ThreadIdx.X` becomes `threadIdx.x`.
+The assignment to `output[(int)threadIdx.x]` becomes a CUDA pointer write using `threadIdx.x`.
 
 The integer addition can become a call to a generated helper such as `csharp2cuda_i32_add`. The helper name is reserved and cannot be used by source identifiers.
 
 ## Use the CUDA bindings
 
-The `Cuda` type makes CUDA operations visible to the C# compiler. Dimension, barrier, and atomic members are translation markers, while conversion helpers also provide managed C# behavior.
+Use `Supprocom.CSharp2CUDA.Functions` (`using static Supprocom.CSharp2CUDA.Functions.CudaCalls;`)
+for CUDA built-in variables, barriers, warp operations, and atomics. Use
+`System.Threading.Volatile` for volatile memory accesses. `Cuda` provides
+`Cuda.GlobalTimer()`, `Cuda.Unroll()`, and `Cuda.AnyOrder()`.
 
-Use the dimension properties to read thread and grid coordinates.
-
-```csharp
-int thread = Cuda.ThreadIdx.X;
-int block = Cuda.BlockIdx.X;
-```
-
-Use `Cuda.SyncThreads` for a block barrier.
+Read thread and grid coordinates from `threadIdx`, `blockIdx`, `blockDim`, and `gridDim` (`uint` fields).
 
 ```csharp
-Cuda.SyncThreads();
+int thread = (int)threadIdx.x;
+int block = (int)blockIdx.x;
 ```
 
-Use a typed atomic method with a `ref` argument for an atomic memory operation.
+Use `__syncthreads()` for a block barrier.
 
 ```csharp
-Cuda.AtomicExchange(ref output->valid, 0);
+__syncthreads();
 ```
 
-Atomic add, exchange, compare-exchange, XOR, and minimum operations support `int`, `uint`, `long`, and `ulong` locations.
-
-Use `Cuda.ThreadFence` for device publication. Use `Cuda.ThreadFenceSystem` before a mapped host checkpoint becomes ready.
-
-Use volatile mapped-memory operations when a kernel polls host writes or publishes host-visible
-fields. The typed methods accept `int*` and `ulong*` addresses.
+Use CUDA atomic functions with a `ref` argument for atomic memory operations.
 
 ```csharp
-while (Cuda.VolatileLoad((int*)mapped) == 0)
-    Cuda.NanoSleep(128u);
-
-Cuda.VolatileStoreUInt64(mapped, 8UL, sequence);
-Cuda.ThreadFenceSystem();
-Cuda.VolatileStoreInt32(mapped, 0UL, 1);
+atomicExch(ref output->valid, 0);
 ```
 
-The byte-view offset counts bytes. These methods emit volatile accesses and do not replace
-polling loads with atomic reads.
+Atomic add, exchange, compare-exchange, XOR, and minimum operations are available through `atomicAdd`, `atomicExch`, `atomicCAS`, `atomicXor`, and `atomicMin`.
+
+Use `__threadfence()` for device publication. Use `__threadfence_system()` before a mapped host checkpoint becomes ready.
+
+Use `Volatile.Read` and `Volatile.Write` when a kernel polls host writes or publishes host-visible fields.
+
+```csharp
+while (Volatile.Read(ref *(int*)mapped) == 0)
+    __nanosleep(128u);
+
+Volatile.Write(ref *(ulong*)(mapped + 8), sequence);
+__threadfence_system();
+Volatile.Write(ref *(int*)mapped, 1);
+```
+
+These calls emit volatile accesses and do not replace polling loads with atomic reads.
 
 Use `Cuda.GlobalTimer()` when the device needs the CUDA global timer. It returns `ulong` and
 emits a direct `mov.u64` read from `%globaltimer`.
 
-Use `Cuda.SyncWarp` for warp synchronization. A supplied mask must be a nonzero compile-time `uint` value.
-
-`Cuda.ShuffleDownSync` accepts an `int` value, an unsigned delta, and an explicit width. The width must be a valid compile-time warp width.
+Use `__syncwarp()` or `__syncwarp(mask)` for warp synchronization. Use `__shfl_down_sync` for warp shuffle-down operations.
 
 ## Use shared and constant storage
 
-Use typed local initializers for shared storage inside a global function.
+Use `Supprocom.CSharp2CUDA.Functions` helpers for shared storage inside a global function.
 
 ```csharp
-int ready = Cuda.Shared<int>();
-int* lanes = Cuda.SharedArray<int>(8);
-byte* storage = Cuda.DynamicSharedBytes(8);
-double* totals = Cuda.DynamicSharedView<double>(storage, 0UL);
-int* counts = Cuda.DynamicSharedView<int>(storage, 16UL);
+ref int ready = ref shared<int>("ready_slot");
+Span<int> lanes = sharedArray<int>("lane_buf", 8);
+Span<double> totals = sharedDynamic<double>();
 ```
 
-`Cuda.SharedArray` requires a positive compile-time length. The dynamic storage alignment must be `1`, `2`, `4`, `8`, or `16`.
-
-The dynamic view offset counts elements of the requested type. In the example, the `int` view starts after eight `double` values.
+`sharedArray` requires a positive compile-time length, and the name passed to `shared` or `sharedArray` must not match a local variable or parameter name (`CS2CUDA010`). `sharedDynamic<T>()` exposes `extern __shared__` storage as a `Span<T>`.
 
 Mark a static read-only `int` array with `CudaConstantAttribute` for device constant storage.
 
@@ -339,47 +335,36 @@ Only read a device constant array. The CUDA holds the values of the initializer,
 
 These are reads: an element, `Length`, `foreach` by value, `in` and `ref readonly`, a `ReadOnlySpan<int>` or another read-only type, and the .NET methods that only read, such as `Array.IndexOf`. To give the array to code outside the project that takes an `int[]`, give it a copy.
 
-Use `CudaInlineArrayAttribute` on a structure pointer field for exact fixed CUDA storage.
+Use a C# `fixed` buffer field in an `unsafe struct` for exact fixed CUDA storage.
 
 ```csharp
-public struct EvolutionNode
+public unsafe struct EvolutionNode
 {
-    [CudaInlineArray(3)]
-    public int* operands;
+    public fixed int operands[3];
 }
 ```
 
-The generated CUDA field is `int operands[3]`. Primitive and user-structure element types
-support indexed reads, indexed writes, and pointer access. Pointer ordering
-operators (`<`, `<=`, `>`, `>=`) are supported for pointers into the same array. Comparing, subtracting, or
-ordering inline-array addresses is allowed only when both operands surely come
-from the same unchanged struct value; otherwise translation fails with
-`CS2CUDA005`.
-
-The user structure must be in the emitted module. The element cannot be `void`, another
-pointer, an enum, an external structure, or an unsupported managed type.
+The generated CUDA field is `int operands[3]`. C#'s `[InlineArray(n)]` is also
+supported and emits bounds-checked indexing. Pointer ordering operators
+(`<`, `<=`, `>`, `>=`) are supported for pointers into the same array. Comparing,
+subtracting, or ordering inline-array addresses is allowed only when both
+operands surely come from the same unchanged struct value; otherwise translation
+fails with `CS2CUDA005`.
 
 ## Use exact and named math
 
-Use the round-to-nearest double methods when each operation boundary must remain exact.
+Standard C# `+`, `-`, `*`, and `/` on `double` emit `__dadd_rn`, `__dsub_rn`,
+`__dmul_rn`, and `__ddiv_rn` so CUDA compilation cannot contract an operation
+boundary into one multiply-add operation.
 
 ```csharp
-double product = Cuda.DoubleMultiplyRoundNearest(left, right);
-double result = Cuda.DoubleAddRoundNearest(product, bias);
+double product = left * right;
+double result = product + bias;
 ```
 
-The generated source calls `__dmul_rn` and `__dadd_rn`. CUDA compilation cannot contract these calls into one multiply-add operation.
+Use standard C# for exact operations: `%` for floating-point remainder (`fmod`/`fmodf`), `Math.Sqrt` for square root, `Math.Round` for rounding, and `double.NaN` for NaN.
 
-Use `Cuda.Log`, `Cuda.Log1p`, `Cuda.Sqrt`, `Cuda.Exp`, `Cuda.Pow`, and `Cuda.NaN` for named
-CUDA math calls.
-
-`Math.Exp`, `Math.Log`, `Math.Pow`, `Math.Sin`, and the other `Math` and `MathF` functions whose CUDA results differ from C# in the last digits are refused with `CS2CUDA061`. The error names the CUDA function to use instead.
-
-`Cuda.Log` has `Math.Log` behavior during managed execution and emits direct CUDA `log`.
-
-Use `Cuda.Bool`, `Cuda.Int`, and `Cuda.Unsigned` when the generated expression needs an explicit C++ conversion.
-
-Use `Cuda.FloatingRemainder` instead of `%` for a floating-point remainder. The `%` operator is reserved for integral operands.
+`Math.Exp`, `Math.Log`, `Math.Pow`, `Math.Sin`, and the other `Math` and `MathF` functions whose CUDA results differ from C# in the last digits are refused with `CS2CUDA061`. The error names the CUDA function to use instead. Use `log`, `log1p`, `exp`, `pow`, and `signbit` from `Supprocom.CSharp2CUDA.Functions` when you want CUDA's math functions explicitly.
 
 ## Declare read-only data
 
@@ -396,11 +381,7 @@ private static double Sum([CudaReadOnly] double* values, int count)
 }
 ```
 
-Use `Cuda.ReadOnly(pointer)` when a local pointer expression must keep a deep read-only type.
-
-```csharp
-double* readOnlyValues = Cuda.ReadOnly(values);
-```
+Use `new ReadOnlySpan<T>(values, count)` for local bounded read-only views.
 
 The read-only contract is part of semantic validation. The transpiler rejects `CudaReadOnlyAttribute` on a non-pointer parameter.
 
