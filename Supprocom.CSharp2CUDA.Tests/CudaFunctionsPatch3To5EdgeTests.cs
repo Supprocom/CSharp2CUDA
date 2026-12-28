@@ -312,12 +312,12 @@ public sealed class CudaFunctionsPatch3To5EdgeTests
             """);
 
         AssertSucceeded(result);
-        Assert.Contains("#include <crt/device_fp128_functions.h>", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("#include <crt/device_fp128_functions.h>", result.Source, StringComparison.Ordinal);
         Assert.Contains("(-(a))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("++(neg)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(preInc)--", result.Source, StringComparison.Ordinal);
-        Assert.Contains("--(b)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(postDec)++", result.Source, StringComparison.Ordinal);
+        Assert.Contains("preInc = ++(*(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("))--;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("preDec = --(*(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("))++;", result.Source, StringComparison.Ordinal);
         Assert.Contains(") < (", result.Source, StringComparison.Ordinal);
         Assert.Contains(") <= (", result.Source, StringComparison.Ordinal);
         Assert.Contains(") > (", result.Source, StringComparison.Ordinal);
@@ -599,17 +599,17 @@ public sealed class CudaFunctionsPatch3To5EdgeTests
                     void* dst,
                     void* nextGlobal,
                     CUtensorMap map,
-                    ref CudaBarrier bar,
-                    ref __mbarrier_t mbar,
+                    CudaBarrier* bar,
+                    __mbarrier_t* mbar,
                     int* readyOut)
                 {
-                    CudaCalls.__mbarrier_init(ref mbar, 32u);
-                    __mbarrier_token_t token = CudaCalls.__mbarrier_arrive(ref mbar);
+                    CudaCalls.__mbarrier_init(ref *mbar, 32u);
+                    __mbarrier_token_t token = CudaCalls.__mbarrier_arrive(ref *mbar);
                     _ = token;
-                    bool done = CudaCalls.__mbarrier_try_wait_parity(ref mbar, 0u, 1000u);
+                    bool done = CudaCalls.__mbarrier_try_wait_parity(ref *mbar, 0u, 1000u);
                     CudaCalls.tensormap_replace_global_address(&map, nextGlobal);
                     CudaCalls.fence_proxy_async_shared_cta();
-                    CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 16, ref bar);
+                    CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 16, ref *bar);
                     readyOut[0] = done ? 1 : 0;
                 }
             }
@@ -633,15 +633,15 @@ public sealed class CudaFunctionsPatch3To5EdgeTests
     {
         var result = TranspileModule("""
             [TranspileToCUDA]
-            public static class BarrierCompletionModule
+            public static unsafe class BarrierCompletionModule
             {
                 [CudaDevice]
                 private static void OnComplete() { }
 
                 [CudaGlobal(Name = "bad_bar_init")]
-                public static void Run(ref CudaBarrier bar)
+                public static void Run(CudaBarrier* bar)
                 {
-                    bar.init(32, OnComplete);
+                    (*bar).init(32, OnComplete);
                 }
             }
             """);

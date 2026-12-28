@@ -389,8 +389,6 @@ internal static partial class CudaFunctionsMetadata
             plan.RequireBFloat16Header();
         else if (IsComplexTypeName(cudaName))
             CollectComplexTypeHeaders(cudaName, plan);
-        else if (string.Equals(cudaName, "__float128", StringComparison.Ordinal))
-            plan.RequireSystemHeader("<crt/device_fp128_functions.h>");
         else if (string.Equals(cudaName, "__nv_saturation_t", StringComparison.Ordinal) ||
             cudaName.StartsWith("__nv_fp8", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_fp8.h>");

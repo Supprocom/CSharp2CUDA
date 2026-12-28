@@ -243,7 +243,7 @@ public sealed class CudaFunctionsPatch3To5Tests
             public struct fragment<TUse, TShape, TElement, TLayout> { }
 
             [CudaName("cuda::tiles::extents")]
-            public struct extents { public extents(params int[] dims) { } }
+            public struct extents { public extents(int d0, int d1) { } }
 
             [CudaName("cuda::tiles::tile")]
             public struct tile<T, TShape>
@@ -851,9 +851,9 @@ public sealed class CudaFunctionsPatch3To5Tests
             public static unsafe class SyncTmaPtxModule
             {
                 [CudaGlobal(Name = "k")]
-                public static void K(void* dst, void* src, nuint bytes, in CUtensorMap map, ref __mbarrier_t mbar, ref CudaBarrier bar)
+                public static void K(void* dst, void* src, nuint bytes, in CUtensorMap map, __mbarrier_t* mbar, CudaBarrier* bar)
                 {
-                    CudaCalls.__mbarrier_init(ref mbar, 1u);
+                    CudaCalls.__mbarrier_init(ref *mbar, 1u);
                     long maxBar = CudaBarrier.max();
                     _ = maxBar;
                     var bsem = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
@@ -865,7 +865,7 @@ public sealed class CudaFunctionsPatch3To5Tests
                     var pipe = CudaCalls.make_pipeline();
                     CudaCalls.memcpy_async(dst, src, align, ref pipe);
                     CudaCalls.memcpy_async(dst, src, new aligned_size_t(16, bytes), ref pipe);
-                    CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 0, ref bar);
+                    CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 0, ref *bar);
                     CudaCalls.fence_proxy_async_shared_cta();
                     CudaCalls.fence_proxy_async();
                 }
