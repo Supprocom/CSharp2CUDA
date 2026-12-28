@@ -182,13 +182,15 @@ internal sealed partial class CudaOperationLowerer
             return LowerFunctionsStringArgument(operation, callName);
         if (parameterType.TypeKind == TypeKind.Delegate)
             return LowerFunctionsDelegateArgument(operation, prefix);
-        if (parameter.RefKind == RefKind.None &&
-            parameterType.TypeKind == TypeKind.Enum &&
-            operation.ConstantValue is { HasValue: true, Value: not null } enumConst &&
-            CudaFunctionsMetadata.TryGetEnumValueCudaName(parameterType, enumConst.Value, out var enumCudaName))
+        if (parameterType.TypeKind == TypeKind.Enum)
         {
             plan.RecordFunctionsTypeHeaders(parameterType);
-            return enumCudaName;
+            if (parameter.RefKind == RefKind.None &&
+                operation.ConstantValue is { HasValue: true, Value: not null } enumConst &&
+                CudaFunctionsMetadata.TryGetEnumValueCudaName(parameterType, enumConst.Value, out var enumCudaName))
+            {
+                return enumCudaName;
+            }
         }
         if (CudaFunctionsMetadata.IsTemplateConstructorType(parameterType))
             return LowerFunctionsTemplateConstructorArgument(operation, parameter, prefix);
@@ -464,6 +466,12 @@ internal sealed partial class CudaOperationLowerer
             return $"{cudaType}{{}}";
         }
         var literal = FormatConstant(parameter.ExplicitDefaultValue, parameterType);
+        if (parameterType.TypeKind == TypeKind.Enum &&
+            CudaFunctionsMetadata.TryGetBuiltInTypeName(parameterType, out _))
+        {
+            plan.RecordFunctionsTypeHeaders(parameterType);
+            return $"(({cudaType})({literal}))";
+        }
         return CudaFunctionsMetadata.IsScalarOrCLongCastType(parameterType)
             ? $"(({cudaType})({literal}))"
             : literal;
