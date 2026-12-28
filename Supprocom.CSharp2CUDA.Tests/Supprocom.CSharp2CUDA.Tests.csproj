@@ -23,6 +23,11 @@
     <ProjectReference Include="..\Supprocom.CSharp2CUDA\Supprocom.CSharp2CUDA.csproj" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(CSharp2CUDAPackageDirectory)' != ''">
+    <!-- PortabilityCorpus/Adapters/CorpusCudaAdapters.cs intentionally keeps single-thread output[0] fixtures locked by Translations/PortabilityCorpusTests.txt. -->
+    <NoWarn>$(NoWarn);CS2CUDA058</NoWarn>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(CSharp2CUDAPackageDirectory)' != ''">
     <PackageReference Include="Supprocom.CSharp2CUDA"
                       Version="[$(CSharp2CUDAPackageVersion)]" />
