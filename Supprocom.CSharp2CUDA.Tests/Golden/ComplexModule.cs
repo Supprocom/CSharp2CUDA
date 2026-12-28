@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class ComplexModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class ComplexModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -186,26 +187,26 @@ internal static unsafe class ComplexModule
         int input_count,
         MathBlockSlot* output)
     {
-        int thread = Cuda.ThreadIdx.X;
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
+        int thread = (int)threadIdx.x;
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
         if (thread == 0)
         {
             output->scalar_value = 0.0;
             output->boolean_value = 0;
             output->valid = 1;
             for (int index = 0; index < input_count; index++)
-                if (inputs[index] == null || !inputs[index]->valid) output->valid = 0;
+                if (inputs[index] == null || inputs[index]->valid == 0) output->valid = 0;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
         MathBlockComplexValue* result = (MathBlockComplexValue*)output->data_pointer;
         MathBlockComplexValue* complex_first =
-            Cuda.ReadOnly(first == null ? null : (MathBlockComplexValue*)first->data_pointer);
+            first == null ? null : (MathBlockComplexValue*)first->data_pointer;
         MathBlockComplexValue* complex_second =
-            Cuda.ReadOnly(second == null ? null : (MathBlockComplexValue*)second->data_pointer);
+            second == null ? null : (MathBlockComplexValue*)second->data_pointer;
 
         if (opcode <= 13)
         {
@@ -274,10 +275,10 @@ internal static unsafe class ComplexModule
                 mathblocks_complex_shape(output, first->count);
                 if (first->count != second->count) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            double* real = Cuda.ReadOnly((double*)first->data_pointer);
-            double* imaginary = Cuda.ReadOnly((double*)second->data_pointer);
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            double* real = (double*)first->data_pointer;
+            double* imaginary = (double*)second->data_pointer;
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
                 result[index] = mathblocks_complex_make(real[index], imaginary[index]);
             return;
         }
@@ -285,9 +286,9 @@ internal static unsafe class ComplexModule
         if (opcode >= 15 && opcode <= 17)
         {
             if (thread == 0) mathblocks_complex_shape(output, first->count);
-            Cuda.SyncThreads();
+            __syncthreads();
             double* projected = (double*)output->data_pointer;
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
             {
                 if (opcode == 15) projected[index] = complex_first[index].imaginary;
                 else if (opcode == 16) projected[index] = mathblocks_complex_magnitude(complex_first[index]);
@@ -307,16 +308,16 @@ internal static unsafe class ComplexModule
                 if (count <= 0 || count != second->count || output->count > output->capacity)
                     output->valid = 0;
             }
-            for (int index = thread; index < count; index += Cuda.BlockDim.X)
+            for (int index = thread; index < count; index += (int)blockDim.x)
             {
                 if (mathblocks_complex_magnitude(complex_first[index]) >= 1.0 ||
                     mathblocks_complex_magnitude(complex_second[index]) > 1.0)
                 {
-                    Cuda.AtomicExchange(ref output->valid, 0);
+                    atomicExch(ref output->valid, 0);
                 }
             }
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < count * count; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < count * count; flat += (int)blockDim.x)
             {
                 int row = flat / count;
                 int column = flat - row * count;
@@ -332,7 +333,7 @@ internal static unsafe class ComplexModule
                         complex_first[row],
                         mathblocks_complex_conjugate(complex_first[column])));
                 result[flat] = mathblocks_complex_divide(numerator, denominator);
-                if (!mathblocks_complex_finite(result[flat])) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!mathblocks_complex_finite(result[flat])) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -344,9 +345,9 @@ internal static unsafe class ComplexModule
                 mathblocks_complex_shape(output, first->count);
                 if (first->count <= 0) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            double* source = Cuda.ReadOnly((double*)first->data_pointer);
-            for (int frequency = thread; output->valid && frequency < first->count; frequency += Cuda.BlockDim.X)
+            __syncthreads();
+            double* source = (double*)first->data_pointer;
+            for (int frequency = thread; output->valid != 0 && frequency < first->count; frequency += (int)blockDim.x)
             {
                 MathBlockComplexValue sum = mathblocks_complex_make(0.0, 0.0);
                 for (int index = 0; index < first->count; index++)
@@ -360,7 +361,7 @@ internal static unsafe class ComplexModule
                             mathblocks_complex_from_polar(1.0, angle)));
                 }
                 result[frequency] = sum;
-                if (!mathblocks_complex_finite(sum)) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!mathblocks_complex_finite(sum)) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -372,8 +373,8 @@ internal static unsafe class ComplexModule
                 mathblocks_complex_shape(output, first->count);
                 if (first->count <= 0) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
             {
                 MathBlockComplexValue sum = mathblocks_complex_make(0.0, 0.0);
                 for (int frequency = 0; frequency < first->count; frequency++)
@@ -389,7 +390,7 @@ internal static unsafe class ComplexModule
                 result[index] = mathblocks_complex_divide(
                     sum,
                     mathblocks_complex_make((double)first->count, 0.0));
-                if (!mathblocks_complex_finite(result[index])) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!mathblocks_complex_finite(result[index])) atomicExch(ref output->valid, 0);
             }
         }
     }

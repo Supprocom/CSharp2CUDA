@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class StatisticsModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class StatisticsModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -200,12 +201,12 @@ internal static unsafe class StatisticsModule
         int input_count,
         MathBlockSlot* output)
     {
-        int thread = (int)Cuda.ThreadIdx.X;
-        if (Cuda.BlockIdx.X != 0)
+        int thread = (int)threadIdx.x;
+        if (blockIdx.x != 0)
             return;
 
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
         if (thread == 0)
         {
             output->scalar_value = 0.0;
@@ -213,16 +214,16 @@ internal static unsafe class StatisticsModule
             output->rows = 0;
             output->columns = 0;
             output->count = 0;
-            output->valid = first == null || first->valid;
+            output->valid = (first == null || first->valid != 0) ? 1 : 0;
             if (second != null)
-                output->valid = output->valid && second->valid;
+                output->valid = (output->valid != 0 && second->valid != 0) ? 1 : 0;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
-        double* a = Cuda.ReadOnly(first == null ? null : (double*)first->data_pointer);
-        double* b = Cuda.ReadOnly(second == null ? null : (double*)second->data_pointer);
+        double* a = first == null ? null : (double*)first->data_pointer;
+        double* b = second == null ? null : (double*)second->data_pointer;
         double* result = (double*)output->data_pointer;
         double* scratch = (double*)output->scratch_pointer;
 
@@ -333,9 +334,9 @@ internal static unsafe class StatisticsModule
                             break;
                         }
                     }
-                    for (int index = 0; output->valid && index < output->count; index++)
+                    for (int index = 0; output->valid != 0 && index < output->count; index++)
                         result[index] = 0.0;
-                    for (int value_index = 0; output->valid && value_index < first->count; value_index++)
+                    for (int value_index = 0; output->valid != 0 && value_index < first->count; value_index++)
                     {
                         int lower = 0;
                         int upper = second->count;
@@ -586,7 +587,7 @@ internal static unsafe class StatisticsModule
                     break;
                 }
             }
-            if (output->valid && opcode != 2 && opcode != 4 && !double.IsFinite(output->scalar_value))
+            if (output->valid != 0 && opcode != 2 && opcode != 4 && !double.IsFinite(output->scalar_value))
                 output->valid = 0;
         }
     }

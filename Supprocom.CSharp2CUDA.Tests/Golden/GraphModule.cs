@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class GraphModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class GraphModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -62,7 +63,7 @@ internal static unsafe class GraphModule
         int components = 0;
         for (int start = 0; start < vertex_count; start++)
         {
-            if (Cuda.Bool(visited[start]))
+            if (visited[start] != 0)
                 continue;
             components++;
             int head = 0;
@@ -79,7 +80,7 @@ internal static unsafe class GraphModule
                         : edges[edge_index].to == vertex
                             ? edges[edge_index].from
                             : -1;
-                    if (neighbor < 0 || Cuda.Bool(visited[neighbor]))
+                    if (neighbor < 0 || visited[neighbor] != 0)
                         continue;
                     visited[neighbor] = 1;
                     queue[tail++] = neighbor;
@@ -123,13 +124,13 @@ internal static unsafe class GraphModule
         int input_count,
         MathBlockSlot* output)
     {
-        int thread = (int)Cuda.ThreadIdx.X;
-        if (Cuda.BlockIdx.X != 0)
+        int thread = (int)threadIdx.x;
+        if (blockIdx.x != 0)
             return;
 
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
-        MathBlockSlot* third = Cuda.ReadOnly(input_count > 2 ? inputs[2] : null);
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
+        MathBlockSlot* third = input_count > 2 ? inputs[2] : null;
         if (thread == 0)
         {
             output->scalar_value = 0.0;
@@ -137,21 +138,21 @@ internal static unsafe class GraphModule
             output->rows = 0;
             output->columns = 0;
             output->count = 0;
-            output->valid = first == null || first->valid;
+            output->valid = (first == null || first->valid != 0) ? 1 : 0;
             if (second != null)
-                output->valid = output->valid && second->valid;
+                output->valid = (output->valid != 0 && second->valid != 0) ? 1 : 0;
             if (third != null)
-                output->valid = output->valid && third->valid;
+                output->valid = (output->valid != 0 && third->valid != 0) ? 1 : 0;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
         MathBlockGraphKernelEdge* edges =
-            Cuda.ReadOnly(first == null ? null : (MathBlockGraphKernelEdge*)first->data_pointer);
-        double* matrix = Cuda.ReadOnly(first == null ? null : (double*)first->data_pointer);
-        int* boolean_values = Cuda.ReadOnly(second == null ? null : (int*)second->data_pointer);
-        double* vector = Cuda.ReadOnly(second == null ? null : (double*)second->data_pointer);
+            first == null ? null : (MathBlockGraphKernelEdge*)first->data_pointer;
+        double* matrix = first == null ? null : (double*)first->data_pointer;
+        int* boolean_values = second == null ? null : (int*)second->data_pointer;
+        double* vector = second == null ? null : (double*)second->data_pointer;
         double* result = (double*)output->data_pointer;
         double* scratch = (double*)output->scratch_pointer;
 
@@ -219,11 +220,11 @@ internal static unsafe class GraphModule
                             output->valid = 0;
                             break;
                         }
-                        if (Cuda.Bool(boolean_values[edges[index].from]))
+                        if (boolean_values[edges[index].from] != 0)
                             left_volume += edges[index].weight;
                         else
                             right_volume += edges[index].weight;
-                        if (Cuda.Bool(boolean_values[edges[index].to]))
+                        if (boolean_values[edges[index].to] != 0)
                             left_volume += edges[index].weight;
                         else
                             right_volume += edges[index].weight;
@@ -299,7 +300,7 @@ internal static unsafe class GraphModule
                                 edge_count++;
                             }
                     output->rows = first->rows;
-                    if (output->valid)
+                    if (output->valid != 0)
                         output->count = edge_count;
                     break;
                 }
@@ -456,7 +457,7 @@ internal static unsafe class GraphModule
                         }
                         outgoing[edges[index].from] += edges[index].weight;
                     }
-                    for (int iteration = 0; output->valid && iteration < iterations; iteration++)
+                    for (int iteration = 0; output->valid != 0 && iteration < iterations; iteration++)
                     {
                         for (int vertex = 0; vertex < vertex_count; vertex++)
                             next[vertex] = (1.0 - damping) / vertex_count;
@@ -523,9 +524,9 @@ internal static unsafe class GraphModule
                     for (int one = 0; one < vertex_count; one++)
                         for (int two = one + 1; two < vertex_count; two++)
                             for (int three = two + 1; three < vertex_count; three++)
-                                if (Cuda.Bool(adjacency[one * vertex_count + two]) &&
-                                    Cuda.Bool(adjacency[one * vertex_count + three]) &&
-                                    Cuda.Bool(adjacency[two * vertex_count + three]))
+                                if (adjacency[one * vertex_count + two] != 0 &&
+                                    adjacency[one * vertex_count + three] != 0 &&
+                                    adjacency[two * vertex_count + three] != 0)
                                 {
                                     count++;
                                 }
@@ -558,7 +559,7 @@ internal static unsafe class GraphModule
                         int vertex = -1;
                         double best = mathblocks_positive_infinity();
                         for (int candidate = 0; candidate < vertex_count; candidate++)
-                            if (!Cuda.Bool(visited[candidate]) && result[candidate] < best)
+                            if (visited[candidate] == 0 && result[candidate] < best)
                             {
                                 best = result[candidate];
                                 vertex = candidate;
@@ -590,14 +591,14 @@ internal static unsafe class GraphModule
                 }
             }
 
-            if (output->valid &&
+            if (output->valid != 0 &&
                 opcode != 3 && opcode != 4 && opcode != 5 && opcode != 7 && opcode != 8 &&
                 opcode != 9 && opcode != 10 && opcode != 12 && opcode != 13 && opcode != 14 &&
                 opcode != 15 && !double.IsFinite(output->scalar_value))
             {
                 output->valid = 0;
             }
-            if (output->valid &&
+            if (output->valid != 0 &&
                 (opcode == 3 || opcode == 5 || opcode == 9 || opcode == 10 || opcode == 12 ||
                  opcode == 13 || opcode == 14 || opcode == 15))
             {

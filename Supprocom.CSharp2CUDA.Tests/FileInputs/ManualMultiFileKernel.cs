@@ -7,9 +7,8 @@ public static unsafe class ManualMultiFileKernel
 {
 #pragma warning restore CA1515
     [CudaGlobal]
-    public static void Apply(int* values)
+    public static void Apply(int* values, int index)
     {
-        int index = Cuda.ThreadIdx.X;
         values[index] = ManualHelper.AddOne(values[index]);
     }
 }

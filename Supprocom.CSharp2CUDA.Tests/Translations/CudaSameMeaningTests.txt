@@ -1,10 +1,11 @@
 The C# of each case is the body of MeaningModule.Case in the frame below; the cases of shared memory add
-the parameter "int* s", which the kernel declares with Cuda.SharedArray<int>(8).
+the parameter "int* s", which the kernel declares with sharedArray<int>("s_buf", 8).
 
 === frame
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal struct Item
 {
@@ -120,7 +121,7 @@ internal struct Quad
 internal unsafe struct PackedBuffered
 {
     public byte Head;
-    [CudaInlineArray(2)] public int* V;
+    public fixed int V[2];
 }
 
 internal struct Cell
@@ -129,17 +130,23 @@ internal struct Cell
     public int Y;
 }
 
+[System.Runtime.CompilerServices.InlineArray(2)]
+internal struct Cell2
+{
+    private Cell _element0;
+}
+
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
-internal unsafe struct PackedCells
+internal struct PackedCells
 {
     public byte Head;
-    [CudaInlineArray(2)] public Cell* Items;
+    public Cell2 Items;
 }
 
 internal unsafe struct Buffered
 {
     public byte Head;
-    [CudaInlineArray(2)] public int* V;
+    public fixed int V[2];
 }
 
 internal unsafe struct Writer
@@ -5031,7 +5038,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case atomic_add_with_named_arguments_out_of_order
 --- C#
-s[0] = a; int v = b + 10; Cuda.AtomicAdd(value: v, location: ref s[0]); return s[0] * 100 + v;
+s[0] = a; int v = b + 10; atomicAdd(val: v, address: ref s[0]); return s[0] * 100 + v;
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
@@ -5061,7 +5068,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case atomic_add_takes_its_target_before_its_value
 --- C#
-for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; Cuda.AtomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;
+for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; atomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
@@ -5117,7 +5124,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case atomic_compare_exchange_with_named_arguments_out_of_order
 --- C#
-s[0] = a; Cuda.AtomicCompareExchange(value: 7, compare: b, location: ref s[0]); return s[0];
+s[0] = a; atomicCAS(val: 7, compare: b, address: ref s[0]); return s[0];
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
@@ -5145,7 +5152,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case read_only_array_with_named_arguments_out_of_order
 --- C#
-int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; int[] v = Cuda.ReadOnlyArray<int>(length: 5, address: s + 2); return v.Length * 100 + v[0];
+int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; ReadOnlySpan<int> v = new ReadOnlySpan<int>(length: 5, pointer: s + 2); return v.Length * 100 + v[0];
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
@@ -5169,7 +5176,7 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int 
             csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
         }
     }
-    csharp2cuda_readonly_array_view<int> v = csharp2cuda_readonly_array_view<int>(csharp2cuda_pointer_add(s, 2), 5, (csharp2cuda_pointer_add(s, 2) == nullptr));
+    csharp2cuda_readonly_array_view<int> v = csharp2cuda_readonly_array_view<int>((int*)(((void*)(csharp2cuda_pointer_add(s, 2)))), 5);
     int csharp2cuda_temp_3 = (v).get_length();
     int csharp2cuda_temp_4 = (v)[0];
     return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 100), csharp2cuda_temp_4);

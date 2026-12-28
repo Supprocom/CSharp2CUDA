@@ -2,7 +2,9 @@ The C# of each case is a whole source file.
 
 === case mapped_ring_with_volatile_access_and_system_fences
 --- C#
+using System.Threading;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 internal static unsafe class MappedRingModule
@@ -14,25 +16,25 @@ internal static unsafe class MappedRingModule
         {
             int slot = (sequence - 1) % 2;
             int slotOffset = slot * 32;
-            while (Cuda.VolatileLoadInt32(mapped, (ulong)slotOffset) != 0)
-                Cuda.NanoSleep(128u);
-            while (Cuda.VolatileLoad((ulong*)(mapped + 64)) < (ulong)(sequence - 1))
-                Cuda.NanoSleep(128u);
+            while (Volatile.Read(ref *(int*)(mapped + (ulong)slotOffset)) != 0)
+                __nanosleep(128u);
+            while (Volatile.Read(ref *(ulong*)(mapped + 64)) < (ulong)(sequence - 1))
+                __nanosleep(128u);
 
-            Cuda.VolatileStoreUInt64(mapped, (ulong)(slotOffset + 8), (ulong)sequence);
-            Cuda.VolatileStore((int*)(mapped + slotOffset + 16), sequence * 10);
-            Cuda.VolatileStoreInt32(mapped, (ulong)(slotOffset + 20), sequence);
-            Cuda.ThreadFenceSystem();
-            Cuda.VolatileStore((int*)(mapped + slotOffset), 1);
-            Cuda.ThreadFenceSystem();
+            Volatile.Write(ref *(ulong*)(mapped + (ulong)(slotOffset + 8)), (ulong)sequence);
+            Volatile.Write(ref *(int*)(mapped + slotOffset + 16), sequence * 10);
+            Volatile.Write(ref *(int*)(mapped + (ulong)(slotOffset + 20)), sequence);
+            __threadfence_system();
+            Volatile.Write(ref *(int*)(mapped + slotOffset), 1);
+            __threadfence_system();
         }
 
-        while (Cuda.VolatileLoad((ulong*)(mapped + 64)) < 8UL)
-            Cuda.NanoSleep(128u);
-        Cuda.VolatileStore((ulong*)(mapped + 80), 8UL);
-        Cuda.ThreadFenceSystem();
-        Cuda.VolatileStoreInt32(mapped, 72UL, 1);
-        Cuda.ThreadFenceSystem();
+        while (Volatile.Read(ref *(ulong*)(mapped + 64)) < 8UL)
+            __nanosleep(128u);
+        Volatile.Write(ref *(ulong*)(mapped + 80), 8UL);
+        __threadfence_system();
+        Volatile.Write(ref *(int*)(mapped + 72UL), 1);
+        __threadfence_system();
     }
 }
 --- CUDA
@@ -51,23 +53,23 @@ extern "C" __global__ void mapped_ring(unsigned char* mapped)
                 int slotOffset = csharp2cuda_i32_mul(slot, 32);
                 while (true)
                 {
-                    int csharp2cuda_temp_1 = csharp2cuda_volatile_load_i32_bytes(mapped, ((unsigned long long)(slotOffset)));
+                    int csharp2cuda_temp_1 = (*((int volatile*)(((int*)(csharp2cuda_pointer_add(mapped, ((unsigned long long)(slotOffset))))))));
                     if (!(((csharp2cuda_temp_1) != (0))))
                         break;
                     __nanosleep(128u);
                 }
                 while (true)
                 {
-                    unsigned long long csharp2cuda_temp_2 = csharp2cuda_volatile_load_u64(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 64))));
+                    unsigned long long csharp2cuda_temp_2 = (*((unsigned long long volatile*)(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 64))))));
                     if (!(((csharp2cuda_temp_2) < (((unsigned long long)(csharp2cuda_i32_sub(sequence, 1)))))))
                         break;
                     __nanosleep(128u);
                 }
-                csharp2cuda_volatile_store_u64_bytes(mapped, ((unsigned long long)(csharp2cuda_i32_add(slotOffset, 8))), ((unsigned long long)(sequence)));
-                csharp2cuda_volatile_store_i32(((int*)(csharp2cuda_pointer_add(csharp2cuda_pointer_add(mapped, slotOffset), 16))), csharp2cuda_i32_mul(sequence, 10));
-                csharp2cuda_volatile_store_i32_bytes(mapped, ((unsigned long long)(csharp2cuda_i32_add(slotOffset, 20))), sequence);
+                (*((unsigned long long volatile*)(((unsigned long long*)(csharp2cuda_pointer_add(mapped, ((unsigned long long)(csharp2cuda_i32_add(slotOffset, 8)))))))) = (unsigned long long)(((unsigned long long)(sequence))));
+                (*((int volatile*)(((int*)(csharp2cuda_pointer_add(csharp2cuda_pointer_add(mapped, slotOffset), 16))))) = (int)(csharp2cuda_i32_mul(sequence, 10)));
+                (*((int volatile*)(((int*)(csharp2cuda_pointer_add(mapped, ((unsigned long long)(csharp2cuda_i32_add(slotOffset, 20)))))))) = (int)(sequence));
                 __threadfence_system();
-                csharp2cuda_volatile_store_i32(((int*)(csharp2cuda_pointer_add(mapped, slotOffset))), 1);
+                (*((int volatile*)(((int*)(csharp2cuda_pointer_add(mapped, slotOffset))))) = (int)(1));
                 __threadfence_system();
             }
             int* csharp2cuda_temp_0 = &(sequence);
@@ -76,20 +78,21 @@ extern "C" __global__ void mapped_ring(unsigned char* mapped)
     }
     while (true)
     {
-        unsigned long long csharp2cuda_temp_3 = csharp2cuda_volatile_load_u64(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 64))));
+        unsigned long long csharp2cuda_temp_3 = (*((unsigned long long volatile*)(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 64))))));
         if (!(((csharp2cuda_temp_3) < (8ull))))
             break;
         __nanosleep(128u);
     }
-    csharp2cuda_volatile_store_u64(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 80))), 8ull);
+    (*((unsigned long long volatile*)(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 80))))) = (unsigned long long)(8ull));
     __threadfence_system();
-    csharp2cuda_volatile_store_i32_bytes(mapped, 72ull, 1);
+    (*((int volatile*)(((int*)(csharp2cuda_pointer_add(mapped, 72ull))))) = (int)(1));
     __threadfence_system();
 }
 
 === case global_timer_readings
 --- C#
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 internal static unsafe class GlobalTimerModule
@@ -100,7 +103,7 @@ internal static unsafe class GlobalTimerModule
         for (int index = 0; index < 8; index++)
         {
             output[index] = Cuda.GlobalTimer();
-            Cuda.NanoSleep(1000u);
+            __nanosleep(1000u);
         }
     }
 }
@@ -140,25 +143,20 @@ internal static unsafe class InlineArrayModule
         public ulong value;
     }
 
+    [System.Runtime.CompilerServices.InlineArray(5)]
+    public struct InlineElement5
+    {
+        private InlineElement _element0;
+    }
+
     public struct InlinePayload
     {
         public byte prefix;
-
-        [CudaInlineArray(3)]
-        public int* input_kinds;
-
-        [CudaInlineArray(3)]
-        public int* operands;
-
-        [CudaInlineArray(3)]
-        public int* operand_kinds;
-
-        [CudaInlineArray(5)]
-        public InlineElement* nodes;
-
-        [CudaInlineArray(4)]
-        public ulong* runtime_invalid_by_operation;
-
+        public fixed int input_kinds[3];
+        public fixed int operands[3];
+        public fixed int operand_kinds[3];
+        public InlineElement5 nodes;
+        public fixed ulong runtime_invalid_by_operation[4];
         public int suffix;
     }
 
@@ -190,7 +188,7 @@ internal static unsafe class InlineArrayModule
         value->runtime_invalid_by_operation[3] = 29UL;
         int* primitive = value->operands;
         primitive[2] = 31;
-        InlineElement* structures = value->nodes;
+        InlineElement* structures = &value->nodes[0];
         structures[4].code = 37;
         structures[4].value = 41UL;
         output[10] = (ulong)value->input_kinds[2];

@@ -82,7 +82,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case initializer_that_reads_the_thread_index
 --- C#
-public record struct R(int X) { public int Y = (int)Cuda.ThreadIdx.X + X; }
+public record struct R(int X) { public int Y = (int)threadIdx.x + X; }
 R r = new R(a); return r.Y;
 --- CUDA
 struct R;
@@ -109,7 +109,7 @@ __device__ R cs2cuda_global_namespace_R_ctor_af640f4c86024335(int X)
 {
     R csharp2cuda_constructed = {};
     (csharp2cuda_constructed).X = X;
-    (csharp2cuda_constructed).Y = csharp2cuda_i32_add(threadIdx.x, X);
+    (csharp2cuda_constructed).Y = csharp2cuda_i32_add(((int)((threadIdx).x)), X);
     return csharp2cuda_constructed;
 }
 

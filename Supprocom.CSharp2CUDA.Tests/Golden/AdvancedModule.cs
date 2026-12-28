@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class AdvancedModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class AdvancedModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -131,14 +132,14 @@ internal static unsafe class AdvancedModule
         int input_count,
         MathBlockSlot* output)
     {
-        int thread = (int)Cuda.ThreadIdx.X;
-        if (Cuda.BlockIdx.X != 0)
+        int thread = (int)threadIdx.x;
+        if (blockIdx.x != 0)
             return;
 
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
-        MathBlockSlot* third = Cuda.ReadOnly(input_count > 2 ? inputs[2] : null);
-        MathBlockSlot* fourth = Cuda.ReadOnly(input_count > 3 ? inputs[3] : null);
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
+        MathBlockSlot* third = input_count > 2 ? inputs[2] : null;
+        MathBlockSlot* fourth = input_count > 3 ? inputs[3] : null;
         if (thread == 0)
         {
             output->scalar_value = 0.0;
@@ -148,15 +149,15 @@ internal static unsafe class AdvancedModule
             output->count = 0;
             output->valid = 1;
             for (int index = 0; index < input_count; index++)
-                if (inputs[index] == null || !inputs[index]->valid) output->valid = 0;
+                if (inputs[index] == null || inputs[index]->valid == 0) output->valid = 0;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
-        double* a = Cuda.ReadOnly(first == null ? null : (double*)first->data_pointer);
-        double* b = Cuda.ReadOnly(second == null ? null : (double*)second->data_pointer);
-        double* c = Cuda.ReadOnly(third == null ? null : (double*)third->data_pointer);
+        double* a = first == null ? null : (double*)first->data_pointer;
+        double* b = second == null ? null : (double*)second->data_pointer;
+        double* c = third == null ? null : (double*)third->data_pointer;
         double* result = (double*)output->data_pointer;
         double* scratch = (double*)output->scratch_pointer;
 
@@ -186,7 +187,7 @@ internal static unsafe class AdvancedModule
                         }
                         scratch[position] = (double)index;
                     }
-                    if (output->valid)
+                    if (output->valid != 0)
                     {
                         double total = 0.0;
                         double previous = 0.0;
@@ -209,7 +210,7 @@ internal static unsafe class AdvancedModule
                         break;
                     }
                     output->boolean_value = 1;
-                    for (int left = 0; left < first->count && output->boolean_value; left++)
+                    for (int left = 0; left < first->count && output->boolean_value != 0; left++)
                         for (int right = 0; right < first->count; right++)
                             if (a[left] + a[right] < a[left | right] + a[left & right])
                             {
@@ -511,7 +512,7 @@ internal static unsafe class AdvancedModule
                         scratch[index] = a[index];
                     output->boolean_value = 1;
                     for (int order = 0, length = first->count;
-                         order < first->count && output->boolean_value;
+                         order < first->count && output->boolean_value != 0;
                          order++, length--)
                     {
                         double sign = (order & 1) == 0 ? 1.0 : -1.0;
@@ -521,7 +522,7 @@ internal static unsafe class AdvancedModule
                                 output->boolean_value = 0;
                                 break;
                             }
-                        for (int index = 1; output->boolean_value && index < length; index++)
+                        for (int index = 1; output->boolean_value != 0 && index < length; index++)
                             scratch[index - 1] = scratch[index] - scratch[index - 1];
                     }
                     break;
@@ -529,7 +530,7 @@ internal static unsafe class AdvancedModule
                     output->boolean_value = 1;
                     for (int index = 0; index < first->count; index++)
                         if (a[index] < 0.0) output->boolean_value = 0;
-                    for (int index = 1; output->boolean_value && index < first->count - 1; index++)
+                    for (int index = 1; output->boolean_value != 0 && index < first->count - 1; index++)
                         if (a[index] * a[index] < a[index - 1] * a[index + 1])
                             output->boolean_value = 0;
                     break;
@@ -572,7 +573,7 @@ internal static unsafe class AdvancedModule
                 }
             }
 
-            if (output->valid &&
+            if (output->valid != 0 &&
                 opcode != 1 && opcode != 2 && opcode != 3 && opcode != 4 && opcode != 5 &&
                 opcode != 7 && opcode != 9 && opcode != 10 && opcode != 11 && opcode != 13 &&
                 opcode != 14 && opcode != 15 && opcode != 16 && opcode != 17 && opcode != 18 &&
@@ -580,7 +581,7 @@ internal static unsafe class AdvancedModule
             {
                 output->valid = 0;
             }
-            if (output->valid &&
+            if (output->valid != 0 &&
                 (opcode == 2 || opcode == 3 || opcode == 4 || opcode == 5 || opcode == 7 ||
                  opcode == 9 || opcode == 10 || opcode == 13 || opcode == 16 || opcode == 17 ||
                  opcode == 18))

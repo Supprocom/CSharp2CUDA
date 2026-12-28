@@ -40,9 +40,15 @@ internal struct Shut
     public readonly O O;
 }
 
-internal unsafe struct Slots
+[System.Runtime.CompilerServices.InlineArray(2)]
+internal struct C2
 {
-    [CudaInlineArray(2)] public C* Items;
+    private C _element0;
+}
+
+internal struct Slots
+{
+    public C2 Items;
 }
 
 internal unsafe struct Handle

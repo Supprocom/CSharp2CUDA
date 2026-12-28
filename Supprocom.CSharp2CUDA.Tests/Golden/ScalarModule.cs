@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class ScalarModule
 {
@@ -10,8 +11,8 @@ internal static unsafe class ScalarModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -125,7 +126,7 @@ internal static unsafe class ScalarModule
     [CudaDevice]
     private static double mathblocks_binary_logarithm(double value)
     {
-        ulong bits = Cuda.Unsigned(BitConverter.DoubleToInt64Bits(value));
+        ulong bits = (ulong)BitConverter.DoubleToInt64Bits(value);
         int exponent = (int)((bits >> 52) & 0x7ffUL);
         ulong fraction = bits & 0x000fffffffffffffUL;
         if (exponent > 0 && exponent < 0x7ff && fraction == 0UL)
@@ -366,21 +367,21 @@ internal static unsafe class ScalarModule
         int input_count,
         MathBlockSlot* output)
     {
-        if (Cuda.BlockIdx.X != 0 || Cuda.ThreadIdx.X != 0)
+        if (blockIdx.x != 0 || threadIdx.x != 0)
             return;
 
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
-        MathBlockSlot* third = Cuda.ReadOnly(input_count > 2 ? inputs[2] : null);
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
+        MathBlockSlot* third = input_count > 2 ? inputs[2] : null;
 
         output->scalar_value = 0.0;
         output->boolean_value = 0;
-        output->valid = first == null || first->valid;
+        output->valid = (first == null || first->valid != 0) ? 1 : 0;
         if (second != null)
-            output->valid = output->valid && second->valid;
+            output->valid = (output->valid != 0 && second->valid != 0) ? 1 : 0;
         if (third != null)
-            output->valid = output->valid && third->valid;
-        if (!output->valid)
+            output->valid = (output->valid != 0 && third->valid != 0) ? 1 : 0;
+        if (output->valid == 0)
             return;
 
         double a = first == null ? 0.0 : first->scalar_value;
@@ -396,7 +397,7 @@ internal static unsafe class ScalarModule
             case 3: output->scalar_value = a / b; break;
             case 4: output->scalar_value = -a; break;
             case 5: output->scalar_value = Math.Abs(a); break;
-            case 6: output->scalar_value = Cuda.Int(a > 0.0) - Cuda.Int(a < 0.0); break;
+            case 6: output->scalar_value = (a > 0.0 ? 1 : 0) - (a < 0.0 ? 1 : 0); break;
             case 7: output->scalar_value = a > 0.0 ? a : 0.0; break;
             case 8: output->scalar_value = Math.Min(a, b); break;
             case 9: output->scalar_value = Math.Max(a, b); break;
@@ -451,9 +452,9 @@ internal static unsafe class ScalarModule
             case 33: output->scalar_value = 0.5 * mathblocks_log_one_plus(2.0 * a / (1.0 - a)); break;
             case 34: output->scalar_value = Math.Floor(a); break;
             case 35: output->scalar_value = Math.Ceiling(a); break;
-            case 36: output->scalar_value = Cuda.NearbyInteger(a); break;
+            case 36: output->scalar_value = Math.Round(a); break;
             case 37: output->scalar_value = Math.Truncate(a); break;
-            case 38: output->scalar_value = Cuda.FloatingRemainder(a, b); break;
+            case 38: output->scalar_value = a % b; break;
             case 39:
                 output->scalar_value = a >= 0.0
                     ? 1.0 / (1.0 + mathblocks_exponential(-a))
@@ -468,30 +469,30 @@ internal static unsafe class ScalarModule
                 break;
             case 42: output->scalar_value = mathblocks_log_one_plus(a); break;
             case 43: output->scalar_value = mathblocks_error_function(a); break;
-            case 44: output->boolean_value = a == b; scalar_output = false; break;
-            case 45: output->boolean_value = a != b; scalar_output = false; break;
-            case 46: output->boolean_value = a < b; scalar_output = false; break;
-            case 47: output->boolean_value = a <= b; scalar_output = false; break;
-            case 48: output->boolean_value = a > b; scalar_output = false; break;
-            case 49: output->boolean_value = a >= b; scalar_output = false; break;
+            case 44: output->boolean_value = a == b ? 1 : 0; scalar_output = false; break;
+            case 45: output->boolean_value = a != b ? 1 : 0; scalar_output = false; break;
+            case 46: output->boolean_value = a < b ? 1 : 0; scalar_output = false; break;
+            case 47: output->boolean_value = a <= b ? 1 : 0; scalar_output = false; break;
+            case 48: output->boolean_value = a > b ? 1 : 0; scalar_output = false; break;
+            case 49: output->boolean_value = a >= b ? 1 : 0; scalar_output = false; break;
             case 50:
-                output->boolean_value = first->boolean_value && second->boolean_value;
+                output->boolean_value = (first->boolean_value != 0 && second->boolean_value != 0) ? 1 : 0;
                 scalar_output = false;
                 break;
             case 51:
-                output->boolean_value = first->boolean_value || second->boolean_value;
+                output->boolean_value = (first->boolean_value != 0 || second->boolean_value != 0) ? 1 : 0;
                 scalar_output = false;
                 break;
             case 52:
-                output->boolean_value = first->boolean_value != second->boolean_value;
+                output->boolean_value = (first->boolean_value != second->boolean_value) ? 1 : 0;
                 scalar_output = false;
                 break;
             case 53:
-                output->boolean_value = !first->boolean_value;
+                output->boolean_value = first->boolean_value == 0 ? 1 : 0;
                 scalar_output = false;
                 break;
             case 54:
-                output->scalar_value = first->boolean_value ? second->scalar_value : third->scalar_value;
+                output->scalar_value = first->boolean_value != 0 ? second->scalar_value : third->scalar_value;
                 break;
             default: output->valid = 0; return;
         }

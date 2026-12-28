@@ -396,6 +396,7 @@ extern "C" __global__ void k(int* input, int* result)
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 public static unsafe class MeaningModule
@@ -409,7 +410,7 @@ public static unsafe class MeaningModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* result)
     {
-        result[0] = input[0]; Cuda.AtomicAdd(value: input[1], location: ref result[0]);
+        result[0] = input[0]; atomicAdd(val: input[1], address: ref result[0]);
     }
 }
 --- CUDA
@@ -428,6 +429,7 @@ extern "C" __global__ void k(int* input, int* result)
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 public static unsafe class MeaningModule
@@ -441,7 +443,7 @@ public static unsafe class MeaningModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* result)
     {
-        result[0] = input[0]; Cuda.AtomicExchange(value: input[1], location: ref result[0]);
+        result[0] = input[0]; atomicExch(val: input[1], address: ref result[0]);
     }
 }
 --- CUDA
@@ -460,6 +462,7 @@ extern "C" __global__ void k(int* input, int* result)
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 public static unsafe class MeaningModule
@@ -473,7 +476,7 @@ public static unsafe class MeaningModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* result)
     {
-        result[0] = input[0]; Cuda.AtomicMin(value: input[1], location: ref result[0]);
+        result[0] = input[0]; atomicMin(val: input[1], address: ref result[0]);
     }
 }
 --- CUDA
@@ -492,6 +495,7 @@ extern "C" __global__ void k(int* input, int* result)
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 public static unsafe class MeaningModule
@@ -505,7 +509,7 @@ public static unsafe class MeaningModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* result)
     {
-        result[0] = input[0]; Cuda.AtomicXor(value: input[1], location: ref result[0]);
+        result[0] = input[0]; atomicXor(val: input[1], address: ref result[0]);
     }
 }
 --- CUDA
@@ -524,6 +528,7 @@ extern "C" __global__ void k(int* input, int* result)
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 public static unsafe class MeaningModule
@@ -537,7 +542,7 @@ public static unsafe class MeaningModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* result)
     {
-        result[0] = input[0]; int v = input[0] + 7; int c = input[1]; Cuda.AtomicCompareExchange(value: v, compare: c, location: ref result[0]);
+        result[0] = input[0]; int v = input[0] + 7; int c = input[1]; atomicCAS(val: v, compare: c, address: ref result[0]);
     }
 }
 --- CUDA

@@ -145,14 +145,14 @@ extern "C" __global__ void k(const int* input, int* result)
 
 === case write_beside_a_read_only_view_of_the_same_memory
 --- C#
-int* q = Cuda.ReadOnly(result); result[1] = q[0]; result[0] = 2;
+ReadOnlySpan<int> q = new ReadOnlySpan<int>(result, 4); result[1] = q[0]; result[0] = 2;
 --- CUDA
 extern "C" __global__ void k(const int* input, int* result);
 
 extern "C" __global__ void k(const int* input, int* result)
 {
     int a = (result)[2];
-    const int* q = result;
+    csharp2cuda_readonly_array_view<int> q = csharp2cuda_readonly_array_view<int>((int*)(((void*)(result))), 4);
     int* csharp2cuda_temp_0 = &((result)[1]);
     int csharp2cuda_temp_1 = (q)[0];
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
