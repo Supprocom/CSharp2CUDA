@@ -123,6 +123,8 @@ public sealed class CudaFunctionsTests
             public static class CudaFloatFtz
             {
                 [CudaName("__fadd_rn")] public static float __fadd_rn(float a, float b) => a + b;
+                [CudaName("sqrtf")] public static float sqrtf(float x) => x;
+                [CudaName("__unknown_ftz_op")] public static float __unknown_ftz_op(float x) => x;
             }
 
             public static unsafe class CudaCalls
@@ -497,7 +499,7 @@ public sealed class CudaFunctionsTests
     }
 
     [Fact]
-    public void FloatFtzCallsAreRefusedUntilExactFtzTranslationExists()
+    public void FloatFtzCallsEmitExactFtzPtxWithGuardIntact()
     {
         var source = ModuleSource("""
             [TranspileToCUDA]
@@ -507,10 +509,38 @@ public sealed class CudaFunctionsTests
                 public static void K(float* f)
                 {
                     f[0] = CudaFloatFtz.__fadd_rn(1e-45f, 0f);
+                    f[1] = CudaFloatFtz.sqrtf(f[0]);
                 }
             }
             """);
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(source), "CS2CUDA005");
+        var result = CudaTestCompiler.Transpile(source);
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Contains("#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_ftz_fadd_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("add.rn.ftz.f32", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_ftz_fsqrt_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("sqrt.rn.ftz.f32", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__fadd_rn(", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("sqrtf(", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnknownFloatFtzCallIsRefused()
+    {
+        var source = ModuleSource("""
+            [TranspileToCUDA]
+            public static unsafe class M
+            {
+                [CudaGlobal(Name = "k")]
+                public static void K(float* f)
+                {
+                    f[0] = CudaFloatFtz.__unknown_ftz_op(f[0]);
+                }
+            }
+            """);
+        var result = CudaTestCompiler.Transpile(source);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        Assert.DoesNotContain("__unknown_ftz_op", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

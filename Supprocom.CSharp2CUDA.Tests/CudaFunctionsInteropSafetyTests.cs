@@ -68,6 +68,7 @@ public sealed class CudaFunctionsInteropSafetyTests
             {
                 [CudaName("__fadd_rn")] public static float __fadd_rn(float a, float b) => a + b;
                 [CudaName("sqrtf")] public static float sqrtf(float x) => x;
+                [CudaName("__unknown_ftz_op")] public static float __unknown_ftz_op(float x) => x;
             }
 
             public static unsafe class CudaCalls
@@ -165,19 +166,22 @@ public sealed class CudaFunctionsInteropSafetyTests
         string.Join(Environment.NewLine, result.Diagnostics.Select(static d => d.ToString()));
 
     [Fact]
-    public void FloatFtzAddInCudaGlobalIsRefused()
+    public void FloatFtzAddInCudaGlobalEmitsExactFtzPtx()
     {
         var result = TranspileGlobalKernel("""
             output[0] = CudaFloatFtz.__fadd_rn(1e-45f, 0f);
             _ = ptr;
             _ = stream;
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
-        Assert.DoesNotContain("__fadd_rn", result.Source, StringComparison.Ordinal);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_ftz_fadd_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("add.rn.ftz.f32", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__fadd_rn(", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void FloatFtzSqrtInCudaGlobalIsRefused()
+    public void FloatFtzSqrtInCudaGlobalEmitsExactFtzPtx()
     {
         var result = TranspileGlobalKernel("""
             float x = output[0];
@@ -185,18 +189,52 @@ public sealed class CudaFunctionsInteropSafetyTests
             _ = ptr;
             _ = stream;
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
-        Assert.DoesNotContain("sqrtf", result.Source, StringComparison.Ordinal);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_ftz_fsqrt_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("sqrt.rn.ftz.f32", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("sqrtf(", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void FloatFtzInMarkedMethodIsRefused()
+    public void FloatFtzInMarkedMethodEmitsExactFtzPtx()
     {
         var result = TranspileMarkedMethods("""
             [TranspileToCUDA]
-            public static float AddFtz() => CudaFloatFtz.__fadd_rn(1e-45f, 0f);
+            public static float AddAndSqrtFtz(float x) =>
+                CudaFloatFtz.sqrtf(CudaFloatFtz.__fadd_rn(x, 1e-45f));
+            """);
+        Assert.True(result.Succeeded, Format(result));
+        Assert.Contains("#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_ftz_fadd_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("add.rn.ftz.f32", result.Source, StringComparison.Ordinal);
+        Assert.Contains("csharp2cuda_ftz_fsqrt_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("sqrt.rn.ftz.f32", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("__fadd_rn(", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("sqrtf(", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnknownFloatFtzInCudaGlobalIsRefused()
+    {
+        var result = TranspileGlobalKernel("""
+            output[0] = CudaFloatFtz.__unknown_ftz_op(output[0]);
+            _ = ptr;
+            _ = stream;
+            """);
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        Assert.DoesNotContain("__unknown_ftz_op", result.Source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnknownFloatFtzInMarkedMethodIsRefused()
+    {
+        var result = TranspileMarkedMethods("""
+            [TranspileToCUDA]
+            public static float UnknownFtz(float x) => CudaFloatFtz.__unknown_ftz_op(x);
             """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
+        Assert.DoesNotContain("__unknown_ftz_op", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

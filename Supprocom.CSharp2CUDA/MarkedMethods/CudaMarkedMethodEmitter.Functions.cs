@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Supprocom.CSharp2CUDA.Semantics;
 
@@ -191,8 +192,16 @@ internal sealed partial class CudaMarkedMethodEmitter
         List<string> pre,
         out string lowered)
     {
-        if (!CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var callPlan) ||
-            callPlan.Kind != CudaCallKind.FunctionsCall)
+        if (!CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var callPlan))
+        {
+            lowered = string.Empty;
+            return false;
+        }
+
+        if (callPlan.Kind == CudaCallKind.FunctionsFloatFtz)
+            return TryLowerFloatFtzInvocation(invocation, method, callPlan.Name, state, pre, out lowered);
+
+        if (callPlan.Kind != CudaCallKind.FunctionsCall)
         {
             lowered = string.Empty;
             return false;
@@ -217,6 +226,73 @@ internal sealed partial class CudaMarkedMethodEmitter
 
         lowered = $"{callPlan.Name}({string.Join(", ", args)})";
         return true;
+    }
+
+    private bool TryLowerFloatFtzInvocation(
+        InvocationExpressionSyntax invocation,
+        IMethodSymbol method,
+        string cudaName,
+        EmitState state,
+        List<string> pre,
+        out string lowered)
+    {
+        if (!CudaFloatFtzMetadata.TryGetPlan(cudaName, out var ftzPlan))
+        {
+            lowered = string.Empty;
+            return false;
+        }
+
+        CudaFloatFtzMetadata.CollectHelperDependencies(ftzPlan, k => context.FloatFtzHelpers.Add(k));
+        context.RecordFunctionsCallHeaders(method, cudaName);
+        var args = LowerFunctionsArguments(invocation.ArgumentList, method, cudaName, state, pre);
+        lowered = FormatFloatFtzCall(ftzPlan, method, args);
+        return true;
+    }
+
+    private static string FormatFloatFtzCall(
+        CudaFloatFtzPlan ftzPlan,
+        IMethodSymbol method,
+        List<string> args) => ftzPlan.Strategy switch
+        {
+            CudaFloatFtzStrategy.HelperCall =>
+                $"{ftzPlan.TargetName}({string.Join(", ", args)})",
+            CudaFloatFtzStrategy.WrapAllFloatInOut =>
+                $"{CudaFloatFtzMetadata.FlushHelperName}({ftzPlan.TargetName}({string.Join(", ", WrapAllArgs(args))}))",
+            CudaFloatFtzStrategy.WrapFloatArgsOnly =>
+                $"{CudaFloatFtzMetadata.FlushHelperName}({ftzPlan.TargetName}({string.Join(", ", WrapFloatArgs(method, args))}))",
+            CudaFloatFtzStrategy.WrapInputOnly =>
+                $"{ftzPlan.TargetName}({string.Join(", ", WrapFloatArgs(method, args))})",
+            _ =>
+                $"{ftzPlan.TargetName}({string.Join(", ", args)})"
+        };
+
+    private static List<string> WrapAllArgs(List<string> args)
+    {
+        var wrapped = new List<string>(args.Count);
+        foreach (ref readonly var arg in CollectionsMarshal.AsSpan(args))
+            wrapped.Add($"{CudaFloatFtzMetadata.FlushHelperName}({arg})");
+        return wrapped;
+    }
+
+    private static List<string> WrapFloatArgs(IMethodSymbol method, List<string> args)
+    {
+        var wrapped = new List<string>(args.Count);
+        var argIndex = 0;
+        foreach (var param in method.Parameters)
+        {
+            if (CudaFunctionsMetadata.IsCallerInfoParameter(param) ||
+                CudaFunctionsMetadata.IsTemplateArgumentParameter(param))
+            {
+                continue;
+            }
+            if (argIndex >= args.Count)
+                break;
+            var arg = args[argIndex++];
+            wrapped.Add(param.Type.SpecialType == SpecialType.System_Single && param.RefKind == RefKind.None
+                ? $"{CudaFloatFtzMetadata.FlushHelperName}({arg})"
+                : arg);
+        }
+        return wrapped;
     }
 
     private List<string> LowerFunctionsArguments(
@@ -292,6 +368,9 @@ internal sealed partial class CudaMarkedMethodEmitter
         if (param.RefKind is RefKind.Ref or RefKind.Out or RefKind.In)
             return LowerFunctionsRefParamArgument(arg, param, callName, state, pre);
 
+        if (CudaMarkedMethodTranspiler.IsSequenceType(param.Type, out var elementType))
+            return LowerFunctionsSequencePointerArgument(arg.Expression, param.Type, elementType, state, pre);
+
         if (param.Type.SpecialType == SpecialType.System_String &&
             state.Method.Model.GetConstantValue(arg.Expression) is { HasValue: true, Value: string literal })
         {
@@ -314,6 +393,117 @@ internal sealed partial class CudaMarkedMethodEmitter
         {
             return $"(({FormatType(param.Type)})({lowered}))";
         }
+        return lowered;
+    }
+
+    private string LowerFunctionsSequencePointerArgument(
+        ExpressionSyntax expr,
+        ITypeSymbol paramType,
+        ITypeSymbol elementType,
+        EmitState state,
+        List<string> pre) => expr switch
+        {
+            ParenthesizedExpressionSyntax paren =>
+                LowerFunctionsSequencePointerArgument(paren.Expression, paramType, elementType, state, pre),
+            CastExpressionSyntax cast
+                when CudaMarkedMethodTranspiler.IsSequenceType(state.Method.Model.GetTypeInfo(cast).Type, out _) =>
+                LowerFunctionsSequencePointerArgument(cast.Expression, paramType, elementType, state, pre),
+            DefaultExpressionSyntax =>
+                "nullptr",
+            LiteralExpressionSyntax lit
+                when lit.IsKind(SyntaxKind.NullLiteralExpression) || lit.IsKind(SyntaxKind.DefaultLiteralExpression) =>
+                "nullptr",
+            MemberAccessExpressionSyntax member
+                when string.Equals(member.Name.Identifier.ValueText, "Empty", StringComparison.Ordinal) &&
+                     CudaMarkedMethodTranspiler.IsSequenceType(state.Method.Model.GetTypeInfo(member).Type, out _) =>
+                "nullptr",
+            BaseObjectCreationExpressionSyntax creation =>
+                LowerFunctionsSequenceCreationPointer(creation, paramType, elementType, state, pre),
+            InvocationExpressionSyntax inv
+                when TryLowerFunctionsSequenceInvocationPointer(inv, paramType, elementType, state, pre, out var invPtr) =>
+                invPtr,
+            _ =>
+                LowerFunctionsSequenceFallbackPointer(expr, state, pre)
+        };
+
+    private string LowerFunctionsSequenceCreationPointer(
+        BaseObjectCreationExpressionSyntax creation,
+        ITypeSymbol paramType,
+        ITypeSymbol elementType,
+        EmitState state,
+        List<string> pre)
+    {
+        if (creation.ArgumentList is not { Arguments.Count: > 0 } argList)
+            return "nullptr";
+
+        var args = argList.Arguments;
+        var firstExpr = args[0].Expression;
+        if (args.Count == 1)
+            return LowerFunctionsSequencePointerArgument(firstExpr, paramType, elementType, state, pre);
+
+        if (args.Count == 2)
+        {
+            var ptr = LowerExpression(firstExpr, state, pre);
+            if (state.Method.Model.GetTypeInfo(firstExpr).Type is IPointerTypeSymbol { PointedAtType.SpecialType: SpecialType.System_Void })
+            {
+                var qualifier = paramType is INamedTypeSymbol { Name: "ReadOnlySpan" } ? "const " : string.Empty;
+                return $"(({qualifier}{FormatType(elementType)}*)({ptr}))";
+            }
+            return ptr;
+        }
+
+        var basePtr = LowerFunctionsSequencePointerArgument(firstExpr, paramType, elementType, state, pre);
+        var start = LowerExpression(args[1].Expression, state, pre);
+        return $"(({basePtr}) + ({start}))";
+    }
+
+    private bool TryLowerFunctionsSequenceInvocationPointer(
+        InvocationExpressionSyntax inv,
+        ITypeSymbol paramType,
+        ITypeSymbol elementType,
+        EmitState state,
+        List<string> pre,
+        out string pointer)
+    {
+        if (state.Method.Model.GetSymbolInfo(inv).Symbol is not IMethodSymbol invMethod ||
+            invMethod.Name is not ("AsSpan" or "Slice"))
+        {
+            pointer = string.Empty;
+            return false;
+        }
+
+        var args = inv.ArgumentList.Arguments;
+        if (inv.Expression is MemberAccessExpressionSyntax ma &&
+            (!invMethod.IsStatic || invMethod.ReducedFrom is not null))
+        {
+            var basePtr = LowerFunctionsSequencePointerArgument(ma.Expression, paramType, elementType, state, pre);
+            pointer = args.Count == 0
+                ? basePtr
+                : $"(({basePtr}) + ({LowerExpression(args[0].Expression, state, pre)}))";
+            return true;
+        }
+
+        if (args.Count > 0)
+        {
+            var basePtr = LowerFunctionsSequencePointerArgument(args[0].Expression, paramType, elementType, state, pre);
+            pointer = args.Count == 1
+                ? basePtr
+                : $"(({basePtr}) + ({LowerExpression(args[1].Expression, state, pre)}))";
+            return true;
+        }
+
+        pointer = string.Empty;
+        return false;
+    }
+
+    private string LowerFunctionsSequenceFallbackPointer(ExpressionSyntax expr, EmitState state, List<string> pre)
+    {
+        var lowered = LowerExpression(expr, state, pre);
+        var sym = state.Method.Model.GetSymbolInfo(expr).Symbol;
+        if (sym is not null && state.LocalLists.Contains(sym))
+            return $"{lowered}.data";
+        if (IsLocalListRefParam(sym, state.Method))
+            return $"{lowered}->data";
         return lowered;
     }
 
