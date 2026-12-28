@@ -420,7 +420,9 @@ internal static class CudaMarkedLoopAdapter
             inner = direct;
             return true;
         }
-        if (outer.Statement is BlockSyntax { Statements: [ForStatementSyntax nested] })
+        if (outer.Statement is BlockSyntax { Statements: { Count: > 0 } stmts } &&
+            stmts[^1] is ForStatementSyntax nested &&
+            AreLeadingLoopDirectiveStatements(stmts))
         {
             inner = nested;
             return true;
@@ -428,6 +430,51 @@ internal static class CudaMarkedLoopAdapter
         inner = null!;
         return false;
     }
+
+    private static bool AreLeadingLoopDirectiveStatements(SyntaxList<StatementSyntax> statements)
+    {
+        for (var i = 0; i < statements.Count - 1; i++)
+        {
+            if (!IsCudaLoopDirectiveStatementSyntax(statements[i]))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsCudaLoopDirectiveStatementSyntax(StatementSyntax statement)
+    {
+        if (statement is not ExpressionStatementSyntax { Expression: InvocationExpressionSyntax inv })
+            return false;
+        string name;
+        if (inv.Expression is MemberAccessExpressionSyntax { Name: IdentifierNameSyntax memberId } ma)
+        {
+            if (!IsCudaTypeNameSyntax(ma.Expression))
+                return false;
+            name = memberId.Identifier.ValueText;
+        }
+        else if (inv.Expression is IdentifierNameSyntax directId)
+        {
+            name = directId.Identifier.ValueText;
+        }
+        else
+        {
+            return false;
+        }
+        return name switch
+        {
+            "AnyOrder" => inv.ArgumentList.Arguments.Count == 0,
+            "Unroll" => inv.ArgumentList.Arguments.Count is 0 or 1,
+            _ => false
+        };
+    }
+
+    private static bool IsCudaTypeNameSyntax(ExpressionSyntax expr) => expr switch
+    {
+        IdentifierNameSyntax { Identifier.ValueText: "Cuda" } => true,
+        MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Cuda" } => true,
+        AliasQualifiedNameSyntax { Name.Identifier.ValueText: "Cuda" } => true,
+        _ => false
+    };
 
     public static bool BodyRequiresThreadZeroFallback(StatementSyntax body, MarkedMethodPlan method, MarkedContext context)
     {

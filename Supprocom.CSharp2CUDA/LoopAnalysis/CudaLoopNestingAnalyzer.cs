@@ -201,9 +201,32 @@ internal static class CudaLoopNestingAnalyzer
         return true;
     }
 
-    private static bool IsPerfectlyNested(ILoopOperation outerOp) =>
-        outerOp.Body is ILoopOperation ||
-        outerOp.Body is IBlockOperation { Operations: [ILoopOperation] };
+    private static bool IsPerfectlyNested(ILoopOperation outerOp)
+    {
+        if (outerOp.Body is ILoopOperation)
+            return true;
+        if (outerOp.Body is not IBlockOperation { Operations: { Length: > 0 } ops })
+            return false;
+        if (ops[^1] is not ILoopOperation)
+            return false;
+        for (var i = 0; i < ops.Length - 1; i++)
+        {
+            if (!IsCudaLoopDirectiveOperation(ops[i]))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsCudaLoopDirectiveOperation(IOperation operation) =>
+        operation is IExpressionStatementOperation { Operation: IInvocationOperation { TargetMethod: { } method } } &&
+        string.Equals(method.ContainingType?.Name, "Cuda", StringComparison.Ordinal) &&
+        method.ContainingType?.ContainingNamespace is
+        {
+            Name: "CSharp2CUDA",
+            ContainingNamespace: { Name: "Supprocom", ContainingNamespace.IsGlobalNamespace: true }
+        } &&
+        method.Name is "AnyOrder" or "Unroll";
 
     private static bool BoundsReferenceVariable(CudaLoopInductionInfo inner, ISymbol? outerVar)
     {
