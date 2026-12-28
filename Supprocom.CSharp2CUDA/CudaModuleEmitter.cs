@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Emission;
+using Supprocom.CSharp2CUDA.Semantics;
 
 namespace Supprocom.CSharp2CUDA;
 
@@ -72,6 +73,13 @@ internal sealed class CudaModuleEmitter(
             if (options.RequireExactMathOptions)
                 helpers.Add(NormalizeNewLines(FloatingPointConfigurationGuard));
             helpers.Add(NormalizeNewLines(IntegerSemantics));
+        }
+        var floatFtzHelpers = plan.FloatFtzHelpers;
+        if (floatFtzHelpers.Count > 0)
+        {
+            var floatFtzSource = CudaFloatFtzMetadata.EmitHelpers(floatFtzHelpers);
+            if (floatFtzSource.Length > 0)
+                helpers.Add(NormalizeNewLines(floatFtzSource));
         }
         AddMathHelpers(helpers);
         if (plan.UsesTupleTypes)

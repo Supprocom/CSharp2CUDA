@@ -13,6 +13,7 @@ internal enum CudaCallKind
     Unroll,
     AnyOrder,
     FunctionsCall,
+    FunctionsFloatFtz,
     FunctionsLaunch,
     FunctionsClusterLaunch,
     FunctionsTileLaunch,
