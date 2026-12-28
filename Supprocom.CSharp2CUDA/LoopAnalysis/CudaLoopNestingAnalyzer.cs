@@ -209,9 +209,11 @@ internal static class CudaLoopNestingAnalyzer
             return false;
         if (ops[^1] is not ILoopOperation)
             return false;
-        for (var i = 0; i < ops.Length - 1; i++)
+        var lastIndex = ops.Length - 1;
+        var index = 0;
+        foreach (var op in ops)
         {
-            if (!IsCudaLoopDirectiveOperation(ops[i]))
+            if (index++ < lastIndex && !IsCudaLoopDirectiveOperation(op))
                 return false;
         }
 

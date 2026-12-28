@@ -433,9 +433,11 @@ internal static class CudaMarkedLoopAdapter
 
     private static bool AreLeadingLoopDirectiveStatements(SyntaxList<StatementSyntax> statements)
     {
-        for (var i = 0; i < statements.Count - 1; i++)
+        var lastIndex = statements.Count - 1;
+        var index = 0;
+        foreach (var statement in statements)
         {
-            if (!IsCudaLoopDirectiveStatementSyntax(statements[i]))
+            if (index++ < lastIndex && !IsCudaLoopDirectiveStatementSyntax(statement))
                 return false;
         }
         return true;

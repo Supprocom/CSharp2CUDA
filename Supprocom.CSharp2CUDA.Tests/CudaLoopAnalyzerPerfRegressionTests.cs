@@ -222,13 +222,15 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
         ImmutableArray<CudaKnownPatternMatch> actual)
     {
         Assert.Equal(expected.Length, actual.Length);
-        for (var i = 0; i < expected.Length; i++)
+        var index = 0;
+        foreach (var expectedItem in expected)
         {
-            Assert.Equal(expected[i].Kind, actual[i].Kind);
-            Assert.Equal(expected[i].SourceLine, actual[i].SourceLine);
-            Assert.Equal(expected[i].TargetName, actual[i].TargetName);
-            Assert.Equal(expected[i].ShouldEmitCs2Cuda062, actual[i].ShouldEmitCs2Cuda062);
-            Assert.Equal(expected[i].Description, actual[i].Description);
+            var actualItem = actual[index++];
+            Assert.Equal(expectedItem.Kind, actualItem.Kind);
+            Assert.Equal(expectedItem.SourceLine, actualItem.SourceLine);
+            Assert.Equal(expectedItem.TargetName, actualItem.TargetName);
+            Assert.Equal(expectedItem.ShouldEmitCs2Cuda062, actualItem.ShouldEmitCs2Cuda062);
+            Assert.Equal(expectedItem.Description, actualItem.Description);
         }
     }
 
