@@ -97,7 +97,7 @@ public sealed class ToolScaffoldAndRefreshCacheTests : OwnTranslationUnitTest
         var project = CreateMarkedProject("[TranspileToCUDA]");
         var output = Path.Combine(TestRoot, "scaffold-warn");
         var blockedCachePath = Path.Combine(TestRoot, "not-a-directory");
-        File.WriteAllText(blockedCachePath, "blocker", new UTF8Encoding(false));
+        await File.WriteAllTextAsync(blockedCachePath, "blocker", new UTF8Encoding(false)).ConfigureAwait(true);
 
         var result = await RunAsync(
             "scaffold",

@@ -155,7 +155,7 @@ public sealed class CudaBuildCacheIntegrationTests
         var blockedCachePath = Path.Combine(root, "not-a-directory");
         var payloadPath = Path.Combine(root, "Supprocom.CSharp2CUDA.payload");
         Directory.CreateDirectory(root);
-        File.WriteAllText(blockedCachePath, "blocker", new UTF8Encoding(false));
+        await File.WriteAllTextAsync(blockedCachePath, "blocker", new UTF8Encoding(false)).ConfigureAwait(true);
         try
         {
             var compilation = CreateCompilation(root);

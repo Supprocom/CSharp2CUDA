@@ -25,7 +25,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.Equal(0, first.ExitCode);
         Assert.Contains("Generated CUDA source:", first.Output, StringComparison.Ordinal);
         Assert.True(File.Exists(outputFile));
-        Assert.Contains("= 1;", File.ReadAllText(outputFile), StringComparison.Ordinal);
+        Assert.Contains("= 1;", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
         Assert.True(Directory.Exists(cacheDir));
         Assert.NotEmpty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
 
@@ -45,9 +45,9 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.Contains("CUDA output up to date:", second.Output, StringComparison.Ordinal);
         Assert.Equal(sentinelTime, File.GetLastWriteTimeUtc(outputFile));
 
-        var updatedSource = File.ReadAllText(sourceFile)
+        var updatedSource = (await File.ReadAllTextAsync(sourceFile).ConfigureAwait(true))
             .Replace("values[Cuda.ThreadIdx.X] = 1;", "values[Cuda.ThreadIdx.X] = 2;", StringComparison.Ordinal);
-        File.WriteAllText(sourceFile, updatedSource, new UTF8Encoding(false));
+        await File.WriteAllTextAsync(sourceFile, updatedSource, new UTF8Encoding(false)).ConfigureAwait(true);
 
         var third = await RunAsync(
             "transpile",
@@ -61,7 +61,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.Equal(0, third.ExitCode);
         Assert.Contains("Generated CUDA source:", third.Output, StringComparison.Ordinal);
         Assert.NotEqual(sentinelTime, File.GetLastWriteTimeUtc(outputFile));
-        Assert.Contains("= 2;", File.ReadAllText(outputFile), StringComparison.Ordinal);
+        Assert.Contains("= 2;", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -90,7 +90,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         var project = CreateMarkedProject("[TranspileToCUDA]");
         var outputFile = Path.Combine(TestRoot, "out", "kernels.cu");
         var blockedCachePath = Path.Combine(TestRoot, "not-a-directory");
-        File.WriteAllText(blockedCachePath, "blocker", new UTF8Encoding(false));
+        await File.WriteAllTextAsync(blockedCachePath, "blocker", new UTF8Encoding(false)).ConfigureAwait(true);
 
         var result = await RunAsync(
             "transpile",
@@ -121,7 +121,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         var cacheDir = Path.Combine(directory, ".cuda-cache");
         var outputFile = Path.Combine(TestRoot, "props-out", "layout.cu");
         WritePropsProject(projectPath, requireExactMathOptions: "true");
-        File.WriteAllText(
+        await File.WriteAllTextAsync(
             Path.Combine(directory, "Layout.cs"),
             """
             using Supprocom.CSharp2CUDA;
@@ -135,12 +135,12 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
                 public static void Run(int* output) { output[0] = 128; }
             }
             """ + "\n",
-            new UTF8Encoding(false));
+            new UTF8Encoding(false)).ConfigureAwait(true);
 
         var strict = await RunAsync("transpile", "--project", projectPath, "--output", outputFile).ConfigureAwait(true);
 
         Assert.Equal(0, strict.ExitCode);
-        Assert.Contains("__USE_FAST_MATH__", File.ReadAllText(outputFile), StringComparison.Ordinal);
+        Assert.Contains("__USE_FAST_MATH__", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
         Assert.True(Directory.Exists(cacheDir));
         Assert.NotEmpty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
 
@@ -149,7 +149,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
 
         Assert.Equal(0, relaxed.ExitCode);
         Assert.Contains("Generated CUDA source:", relaxed.Output, StringComparison.Ordinal);
-        Assert.DoesNotContain("__USE_FAST_MATH__", File.ReadAllText(outputFile), StringComparison.Ordinal);
+        Assert.DoesNotContain("__USE_FAST_MATH__", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
     }
 
     private static void WritePropsProject(string projectPath, string requireExactMathOptions) =>
@@ -184,7 +184,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
             }
             """);
         var outputFile = Path.Combine(TestRoot, "existing.cu");
-        File.WriteAllText(outputFile, "KEEP ME", new UTF8Encoding(false));
+        await File.WriteAllTextAsync(outputFile, "KEEP ME", new UTF8Encoding(false)).ConfigureAwait(true);
 
         var result = await RunAsync(
             "transpile",
@@ -195,7 +195,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
 
         Assert.Equal(1, result.ExitCode);
         Assert.NotEmpty(result.Error);
-        Assert.Equal("KEEP ME", File.ReadAllText(outputFile), StringComparer.Ordinal);
+        Assert.Equal("KEEP ME", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparer.Ordinal);
     }
 
     [Fact]
