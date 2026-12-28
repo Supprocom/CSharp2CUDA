@@ -1,11 +1,12 @@
+using System.Runtime.CompilerServices;
 using Supprocom.CSharp2CUDA;
 
 internal static unsafe class InvalidVoidInlineArrayModule
 {
+    [InlineArray(3)]
     public struct InvalidStorage
     {
-        [CudaInlineArray(3)]
-        public void* values;
+        public decimal values;
     }
 
     [CudaGlobal]

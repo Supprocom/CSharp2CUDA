@@ -1,3 +1,5 @@
+using System;
+
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
 [TranspileToCUDA]
@@ -22,35 +24,35 @@ internal static unsafe class CorpusCudaAdapters
     private static void SumValuesKernel(
         int* values,
         int length,
-        int* output) => output[0] = SumValues.Calculate(Cuda.Array<int>(values, length));
+        int* output) => output[0] = SumValues.Calculate(new Span<int>(values, length));
 
     [CudaGlobal(Name = "corpus_mean_value")]
     private static void MeanValueKernel(
         [CudaReadOnly] double* values,
         int length,
         double* output) =>
-        output[0] = MeanValue.Calculate(Cuda.ReadOnlyArray<double>(values, length));
+        output[0] = MeanValue.Calculate(new ReadOnlySpan<double>(values, length));
 
     [CudaGlobal(Name = "corpus_minimum_value")]
     private static void MinimumValueKernel(
         [CudaReadOnly] int* values,
         int length,
         int* output) =>
-        output[0] = MinimumValue.Calculate(Cuda.ReadOnlyArray<int>(values, length));
+        output[0] = MinimumValue.Calculate(new ReadOnlySpan<int>(values, length));
 
     [CudaGlobal(Name = "corpus_maximum_value")]
     private static void MaximumValueKernel(
         [CudaReadOnly] int* values,
         int length,
         int* output) =>
-        output[0] = MaximumValue.Calculate(Cuda.ReadOnlyArray<int>(values, length));
+        output[0] = MaximumValue.Calculate(new ReadOnlySpan<int>(values, length));
 
     [CudaGlobal(Name = "corpus_positive_count")]
     private static void PositiveCountKernel(
         [CudaReadOnly] double* values,
         int length,
         int* output) =>
-        output[0] = PositiveCount.Calculate(Cuda.ReadOnlyArray<double>(values, length));
+        output[0] = PositiveCount.Calculate(new ReadOnlySpan<double>(values, length));
 
     [CudaGlobal(Name = "corpus_binary_search")]
     private static void BinarySearchKernel(
@@ -58,7 +60,7 @@ internal static unsafe class CorpusCudaAdapters
         int length,
         int target,
         int* output) => output[0] = BinarySearchValue.Find(
-        Cuda.ReadOnlyArray<int>(values, length),
+        new ReadOnlySpan<int>(values, length),
         target);
 
     [CudaGlobal(Name = "corpus_gcd")]
@@ -109,7 +111,7 @@ internal static unsafe class CorpusCudaAdapters
 
     [CudaGlobal(Name = "corpus_scale_in_place")]
     private static void ScaleInPlaceKernel(double* values, int length, double scale) =>
-        ScaleInPlace.Apply(Cuda.Array<double>(values, length), scale);
+        ScaleInPlace.Apply(new Span<double>(values, length), scale);
 
     [CudaGlobal(Name = "corpus_fibonacci")]
     private static void FibonacciKernel(int index, int* output) =>

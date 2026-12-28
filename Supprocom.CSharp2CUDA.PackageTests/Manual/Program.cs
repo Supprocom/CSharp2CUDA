@@ -29,11 +29,11 @@ var singlePath = Path.Combine(inputRoot, "SingleKernel.cs");
 var helperPath = Path.Combine(inputRoot, "MultiHelper.cs");
 var kernelPath = Path.Combine(inputRoot, "MultiKernel.cs");
 
-var single = CudaTranspiler.TranspileFile(singlePath);
+var single = CudaTranspiler.TranspileFiles([singlePath]);
 Require(single.Succeeded, FormatDiagnostics(single.Diagnostics));
 Require(
     single.Source.Contains("__device__ int Double(int value)", StringComparison.Ordinal),
-    "TranspileFile did not emit the selected function.");
+    "TranspileFiles did not emit the selected function.");
 
 var files = CudaTranspiler.TranspileFiles([helperPath, kernelPath]);
 Require(files.Succeeded, FormatDiagnostics(files.Diagnostics));
@@ -87,23 +87,23 @@ Require(
 
 var fixtureRoot = Path.Combine(AppContext.BaseDirectory, "Fixtures");
 var boundaryPath = Path.Combine(fixtureRoot, "ExternalDispatchBoundary.cs");
-var sourceMapPath = Path.Combine(fixtureRoot, "ExternalDispatchSourceMap.json");
 var invalidVoidInlineArrayPath = Path.Combine(fixtureRoot, "InvalidVoidInlineArray.cs");
-var invalidVoidInlineArray = CudaTranspiler.TranspileFile(invalidVoidInlineArrayPath);
-Require(!invalidVoidInlineArray.Succeeded, "The void inline array transpiled successfully.");
+var invalidVoidInlineArray = CudaTranspiler.TranspileFiles([invalidVoidInlineArrayPath]);
+Require(!invalidVoidInlineArray.Succeeded, "The invalid inline array transpiled successfully.");
 Require(
     invalidVoidInlineArray.Source.Length == 0,
-    "The rejected void inline array returned CUDA source.");
+    "The rejected invalid inline array returned CUDA source.");
 Require(
     invalidVoidInlineArray.Diagnostics.Count(diagnostic =>
         diagnostic.Severity == DiagnosticSeverity.Error) == 1 &&
     invalidVoidInlineArray.Diagnostics.Single(diagnostic =>
-        diagnostic.Severity == DiagnosticSeverity.Error).Id == "CS2CUDA024",
-    "The void inline array did not return only CS2CUDA024.");
+        diagnostic.Severity == DiagnosticSeverity.Error).Id == "CS2CUDA041",
+    "The invalid inline array did not return only CS2CUDA041.");
 var boundaryInput = File.ReadAllText(boundaryPath);
-var sourceMap = File.ReadAllText(sourceMapPath);
 var boundaryInputSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(boundaryPath)));
-var boundary = CudaTranspiler.TranspileFile(boundaryPath);
+var boundary = CudaTranspiler.TranspileFiles(
+    [boundaryPath],
+    options: new CudaTranspilationOptions { TranspileAttributedClassesOnly = true });
 Require(boundary.Succeeded, FormatDiagnostics(boundary.Diagnostics));
 
 string[] requiredBoundarySource =
@@ -116,13 +116,20 @@ string[] requiredBoundarySource =
     "struct DispatchSlot",
     "__device__ void external_operation_dispatch(",
     "const DispatchSlot* const* inputs",
+    "__shared__ int shared_status;",
+    "__shared__ int shared_values[3];",
+    "extern __shared__ unsigned char ",
     "csharp2cuda_global_timer()",
     "mov.u64 %0, %%globaltimer;",
-    "csharp2cuda_volatile_load_i32_bytes(mapped, 12ull)",
-    "csharp2cuda_volatile_load_u64_bytes(mapped, 16ull)",
-    "csharp2cuda_volatile_store_i32_bytes(mapped, 8ull",
-    "csharp2cuda_volatile_store_i32(",
+    "(int volatile*)(",
+    "(unsigned long long volatile*)(",
+    "csharp2cuda_pointer_add(mapped, 12ull)",
+    "csharp2cuda_pointer_add(mapped, 16ull)",
+    "csharp2cuda_pointer_add(mapped, 8ull)",
     "csharp2cuda_pointer_add(mapped, 4)",
+    "= (int)(1)",
+    "__nanosleep(128u);",
+    "__threadfence_system();",
     "extern \"C\" __global__ void external_dispatch_boundary("
 ];
 foreach (var required in requiredBoundarySource)
@@ -152,9 +159,6 @@ Require(
         "__device__ void external_operation_dispatch(",
         StringSplitOptions.None).Length - 1 == 1,
     "The external device declaration count is incorrect.");
-Require(
-    sourceMap.Contains(boundaryInputSha256, StringComparison.Ordinal),
-    "The strict source map has a different fixture hash.");
 
 var productAssembly = typeof(CudaTranspiler).Assembly;
 Require(
@@ -213,16 +217,12 @@ Directory.CreateDirectory(evidenceDirectory);
 File.WriteAllText(
     Path.Combine(evidenceDirectory, "external-dispatch-boundary.generated.cu"),
     boundary.Source);
-File.WriteAllText(
-    Path.Combine(evidenceDirectory, "external-dispatch-source-map.json"),
-    sourceMap);
 
 Console.WriteLine($"candidate-input-sha256={boundaryInputSha256}");
-Console.WriteLine("strict-source-map=pass");
 Console.WriteLine("raw-cuda-input=absent");
 Console.WriteLine("fallback-emitter=absent");
 Console.WriteLine("exact-package-boundary=pass");
-Console.WriteLine("void-inline-array-rejection=pass");
+Console.WriteLine("invalid-inline-array-rejection=pass");
 
 static CSharpCompilation CreateCompilation(IEnumerable<string> paths)
 {

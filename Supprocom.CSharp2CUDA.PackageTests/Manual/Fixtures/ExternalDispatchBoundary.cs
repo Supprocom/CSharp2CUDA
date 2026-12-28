@@ -1,6 +1,10 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
+[TranspileToCUDA]
 internal static unsafe class ExternalDispatchBoundaryCudaModule
 {
     public struct GpuValueType
@@ -37,8 +41,7 @@ internal static unsafe class ExternalDispatchBoundaryCudaModule
         public int reserved;
         public int output_kind;
 
-        [CudaInlineArray(3)]
-        public int* input_kinds;
+        public fixed int input_kinds[3];
 
         public ulong cost;
         public Hash128 structural;
@@ -49,14 +52,11 @@ internal static unsafe class ExternalDispatchBoundaryCudaModule
         public int operation;
         public int arity;
 
-        [CudaInlineArray(3)]
-        public int* operands;
+        public fixed int operands[3];
 
-        [CudaInlineArray(3)]
-        public int* operand_kinds;
+        public fixed int operand_kinds[3];
 
-        [CudaInlineArray(3)]
-        public ulong* constant_bands;
+        public fixed ulong constant_bands[3];
 
         public int temporal;
         public int maximum_lookback;
@@ -67,6 +67,12 @@ internal static unsafe class ExternalDispatchBoundaryCudaModule
         public ulong cost;
         public int wave_owner;
         public int wave_flags;
+    }
+
+    [InlineArray(32)]
+    public struct OperationNodeArray
+    {
+        public OperationNode nodes;
     }
 
     public struct OperationEntry
@@ -98,8 +104,7 @@ internal static unsafe class ExternalDispatchBoundaryCudaModule
         public int dispatched_operation_count;
         public int avoided_operation_count;
 
-        [CudaInlineArray(32)]
-        public OperationNode* nodes;
+        public OperationNodeArray nodes;
     }
 
     public struct SearchState
@@ -119,8 +124,7 @@ internal static unsafe class ExternalDispatchBoundaryCudaModule
         public ulong skipped_schedule_cell_count;
         public ulong schedule_formula_rank;
 
-        [CudaInlineArray(7)]
-        public ulong* runtime_invalid_by_operation;
+        public fixed ulong runtime_invalid_by_operation[7];
 
         public ulong runtime_invalid_without_operation;
     }
@@ -189,15 +193,15 @@ internal static unsafe class ExternalDispatchBoundaryCudaModule
         OperationEntry* entries = (OperationEntry*)(arena + 512);
         SearchState* state = (SearchState*)(arena + 4096);
         SearchControl* control = (SearchControl*)(arena + 8192);
-        int sharedStatus = Cuda.Shared<int>();
-        int* sharedValues = Cuda.SharedArray<int>(3);
-        byte* dynamicStorage = Cuda.DynamicSharedBytes(8);
+        ref int sharedStatus = ref shared<int>("shared_status");
+        Span<int> sharedValues = sharedArray<int>("shared_values", 3);
+        Span<byte> dynamicStorage = sharedDynamic<byte>();
         DispatchSlot* slots = stackalloc DispatchSlot[3];
         DispatchSlot** dispatchInputs = stackalloc DispatchSlot*[2];
         sharedValues[0] = operations[0].input_kinds[0];
         entries[0].nodes[0].operands[0] = sharedValues[0];
         state->runtime_invalid_by_operation[0] = 0UL;
-        sharedStatus = dynamicStorage == null || layered_arena == null ? 1 : 0;
+        sharedStatus = dynamicStorage.Length == 0 || layered_arena == null ? 1 : 0;
         slots[0].scalar_value = (double)wave_count;
         slots[1].scalar_value = (double)lane_count;
         dispatchInputs[0] = &slots[0];
@@ -206,31 +210,75 @@ internal static unsafe class ExternalDispatchBoundaryCudaModule
 
         if (persistent_mode != 0)
         {
-            int writerFailure = Cuda.VolatileLoadInt32(mapped, 12UL);
-            int stopRequested = Cuda.VolatileLoad((int*)mapped);
+            int writerFailure = Volatile.Read(ref *(int*)(mapped + 12UL));
+            int stopRequested = Volatile.Read(ref *(int*)mapped);
             control->stop_at_boundary = stopRequested != 0 ? 1 : 0;
             if (writerFailure != 0)
                 control->failure_code = 401;
             if (control->stop_at_boundary != 0)
             {
-                ulong persistedSequence = Cuda.VolatileLoadUInt64(mapped, 16UL);
-                writerFailure = Cuda.VolatileLoadInt32(mapped, 12UL);
+                ulong persistedSequence = Volatile.Read(ref *(ulong*)(mapped + 16UL));
+                writerFailure = Volatile.Read(ref *(int*)(mapped + 12UL));
                 while (persistedSequence < state->cycle_count && writerFailure == 0)
                 {
-                    Cuda.NanoSleep(128u);
-                    persistedSequence = Cuda.VolatileLoadUInt64(mapped, 16UL);
-                    writerFailure = Cuda.VolatileLoadInt32(mapped, 12UL);
+                    __nanosleep(128u);
+                    persistedSequence = Volatile.Read(ref *(ulong*)(mapped + 16UL));
+                    writerFailure = Volatile.Read(ref *(int*)(mapped + 12UL));
                 }
             }
         }
 
         control->schedule_clocks = TimestampNanoseconds();
-        if (Cuda.BlockIdx.X == 0 && Cuda.ThreadIdx.X == 0)
+        if ((int)blockIdx.x == 0 && (int)threadIdx.x == 0)
         {
-            Cuda.VolatileStoreInt32(mapped, 8UL, control->failure_code + sharedStatus);
-            Cuda.ThreadFenceSystem();
-            Cuda.VolatileStore((int*)(mapped + 4), 1);
-            Cuda.ThreadFenceSystem();
+            Volatile.Write(ref *(int*)(mapped + 8UL), control->failure_code + sharedStatus);
+            __threadfence_system();
+            Volatile.Write(ref *(int*)(mapped + 4), 1);
+            __threadfence_system();
         }
+    }
+}
+
+namespace Supprocom.CSharp2CUDA.Functions
+{
+    [AttributeUsage(AttributeTargets.All)]
+    internal sealed class CudaNameAttribute(string name) : Attribute
+    {
+        public string Name { get; } = name;
+    }
+
+    [CudaName("uint3")]
+    internal struct uint3(uint x, uint y, uint z)
+    {
+        public uint x = x;
+        public uint y = y;
+        public uint z = z;
+    }
+
+    internal static class CudaCalls
+    {
+        [CudaName("threadIdx")]
+        public static uint3 threadIdx => throw new NotSupportedException();
+
+        [CudaName("blockIdx")]
+        public static uint3 blockIdx => throw new NotSupportedException();
+
+        [CudaName("__nanosleep")]
+        public static void __nanosleep(uint ns) => throw new NotSupportedException();
+
+        [CudaName("__threadfence_system")]
+        public static void __threadfence_system() => throw new NotSupportedException();
+
+        [CudaName("__shared__")]
+        public static ref T shared<T>(string name) where T : unmanaged =>
+            throw new NotSupportedException();
+
+        [CudaName("__shared__")]
+        public static Span<T> sharedArray<T>(string name, int length) where T : unmanaged =>
+            throw new NotSupportedException();
+
+        [CudaName("extern __shared__")]
+        public static Span<T> sharedDynamic<T>() where T : unmanaged =>
+            throw new NotSupportedException();
     }
 }
