@@ -3,7 +3,7 @@
 using System;
 using Supprocom.CSharp2CUDA;
 
-internal unsafe struct P { [CudaInlineArray(4)] public int* V; public int N; public void Clear() { for (int* p = this.V; p != this.V + 4; p++) *p = 0; } }
+internal unsafe struct P { public fixed int V[4]; public int N; public void Clear() { fixed (int* start = this.V) { for (int* p = start; p != start + 4; p++) *p = 0; } } }
 
 [TranspileToCUDA]
 public static unsafe class MeaningModule

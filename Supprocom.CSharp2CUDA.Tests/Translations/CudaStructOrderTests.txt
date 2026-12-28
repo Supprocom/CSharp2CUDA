@@ -4,6 +4,7 @@ The C# of each case is the whole module.
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 public struct S { public int A { get; set; } public long B; public byte C { get; set; } public int D; }
 
@@ -19,14 +20,14 @@ public static unsafe class Module
     [CudaGlobal(Name = "w")]
     static void Write(byte* memory, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) Fill((S*)memory, i);
     }
 
     [CudaGlobal(Name = "r")]
     static void Load(byte* memory, long* output, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) output[i] = Read((S*)memory, i);
     }
 }
@@ -96,9 +97,9 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_2 = &((output)[i]);
@@ -109,9 +110,9 @@ extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -122,6 +123,7 @@ extern "C" __global__ void w(unsigned char* memory, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 public struct S { public byte A; public long B { get; set; } public short C; public double D { get; set; } public byte E { get; set; } }
 
@@ -137,14 +139,14 @@ public static unsafe class Module
     [CudaGlobal(Name = "w")]
     static void Write(byte* memory, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) Fill((S*)memory, i);
     }
 
     [CudaGlobal(Name = "r")]
     static void Load(byte* memory, long* output, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) output[i] = Read((S*)memory, i);
     }
 }
@@ -219,9 +221,9 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_2 = &((output)[i]);
@@ -232,9 +234,9 @@ extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -245,6 +247,7 @@ extern "C" __global__ void w(unsigned char* memory, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct S { public byte A { get; set; } public long B; public short C { get; set; } }
 
@@ -260,14 +263,14 @@ public static unsafe class Module
     [CudaGlobal(Name = "w")]
     static void Write(byte* memory, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) Fill((S*)memory, i);
     }
 
     [CudaGlobal(Name = "r")]
     static void Load(byte* memory, long* output, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) output[i] = Read((S*)memory, i);
     }
 }
@@ -332,9 +335,9 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_2 = &((output)[i]);
@@ -345,9 +348,9 @@ extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -358,6 +361,7 @@ extern "C" __global__ void w(unsigned char* memory, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 public struct Inner { public byte X; public long Y { get; set; } } public struct S { public byte A { get; set; } public Inner In { get; set; } public int D; }
 
@@ -373,14 +377,14 @@ public static unsafe class Module
     [CudaGlobal(Name = "w")]
     static void Write(byte* memory, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) Fill((S*)memory, i);
     }
 
     [CudaGlobal(Name = "r")]
     static void Load(byte* memory, long* output, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) output[i] = Read((S*)memory, i);
     }
 }
@@ -461,9 +465,9 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_2 = &((output)[i]);
@@ -474,9 +478,9 @@ extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -487,6 +491,7 @@ extern "C" __global__ void w(unsigned char* memory, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 public readonly record struct S(int P, long Q) { public readonly byte F; }
 
@@ -502,14 +507,14 @@ public static unsafe class Module
     [CudaGlobal(Name = "w")]
     static void Write(byte* memory, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) Fill((S*)memory, i);
     }
 
     [CudaGlobal(Name = "r")]
     static void Load(byte* memory, long* output, int n)
     {
-        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
         if (i < n) output[i] = Read((S*)memory, i);
     }
 }
@@ -573,9 +578,9 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_2 = &((output)[i]);
@@ -586,9 +591,9 @@ extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
-    int csharp2cuda_temp_0 = blockIdx.x;
-    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
-    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    unsigned int csharp2cuda_temp_0 = (blockIdx).x;
+    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
+    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -635,6 +640,7 @@ extern "C" __global__ void k(Entry* entry, long long* output)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -663,7 +669,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -719,7 +725,7 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);
@@ -732,6 +738,7 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -760,7 +767,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -817,7 +824,7 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);
@@ -830,6 +837,7 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -858,7 +866,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -917,7 +925,7 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);
@@ -930,6 +938,7 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -958,7 +967,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -1026,7 +1035,7 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);
@@ -1039,6 +1048,7 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -1067,7 +1077,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -1126,7 +1136,7 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);
@@ -1139,6 +1149,7 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -1167,7 +1178,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -1230,7 +1241,7 @@ __device__ long long cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(cons
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);
@@ -1243,6 +1254,7 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -1271,7 +1283,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -1334,7 +1346,7 @@ __device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(c
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);
@@ -1347,6 +1359,7 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 --- C#
 using System.Runtime.InteropServices;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct PackedInner
@@ -1375,7 +1388,7 @@ public static unsafe class Module
     [CudaGlobal(Name = "k")]
     static void K(Packed* all, long* output, int n)
     {
-        int i = Cuda.ThreadIdx.X;
+        int i = (int)threadIdx.x;
         if (i < n) output[i] = Run(all, i);
     }
 }
@@ -1450,7 +1463,7 @@ __device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(c
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = threadIdx.x;
+    int i = ((int)((threadIdx).x));
     if (((i) < (n)))
     {
         long long* csharp2cuda_temp_0 = &((output)[i]);

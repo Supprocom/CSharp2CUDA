@@ -3,6 +3,7 @@ The C# of the log module and the CUDA it must produce.
 === case log_and_weekly_formula
 --- C#
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 [TranspileToCUDA]
 internal static unsafe class LogModule
@@ -10,15 +11,15 @@ internal static unsafe class LogModule
     [CudaGlobal(Name = "transpiled_log")]
     private static void LogValue(double value, double* output)
     {
-        output[0] = Cuda.Log(value);
+        output[0] = log(value);
     }
 
     [CudaGlobal(Name = "transpiled_week_profit")]
     private static void WeekProfit(int wins, int losses, double* output)
     {
-        output[0] = Cuda.Exp(
-            ((double)wins) * Cuda.Log(1.01) +
-            ((double)losses) * Cuda.Log(0.99)) * 10000.0 - 10000.0;
+        output[0] = exp(
+            ((double)wins) * log(1.01) +
+            ((double)losses) * log(0.99)) * 10000.0 - 10000.0;
     }
 }
 --- CUDA

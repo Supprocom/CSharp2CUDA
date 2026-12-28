@@ -2,8 +2,9 @@
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
-internal unsafe struct Holder { public int* P; public int* Q; public int* First => P; public void Point(int* p) => P = p; public readonly void Bump() => Cuda.AtomicAdd(ref P[0], 1); public int* Slot { set => P = value; } public static implicit operator int*(Holder h) => h.P; public static int* operator +(Holder h, int i) => h.P + i; } internal unsafe struct Made { public int* P; public Made(int* p) { P = p; } } internal struct Nest { public Holder Inner; } internal struct Item { public int A; public void Hit() => Cuda.AtomicAdd(ref A, 1); } internal unsafe struct Buffered { [CudaInlineArray(4)] public int* V; }
+internal unsafe struct Holder { public int* P; public int* Q; public int* First => P; public void Point(int* p) => P = p; public readonly void Bump() => atomicAdd(ref P[0], 1); public int* Slot { set => P = value; } public static implicit operator int*(Holder h) => h.P; public static int* operator +(Holder h, int i) => h.P + i; } internal unsafe struct Made { public int* P; public Made(int* p) { P = p; } } internal struct Nest { public Holder Inner; } internal struct Item { public int A; public void Hit() => atomicAdd(ref A, 1); } internal unsafe struct Buffered { public fixed int V[4]; }
 
 [TranspileToCUDA]
 public static unsafe class MeaningModule
@@ -16,16 +17,16 @@ public static unsafe class MeaningModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* result)
     {
-        int* cells = Cuda.SharedArray<int>(8);
-        long* table = Cuda.SharedArray<long>(2);
-        result[0] = Case(cells, (int**)table, input[0], input[1]);
+        Span<int> cellsBuf = sharedArray<int>("cells", 8);
+        Span<long> tableBuf = sharedArray<long>("table", 2);
+        result[0] = Case(input, (int**)result, input[0], input[1]);
         
     }
 }
 
 === case local_function_captures_shared_memory
 --- C#
-int* p = cells; void Bump() => Cuda.AtomicAdd(ref p[0], 1); Bump(); return p[0];
+int* p = cells; void Bump() => atomicAdd(ref p[0], 1); Bump(); return p[0];
 --- CUDA
 __device__ void cs2cuda_global_namespace_MeaningModule_Bump_2a5bd7a7e4699855(int** csharp2cuda_capture_p_0);
 
@@ -59,7 +60,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case stack_pointer_assigned_again_on_both_paths
 --- C#
-int* s = stackalloc int[4]; if (a > 0) s = cells; else s = cells + 1; Cuda.AtomicAdd(ref s[0], 1); return s[0];
+int* s = stackalloc int[4]; if (a > 0) s = cells; else s = cells + 1; atomicAdd(ref s[0], 1); return s[0];
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -96,7 +97,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case kernel_parameter_through_a_call
 --- C#
-Add(cells); Add(cells + 1); return cells[0]; static void Add(int* p) => Cuda.AtomicAdd(ref p[0], 1); 
+Add(cells); Add(cells + 1); return cells[0]; static void Add(int* p) => atomicAdd(ref p[0], 1); 
 --- CUDA
 __device__ void cs2cuda_global_namespace_MeaningModule_Add_f9aee319a006c9b4(int* p);
 
@@ -130,7 +131,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case stack_pointer_assigned_again
 --- C#
-int* s = stackalloc int[4]; s[0] = 0; s = cells; Cuda.AtomicAdd(ref s[0], 1); return s[0];
+int* s = stackalloc int[4]; s[0] = 0; s = cells; atomicAdd(ref s[0], 1); return s[0];
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -161,7 +162,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case offset_computed_from_stack_pointers
 --- C#
-int* s = stackalloc int[4]; s[0] = a; int* end = s + 2; long n = ((long)end - (long)s) / 4; Cuda.AtomicAdd(ref cells[n], 1); int* p = cells + n; Cuda.AtomicAdd(ref *p, s[0]); return 0;
+int* s = stackalloc int[4]; s[0] = a; int* end = s + 2; long n = ((long)end - (long)s) / 4; atomicAdd(ref cells[n], 1); int* p = cells + n; atomicAdd(ref *p, s[0]); return 0;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -195,7 +196,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case ref_local_bound_again
 --- C#
-int x = 0; ref int r = ref x; r = ref cells[0]; Cuda.AtomicAdd(ref r, 1); return x;
+int x = 0; ref int r = ref x; r = ref cells[0]; atomicAdd(ref r, 1); return x;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -223,7 +224,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case other_member_holds_the_stack_pointer
 --- C#
-int x = a; Holder h = default; h.P = cells; h.Q = &x; Cuda.AtomicAdd(ref h.P[0], 1); return h.Q[0];
+int x = a; Holder h = default; h.P = cells; h.Q = &x; atomicAdd(ref h.P[0], 1); return h.Q[0];
 --- CUDA
 struct Holder;
 
@@ -265,7 +266,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case span_over_shared_memory
 --- C#
-Span<int> s = new Span<int>(cells, 8); Span<int> t = s.Slice(1); Cuda.AtomicAdd(ref t[0], 1); return t[0];
+Span<int> s = new Span<int>(cells, 8); Span<int> t = s.Slice(1); atomicAdd(ref t[0], 1); return t[0];
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -292,7 +293,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case pointer_loaded_from_shared_memory
 --- C#
-table[0] = cells; Cuda.AtomicAdd(ref *table[0], 1); return 0;
+table[0] = cells; atomicAdd(ref *table[0], 1); return 0;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -320,7 +321,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case stack_pointer_assigned_again_through_a_ref_parameter
 --- C#
-int* s = stackalloc int[4]; Point(ref s, cells); Cuda.AtomicAdd(ref s[0], 1); return s[0]; static void Point(ref int* r, int* v) => r = v;
+int* s = stackalloc int[4]; Point(ref s, cells); atomicAdd(ref s[0], 1); return s[0]; static void Point(ref int* r, int* v) => r = v;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -359,7 +360,7 @@ extern "C" __global__ void k(int* input, int* result)
 === case dynamic_shared_view
 --- C#
 return 0;
-byte* storage = Cuda.DynamicSharedBytes(4); int* v = Cuda.DynamicSharedView<int>(storage, 0UL); Cuda.AtomicAdd(ref v[input[0]], 1); result[1] = v[0];
+Span<int> v = sharedDynamic<int>(); atomicAdd(ref v[input[0]], 1); result[1] = v[0];
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -390,7 +391,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case method_called_with_both_kinds
 --- C#
-int* s = stackalloc int[2]; int* own = Id(s); Cuda.AtomicAdd(ref *Id(cells), 1); return *own; static int* Id(int* p) => p;
+int* s = stackalloc int[2]; int* own = Id(s); atomicAdd(ref *Id(cells), 1); return *own; static int* Id(int* p) => p;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -428,7 +429,7 @@ extern "C" __global__ void k(int* input, int* result)
 === case shared_array_and_shared_variable
 --- C#
 return 0;
-int* s = Cuda.SharedArray<int>(2); int c = Cuda.Shared<int>(); ref int r = ref c; Cuda.AtomicAdd(ref s[1], 1); Cuda.AtomicAdd(ref r, 1); result[1] = c;
+Span<int> s = sharedArray<int>("s_buf", 2); ref int c = ref shared<int>("c_val"); ref int r = ref c; atomicAdd(ref s[1], 1); atomicAdd(ref r, 1); result[1] = c;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
@@ -459,7 +460,7 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case span_elements_of_shared_memory
 --- C#
-Span<int> s = new Span<int>(cells, 8); foreach (ref int v in s) Cuda.AtomicAdd(ref v, 1); return 0;
+Span<int> s = new Span<int>(cells, 8); foreach (ref int v in s) atomicAdd(ref v, 1); return 0;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 

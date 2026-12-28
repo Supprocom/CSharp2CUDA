@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class ProbabilityModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class ProbabilityModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -268,11 +269,11 @@ internal static unsafe class ProbabilityModule
         int input_count,
         MathBlockSlot* output)
     {
-        int thread = (int)Cuda.ThreadIdx.X;
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
-        MathBlockSlot* third = Cuda.ReadOnly(input_count > 2 ? inputs[2] : null);
-        MathBlockSlot* fourth = Cuda.ReadOnly(input_count > 3 ? inputs[3] : null);
+        int thread = (int)threadIdx.x;
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
+        MathBlockSlot* third = input_count > 2 ? inputs[2] : null;
+        MathBlockSlot* fourth = input_count > 3 ? inputs[3] : null;
         if (thread == 0)
         {
             output->scalar_value = 0.0;
@@ -282,14 +283,14 @@ internal static unsafe class ProbabilityModule
             output->count = 0;
             output->valid = 1;
             for (int index = 0; index < input_count; index++)
-                if (inputs[index] == null || !inputs[index]->valid) output->valid = 0;
+                if (inputs[index] == null || inputs[index]->valid == 0) output->valid = 0;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
-        double* a = Cuda.ReadOnly(first == null ? null : (double*)first->data_pointer);
-        double* b = Cuda.ReadOnly(second == null ? null : (double*)second->data_pointer);
+        double* a = first == null ? null : (double*)first->data_pointer;
+        double* b = second == null ? null : (double*)second->data_pointer;
         double* result = (double*)output->data_pointer;
         double* scratch = (double*)output->scratch_pointer;
 
@@ -304,8 +305,8 @@ internal static unsafe class ProbabilityModule
                 }
                 mathblocks_set_vector_shape(output, (1 << first->count) - 1);
             }
-            Cuda.SyncThreads();
-            for (int mask = thread + 1; output->valid && mask <= output->count; mask += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int mask = thread + 1; output->valid != 0 && mask <= output->count; mask += (int)blockDim.x)
             {
                 double sum = 0.0;
                 for (int index = 0; index < first->count; index++)
@@ -319,14 +320,14 @@ internal static unsafe class ProbabilityModule
         {
             int count = first->count <= 1 ? 1 : first->count - 1;
             if (thread == 0) mathblocks_set_vector_shape(output, count);
-            Cuda.SyncThreads();
+            __syncthreads();
             if (first->count <= 1)
             {
                 if (thread == 0) result[0] = 0.0;
             }
             else
             {
-                for (int index = thread + 1; index < first->count; index += Cuda.BlockDim.X)
+                for (int index = thread + 1; index < first->count; index += (int)blockDim.x)
                     result[index - 1] = index * a[index];
             }
             return;
@@ -347,7 +348,7 @@ internal static unsafe class ProbabilityModule
                 if (opcode == 24)
                 {
                     double total = mathblocks_compensated_sum(a, first->count);
-                    for (int index = 0; output->valid && index < first->count; index++)
+                    for (int index = 0; output->valid != 0 && index < first->count; index++)
                         result[index] = a[index] * (1.0 / total);
                 }
                 else

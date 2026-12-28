@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class SequencePathModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class SequencePathModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -98,7 +99,7 @@ internal static unsafe class SequencePathModule
         byte* scratch,
         MathBlockSlot* output)
     {
-        int thread = (int)Cuda.ThreadIdx.X;
+        int thread = (int)threadIdx.x;
         ulong* first_keys = (ulong*)scratch;
         ulong* second_keys = first_keys + count;
         int* first_indexes = (int*)(second_keys + count);
@@ -111,15 +112,15 @@ internal static unsafe class SequencePathModule
         int* zero_counts = kinds + count;
         int* zero_prefix = zero_counts + 128;
 
-        for (int index = thread; index < count; index += Cuda.BlockDim.X)
+        for (int index = thread; index < count; index += (int)blockDim.x)
         {
             if (!double.IsFinite(values[index]))
-                Cuda.AtomicExchange(ref output->valid, 0);
+                atomicExch(ref output->valid, 0);
             first_keys[index] = mathblocks_sequence_order_key(values[index]);
             first_indexes[index] = index;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
         ulong* source_keys = first_keys;
@@ -128,25 +129,25 @@ internal static unsafe class SequencePathModule
         int* destination_indexes = second_indexes;
         for (int bit = 0; bit < 64; bit++)
         {
-            int begin = (int)(((long)count * thread) / Cuda.BlockDim.X);
-            int end = (int)(((long)count * (thread + 1)) / Cuda.BlockDim.X);
+            int begin = (int)(((long)count * thread) / (int)blockDim.x);
+            int end = (int)(((long)count * (thread + 1)) / (int)blockDim.x);
             int zeros = 0;
             for (int index = begin; index < end; index++)
                 if (((source_keys[index] >> bit) & 1UL) == 0UL)
                     zeros++;
             zero_counts[thread] = zeros;
-            Cuda.SyncThreads();
+            __syncthreads();
             if (thread == 0)
             {
                 int prefix = 0;
-                for (int lane = 0; lane < Cuda.BlockDim.X; lane++)
+                for (int lane = 0; lane < (int)blockDim.x; lane++)
                 {
                     zero_prefix[lane] = prefix;
                     prefix += zero_counts[lane];
                 }
                 output->columns = prefix;
             }
-            Cuda.SyncThreads();
+            __syncthreads();
             int zero_destination = zero_prefix[thread];
             int one_destination = output->columns + begin - zero_destination;
             for (int index = begin; index < end; index++)
@@ -158,7 +159,7 @@ internal static unsafe class SequencePathModule
                 destination_keys[destination] = key;
                 destination_indexes[destination] = source_indexes[index];
             }
-            Cuda.SyncThreads();
+            __syncthreads();
             ulong* key_swap = source_keys;
             source_keys = destination_keys;
             destination_keys = key_swap;
@@ -166,12 +167,12 @@ internal static unsafe class SequencePathModule
             source_indexes = destination_indexes;
             destination_indexes = index_swap;
         }
-        for (int index = thread; index < count; index += Cuda.BlockDim.X)
+        for (int index = thread; index < count; index += (int)blockDim.x)
             ranks[source_indexes[index]] = index;
-        Cuda.SyncThreads();
+        __syncthreads();
         if (thread == 0)
             output->columns = 0;
-        Cuda.SyncThreads();
+        __syncthreads();
     }
 
     [CudaDevice]
@@ -432,13 +433,13 @@ internal static unsafe class SequencePathModule
         int input_count,
         MathBlockSlot* output)
     {
-        int thread = (int)Cuda.ThreadIdx.X;
-        if (Cuda.BlockIdx.X != 0)
+        int thread = (int)threadIdx.x;
+        if (blockIdx.x != 0)
             return;
 
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
-        MathBlockSlot* third = Cuda.ReadOnly(input_count > 2 ? inputs[2] : null);
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
+        MathBlockSlot* third = input_count > 2 ? inputs[2] : null;
         if (thread == 0)
         {
             output->scalar_value = 0.0;
@@ -446,19 +447,19 @@ internal static unsafe class SequencePathModule
             output->rows = 0;
             output->columns = 0;
             output->count = 0;
-            output->valid = first == null || first->valid;
+            output->valid = (first == null || first->valid != 0) ? 1 : 0;
             if (second != null)
-                output->valid = output->valid && second->valid;
+                output->valid = (output->valid != 0 && second->valid != 0) ? 1 : 0;
             if (third != null)
-                output->valid = output->valid && third->valid;
+                output->valid = (output->valid != 0 && third->valid != 0) ? 1 : 0;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
-        double* a = Cuda.ReadOnly(first == null ? null : (double*)first->data_pointer);
-        double* b = Cuda.ReadOnly(second == null ? null : (double*)second->data_pointer);
-        CudaInt32* boolean_a = Cuda.ReadOnly(first == null ? null : (CudaInt32*)first->data_pointer);
+        double* a = first == null ? null : (double*)first->data_pointer;
+        double* b = second == null ? null : (double*)second->data_pointer;
+        int* boolean_a = first == null ? null : (int*)first->data_pointer;
         double* result = (double*)output->data_pointer;
         double* scratch = (double*)output->scratch_pointer;
 
@@ -471,9 +472,9 @@ internal static unsafe class SequencePathModule
                     mathblocks_sequence_set_vector_shape(output, count);
                     if (first->count <= 0 || second->count <= 0)
                         output->valid = 0;
-                    for (int index = 0; output->valid && index < count; index++)
+                    for (int index = 0; output->valid != 0 && index < count; index++)
                         result[index] = 0.0;
-                    for (int left = 0; output->valid && left < first->count; left++)
+                    for (int left = 0; output->valid != 0 && left < first->count; left++)
                     {
                         for (int right = 0; right < second->count; right++)
                         {
@@ -495,9 +496,9 @@ internal static unsafe class SequencePathModule
                         mathblocks_sequence_set_vector_shape(output, first->count - lag);
                     output->scalar_value = (double)lag;
                 }
-                Cuda.SyncThreads();
+                __syncthreads();
                 lag = (int)output->scalar_value;
-                for (int index = thread; output->valid && index < output->count; index += Cuda.BlockDim.X)
+                for (int index = thread; output->valid != 0 && index < output->count; index += (int)blockDim.x)
                     result[index] = a[index + lag] - a[index];
                 break;
             }
@@ -508,7 +509,7 @@ internal static unsafe class SequencePathModule
                     mathblocks_sequence_set_vector_shape(output, first->count);
                     if (first->count <= 0 || !(alpha > 0.0 && alpha <= 1.0))
                         output->valid = 0;
-                    if (output->valid)
+                    if (output->valid != 0)
                     {
                         result[0] = a[0];
                         for (int index = 1; index < first->count; index++)
@@ -596,16 +597,16 @@ internal static unsafe class SequencePathModule
                     output->scalar_value = probability;
                     output->boolean_value = width;
                 }
-                Cuda.SyncThreads();
+                __syncthreads();
                 width = output->boolean_value;
                 probability = output->scalar_value;
-                if (!output->valid)
+                if (output->valid == 0)
                     break;
                 if (width == 1)
                 {
-                    for (int index = thread; index < first->count; index += Cuda.BlockDim.X)
+                    for (int index = thread; index < first->count; index += (int)blockDim.x)
                         result[index] = a[index];
-                    Cuda.SyncThreads();
+                    __syncthreads();
                     if (thread == 0)
                     {
                         output->scalar_value = (double)first->count;
@@ -628,7 +629,7 @@ internal static unsafe class SequencePathModule
                             (long)first->count * 3 + output->count);
                         output->boolean_value = 0;
                     }
-                    Cuda.SyncThreads();
+                    __syncthreads();
                     break;
                 }
 
@@ -638,7 +639,7 @@ internal static unsafe class SequencePathModule
                     first->count,
                     order_scratch,
                     output);
-                if (!output->valid)
+                if (output->valid == 0)
                     break;
                 ulong* first_keys = (ulong*)order_scratch;
                 ulong* second_keys = first_keys + first->count;
@@ -661,20 +662,20 @@ internal static unsafe class SequencePathModule
                         double lower_value = a[first_indexes[lower_index]];
                         double upper_value = a[first_indexes[upper_index]];
                         result[0] = lower_value * (1.0 - weight) + upper_value * weight;
-                        output->valid = double.IsFinite(result[0]);
+                        output->valid = double.IsFinite(result[0]) ? 1 : 0;
                         output->scalar_value = (double)((long)first->count * 64 + 2);
                         output->boolean_value = 64;
                     }
-                    Cuda.SyncThreads();
+                    __syncthreads();
                     break;
                 }
 
-                for (int index = thread; index < first->count; index += Cuda.BlockDim.X)
+                for (int index = thread; index < first->count; index += (int)blockDim.x)
                 {
                     positions[index] = -1;
                     kinds[index] = -1;
                 }
-                Cuda.SyncThreads();
+                __syncthreads();
                 if (thread == 0)
                 {
                     int lower_count = 0;
@@ -837,7 +838,7 @@ internal static unsafe class SequencePathModule
                         (long)first->count * 64 + heap_bound + selection_bound);
                     output->boolean_value = 64;
                 }
-                Cuda.SyncThreads();
+                __syncthreads();
                 break;
             }
             case 8:
@@ -1056,7 +1057,7 @@ internal static unsafe class SequencePathModule
                     int current = 0;
                     for (int index = 0; index < first->count; index++)
                     {
-                        current = boolean_a[index] ? current + 1 : 0;
+                        current = boolean_a[index] != 0 ? current + 1 : 0;
                         maximum = maximum > current ? maximum : current;
                     }
                     output->scalar_value = (double)maximum;
@@ -1194,7 +1195,7 @@ internal static unsafe class SequencePathModule
                             count++;
                             start = index;
                         }
-                        if (output->valid)
+                        if (output->valid != 0)
                         {
                             output->count = count;
                             output->rows = count;
@@ -1331,15 +1332,15 @@ internal static unsafe class SequencePathModule
                     else
                     {
                         mathblocks_sequence_set_matrix_shape(output, state_count, state_count);
-                        for (int index = 0; output->valid && index < output->count; index++)
+                        for (int index = 0; output->valid != 0 && index < output->count; index++)
                             result[index] = 0.0;
-                        for (int index = 0; output->valid && index < first->count; index++)
+                        for (int index = 0; output->valid != 0 && index < first->count; index++)
                         {
                             int state = 0;
                             if (!mathblocks_nonnegative_integer(a[index], &state) || state >= state_count)
                                 output->valid = 0;
                         }
-                        for (int index = 1; output->valid && index < first->count; index++)
+                        for (int index = 1; output->valid != 0 && index < first->count; index++)
                             result[(int)a[index - 1] * state_count + (int)a[index]] += 1.0;
                     }
                 }

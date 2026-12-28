@@ -2,6 +2,7 @@ using System;
 #pragma warning disable CS0078, CS0649
 
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class DeviceDispatchModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class DeviceDispatchModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -73,14 +74,14 @@ internal static unsafe class DeviceDispatchModule
             case 9: mathblocks_transport_dispatch(opcode, inputs, input_count, output); break;
             case 10: mathblocks_vector_dispatch(opcode, inputs, input_count, output); break;
             default:
-                if (Cuda.ThreadIdx.X == 0)
+                if (threadIdx.x == 0)
                 {
                     output->valid = 0;
                     output->count = 0;
                 }
                 break;
         }
-        Cuda.SyncThreads();
+        __syncthreads();
     }
 
     [CudaGlobal]

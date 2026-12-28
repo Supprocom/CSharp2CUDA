@@ -3,6 +3,8 @@ The C# is every file of PortabilityCorpus, each after a line with its path, and 
 === case ordinary_algorithm_corpus
 --- C#
 // Adapters/CorpusCudaAdapters.cs
+using System;
+
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
 [TranspileToCUDA]
@@ -27,35 +29,35 @@ internal static unsafe class CorpusCudaAdapters
     private static void SumValuesKernel(
         int* values,
         int length,
-        int* output) => output[0] = SumValues.Calculate(Cuda.Array<int>(values, length));
+        int* output) => output[0] = SumValues.Calculate(new Span<int>(values, length));
 
     [CudaGlobal(Name = "corpus_mean_value")]
     private static void MeanValueKernel(
         [CudaReadOnly] double* values,
         int length,
         double* output) =>
-        output[0] = MeanValue.Calculate(Cuda.ReadOnlyArray<double>(values, length));
+        output[0] = MeanValue.Calculate(new ReadOnlySpan<double>(values, length));
 
     [CudaGlobal(Name = "corpus_minimum_value")]
     private static void MinimumValueKernel(
         [CudaReadOnly] int* values,
         int length,
         int* output) =>
-        output[0] = MinimumValue.Calculate(Cuda.ReadOnlyArray<int>(values, length));
+        output[0] = MinimumValue.Calculate(new ReadOnlySpan<int>(values, length));
 
     [CudaGlobal(Name = "corpus_maximum_value")]
     private static void MaximumValueKernel(
         [CudaReadOnly] int* values,
         int length,
         int* output) =>
-        output[0] = MaximumValue.Calculate(Cuda.ReadOnlyArray<int>(values, length));
+        output[0] = MaximumValue.Calculate(new ReadOnlySpan<int>(values, length));
 
     [CudaGlobal(Name = "corpus_positive_count")]
     private static void PositiveCountKernel(
         [CudaReadOnly] double* values,
         int length,
         int* output) =>
-        output[0] = PositiveCount.Calculate(Cuda.ReadOnlyArray<double>(values, length));
+        output[0] = PositiveCount.Calculate(new ReadOnlySpan<double>(values, length));
 
     [CudaGlobal(Name = "corpus_binary_search")]
     private static void BinarySearchKernel(
@@ -63,7 +65,7 @@ internal static unsafe class CorpusCudaAdapters
         int length,
         int target,
         int* output) => output[0] = BinarySearchValue.Find(
-        Cuda.ReadOnlyArray<int>(values, length),
+        new ReadOnlySpan<int>(values, length),
         target);
 
     [CudaGlobal(Name = "corpus_gcd")]
@@ -114,7 +116,7 @@ internal static unsafe class CorpusCudaAdapters
 
     [CudaGlobal(Name = "corpus_scale_in_place")]
     private static void ScaleInPlaceKernel(double* values, int length, double scale) =>
-        ScaleInPlace.Apply(Cuda.Array<double>(values, length), scale);
+        ScaleInPlace.Apply(new Span<double>(values, length), scale);
 
     [CudaGlobal(Name = "corpus_fibonacci")]
     private static void FibonacciKernel(int index, int* output) =>
@@ -236,7 +238,7 @@ public static class EnumWeight
 }
 
 // Algorithms/ExponentialDecay.cs
-using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
@@ -245,7 +247,7 @@ public static class ExponentialDecay
 {
 #pragma warning restore CA1515
     public static double Calculate(double initial, double rate, double time) =>
-        initial * Cuda.Exp(-rate * time);
+        initial * exp(-rate * time);
 }
 
 // Algorithms/FibonacciValue.cs
@@ -341,7 +343,7 @@ public static class LinearInterpolation
 }
 
 // Algorithms/LogGrowth.cs
-using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
@@ -349,7 +351,7 @@ namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 public static class LogGrowth
 {
 #pragma warning restore CA1515
-    public static double Calculate(double value) => Cuda.Log(value + 1.0);
+    public static double Calculate(double value) => log(value + 1.0);
 }
 
 // Algorithms/MaximumValue.cs
@@ -480,7 +482,7 @@ public static class PositiveCount
 }
 
 // Algorithms/PowerValue.cs
-using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
@@ -488,7 +490,7 @@ namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 public static class PowerValue
 {
 #pragma warning restore CA1515
-    public static double Calculate(double value, double power) => Cuda.Pow(value, power);
+    public static double Calculate(double value, double power) => pow(value, power);
 }
 
 // Algorithms/PropertyCounter.cs
@@ -556,15 +558,15 @@ public static class ScaleInPlace
 }
 
 // Algorithms/SumValues.cs
+using System;
+
 namespace Supprocom.CSharp2CUDA.Tests.PortabilityCorpus;
 
 #pragma warning disable CA1515 // External test discovery and the C# portability corpus require public types.
 public static class SumValues
 {
 #pragma warning restore CA1515
-    // A null guard would introduce an unsupported branch into this CUDA corpus fixture.
-#pragma warning disable CA1062
-    public static int Calculate(int[] values)
+    public static int Calculate(ReadOnlySpan<int> values)
     {
         var result = 0;
 #pragma warning disable HLQ013 // Explicit indexed array traversal is part of this portability case.
@@ -573,7 +575,6 @@ public static class SumValues
 #pragma warning restore HLQ013
         return result;
     }
-#pragma warning restore CA1062
 }
 
 // Algorithms/WeightedScore.cs
@@ -759,7 +760,7 @@ extern "C" __global__ void corpus_binary_search(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_BinarySearchValue_Find_d1fe2584eebc40fa(csharp2cuda_readonly_array_view<int>(values, length, (values == nullptr)), target);
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_BinarySearchValue_Find_d1fe2584eebc40fa(csharp2cuda_readonly_array_view<int>((const int*)(((const void*)(values))), length), target);
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -851,7 +852,7 @@ extern "C" __global__ void corpus_maximum_value(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MaximumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>(values, length, (values == nullptr)));
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MaximumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>((const int*)(((const void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -861,7 +862,7 @@ extern "C" __global__ void corpus_mean_value(
     double* output)
 {
     double* csharp2cuda_temp_0 = &((output)[0]);
-    double csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MeanValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>(values, length, (values == nullptr)));
+    double csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MeanValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>((const double*)(((const void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -871,7 +872,7 @@ extern "C" __global__ void corpus_minimum_value(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MinimumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>(values, length, (values == nullptr)));
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MinimumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>((const int*)(((const void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -900,7 +901,7 @@ extern "C" __global__ void corpus_positive_count(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_PositiveCount_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>(values, length, (values == nullptr)));
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_PositiveCount_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>((const double*)(((const void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -927,7 +928,7 @@ extern "C" __global__ void corpus_rotate_bits(unsigned int value, int count, uns
 
 extern "C" __global__ void corpus_scale_in_place(double* values, int length, double scale)
 {
-    cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_ScaleInPlace_Apply_b8f855b49234b81b(csharp2cuda_array_view<double>(values, length, (values == nullptr)), scale);
+    cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_ScaleInPlace_Apply_b8f855b49234b81b(csharp2cuda_array_view<double>((double*)(((void*)(values))), length), scale);
 }
 
 extern "C" __global__ void corpus_sum_values(
@@ -936,7 +937,7 @@ extern "C" __global__ void corpus_sum_values(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_SumValues_Calculate_fe81d5d73a35a2cf(csharp2cuda_array_view<int>(values, length, (values == nullptr)));
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_SumValues_Calculate_fe81d5d73a35a2cf(csharp2cuda_array_view<int>((int*)(((void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 

@@ -2,6 +2,7 @@
 
 using System;
 using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
 internal static unsafe class MatrixModule
 {
@@ -11,8 +12,8 @@ internal static unsafe class MatrixModule
         public double scalar_value;
         public ulong data_pointer;
         public ulong scratch_pointer;
-        public CudaInt32 boolean_value;
-        public CudaInt32 valid;
+        public int boolean_value;
+        public int valid;
         public int rows;
         public int columns;
         public int count;
@@ -439,10 +440,10 @@ internal static unsafe class MatrixModule
         int input_count,
         MathBlockSlot* output)
     {
-        int thread = (int)Cuda.ThreadIdx.X;
-        MathBlockSlot* first = Cuda.ReadOnly(input_count > 0 ? inputs[0] : null);
-        MathBlockSlot* second = Cuda.ReadOnly(input_count > 1 ? inputs[1] : null);
-        MathBlockSlot* third = Cuda.ReadOnly(input_count > 2 ? inputs[2] : null);
+        int thread = (int)threadIdx.x;
+        MathBlockSlot* first = input_count > 0 ? inputs[0] : null;
+        MathBlockSlot* second = input_count > 1 ? inputs[1] : null;
+        MathBlockSlot* third = input_count > 2 ? inputs[2] : null;
         if (thread == 0)
         {
             output->scalar_value = 0.0;
@@ -452,14 +453,14 @@ internal static unsafe class MatrixModule
             output->count = 0;
             output->valid = 1;
             for (int index = 0; index < input_count; index++)
-                if (inputs[index] == null || !inputs[index]->valid) output->valid = 0;
+                if (inputs[index] == null || inputs[index]->valid == 0) output->valid = 0;
         }
-        Cuda.SyncThreads();
-        if (!output->valid)
+        __syncthreads();
+        if (output->valid == 0)
             return;
 
-        double* a = Cuda.ReadOnly(first == null ? null : (double*)first->data_pointer);
-        double* b = Cuda.ReadOnly(second == null ? null : (double*)second->data_pointer);
+        double* a = first == null ? null : (double*)first->data_pointer;
+        double* b = second == null ? null : (double*)second->data_pointer;
         double* result = (double*)output->data_pointer;
         double* scratch = (double*)output->scratch_pointer;
 
@@ -470,14 +471,14 @@ internal static unsafe class MatrixModule
                 mathblocks_matrix_shape(output, first->rows, first->columns);
                 if (!mathblocks_matrix_compatible(first, second)) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
             {
                 double value = opcode == 0 ? a[index] + b[index]
                     : opcode == 10 ? a[index] * b[index]
                     : a[index] - b[index];
                 result[index] = value;
-                if (!double.IsFinite(value)) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(value)) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -489,8 +490,8 @@ internal static unsafe class MatrixModule
                 mathblocks_matrix_shape(output, first->rows + 1, first->columns);
                 if (second->count != first->columns) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < output->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < output->count; index += (int)blockDim.x)
                 result[index] = index < first->count ? a[index] : b[index - first->count];
             return;
         }
@@ -499,8 +500,8 @@ internal static unsafe class MatrixModule
         {
             int count = opcode == 2 ? first->columns : first->rows;
             if (thread == 0) mathblocks_set_vector_shape(output, count);
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < count; index += (int)blockDim.x)
             {
                 double sum = 0.0;
                 if (opcode == 2)
@@ -514,7 +515,7 @@ internal static unsafe class MatrixModule
                         sum += a[index * first->columns + column];
                 }
                 result[index] = sum;
-                if (!double.IsFinite(sum)) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(sum)) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -530,8 +531,8 @@ internal static unsafe class MatrixModule
                 mathblocks_set_vector_shape(output, count);
                 if (!valid_index || selected >= limit) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < count; index += (int)blockDim.x)
                 result[index] = opcode == 3
                     ? a[index * first->columns + selected]
                     : a[selected * first->columns + index];
@@ -546,8 +547,8 @@ internal static unsafe class MatrixModule
                 if (!mathblocks_matrix_compatible(first, second) || first->rows != first->columns)
                     output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < output->count; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < output->count; flat += (int)blockDim.x)
             {
                 int row = flat / first->columns;
                 int column = flat - row * first->columns;
@@ -561,7 +562,7 @@ internal static unsafe class MatrixModule
                         a[inner * first->columns + column];
                 }
                 result[flat] = left_product - right_product;
-                if (!double.IsFinite(result[flat])) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(result[flat])) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -574,8 +575,8 @@ internal static unsafe class MatrixModule
                 mathblocks_matrix_shape(output, size, size);
                 if (size <= 0) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < size * size; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < size * size; flat += (int)blockDim.x)
             {
                 int row = flat / size;
                 int column = flat - row * size;
@@ -588,8 +589,8 @@ internal static unsafe class MatrixModule
         {
             int count = first->rows < first->columns ? first->rows : first->columns;
             if (thread == 0) mathblocks_set_vector_shape(output, count);
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < count; index += (int)blockDim.x)
                 result[index] = a[index * first->columns + index];
             return;
         }
@@ -597,8 +598,8 @@ internal static unsafe class MatrixModule
         if (opcode == 7)
         {
             if (thread == 0) mathblocks_set_vector_shape(output, first->count);
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
                 result[index] = a[index];
             return;
         }
@@ -618,8 +619,8 @@ internal static unsafe class MatrixModule
         {
             int size = first->columns;
             if (thread == 0) mathblocks_matrix_shape(output, size, size);
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < size * size; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < size * size; flat += (int)blockDim.x)
             {
                 int row = flat / size;
                 int column = flat - row * size;
@@ -627,7 +628,7 @@ internal static unsafe class MatrixModule
                 for (int inner = 0; inner < first->rows; inner++)
                     sum += a[inner * first->columns + row] * a[inner * first->columns + column];
                 result[flat] = sum;
-                if (!double.IsFinite(sum)) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(sum)) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -643,8 +644,8 @@ internal static unsafe class MatrixModule
                     output->valid = 0;
                 }
             }
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < output->count; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < output->count; flat += (int)blockDim.x)
             {
                 int row = flat / second->count;
                 int column = flat - row * second->count;
@@ -670,8 +671,8 @@ internal static unsafe class MatrixModule
                 mathblocks_matrix_shape(output, size, size);
                 if (!valid_size || size <= 0 || size > 4096) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < size * size; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < size * size; flat += (int)blockDim.x)
             {
                 int row = flat / size;
                 int column = flat - row * size;
@@ -685,8 +686,8 @@ internal static unsafe class MatrixModule
             int rows = first->rows * second->rows;
             int columns = first->columns * second->columns;
             if (thread == 0) mathblocks_matrix_shape(output, rows, columns);
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < rows * columns; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < rows * columns; flat += (int)blockDim.x)
             {
                 int row = flat / columns;
                 int column = flat - row * columns;
@@ -696,7 +697,7 @@ internal static unsafe class MatrixModule
                 int right_column = column - left_column * second->columns;
                 result[flat] = a[left_row * first->columns + left_column] *
                     b[right_row * second->columns + right_column];
-                if (!double.IsFinite(result[flat])) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(result[flat])) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -708,14 +709,14 @@ internal static unsafe class MatrixModule
                 mathblocks_set_vector_shape(output, first->rows);
                 if (first->columns != second->count) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int row = thread; output->valid && row < first->rows; row += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int row = thread; output->valid != 0 && row < first->rows; row += (int)blockDim.x)
             {
                 double sum = 0.0;
                 for (int column = 0; column < first->columns; column++)
                     sum += a[row * first->columns + column] * b[column];
                 result[row] = sum;
-                if (!double.IsFinite(sum)) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(sum)) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -727,8 +728,8 @@ internal static unsafe class MatrixModule
                 mathblocks_matrix_shape(output, first->rows, second->columns);
                 if (first->columns != second->rows) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < output->count; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < output->count; flat += (int)blockDim.x)
             {
                 int row = flat / second->columns;
                 int column = flat - row * second->columns;
@@ -736,7 +737,7 @@ internal static unsafe class MatrixModule
                 for (int inner = 0; inner < first->columns; inner++)
                     sum += a[row * first->columns + inner] * b[inner * second->columns + column];
                 result[flat] = sum;
-                if (!double.IsFinite(sum)) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(sum)) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -744,13 +745,13 @@ internal static unsafe class MatrixModule
         if (opcode == 16)
         {
             if (thread == 0) mathblocks_matrix_shape(output, first->count, second->count);
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < output->count; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < output->count; flat += (int)blockDim.x)
             {
                 int row = flat / second->count;
                 int column = flat - row * second->count;
                 result[flat] = a[row] * b[column];
-                if (!double.IsFinite(result[flat])) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(result[flat])) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -770,8 +771,8 @@ internal static unsafe class MatrixModule
                     output->valid = 0;
                 }
             }
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
                 result[index] = a[index];
             return;
         }
@@ -779,11 +780,11 @@ internal static unsafe class MatrixModule
         if (opcode == 20)
         {
             if (thread == 0) mathblocks_matrix_shape(output, first->rows, first->columns);
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
             {
                 result[index] = a[index] * second->scalar_value;
-                if (!double.IsFinite(result[index])) Cuda.AtomicExchange(ref output->valid, 0);
+                if (!double.IsFinite(result[index])) atomicExch(ref output->valid, 0);
             }
             return;
         }
@@ -795,8 +796,8 @@ internal static unsafe class MatrixModule
                 mathblocks_matrix_shape(output, 2, first->count);
                 if (first->count != second->count) output->valid = 0;
             }
-            Cuda.SyncThreads();
-            for (int index = thread; output->valid && index < first->count; index += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int index = thread; output->valid != 0 && index < first->count; index += (int)blockDim.x)
             {
                 result[index] = a[index];
                 result[first->count + index] = b[index];
@@ -825,8 +826,8 @@ internal static unsafe class MatrixModule
         if (opcode == 25)
         {
             if (thread == 0) mathblocks_matrix_shape(output, first->columns, first->rows);
-            Cuda.SyncThreads();
-            for (int flat = thread; output->valid && flat < output->count; flat += Cuda.BlockDim.X)
+            __syncthreads();
+            for (int flat = thread; output->valid != 0 && flat < output->count; flat += (int)blockDim.x)
             {
                 int row = flat / first->rows;
                 int column = flat - row * first->rows;
@@ -970,14 +971,14 @@ internal static unsafe class MatrixModule
 
         if (opcode == 30)
         {
-            output->boolean_value = first->rows == first->columns && scratch != null &&
-                mathblocks_matrix_is_positive_definite(a, first->rows, scratch);
+            output->boolean_value = (first->rows == first->columns && scratch != null &&
+                mathblocks_matrix_is_positive_definite(a, first->rows, scratch)) ? 1 : 0;
             return;
         }
 
         if (opcode == 31)
         {
-            output->boolean_value = mathblocks_matrix_is_symmetric(a, first->rows, first->columns);
+            output->boolean_value = mathblocks_matrix_is_symmetric(a, first->rows, first->columns) ? 1 : 0;
             return;
         }
 
@@ -991,12 +992,12 @@ internal static unsafe class MatrixModule
             double* submatrix = scratch;
             double* work = scratch + first->count;
             output->boolean_value = 1;
-            for (int order = 1; output->boolean_value && order <=
+            for (int order = 1; output->boolean_value != 0 && order <=
                 (first->rows < first->columns ? first->rows : first->columns); order++)
             {
                 int row_limit = 1 << first->rows;
                 int column_limit = 1 << first->columns;
-                for (int row_mask = 1; output->boolean_value && row_mask < row_limit; row_mask++)
+                for (int row_mask = 1; output->boolean_value != 0 && row_mask < row_limit; row_mask++)
                 {
                     if (mathblocks_pop_count(row_mask) != order)
                         continue;
@@ -1090,7 +1091,7 @@ internal static unsafe class MatrixModule
             }
             for (int index = 0; index < first->count; index++)
                 if (a[index] < 0.0) output->valid = 0;
-            if (!output->valid)
+            if (output->valid == 0)
                 return;
             double* vector = opcode == 36 ? result : scratch;
             double* next = opcode == 36 ? scratch : scratch + size;
