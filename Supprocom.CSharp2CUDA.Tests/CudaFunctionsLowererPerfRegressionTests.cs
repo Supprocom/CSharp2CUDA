@@ -122,6 +122,12 @@ public sealed class CudaFunctionsLowererPerfRegressionTests
                 [CudaName("__nv_fp128_add")]
                 public static __float128 __nv_fp128_add(__float128 a, __float128 b) => a;
 
+                [CudaName("__float2half")]
+                public static Half __float2half(float value) => default;
+
+                [CudaName("__half2float")]
+                public static float __half2float(Half value) => 0f;
+
                 [CudaName("log_value")]
                 public static int log_value(int value, [CallerLineNumber] int line = 0) => value + line;
 
@@ -162,8 +168,8 @@ public sealed class CudaFunctionsLowererPerfRegressionTests
                 var c1 = CudaCalls.make_cuFloatComplex(floats[0], floats[1]);
                 var c2 = CudaCalls.cuCaddf(c1, c1);
                 var sc = new CudaComplexFloat(c2.x, c2.y);
-                Half h = (Half)floats[0];
-                var bf = new BFloat16((float)h);
+                Half h = CudaCalls.__float2half(floats[0]);
+                var bf = new BFloat16(CudaCalls.__half2float(h));
                 __float128 q = CudaCalls.__nv_fp128_add(doubles[0], doubles[1]);
                 doubles[0] = (double)q;
                 floats[0] = sc.real() + sc.imag() + (bf.raw == 0 ? 0f : 1f);
