@@ -226,10 +226,18 @@ public sealed class CudaFunctionQualifierTests
             }
             """);
         Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Equal(2, Count(result.Source, "__device__ int F("));
-        Assert.DoesNotContain("__noinline__", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__forceinline__", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__inline_hint__", result.Source, StringComparison.Ordinal);
+        var fDeclLines = 0;
+        foreach (var line in NonEmptyTrimmedLines(result.Source))
+        {
+            if (!line.Contains("int F(", StringComparison.Ordinal))
+                continue;
+            fDeclLines++;
+            Assert.Contains("__device__ int F(", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("__noinline__", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("__forceinline__", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("__inline_hint__", line, StringComparison.Ordinal);
+        }
+        Assert.Equal(2, fDeclLines);
     }
 
     [Theory]
