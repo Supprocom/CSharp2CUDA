@@ -160,7 +160,8 @@ internal sealed partial class CudaOperationLowerer
                     result.Add(LowerStatementWithUnroll(statement, directive.Pragma));
                 else
                 {
-                    ReportInvalidUnroll(directive.Location, InvalidUnrollPlacementMessage);
+                    if (directive.Pragma is not null)
+                        ReportInvalidUnroll(directive.Location, InvalidUnrollPlacementMessage);
                     result.Add(LowerStatement(statement));
                 }
                 continue;
@@ -168,7 +169,7 @@ internal sealed partial class CudaOperationLowerer
 
             result.Add(LowerStatement(statement));
         }
-        if (pending is { } dangling)
+        if (pending is { Pragma: not null } dangling)
             ReportInvalidUnroll(dangling.Location, InvalidUnrollPlacementMessage);
         return result.ToImmutable();
     }

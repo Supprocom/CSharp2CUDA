@@ -1345,6 +1345,9 @@ internal sealed partial class CudaOperationLowerer(
             { SpecialType: SpecialType.System_Single } => "0.0f",
             { SpecialType: SpecialType.System_Double } => "0.0",
             { SpecialType: not SpecialType.None } => "0",
+            INamedTypeSymbol { TypeKind: TypeKind.Enum } enumeration
+                when CudaFunctionsMetadata.TryGetBuiltInTypeName(enumeration, out var enumCudaName) =>
+                    FormatFunctionsEnumDefault(enumeration, enumCudaName),
             INamedTypeSymbol { TypeKind: TypeKind.Enum } => "0",
             _ => $"{FormatType(value.Type, false, value.Syntax.GetLocation())}{{}}"
         };
@@ -1354,6 +1357,12 @@ internal sealed partial class CudaOperationLowerer(
             CudaEffectIr.None,
             true,
             value.Syntax.GetLocation()));
+    }
+
+    private string FormatFunctionsEnumDefault(INamedTypeSymbol enumeration, string enumCudaName)
+    {
+        plan.RecordFunctionsTypeHeaders(enumeration);
+        return $"{enumCudaName}{{}}";
     }
 
     private CudaExpressionIr LowerNoneOperation(IOperation operation)
@@ -1410,6 +1419,24 @@ internal sealed partial class CudaOperationLowerer(
         return UnsupportedExpression(operation);
     }
 
+    private CudaExpressionIr FormatConstantFieldValue(IFieldReferenceOperation field)
+    {
+        var constantCode = FormatConstant(field.Field.ConstantValue, field.Field.Type);
+        var fieldType = ResolveType(field.Field.Type);
+        if (fieldType is INamedTypeSymbol { TypeKind: TypeKind.Enum } &&
+            CudaFunctionsMetadata.TryGetBuiltInTypeName(fieldType, out var enumCudaType))
+        {
+            plan.RecordFunctionsTypeHeaders(fieldType);
+            constantCode = $"(({enumCudaType})({constantCode}))";
+        }
+        return ValueExpression(new CudaValueIr(
+            constantCode,
+            field.Field.Type,
+            CudaEffectIr.None,
+            true,
+            field.Syntax.GetLocation()));
+    }
+
     private static CudaExpressionIr LowerParameterField(IFieldReferenceOperation field, CudaParameterPlan parameter)
     {
         if (parameter.IsArray)
@@ -1456,12 +1483,7 @@ internal sealed partial class CudaOperationLowerer(
                 ReportUnsupported(field.Syntax);
                 return InvalidExpression(field.Syntax.GetLocation());
             }
-            return ValueExpression(new CudaValueIr(
-                FormatConstant(field.Field.ConstantValue, field.Field.Type),
-                field.Field.Type,
-                CudaEffectIr.None,
-                true,
-                field.Syntax.GetLocation()));
+            return FormatConstantFieldValue(field);
         }
         if (CudaStorageAnalysis.IsNeverSet(field.Field))
         {
@@ -3742,10 +3764,20 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private bool CarriesStorage(ITypeSymbol type) =>
         type is IPointerTypeSymbol || type.IsRefLikeType || plan.IsArrayViewType(type);
 
-    private string ConversionCode(string? helper, ITypeSymbol targetType, string code, Location location) =>
-        helper is null
-            ? $"(({FormatType(targetType, false, location)})({code}))"
-            : $"{helper}({code})";
+    private string ConversionCode(string? helper, ITypeSymbol targetType, string code, Location location)
+    {
+        if (helper is null)
+            return $"(({FormatType(targetType, false, location)})({code}))";
+        var converted = $"{helper}({code})";
+        var resolvedTarget = ResolveType(targetType) ?? targetType;
+        if (resolvedTarget.TypeKind == TypeKind.Enum &&
+            CudaFunctionsMetadata.TryGetBuiltInTypeName(resolvedTarget, out _))
+        {
+            plan.RecordFunctionsTypeHeaders(resolvedTarget);
+            return $"(({FormatType(resolvedTarget, false, location)})({converted}))";
+        }
+        return converted;
+    }
 
     private CudaValueIr CallConversionOperator(
         IMethodSymbol target,
