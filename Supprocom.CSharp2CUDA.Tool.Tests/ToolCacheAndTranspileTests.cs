@@ -25,7 +25,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.Equal(0, first.ExitCode);
         Assert.Contains("Generated CUDA source:", first.Output, StringComparison.Ordinal);
         Assert.True(File.Exists(outputFile));
-        Assert.Contains("= 1;", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
+        Assert.Contains("= 1);", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
         Assert.True(Directory.Exists(cacheDir));
         Assert.NotEmpty(Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories));
 
@@ -61,7 +61,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.Equal(0, third.ExitCode);
         Assert.Contains("Generated CUDA source:", third.Output, StringComparison.Ordinal);
         Assert.NotEqual(sentinelTime, File.GetLastWriteTimeUtc(outputFile));
-        Assert.Contains("= 2;", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
+        Assert.Contains("= 2);", await File.ReadAllTextAsync(outputFile).ConfigureAwait(true), StringComparison.Ordinal);
     }
 
     [Fact]

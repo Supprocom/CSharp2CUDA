@@ -45,13 +45,12 @@ internal static class CudaTranspilationCacheKey
         if (!TryAppendTranspilationOptions(hash, options))
             return false;
 
-        if (!TryAppendCompilationOptions(hash, compilation.AssemblyName, compilation.Options))
-            return false;
+        AppendCompilationOptions(hash, compilation.AssemblyName, compilation.Options);
 
         if (!TryAppendReferences(hash, compilation.References))
             return false;
 
-        if (!TryAppendSyntaxTrees(hash, compilation.SyntaxTrees))
+        if (!TryAppendSyntaxTrees(hash, compilation.SyntaxTrees, compilation.Options.SyntaxTreeOptionsProvider))
             return false;
 
         key = Convert.ToHexStringLower(hash.GetHashAndReset());
@@ -76,8 +75,7 @@ internal static class CudaTranspilationCacheKey
         if (!TryAppendTranspilationOptions(hash, options))
             return false;
 
-        if (!TryAppendCompilationOptions(hash, assemblyName, compilationOptions))
-            return false;
+        AppendCompilationOptions(hash, assemblyName, compilationOptions);
 
         if (!TryAppendReferencePaths(hash, referencePaths))
             return false;
@@ -94,19 +92,13 @@ internal static class CudaTranspilationCacheKey
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    public static bool TryComputeCompilationOptionsKey(
+    public static string ComputeCompilationOptionsKey(
         string? assemblyName,
-        CSharpCompilationOptions options,
-        out string key)
+        CSharpCompilationOptions options)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        if (!TryAppendCompilationOptions(hash, assemblyName, options))
-        {
-            key = string.Empty;
-            return false;
-        }
-        key = Convert.ToHexStringLower(hash.GetHashAndReset());
-        return true;
+        AppendCompilationOptions(hash, assemblyName, options);
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     public static bool TryComputeReferencesKey(
@@ -252,14 +244,11 @@ internal static class CudaTranspilationCacheKey
         return ((IFormattable)raw).ToString(null, CultureInfo.InvariantCulture);
     }
 
-    private static bool TryAppendCompilationOptions(
+    private static void AppendCompilationOptions(
         IncrementalHash hash,
         string? assemblyName,
         CSharpCompilationOptions options)
     {
-        if (options.SyntaxTreeOptionsProvider is not null)
-            return false;
-
         AppendNullableString(hash, assemblyName);
         AppendInt32(hash, (int)options.OutputKind);
         AppendInt32(hash, (int)options.OptimizationLevel);
@@ -274,9 +263,9 @@ internal static class CudaTranspilationCacheKey
         AppendInt32(hash, (int)options.MetadataImportOptions);
         AppendBoolean(hash, options.ReportSuppressedDiagnostics);
         AppendNullableString(hash, options.ModuleName);
+        AppendBoolean(hash, options.SyntaxTreeOptionsProvider is not null);
         AppendSortedImmutableStrings(hash, options.Usings);
         AppendSpecificDiagnosticOptions(hash, options.SpecificDiagnosticOptions);
-        return true;
     }
 
     private static void AppendSortedImmutableStrings(
@@ -408,7 +397,8 @@ internal static class CudaTranspilationCacheKey
 
     private static bool TryAppendSyntaxTrees(
         IncrementalHash hash,
-        ImmutableArray<SyntaxTree> trees)
+        ImmutableArray<SyntaxTree> trees,
+        SyntaxTreeOptionsProvider? optionsProvider)
     {
         AppendInt32(hash, trees.Length);
         foreach (var tree in trees)
@@ -422,6 +412,9 @@ internal static class CudaTranspilationCacheKey
             AppendInt32(hash, (int)text.ChecksumAlgorithm);
             AppendString(hash, ComputeSourceTextSha256(text));
             AppendParseOptions(hash, csTree.Options);
+            var generatedKind = optionsProvider?.IsGenerated(csTree, CancellationToken.None)
+                ?? GeneratedKind.Unknown;
+            AppendInt32(hash, (int)generatedKind);
         }
         return true;
     }
@@ -439,6 +432,7 @@ internal static class CudaTranspilationCacheKey
             AppendInt32(hash, (int)source.Text.ChecksumAlgorithm);
             AppendString(hash, ComputeSourceTextSha256(source.Text));
             AppendParseOptions(hash, parseOptions);
+            AppendInt32(hash, (int)GeneratedKind.Unknown);
         }
     }
 
