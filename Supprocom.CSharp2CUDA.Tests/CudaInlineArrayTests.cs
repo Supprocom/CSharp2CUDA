@@ -221,12 +221,10 @@ public sealed class CudaInlineArrayTests
         const string source = """
             using Supprocom.CSharp2CUDA;
 
-            public interface IUnsupported
-            {
-            }
+            public delegate int UnsupportedCallback(int value);
 
             [TranspileToCUDA]
-            internal static unsafe class TopLevelInterfaceModule
+            internal static unsafe class TopLevelDelegateModule
             {
                 [CudaGlobal]
                 private static void Run(int* output)
