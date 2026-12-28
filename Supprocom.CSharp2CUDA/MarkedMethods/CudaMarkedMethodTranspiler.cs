@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Semantics;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 
@@ -667,6 +668,16 @@ internal static class CudaMarkedMethodTranspiler
                 RegisterStructIfNeeded(elem.Type, context);
             return;
         }
+        if (type is IPointerTypeSymbol ptrType)
+        {
+            RegisterStructIfNeeded(ptrType.PointedAtType, context);
+            return;
+        }
+        if (CudaFunctionsMetadata.IsFunctionsNamedType(type) || CudaFunctionsMetadata.IsInFunctionsNamespace(type))
+        {
+            context.RecordFunctionsTypeHeaders(type);
+            return;
+        }
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } named &&
             !IsSystemNamespace(named.ContainingNamespace) &&
             context.StructSet.Add(named))
@@ -739,6 +750,15 @@ internal static class CudaMarkedMethodTranspiler
                 current.UsesMemoryArena = true;
                 current.UsesError = true;
                 context.UsesMemoryArena = true;
+                break;
+            case IConversionOperation conv when conv.OperatorMethod is { } opMethod && CudaFunctionsMetadata.IsBuiltInConversion(opMethod):
+                context.RecordFunctionsTypeHeaders(conv.Type);
+                context.RecordFunctionsTypeHeaders(opMethod.ContainingType);
+                break;
+            case IPropertyReferenceOperation propRef
+                when !propRef.Property.IsStatic && CudaFunctionsMetadata.IsInFunctionsNamespace(propRef.Property.ContainingType):
+                context.RecordFunctionsTypeHeaders(propRef.Property.ContainingType);
+                context.RecordFunctionsTypeHeaders(propRef.Property.Type);
                 break;
             case IPropertyReferenceOperation propRef
                 when !propRef.Property.IsStatic && IsUserObjectType(propRef.Property.ContainingType):
@@ -826,6 +846,17 @@ internal static class CudaMarkedMethodTranspiler
         {
             current.UsesNullable = true;
             context.UsesNullable = true;
+            return;
+        }
+        if (CudaFunctionsMetadata.IsFunctionsNamedType(type) ||
+            (creation.Constructor is { } fnCtor && CudaFunctionsMetadata.IsFunctionsNamedType(fnCtor.ContainingType)))
+        {
+            context.RecordFunctionsTypeHeaders(type);
+            if (creation.Constructor is not null)
+            {
+                foreach (var param in creation.Constructor.Parameters)
+                    context.RecordFunctionsTypeHeaders(param.Type);
+            }
             return;
         }
         if (IsUserObjectType(type))
@@ -1096,6 +1127,18 @@ internal static class CudaMarkedMethodTranspiler
                 $"Use Cuda.{method.Name} if CUDA's rounding is intended");
             return;
         }
+        if (CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var callPlan) &&
+            IsSupportedFunctionsCallKind(callPlan.Kind))
+        {
+            context.RecordFunctionsCallHeaders(method, callPlan.Name);
+            return;
+        }
+        if (CudaFunctionsMetadata.IsBuiltInConversion(method))
+        {
+            context.RecordFunctionsTypeHeaders(method.ContainingType);
+            context.RecordFunctionsTypeHeaders(method.ReturnType);
+            return;
+        }
         if (IsSupportedIntrinsic(method))
         {
             RecordIntrinsicUsage(method, current, context);
@@ -1115,6 +1158,17 @@ internal static class CudaMarkedMethodTranspiler
             "it has no C# source available to translate",
             "Call it before the marked method and pass the result as a parameter");
     }
+
+    private static bool IsSupportedFunctionsCallKind(CudaCallKind kind) => kind is
+        CudaCallKind.FunctionsCall or
+        CudaCallKind.FunctionsShared or
+        CudaCallKind.FunctionsSharedArray or
+        CudaCallKind.FunctionsSharedDynamic or
+        CudaCallKind.FunctionsVolatileLoad or
+        CudaCallKind.FunctionsVolatileStore or
+        CudaCallKind.FunctionsAtomicRefMethod or
+        CudaCallKind.FunctionsNewArray or
+        CudaCallKind.FunctionsDeleteArray;
 
     private static void RecordIntrinsicUsage(IMethodSymbol method, MarkedMethodPlan current, MarkedContext context)
     {
@@ -1171,6 +1225,19 @@ internal static class CudaMarkedMethodTranspiler
         MarkedContext context)
     {
         var field = fieldRef.Field;
+        if (CudaFunctionsMetadata.TryGetConstFieldCudaName(field, out var constName))
+        {
+            context.RecordFunctionsTypeHeaders(field.ContainingType);
+            context.RecordFunctionsHeadersForTypeName(constName);
+            return;
+        }
+        if (field.HasConstantValue &&
+            CudaFunctionsMetadata.TryGetEnumValueCudaName(field.ContainingType, field.ConstantValue, out var enumName))
+        {
+            context.RecordFunctionsTypeHeaders(field.ContainingType);
+            context.RecordFunctionsHeadersForTypeName(enumName);
+            return;
+        }
         if (field.HasConstantValue)
             return;
         if (IsObjectType(field.Type) && IsLockOperand(fieldRef))
@@ -1264,6 +1331,13 @@ internal static class CudaMarkedMethodTranspiler
         MarkedContext context)
     {
         var property = propRef.Property;
+        if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(property, out var propName))
+        {
+            context.RecordFunctionsTypeHeaders(property.ContainingType);
+            context.RecordFunctionsTypeHeaders(property.Type);
+            context.RecordFunctionsHeadersForTypeName(propName);
+            return;
+        }
         if (property.Type is not INamedTypeSymbol { Name: "ReadOnlySpan", TypeArguments.Length: 1 } spanType)
             return;
         if (context.Statics.ContainsKey(property))
