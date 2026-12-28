@@ -476,19 +476,21 @@ public static class CudaTranspiler
         var nonClassMarker = declaredSymbol is null
             ? null
             : GetMarker(declaredSymbol, attribute);
-        if (!attributedClassesOnly)
+        if (declaredSymbol is not null &&
+            nonClassMarker is not null &&
+            (attributedClassesOnly || member is InterfaceDeclarationSyntax))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidTranslationUnit,
+                member.GetLocation(),
+                declaredSymbol.Name));
+        }
+        else if (!attributedClassesOnly && member is not InterfaceDeclarationSyntax)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.UnsupportedSyntax,
                 member.GetLocation(),
                 member.Kind().ToString()));
-        }
-        else if (nonClassMarker is not null)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidTranslationUnit,
-                member.GetLocation(),
-                declaredSymbol!.Name));
         }
     }
 
