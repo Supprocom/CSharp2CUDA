@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -21,9 +20,9 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         """;
 
     private readonly StringBuilder builder = new();
-    private readonly string nl = context.Options.NewLine;
+    private readonly string nl = "\n";
 
-    public (string Source, ImmutableArray<CudaSourceMapEntry> SourceMap) Emit()
+    public string Emit()
     {
         foreach (var method in context.Methods.Values)
         {
@@ -46,7 +45,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (objectDefs.Length > 0)
             builder.Append(objectDefs);
         EmitDefinitions();
-        return (builder.ToString().TrimEnd('\r', '\n'), []);
+        return builder.ToString().TrimEnd('\r', '\n');
     }
 
     private void EmitHelpers()
@@ -1869,10 +1868,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                     context.UsesFloatMinMaxHelpers = true;
                     return $"{BuildMinMaxHelperName(method.Parameters[0].Type.SpecialType, string.Equals(method.Name, "Min", StringComparison.Ordinal))}({args[0]}, {args[1]})";
                 }
-                context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Cuda.<Function> if CUDA rounding is intended");
+                context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Supprocom.CSharp2CUDA.Functions if CUDA rounding is intended");
                 return "0";
             default:
-                context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Cuda.<Function> if CUDA rounding is intended");
+                context.RefuseMethod(method, state.Method.Symbol, invocation.GetLocation(), "unsupported exact math intrinsic", "Use Supprocom.CSharp2CUDA.Functions if CUDA rounding is intended");
                 return "0";
         }
     }

@@ -904,7 +904,7 @@ internal static class MarkedRecursionLowerer
         MarkedContext context,
         Func<ITypeSymbol, string> formatType)
     {
-        private readonly string newLine = context.Options.NewLine;
+        private readonly string newLine = "\n";
         private readonly ExprFormatter expr = new(method, context, formatType, BuildIdentityParamMap(method));
         private readonly StringBuilder sb = new();
         private int tempCounter;
@@ -1219,7 +1219,7 @@ internal static class MarkedRecursionLowerer
             this.members = members;
             this.context = context;
             this.formatType = formatType;
-            newLine = context.Options.NewLine;
+            newLine = "\n";
             var baseName = BuildComponentBaseName(members);
             frameStructName = baseName + "_call";
             returnStructName = baseName + "_ret";
