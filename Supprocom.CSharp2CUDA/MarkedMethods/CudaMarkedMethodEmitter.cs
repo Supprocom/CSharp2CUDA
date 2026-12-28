@@ -35,6 +35,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private MarkedRecursionLowerer.RecursionAnalysisResult? recursionAnalysis;
     private readonly List<string> recursionFrameDefs = [];
     private readonly List<string> recursionDispatcherDefs = [];
+    private readonly Dictionary<ITypeSymbol, string> formattedTypes = new(SymbolEqualityComparer.Default);
 
     public string Emit()
     {
@@ -354,11 +355,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private string BuildKernelHeader(MarkedMethodPlan method)
     {
         var sb = new StringBuilder();
-        var span = method.Syntax.GetLocation().GetLineSpan();
-        var file = Path.GetFileName(span.Path);
+        var file = Path.GetFileName(method.Syntax.SyntaxTree.FilePath);
         if (string.IsNullOrEmpty(file))
             file = "input.cs";
-        var line = span.StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(method.Syntax);
         sb.Append("// ").Append(method.Symbol.Name).Append(", ").Append(file).Append(" line ").Append(line).Append(nl);
         var execMode = method.NeedsCooperativeKernel
             ? "runs on all threads; needs a cooperative launch"
@@ -515,6 +515,17 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     internal string FormatType(ITypeSymbol type)
     {
+        if (TryFormatPrimitiveSpecialType(type, out var primitive))
+            return primitive;
+        if (formattedTypes.TryGetValue(type, out var cached))
+            return cached;
+        var formatted = FormatTypeCore(type);
+        formattedTypes[type] = formatted;
+        return formatted;
+    }
+
+    private string FormatTypeCore(ITypeSymbol type)
+    {
         if (CudaMarkedMethodTranspiler.IsNullableType(type) &&
             type is INamedTypeSymbol { TypeArguments.Length: 1 } nullable)
         {
@@ -539,7 +550,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return clsPlan.NeedsHeap ? $"{clsPlan.CudaName}*" : clsPlan.CudaName;
         if (type is INamedTypeSymbol named && context.StructNames.TryGetValue(named, out var structName))
             return structName;
-        return FormatPrimitiveSpecialType(type);
+        return type.Name;
     }
 
     private bool TryFormatExtendedType(ITypeSymbol type, out string cudaType)
@@ -583,7 +594,11 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (MarkedGenericMathSpecializer.IsUserInterface(type) && type is INamedTypeSymbol iface)
         {
+            var catalog = GetActiveGenericMathCatalog();
+            var beforeCount = catalog.OrderedInterfaces.Count;
             var plan = MarkedGenericMathSpecializer.RegisterUserInterface(iface, context);
+            if (catalog.OrderedInterfaces.Count != beforeCount)
+                formattedTypes.Clear();
             cudaType = $"{plan.CudaHandleName}*";
             return true;
         }
@@ -591,8 +606,9 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         return false;
     }
 
-    private static string FormatPrimitiveSpecialType(ITypeSymbol type) =>
-        type.SpecialType switch
+    private static bool TryFormatPrimitiveSpecialType(ITypeSymbol type, out string cudaType)
+    {
+        cudaType = type.SpecialType switch
         {
             SpecialType.System_Void => "void",
             SpecialType.System_Boolean => "bool",
@@ -607,8 +623,10 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             SpecialType.System_UInt64 => "unsigned long long",
             SpecialType.System_Single => "float",
             SpecialType.System_Double => "double",
-            _ => type.Name
+            _ => string.Empty
         };
+        return cudaType.Length > 0;
+    }
 
     private void RenderMethod(MarkedMethodPlan method)
     {
@@ -947,8 +965,9 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         state.Method.UsesMemoryArena = true;
         state.Method.UsesError = true;
         context.UsesMemoryArena = true;
-        var oomCode = context.RegisterError("OutOfMemoryException", localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1, "Not enough memory for array allocation.");
-        var ovCode = context.RegisterError("OverflowException", localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1, "Arithmetic operation resulted in an overflow.");
+        var line = context.GetLineNumber(localDecl);
+        var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for array allocation.");
+        var ovCode = context.RegisterError("OverflowException", line, "Arithmetic operation resulted in an overflow.");
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         var elemType = FormatType(dynArrType.ElementType);
         state.Body.Append(indent).Append("int ").Append(lenVar).Append(" = ").Append(len).Append(';').Append(nl);
@@ -1006,7 +1025,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         state.Method.UsesError = true;
         var lenVar = state.RegisterLocalLengthName(local);
         var idxVar = state.NextTemp("c2c_i");
-        var code = context.RegisterError("ArgumentException", localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1, "Result buffer is too small or length is negative.");
+        var code = context.RegisterError("ArgumentException", context.GetLineNumber(localDecl), "Result buffer is too small or length is negative.");
         state.Body.Append(indent).Append("int ").Append(lenVar).Append(" = ").Append(len).Append(';').Append(nl);
         state.Body.Append(indent).Append("if (").Append(lenVar).Append(" < 0 || result_length < ").Append(lenVar).Append(") ").Append(BuildErrorActionStatement(state, code)).Append(nl);
         if (state.Method.HasParallelLoops)
@@ -1709,7 +1728,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var lTemp = state.NextTemp("c2c_l");
         var rTemp = state.NextTemp("c2c_r");
         var cType = FormatType(type);
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         var divCode = context.RegisterError("DivideByZeroException", line, "Attempted to divide by zero.");
         pre.Add($"{cType} {lTemp} = {left};");
         pre.Add($"{cType} {rTemp} = {right};");
@@ -2024,7 +2043,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var baseExpr = LowerExpression(element.Expression, state, pre);
         var baseType = state.Method.Model.GetTypeInfo(element.Expression).Type;
         var exprSym = state.Method.Model.GetSymbolInfo(element.Expression).Symbol;
-        var line = element.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(element);
         if (baseType is IArrayTypeSymbol { Rank: 2 } && element.ArgumentList.Arguments.Count == 2)
         {
             var y = LowerExpression(element.ArgumentList.Arguments[0].Expression, state, pre);
@@ -2155,7 +2174,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (string.Equals(memberName, "Value", StringComparison.Ordinal))
         {
             state.Method.UsesError = true;
-            var code = context.RegisterError("InvalidOperationException", member.GetLocation().GetLineSpan().StartLinePosition.Line + 1, "Nullable object must have a value.");
+            var code = context.RegisterError("InvalidOperationException", context.GetLineNumber(member), "Nullable object must have a value.");
             pre.Add($"if (!({target}).has_value) {BuildErrorActionStatement(state, code)}");
             return $"({target}).value";
         }
@@ -2168,9 +2187,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         CudaMarkedMethodTranspiler.IsSequenceType(type, out _);
 
     private static bool IsCountOwner(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { TypeArguments.Length: 1 } named &&
-        string.Equals(named.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal) &&
-        named.Name is "List" or "IReadOnlyList" or "IList";
+        type is INamedTypeSymbol { ContainingType: null, TypeArguments.Length: 1, Name: "List" or "IReadOnlyList" or "IList" } named &&
+        IsNamespaceSystemCollectionsGeneric(named.ContainingNamespace);
 
     private string LowerInvocation(InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
@@ -2200,16 +2218,16 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         EmitState state,
         List<string> pre)
     {
-        var typeName = method.ContainingType?.ToDisplayString();
-        if (typeName is "System.Math" or "System.MathF")
+        var owner = method.ContainingType;
+        if (IsMathOrMathFType(owner))
             return LowerExactMath(method, invocation, state, pre);
-        if (method.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
-            return LowerFloatPredicate(method, invocation, state, pre, method.ContainingType.SpecialType == SpecialType.System_Double);
-        if (string.Equals(typeName, "System.ArgumentNullException", StringComparison.Ordinal))
+        if (owner?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
+            return LowerFloatPredicate(method, invocation, state, pre, owner.SpecialType == SpecialType.System_Double);
+        if (IsExactSystemType(owner, "ArgumentNullException"))
             return LowerThrowIfNull(invocation, state, pre);
-        if (string.Equals(typeName, "System.ArgumentOutOfRangeException", StringComparison.Ordinal))
+        if (IsExactSystemType(owner, "ArgumentOutOfRangeException"))
             return LowerThrowIfRange(method, invocation, state, pre);
-        if (method.ContainingType?.SpecialType == SpecialType.System_Array &&
+        if (owner?.SpecialType == SpecialType.System_Array &&
             string.Equals(method.Name, "GetLength", StringComparison.Ordinal) &&
             invocation.Expression is MemberAccessExpressionSyntax ma)
         {
@@ -2217,11 +2235,14 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             var dim = LowerExpression(invocation.ArgumentList.Arguments[0].Expression, state, pre);
             return string.Equals(dim, "0", StringComparison.Ordinal) ? $"{arr}_rows" : $"{arr}_columns";
         }
-        if (method.ContainingType?.SpecialType == SpecialType.System_Array)
+        if (owner?.SpecialType == SpecialType.System_Array)
             return LowerArrayHelper(method, invocation, state, pre);
-        if (string.Equals(typeName, "System.Threading.Interlocked", StringComparison.Ordinal))
+        if (owner is { SpecialType: SpecialType.None, ContainingType: null, Arity: 0, Name: "Interlocked" } &&
+            IsNamespaceSystemThreading(owner.ContainingNamespace))
+        {
             return LowerInterlocked(method, invocation, state, pre);
-        if (CudaMarkedMethodTranspiler.IsNullableType(method.ContainingType) &&
+        }
+        if (CudaMarkedMethodTranspiler.IsNullableType(owner) &&
             string.Equals(method.Name, "GetValueOrDefault", StringComparison.Ordinal) &&
             invocation.Expression is MemberAccessExpressionSyntax nma)
         {
@@ -2233,11 +2254,11 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 : "{}";
             return $"(({target}).has_value ? ({target}).value : ({fallback}))";
         }
-        if (CudaMarkedMethodTranspiler.IsListType(method.ContainingType))
+        if (CudaMarkedMethodTranspiler.IsListType(owner))
             return LowerListCall(method, invocation, state, pre);
         if (context.CallTargets.TryGetValue((state.Method.Symbol, state.Method.SpecializationKey, invocation), out var specializedPlan))
             return LowerUserCall(specializedPlan, invocation, state, pre);
-        if (!method.IsStatic && IsUserObjectType(method.ContainingType))
+        if (!method.IsStatic && IsUserObjectType(owner))
             return LowerInstanceCall(method, invocation, state, pre);
         if (context.Methods.TryGetValue(method, out var targetPlan))
             return LowerUserCall(targetPlan, invocation, state, pre);
@@ -2250,7 +2271,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private string LowerExactMath(IMethodSymbol method, InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
-        var isDouble = string.Equals(method.ContainingType?.ToDisplayString(), "System.Math", StringComparison.Ordinal);
+        var isDouble = string.Equals(method.ContainingType?.Name, "Math", StringComparison.Ordinal);
         var rawArgs = invocation.ArgumentList.Arguments;
         var args = new string[rawArgs.Count];
         for (var i = 0; i < rawArgs.Count; i++)
@@ -2299,7 +2320,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     private string LowerThrowIfNull(InvocationExpressionSyntax invocation, EmitState state, List<string> pre)
     {
         var arg = LowerExpression(invocation.ArgumentList.Arguments[0].Expression, state, pre);
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         state.Method.UsesError = true;
         var code = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
         pre.Add($"if ({arg} == nullptr) {BuildErrorActionStatement(state, code)}");
@@ -2340,7 +2361,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             : BuildIntegerThrowIfCondition(method, invocation.GetLocation(), aTemp, b, state);
         if (cond is null)
             return string.Empty;
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         state.Method.UsesError = true;
         var code = context.RegisterError("ArgumentOutOfRangeException", line, method.Name);
         pre.Add($"if ({cond}) {BuildErrorActionStatement(state, code)}");
@@ -2394,7 +2415,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var arr = LowerExpression(arrExpr, state, pre);
         var arrSym = state.Method.Model.GetSymbolInfo(arrExpr).Symbol;
         var skipWrite = state.SkipNonLocalWrites && (arrSym is null || !state.LocalArrays.Contains(arrSym));
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         state.Method.UsesError = true;
         var nullCode = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
         pre.Add($"if ({arr} == nullptr) {BuildErrorActionStatement(state, nullCode)}");
@@ -2569,7 +2590,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private void PrepareRecursionLowering()
     {
-        recursionAnalysis = MarkedRecursionLowerer.Analyze(context);
+        recursionAnalysis = context.RecursionAnalysis ??= MarkedRecursionLowerer.Analyze(context);
         for (var i = 0; i < recursionAnalysis.RecursiveComponents.Length; i++)
         {
             var component = recursionAnalysis.RecursiveComponents[i];
@@ -2755,8 +2776,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private static bool IsDictionaryType(ITypeSymbol? type, out ITypeSymbol keyType, out ITypeSymbol valueType)
     {
-        if (type is INamedTypeSymbol { TypeArguments.Length: 2, Name: "Dictionary" } named &&
-            string.Equals(named.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal))
+        if (type is INamedTypeSymbol { ContainingType: null, TypeArguments.Length: 2, Name: "Dictionary" } named &&
+            IsNamespaceSystemCollectionsGeneric(named.ContainingNamespace))
         {
             keyType = named.TypeArguments[0];
             valueType = named.TypeArguments[1];
@@ -2769,8 +2790,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private static bool IsHashSetType(ITypeSymbol? type, out ITypeSymbol elemType)
     {
-        if (type is INamedTypeSymbol { TypeArguments.Length: 1, Name: "HashSet" } named &&
-            string.Equals(named.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal))
+        if (type is INamedTypeSymbol { ContainingType: null, TypeArguments.Length: 1, Name: "HashSet" } named &&
+            IsNamespaceSystemCollectionsGeneric(named.ContainingNamespace))
         {
             elemType = named.TypeArguments[0];
             return true;
@@ -2781,8 +2802,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     private static bool IsKeyValuePairType(ITypeSymbol? type, out ITypeSymbol keyType, out ITypeSymbol valueType)
     {
-        if (type is INamedTypeSymbol { TypeArguments.Length: 2, Name: "KeyValuePair" } named &&
-            string.Equals(named.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal))
+        if (type is INamedTypeSymbol { ContainingType: null, TypeArguments.Length: 2, Name: "KeyValuePair" } named &&
+            IsNamespaceSystemCollectionsGeneric(named.ContainingNamespace))
         {
             keyType = named.TypeArguments[0];
             valueType = named.TypeArguments[1];
@@ -2948,7 +2969,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             state.Method.UsesMemoryArena = true;
             state.Method.UsesError = true;
             context.UsesMemoryArena = true;
-            var line = localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(localDecl);
             var negCode = context.RegisterError("ArgumentOutOfRangeException", line, "Capacity cannot be negative.");
             var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
             var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
@@ -2979,7 +3000,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         state.Method.UsesMemoryArena = true;
         state.Method.UsesError = true;
         context.UsesMemoryArena = true;
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         var dupCode = context.RegisterError("ArgumentException", line, "An item with the same key has already been added.");
         var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
@@ -3019,7 +3040,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         context.UsesDictionaryHelper = true;
         var cudaName = state.RegisterLocal(local);
         var eType = FormatType(elemType);
-        var line = localDecl.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(localDecl);
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         if (create.ArgumentList is { Arguments.Count: 1 } argList)
         {
@@ -3156,7 +3177,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var pre = new List<string>();
         var src = LowerExpression(forEachStmt.Expression, state, pre);
         EmitPre(pre, state, indent);
-        var line = forEachStmt.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(forEachStmt);
         var nullCode = context.RegisterError("NullReferenceException", line, "String reference was null.");
         state.Body.Append(indent).Append("if (!csharp2cuda_str_check_not_null(").Append(src)
             .Append(", error, ").Append(nullCode.ToString(CultureInfo.InvariantCulture)).Append(")) ")
@@ -3400,7 +3421,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         context.UsesDictionaryHelper = true;
         var kType = FormatType(keyType);
         var vType = FormatType(valType);
-        var line = creation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(creation);
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         if (creation.ArgumentList is { Arguments.Count: 1 } argList)
         {
@@ -3430,7 +3451,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
     {
         context.UsesDictionaryHelper = true;
         var eType = FormatType(elemType);
-        var line = creation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(creation);
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         if (creation.ArgumentList is { Arguments.Count: 1 } argList)
         {
@@ -3464,7 +3485,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         context.UsesMemoryArena = true;
         var argType = state.Method.Model.GetTypeInfo(argExpr).Type;
         var argVal = LowerExpression(argExpr, state, pre);
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for BigInteger allocation.");
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         var isUnsigned = argType?.SpecialType is SpecialType.System_Byte or SpecialType.System_UInt16 or
@@ -3546,7 +3567,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         EmitState state,
         out string rendered)
     {
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         switch (source?.SpecialType)
         {
             case SpecialType.System_SByte:
@@ -3622,7 +3643,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         EmitState state,
         out string rendered)
     {
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         if (target.SpecialType == SpecialType.System_Double)
         {
             rendered = $"csharp2cuda_decimal_to_f64({operand})";
@@ -3673,7 +3694,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             state.Method.UsesMemoryArena = true;
             state.Method.UsesError = true;
             context.UsesMemoryArena = true;
-            var line = binary.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(binary);
             var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
             var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
             rendered = string.Create(CultureInfo.InvariantCulture,
@@ -3701,7 +3722,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return false;
         }
         RecordExtendedNumericHelper(kind);
-        var line = binary.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(binary);
         var op = binary.OperatorToken.Text;
         var (ovfCode, divCode, oomCode, memArgs) = PrepareExtendedNumericOpArgs(kind, op, line, state);
         if (leftType is not null && MarkedNumericTypes.ClassifyType(leftType) != kind &&
@@ -3769,7 +3790,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             return false;
         }
         RecordExtendedNumericHelper(kind);
-        var line = prefix.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(prefix);
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         var memArgs = $"memory, memory_length, {memUsed}";
         var oom = "0";
@@ -3801,7 +3822,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             context.UsesMemoryArena = true;
             var lhs = LowerExpression(assign.Left, state, pre);
             var rhs = LowerExpression(assign.Right, state, pre);
-            var line = assign.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(assign);
             var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
             var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
             rendered = string.Create(CultureInfo.InvariantCulture,
@@ -3821,7 +3842,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             {
                 rhs = convR;
             }
-            var line = assign.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(assign);
             var (ovf, div0, oom, memArgs) = PrepareExtendedNumericOpArgs(kind, opText, line, state);
             if (MarkedNumericTypes.TryTranslateBinaryOperator(kind, opText, lhs, rhs, isChecked: false, "error", ovf, div0, memArgs, oom, out var computed))
             {
@@ -3849,7 +3870,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             var dict = LowerExpression(elem.Expression, state, pre);
             var key = LowerExpression(elem.ArgumentList.Arguments[0].Expression, state, pre);
             var val = LowerExpression(assign.Right, state, pre);
-            var line = assign.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(assign);
             var oomCode = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
             var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
             rendered = string.Create(CultureInfo.InvariantCulture,
@@ -3978,7 +3999,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             context.UsesStringHelper = true;
             usedStringHelpers |= MarkedStringHelpers.StringHelperKind.Core;
             state.Method.UsesError = true;
-            var line = member.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(member);
             var nullCode = context.RegisterError("NullReferenceException", line, "String reference was null.");
             rendered = string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_length({target}, error, {nullCode})");
             return true;
@@ -4182,7 +4203,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (!method.IsStatic && invocation.Expression is MemberAccessExpressionSyntax ma)
             recv = LowerExpression(ma.Expression, state, pre);
         var args = LowerStringCallArguments(invocation, method, state, pre);
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         rendered = BuildStringCallExpression(strOp, method, recv, args, line, state);
         return true;
     }
@@ -4403,7 +4424,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         context.UsesMemoryArena = true;
         var k = LowerExpression(keyExpr, state, pre);
         var v = LowerExpression(valExpr, state, pre);
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for dictionary allocation.");
         if (throwOnDuplicate)
@@ -4423,7 +4444,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         out string rendered)
     {
         var rawArgs = invocation.ArgumentList.Arguments;
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         switch (method.Name)
         {
@@ -4486,7 +4507,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             for (var i = 0; i < rawArgs.Count; i++)
                 args.Add(LowerExpression(rawArgs[i].Expression, state, pre));
         }
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         var needsError = (method.Name is "Next" or "NextInt64" && rawArgs.Count > 0) ||
             (string.Equals(method.Name, "NextBytes", StringComparison.Ordinal) && method.Parameters.Length == 1 &&
              method.Parameters[0].Type is not INamedTypeSymbol { Name: "Span" });
@@ -4512,12 +4533,8 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var owner = method.ContainingType;
         if (owner is null)
             return false;
-        var ownerName = owner.ConstructedFrom.ToDisplayString();
-        if (ownerName is "System.Numerics.Vector" or "System.Runtime.Intrinsics.Vector64" or
-            "System.Runtime.Intrinsics.Vector128" or "System.Runtime.Intrinsics.Vector256")
-        {
+        if (MarkedNumericTypes.IsVectorStaticHelperType(owner))
             return TryLowerVectorStaticCall(invocation, method, state, pre, out rendered);
-        }
         var kind = MarkedNumericTypes.ClassifyType(owner);
         if (kind == MarkedNumericTypes.NumericTypeKind.None)
             return false;
@@ -4525,7 +4542,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var args = LowerInvocationArguments(invocation, state, pre);
         if (!method.IsStatic && invocation.Expression is MemberAccessExpressionSyntax ma)
             args.Insert(0, LowerExpression(ma.Expression, state, pre));
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         var memUsed = state.Method.IsEntryPoint ? "c2c_mem_used" : "memory_used";
         var memArgs = $"memory, memory_length, {memUsed}";
         return DispatchExtendedNumericMethod(kind, method.Name, args, line, memArgs, state, out rendered);
@@ -4630,7 +4647,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (method.Name is "GetElement" or "WithElement")
         {
             state.Method.UsesError = true;
-            var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(invocation);
             argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Vector element index out of range.").ToString(CultureInfo.InvariantCulture);
         }
         return MarkedNumericTypes.TryTranslateVectorMethod(kind, elemCuda, method.Name, args, "error", argErr, out rendered);
@@ -4643,13 +4660,16 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         List<string> pre,
         out string rendered)
     {
-        var typeName = method.ContainingType?.ToDisplayString();
-        if (string.Equals(typeName, "System.Numerics.BitOperations", StringComparison.Ordinal))
-            return TryLowerBitOperations(method, invocation, state, pre, out rendered);
-        if (string.Equals(typeName, "System.BitConverter", StringComparison.Ordinal))
-            return TryLowerBitConverter(method, invocation, state, pre, out rendered);
-        if (string.Equals(typeName, "System.Threading.Volatile", StringComparison.Ordinal))
-            return TryLowerVolatile(method, invocation, state, pre, out rendered);
+        if (method.ContainingType is { SpecialType: SpecialType.None, ContainingType: null, Arity: 0 } owner)
+        {
+            var ns = owner.ContainingNamespace;
+            if (string.Equals(owner.Name, "BitOperations", StringComparison.Ordinal) && IsNamespaceSystemNumerics(ns))
+                return TryLowerBitOperations(method, invocation, state, pre, out rendered);
+            if (string.Equals(owner.Name, "BitConverter", StringComparison.Ordinal) && IsNamespaceSystem(ns))
+                return TryLowerBitConverter(method, invocation, state, pre, out rendered);
+            if (string.Equals(owner.Name, "Volatile", StringComparison.Ordinal) && IsNamespaceSystemThreading(ns))
+                return TryLowerVolatile(method, invocation, state, pre, out rendered);
+        }
         if (!method.IsStatic && method.Name is "CompareTo" or "Equals")
             return TryLowerPrimitiveCompareOrEquals(method, invocation, state, pre, out rendered);
         rendered = string.Empty;
@@ -4702,7 +4722,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         out string rendered)
     {
         context.UsesDecimalHelper = true;
-        var line = invocation.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(invocation);
         switch (method.Name)
         {
             case "Abs" when args.Length == 1:
@@ -4759,7 +4779,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (!isSigned)
             return $"({arg})";
         state.Method.UsesError = true;
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         var ovCode = context.RegisterError("OverflowException", line, "Negating the minimum value of a twos complement number is invalid.");
         var cType = FormatType(paramType);
         var tmp = state.NextTemp("c2c_abs");
@@ -4785,7 +4805,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         if (paramType.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
         {
             state.Method.UsesError = true;
-            var line = location.GetLineSpan().StartLinePosition.Line + 1;
+            var line = context.GetLineNumber(location);
             var nanCode = context.RegisterError("ArithmeticException", line, "Function does not accept floating point Not-a-Number values.");
             var zero = paramType.SpecialType == SpecialType.System_Double ? "0.0" : "0.0f";
             pre.Add($"if (isnan({tmp})) {BuildErrorActionStatement(state, nanCode)}");
@@ -4801,7 +4821,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         var lo = state.NextTemp("c2c_lo");
         var hi = state.NextTemp("c2c_hi");
         state.Method.UsesError = true;
-        var line = location.GetLineSpan().StartLinePosition.Line + 1;
+        var line = context.GetLineNumber(location);
         var argCode = context.RegisterError("ArgumentException", line, "min cannot be greater than max.");
         pre.Add($"{cType} {v} = {args[0]};");
         pre.Add($"{cType} {lo} = {args[1]};");
@@ -4825,7 +4845,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         if (args.Length == 2 &&
             method.Parameters.Length == 2 &&
-            string.Equals(method.Parameters[1].Type.ToDisplayString(), "System.MidpointRounding", StringComparison.Ordinal))
+            IsExactSystemType(method.Parameters[1].Type, "MidpointRounding"))
         {
             var modeConst = state.Method.Model.GetConstantValue(invocation.ArgumentList.Arguments[1].Expression);
             if (modeConst.HasValue && modeConst.Value is int mode)

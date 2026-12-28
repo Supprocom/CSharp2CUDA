@@ -1646,24 +1646,68 @@ internal static class MarkedNumericTypes
             return NumericTypeKind.None;
         if (type.SpecialType == SpecialType.System_Decimal)
             return NumericTypeKind.Decimal;
-        if (type is not INamedTypeSymbol named)
+        if (type.SpecialType != SpecialType.None || type is not INamedTypeSymbol { ContainingType: null } named)
             return NumericTypeKind.None;
 
-        var fullName = named.ConstructedFrom.ToDisplayString();
-        return fullName switch
+        var ns = named.ContainingNamespace;
+        if (ns is null || ns.IsGlobalNamespace)
+            return NumericTypeKind.None;
+
+        return named.Arity switch
         {
-            "System.Decimal" => NumericTypeKind.Decimal,
-            "System.Half" => NumericTypeKind.Half,
-            "System.Int128" => NumericTypeKind.Int128,
-            "System.UInt128" => NumericTypeKind.UInt128,
-            "System.Numerics.Complex" => NumericTypeKind.Complex,
-            "System.Numerics.BigInteger" => NumericTypeKind.BigInteger,
-            "System.Runtime.Intrinsics.Vector64<T>" => NumericTypeKind.Vector64,
-            "System.Runtime.Intrinsics.Vector128<T>" => NumericTypeKind.Vector128,
-            "System.Runtime.Intrinsics.Vector256<T>" => NumericTypeKind.Vector256,
-            "System.Numerics.Vector<T>" => NumericTypeKind.Vector,
+            0 => ClassifyNonGenericNumericType(named.Name, ns),
+            1 => ClassifyGenericVectorType(named.Name, ns),
             _ => NumericTypeKind.None
         };
+    }
+
+    public static bool IsVectorStaticHelperType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, ContainingType: null, Arity: 0 } named &&
+        ((string.Equals(named.Name, "Vector", StringComparison.Ordinal) &&
+          MarkedContext.IsNamespaceSystemNumerics(named.ContainingNamespace)) ||
+         (named.Name is "Vector64" or "Vector128" or "Vector256" &&
+          MarkedContext.IsNamespaceSystemRuntimeIntrinsics(named.ContainingNamespace)));
+
+    private static NumericTypeKind ClassifyNonGenericNumericType(string name, INamespaceSymbol ns)
+    {
+        if (MarkedContext.IsNamespaceSystem(ns))
+        {
+            return name switch
+            {
+                "Decimal" => NumericTypeKind.Decimal,
+                "Half" => NumericTypeKind.Half,
+                "Int128" => NumericTypeKind.Int128,
+                "UInt128" => NumericTypeKind.UInt128,
+                _ => NumericTypeKind.None
+            };
+        }
+        if (MarkedContext.IsNamespaceSystemNumerics(ns))
+        {
+            return name switch
+            {
+                "Complex" => NumericTypeKind.Complex,
+                "BigInteger" => NumericTypeKind.BigInteger,
+                _ => NumericTypeKind.None
+            };
+        }
+        return NumericTypeKind.None;
+    }
+
+    private static NumericTypeKind ClassifyGenericVectorType(string name, INamespaceSymbol ns)
+    {
+        if (MarkedContext.IsNamespaceSystemRuntimeIntrinsics(ns))
+        {
+            return name switch
+            {
+                "Vector64" => NumericTypeKind.Vector64,
+                "Vector128" => NumericTypeKind.Vector128,
+                "Vector256" => NumericTypeKind.Vector256,
+                _ => NumericTypeKind.None
+            };
+        }
+        if (MarkedContext.IsNamespaceSystemNumerics(ns) && string.Equals(name, "Vector", StringComparison.Ordinal))
+            return NumericTypeKind.Vector;
+        return NumericTypeKind.None;
     }
 
     public static bool IsSupportedNumericType(ITypeSymbol? type) =>
@@ -1796,10 +1840,8 @@ internal static class MarkedNumericTypes
         if (!property.IsStatic || property.ContainingType is null)
             return false;
 
-        var ownerName = property.ContainingType.ConstructedFrom.ToDisplayString();
         if (string.Equals(property.Name, "IsHardwareAccelerated", StringComparison.Ordinal) &&
-            ownerName is "System.Numerics.Vector" or "System.Runtime.Intrinsics.Vector64" or
-                "System.Runtime.Intrinsics.Vector128" or "System.Runtime.Intrinsics.Vector256")
+            IsVectorStaticHelperType(property.ContainingType))
         {
             expression = "false";
             return true;
