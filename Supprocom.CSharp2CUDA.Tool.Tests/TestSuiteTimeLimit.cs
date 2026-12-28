@@ -30,6 +30,6 @@ internal static class TestSuiteTimeLimit
             $"CRITICAL ERROR: Supprocom.CSharp2CUDA.Tool.Tests exceeded the {LimitMinutes}-minute test suite time limit (30-minute repository limit; elapsed {Elapsed.Elapsed.TotalSeconds:F1}s). Stopping test run.");
         Console.Error.WriteLine(message);
         Console.Error.Flush();
-        Environment.Exit(1);
+        Environment.FailFast(message);
     }
 }
