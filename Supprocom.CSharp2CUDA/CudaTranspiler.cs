@@ -28,17 +28,17 @@ public static class CudaTranspiler
     private static readonly Lazy<ImmutableArray<string>> DefaultReferencePaths =
         new(ComputeDefaultReferencePaths, LazyThreadSafetyMode.ExecutionAndPublication);
 
+    private const string DefaultAssemblyName = "Supprocom.CSharp2CUDA.Input";
+
+    private static readonly CSharpCompilationOptions DefaultRoslynOptions = new(
+        OutputKind.DynamicallyLinkedLibrary,
+        optimizationLevel: OptimizationLevel.Release,
+        checkOverflow: false,
+        allowUnsafe: true,
+        nullableContextOptions: NullableContextOptions.Enable);
+
     private const string TranspileAttributeName =
         "Supprocom.CSharp2CUDA.TranspileToCUDAAttribute";
-
-    public static CudaTranspilationResult TranspileFile(
-        string sourcePath,
-        CudaFileCompilationOptions? compilationOptions = null,
-        CudaTranspilationOptions? options = null)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
-        return TranspileFiles([sourcePath], compilationOptions, options);
-    }
 
     public static CudaTranspilationResult TranspileFiles(
         IEnumerable<string> sourcePaths,
@@ -73,7 +73,6 @@ public static class CudaTranspiler
         ValidateOptions(options);
 
         var parseOptions = CreateParseOptions(compilationOptions);
-        var roslynOptions = CreateRoslynOptions(compilationOptions);
         var referencePaths = ResolveReferencePaths(compilationOptions);
         var cache = options.Cache ?? CudaTranspilationCache.Default;
         var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
@@ -81,8 +80,8 @@ public static class CudaTranspiler
             CudaTranspilationCacheKey.TryComputeForSources(
                 sources,
                 parseOptions,
-                compilationOptions.AssemblyName,
-                roslynOptions,
+                DefaultAssemblyName,
+                DefaultRoslynOptions,
                 referencePaths,
                 options,
                 out var cacheKey))
@@ -96,8 +95,8 @@ public static class CudaTranspiler
                     var compilation = CreateCompilationForSourceInputs(
                         trees,
                         referencePaths,
-                        compilationOptions.AssemblyName,
-                        roslynOptions);
+                        DefaultAssemblyName,
+                        DefaultRoslynOptions);
                     return (TranspileUncached(compilation, options), trees);
                 },
                 out var diskError);
@@ -110,8 +109,8 @@ public static class CudaTranspiler
         var uncachedCompilation = CreateCompilationForSourceInputs(
             uncachedTrees,
             referencePaths,
-            compilationOptions.AssemblyName,
-            roslynOptions);
+            DefaultAssemblyName,
+            DefaultRoslynOptions);
         return TranspileUncached(uncachedCompilation, options);
     }
 
@@ -142,17 +141,6 @@ public static class CudaTranspiler
         SyntaxTreeCache.Set(key, parsed);
         return parsed;
     }
-
-    private static CSharpCompilationOptions CreateRoslynOptions(CudaFileCompilationOptions compilationOptions) =>
-        new(
-            compilationOptions.OutputKind,
-            optimizationLevel: compilationOptions.Optimize
-                ? OptimizationLevel.Release
-                : OptimizationLevel.Debug,
-            checkOverflow: compilationOptions.CheckOverflow,
-            allowUnsafe: compilationOptions.AllowUnsafe,
-            nullableContextOptions: ParseNullableContext(compilationOptions.Nullable),
-            mainTypeName: compilationOptions.MainTypeName);
 
     private static CSharpCompilation CreateCompilationForSourceInputs(
         ImmutableArray<SyntaxTree> syntaxTrees,
@@ -218,20 +206,10 @@ public static class CudaTranspiler
         return paths;
     }
 
-    private static CSharpParseOptions CreateParseOptions(CudaFileCompilationOptions compilationOptions)
-    {
-        if (!LanguageVersionFacts.TryParse(
-                compilationOptions.LanguageVersion,
-                out var languageVersion))
-        {
-            throw new ArgumentException(
-                $"Language version '{compilationOptions.LanguageVersion}' is invalid.",
-                nameof(compilationOptions));
-        }
-        return new CSharpParseOptions(
-            languageVersion,
+    private static CSharpParseOptions CreateParseOptions(CudaFileCompilationOptions compilationOptions) =>
+        new(
+            LanguageVersion.CSharp14,
             preprocessorSymbols: compilationOptions.PreprocessorSymbols);
-    }
 
     public static CudaTranspilationResult Transpile(
         CSharpCompilation compilation,
@@ -290,9 +268,8 @@ public static class CudaTranspiler
         return new CudaTranspilationResult(
             result.Source,
             result.Diagnostics.Add(warning),
-            result.RequestedOutputPath,
             result.EntryPoints,
-            result.SourceMap);
+            result.RequestedOutputPath);
     }
 
     private static CudaTranspilationResult TranspileUncached(
@@ -359,9 +336,8 @@ public static class CudaTranspiler
         return new CudaTranspilationResult(
             failed ? string.Empty : emission.Source,
             completedDiagnostics,
-            selection.RequestedOutputPath,
             failed ? [] : emission.EntryPoints,
-            failed ? [] : emission.SourceMap);
+            selection.RequestedOutputPath);
     }
 
     private static CudaTranspilationResult? TryHandleMarkedMethods(
@@ -445,12 +421,6 @@ public static class CudaTranspiler
 
     private static void ValidateOptions(CudaTranspilationOptions options)
     {
-        if (options.NewLine is not "\n" and not "\r\n")
-        {
-            throw new ArgumentException(
-                "NewLine must be either a line feed or a carriage return followed by a line feed.",
-                nameof(options));
-        }
         if (options.SourceRoot is not null &&
             (string.IsNullOrWhiteSpace(options.SourceRoot) ||
              !Path.IsPathFullyQualified(options.SourceRoot)))
@@ -670,41 +640,15 @@ public static class CudaTranspiler
 
     private static void ValidateFileCompilationOptions(CudaFileCompilationOptions options)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(options.AssemblyName, nameof(options));
-        ArgumentException.ThrowIfNullOrWhiteSpace(options.LanguageVersion, nameof(options));
-        ArgumentException.ThrowIfNullOrWhiteSpace(options.Nullable, nameof(options));
-        if (options.MainTypeName is not null)
-            ArgumentException.ThrowIfNullOrWhiteSpace(options.MainTypeName, nameof(options));
         ArgumentNullException.ThrowIfNull(options.MetadataReferencePaths, nameof(options));
         ArgumentNullException.ThrowIfNull(options.PreprocessorSymbols, nameof(options));
-        if (!Enum.IsDefined(options.OutputKind))
-        {
-            throw new ArgumentException(
-                $"Output kind '{options.OutputKind}' is invalid.",
-                nameof(options));
-        }
     }
-
-    private static NullableContextOptions ParseNullableContext(string value) =>
-        value.Trim().ToUpperInvariant() switch
-        {
-            "DISABLE" => NullableContextOptions.Disable,
-            "ENABLE" => NullableContextOptions.Enable,
-            "WARNINGS" => NullableContextOptions.Warnings,
-            "ANNOTATIONS" => NullableContextOptions.Annotations,
-            _ => throw new ArgumentException(
-                $"Nullable context '{value}' is invalid.",
-                nameof(value))
-        };
 
     private static List<string> ResolveReferencePaths(CudaFileCompilationOptions options)
     {
         var paths = new Dictionary<string, string>(PathComparer);
-        if (options.UseDefaultReferences)
-        {
-            foreach (var path in DefaultReferencePaths.Value)
-                paths[path] = path;
-        }
+        foreach (var path in DefaultReferencePaths.Value)
+            paths[path] = path;
 
         var productPath = Path.GetFullPath(typeof(TranspileToCUDAAttribute).Assembly.Location);
         var productFileName = Path.GetFileName(productPath);
