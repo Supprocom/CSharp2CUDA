@@ -8,7 +8,7 @@ namespace Supprocom.CSharp2CUDA;
 
 internal static class CudaDiskCacheStore
 {
-    private const int PayloadSchemaVersion = 3;
+    private const int PayloadSchemaVersion = 4;
 
     private static ReadOnlySpan<byte> Magic => "C2CCACHE\x01"u8;
 
@@ -150,7 +150,6 @@ internal static class CudaDiskCacheStore
         WriteString(writer, entry.Source);
         WriteNullableString(writer, entry.RequestedOutputPath);
         WriteEntryPoints(writer, entry.EntryPoints);
-        WriteSourceMap(writer, entry.SourceMap);
         WriteDiagnostics(writer, entry.Diagnostics);
     }
 
@@ -161,17 +160,6 @@ internal static class CudaDiskCacheStore
         {
             WriteString(writer, item.ManagedName);
             WriteString(writer, item.CudaName);
-        }
-    }
-
-    private static void WriteSourceMap(BinaryWriter writer, ImmutableArray<CudaSourceMapEntry> items)
-    {
-        writer.Write(items.Length);
-        foreach (var item in items)
-        {
-            WriteString(writer, item.SourcePath);
-            writer.Write(item.SourceLine);
-            writer.Write(item.GeneratedLine);
         }
     }
 
@@ -234,7 +222,6 @@ internal static class CudaDiskCacheStore
         var source = ReadString(reader);
         var requestedOutputPath = ReadNullableString(reader);
         var entryPoints = ReadEntryPoints(reader);
-        var sourceMap = ReadSourceMap(reader);
         var diagnostics = ReadDiagnostics(reader);
         if (memory.Position != memory.Length)
             return false;
@@ -243,7 +230,6 @@ internal static class CudaDiskCacheStore
             source,
             requestedOutputPath,
             entryPoints,
-            sourceMap,
             diagnostics);
         return true;
     }
@@ -256,24 +242,6 @@ internal static class CudaDiskCacheStore
         var builder = ImmutableArray.CreateBuilder<CudaEntryPoint>(count);
         for (var index = 0; index < count; index++)
             builder.Add(new CudaEntryPoint(ReadString(reader), ReadString(reader)));
-        return builder.MoveToImmutable();
-    }
-
-    private static ImmutableArray<CudaSourceMapEntry> ReadSourceMap(BinaryReader reader)
-    {
-        var count = ReadRemainingCount(reader, minBytesPerElement: 12);
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaSourceMapEntry>(count);
-        for (var index = 0; index < count; index++)
-        {
-            var sourcePath = ReadString(reader);
-            var sourceLine = reader.ReadInt32();
-            var generatedLine = reader.ReadInt32();
-            if (sourceLine < 0 || generatedLine < 0)
-                throw new InvalidDataException("Invalid source map line in binary cache entry.");
-            builder.Add(new CudaSourceMapEntry(sourcePath, sourceLine, generatedLine));
-        }
         return builder.MoveToImmutable();
     }
 
@@ -355,6 +323,5 @@ internal static class CudaDiskCacheStore
         string Source,
         string? RequestedOutputPath,
         ImmutableArray<CudaEntryPoint> EntryPoints,
-        ImmutableArray<CudaSourceMapEntry> SourceMap,
         ImmutableArray<CachedDiagnostic> Diagnostics);
 }

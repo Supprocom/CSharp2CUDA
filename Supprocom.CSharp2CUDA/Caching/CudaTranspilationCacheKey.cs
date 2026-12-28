@@ -13,7 +13,7 @@ namespace Supprocom.CSharp2CUDA;
 
 internal static class CudaTranspilationCacheKey
 {
-    private const string SchemaId = "supprocom-csharp2cuda-cache-v3";
+    private const string SchemaId = "supprocom-csharp2cuda-cache-v4";
     private const int MaxFileHashEntries = 1024;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
@@ -130,7 +130,6 @@ internal static class CudaTranspilationCacheKey
         IncrementalHash hash,
         CudaTranspilationOptions options)
     {
-        AppendString(hash, options.NewLine);
         AppendBoolean(hash, options.EmitLineDirectives);
         AppendNullableString(hash, options.SourceRoot);
         AppendBoolean(hash, options.RequireExactMathOptions);

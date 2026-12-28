@@ -249,12 +249,6 @@ internal sealed class CudaLayoutEngine(
         out int alignment,
         out string reason)
     {
-        if (symbols.IsCudaInt32Type(type))
-        {
-            size = alignment = 4;
-            reason = string.Empty;
-            return true;
-        }
         if (TryGetFunctionsScalarLayout(type, out size, out alignment))
         {
             reason = string.Empty;
@@ -401,11 +395,10 @@ internal sealed class CudaLayoutEngine(
         return result;
     }
 
-    private bool IsEmptyStruct(ITypeSymbol type, HashSet<INamedTypeSymbol> visited)
+    private static bool IsEmptyStruct(ITypeSymbol type, HashSet<INamedTypeSymbol> visited)
     {
         if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct } named ||
             type.SpecialType != SpecialType.None ||
-            symbols.IsCudaInt32Type(type) ||
             CudaFunctionsMetadata.IsFunctionsNamedType(type) ||
             !visited.Add(named))
         {
