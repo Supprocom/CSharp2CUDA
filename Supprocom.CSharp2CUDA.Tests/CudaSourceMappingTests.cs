@@ -8,7 +8,7 @@ namespace Supprocom.CSharp2CUDA.Tests;
 public sealed class CudaSourceMappingTests
 {
     [Fact]
-    public void TranspileReportsEntryPointsAndNormalizedSourceMappings()
+    public void TranspileReportsEntryPointsAndNormalizedLineDirectives()
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
@@ -39,9 +39,6 @@ public sealed class CudaSourceMappingTests
 #pragma warning restore HLQ005
         Assert.Contains("KernelModule.Run", entryPoint.ManagedName, StringComparison.Ordinal);
         Assert.Equal("run", entryPoint.CudaName);
-        Assert.NotEmpty(result.SourceMap);
-        Assert.All(result.SourceMap, entry =>
-            Assert.Equal("Algorithms/Kernel.cs", entry.SourcePath));
         Assert.Contains("\"Algorithms/Kernel.cs\"", result.Source, StringComparison.Ordinal);
 
 #pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
@@ -50,17 +47,18 @@ public sealed class CudaSourceMappingTests
             .Single(item => item.line.Contains("output[0]", StringComparison.Ordinal))
             .index + 1;
 #pragma warning restore HLQ005
-        var generatedLines = result.Source.Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Split('\n');
-        Assert.Contains(result.SourceMap, entry =>
-            entry.SourceLine == sourceLine &&
-            entry.GeneratedLine > 0 &&
-            entry.GeneratedLine <= generatedLines.Length &&
-            generatedLines[entry.GeneratedLine - 1].Contains("output", StringComparison.Ordinal));
+        var generatedLines = result.Source.Split('\n');
+        var lineDirectives = generatedLines
+            .Where(static line => line.StartsWith("#line ", StringComparison.Ordinal))
+            .ToArray();
+        Assert.NotEmpty(lineDirectives);
+        Assert.All(lineDirectives, static directive =>
+            Assert.EndsWith("\"Algorithms/Kernel.cs\"", directive, StringComparison.Ordinal));
+        Assert.True(HasGeneratedLineAtSourceLine(generatedLines, sourceLine, "output"), result.Source);
     }
 
     [Fact]
-    public void TranspilePreservesSourceMapWhenLineDirectivesAreDisabled()
+    public void TranspileOmitsLineDirectivesWhenDisabled()
     {
         var result = CudaTestCompiler.Transpile(
             MinimalKernel,
@@ -68,30 +66,23 @@ public sealed class CudaSourceMappingTests
 
         Assert.True(result.Succeeded, FormatDiagnostics(result));
         Assert.DoesNotContain("#line", result.Source, StringComparison.Ordinal);
-        Assert.NotEmpty(result.SourceMap);
 #pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
         Assert.Single(result.EntryPoints);
 #pragma warning restore HLQ005
     }
 
     [Fact]
-    public void TranspileSourceMapDoesNotDependOnNewLineStyle()
+    public void TranspileAlwaysUsesLineFeedLineEndings()
     {
-        var lineFeed = CudaTestCompiler.Transpile(
-            MinimalKernel,
-            new CudaTranspilationOptions { NewLine = "\n" });
-        var carriageReturn = CudaTestCompiler.Transpile(
-            MinimalKernel,
-            new CudaTranspilationOptions { NewLine = "\r\n" });
+        var result = CudaTestCompiler.Transpile(MinimalKernel);
 
-        Assert.True(lineFeed.Succeeded, FormatDiagnostics(lineFeed));
-        Assert.True(carriageReturn.Succeeded, FormatDiagnostics(carriageReturn));
-        Assert.Equal(lineFeed.EntryPoints.ToArray(), carriageReturn.EntryPoints.ToArray());
-        Assert.Equal(lineFeed.SourceMap.ToArray(), carriageReturn.SourceMap.ToArray());
+        Assert.True(result.Succeeded, FormatDiagnostics(result));
+        Assert.Contains("\n", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void TranspileFailureReturnsNoEntryPointsOrSourceMap()
+    public void TranspileFailureReturnsNoEntryPoints()
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
@@ -109,7 +100,6 @@ public sealed class CudaSourceMappingTests
         Assert.False(result.Succeeded);
         Assert.Empty(result.Source);
         Assert.Empty(result.EntryPoints);
-        Assert.Empty(result.SourceMap);
     }
 
     [Fact]
@@ -160,7 +150,6 @@ public sealed class CudaSourceMappingTests
         Assert.True(second.Succeeded, FormatDiagnostics(second));
         Assert.Equal(first.Source, second.Source);
         Assert.Equal(first.EntryPoints.ToArray(), second.EntryPoints.ToArray());
-        Assert.Equal(first.SourceMap.ToArray(), second.SourceMap.ToArray());
     }
 
     [Fact]
@@ -212,8 +201,6 @@ public sealed class CudaSourceMappingTests
         var conditional = Array.FindIndex(sourceLines, static line => line.Contains("202", StringComparison.Ordinal)) + 1;
         Assert.True(Enumerable.Range(start, generated.Length - start)
             .Count(index => effective[index] == conditional && !generated[index].StartsWith("#line ", StringComparison.Ordinal)) >= 3);
-        Assert.All(result.SourceMap, entry =>
-            Assert.False(generated[entry.GeneratedLine - 1].StartsWith("#line ", StringComparison.Ordinal)));
     }
 
     // The empty lines make a line that drifts past its statement fall where no statement starts.
@@ -323,6 +310,26 @@ public sealed class CudaSourceMappingTests
             }
         }
         """;
+
+    private static bool HasGeneratedLineAtSourceLine(
+        string[] generatedLines,
+        int sourceLine,
+        string fragment)
+    {
+        var effectiveLine = 0;
+        foreach (var line in generatedLines)
+        {
+            if (line.StartsWith("#line ", StringComparison.Ordinal))
+            {
+                effectiveLine = int.Parse(line.Split(' ')[1], System.Globalization.CultureInfo.InvariantCulture);
+                continue;
+            }
+            if (effectiveLine == sourceLine && line.Contains(fragment, StringComparison.Ordinal))
+                return true;
+            effectiveLine++;
+        }
+        return false;
+    }
 
     private static string FormatDiagnostics(CudaTranspilationResult result) =>
         string.Join(Environment.NewLine, result.Diagnostics.Select(static item => item.ToString()));

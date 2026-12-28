@@ -86,6 +86,7 @@ public sealed class CudaRecordStructTests
         using System;
         using System.Runtime.InteropServices;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
         {{types}}
         [TranspileToCUDA]
         public static unsafe class MeaningModule
@@ -121,7 +122,7 @@ public sealed class CudaRecordStructTests
             """),
         ("initializer_that_reads_the_thread_index",
             """
-            public record struct R(int X) { public int Y = (int)Cuda.ThreadIdx.X + X; }
+            public record struct R(int X) { public int Y = (int)threadIdx.x + X; }
             """,
             """
             R r = new R(a); return r.Y;

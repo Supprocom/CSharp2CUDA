@@ -89,7 +89,7 @@ public sealed class CudaTranspilerTests
         TranslatedCatalogs.GetOrAdd(catalog, static name => new(() =>
         {
             var sourcePath = Path.Combine(AppContext.BaseDirectory, "Golden", $"{name}Module.cs");
-            return (CudaTranspiler.TranspileFile(sourcePath), CudaTranspiler.TranspileFile(sourcePath));
+            return (CudaTranspiler.TranspileFiles([sourcePath]), CudaTranspiler.TranspileFiles([sourcePath]));
         })).Value;
 
     private const string TranspileProducesExactReferenceNumericHelpersSource1 = """
@@ -175,6 +175,7 @@ public sealed class CudaTranspilerTests
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             internal static unsafe class KernelModule
@@ -189,13 +190,13 @@ public sealed class CudaTranspilerTests
                     [CudaReadOnly] MathBlockSlot** inputs,
                     MathBlockSlot* output)
                 {
-                    int thread = Cuda.ThreadIdx.X;
-                    if (Cuda.BlockIdx.X != 0)
+                    int thread = (int)threadIdx.x;
+                    if (blockIdx.x != 0)
                         return;
 
-                    MathBlockSlot* first = Cuda.ReadOnly(inputs[0]);
-                    Cuda.SyncThreads();
-                    Cuda.AtomicExchange(ref output->valid, 0);
+                    MathBlockSlot* first = inputs[0];
+                    __syncthreads();
+                    atomicExch(ref output->valid, 0);
                 }
             }
             """;
@@ -203,8 +204,8 @@ public sealed class CudaTranspilerTests
         var result = CudaTestCompiler.Transpile(source);
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("int thread = threadIdx.x;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("blockIdx.x", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(threadIdx).x", result.Source, StringComparison.Ordinal);
+        Assert.Contains("(blockIdx).x", result.Source, StringComparison.Ordinal);
         Assert.Contains("const MathBlockSlot* first", result.Source, StringComparison.Ordinal);
         Assert.Contains("__syncthreads()", result.Source, StringComparison.Ordinal);
         Assert.Contains("atomicExch(", result.Source, StringComparison.Ordinal);
@@ -592,13 +593,13 @@ public sealed class CudaTranspilerTests
                 [CudaDevice]
                 private static bool ToBoolean(int value)
                 {
-                    return Cuda.Bool(value) == true;
+                    return (value != 0) == true;
                 }
 
                 [CudaDevice]
                 private static ulong Shift(long value)
                 {
-                    return Cuda.Unsigned(value) >> 1;
+                    return unchecked((ulong)value) >> 1;
                 }
             }
             """;

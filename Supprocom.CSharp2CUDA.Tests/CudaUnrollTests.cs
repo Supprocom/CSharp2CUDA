@@ -11,8 +11,7 @@ public sealed class CudaUnrollTests
 
     private static readonly CudaTranspilationOptions NoLineDirectives = new()
     {
-        EmitLineDirectives = false,
-        NewLine = "\n"
+        EmitLineDirectives = false
     };
 
     private static CudaTranspilationResult TranspileBody(string body, CudaTranspilationOptions? options = null) =>
