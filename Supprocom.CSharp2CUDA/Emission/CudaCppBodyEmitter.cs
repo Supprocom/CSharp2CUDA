@@ -11,17 +11,18 @@ internal sealed class CudaCppBodyEmitter(
 {
     private const int CachedIndentLevels = 32;
     private static readonly string IndentSpaces = new(' ', CachedIndentLevels * 4);
-    private readonly StringBuilder output = new();
-    private StringBuilder? directiveBuffer;
+    private readonly StringBuilder output = new(256);
     private readonly Stack<LoopEmissionContext> loops = [];
     private int indentation;
-    private int lineStart;
     // The C# line of the statement being written, and the line the preprocessor gives the next generated line.
-    private (string Path, int Line)? current;
-    private (string Path, int Line)? assumed;
+    private CudaMappedLocation? current;
+    private CudaMappedLocation? assumed;
 
     public CudaBodyEmission Emit(CudaFunctionBodyIr body)
     {
+        var estimatedCapacity = Math.Min(body.Body.Statements.Length, 4096) * (emitLineDirectives ? 96 : 64);
+        if (estimatedCapacity > 256)
+            output.EnsureCapacity(estimatedCapacity);
         EmitStatement(body.Body);
         var length = output.Length;
         while (length > 0 && output[length - 1] is '\r' or '\n')
@@ -44,11 +45,9 @@ internal sealed class CudaCppBodyEmitter(
                     EmitStatement(item);
                 break;
             case CudaVariableDeclarationStatementIr declaration:
-
                 EmitVariableDeclaration(declaration);
                 break;
             case CudaFixedArrayDeclarationStatementIr array:
-
                 EmitFixedArray(array);
                 break;
             case CudaStorageDeclarationStatementIr storage:
@@ -58,7 +57,7 @@ internal sealed class CudaCppBodyEmitter(
                 EmitPrefix(expression.Expression);
                 WriteIndent();
                 output.Append(expression.Expression.Value.Code);
-                WriteLine(";");
+                WriteLine(';');
                 break;
             case CudaIfStatementIr conditional:
                 EmitIf(conditional);
@@ -100,7 +99,7 @@ internal sealed class CudaCppBodyEmitter(
             case CudaGotoStatementIr branch:
                 WriteIndent();
                 output.Append("goto ").Append(branch.Label);
-                WriteLine(";");
+                WriteLine(';');
                 break;
             case CudaLabelStatementIr label:
                 WriteIndent();
@@ -134,8 +133,7 @@ internal sealed class CudaCppBodyEmitter(
         if (declaration.Initializer is not null)
             output.Append(" = ").Append(declaration.Initializer.Code);
 
-        WriteLine(";");
-
+        WriteLine(';');
     }
 
     private void EmitArrayBinding(CudaFixedArrayDeclarationStatementIr array)
@@ -176,7 +174,7 @@ internal sealed class CudaCppBodyEmitter(
                 throw new InvalidOperationException(
                     $"Unknown fixed-array binding '{array.BindingKind}'.");
         }
-        WriteLine(";");
+        WriteLine(';');
     }
 
     private void EmitFixedArray(CudaFixedArrayDeclarationStatementIr array)
@@ -209,7 +207,7 @@ internal sealed class CudaCppBodyEmitter(
             output.Append(" = {}");
         }
 
-        WriteLine(";");
+        WriteLine(';');
 
         if (array.BindingName is not null)
             EmitArrayBinding(array);
@@ -263,7 +261,7 @@ internal sealed class CudaCppBodyEmitter(
                 throw new InvalidOperationException(
                     $"Unknown CUDA storage kind '{storage.Kind}'.");
         }
-        WriteLine(";");
+        WriteLine(';');
     }
 
     private void EmitIf(CudaIfStatementIr conditional)
@@ -362,7 +360,7 @@ internal sealed class CudaCppBodyEmitter(
             EmitPrefix(incrementor);
             WriteIndent();
             output.Append(incrementor.Value.Code);
-            WriteLine(";");
+            WriteLine(';');
         }
         if (context.Used && loop.Incrementors.IsEmpty)
             WriteIndentedLine(";");
@@ -393,7 +391,7 @@ internal sealed class CudaCppBodyEmitter(
                 }
                 WriteIndent();
                 output.Append("case ").Append(label);
-                WriteLine(":");
+                WriteLine(':');
             }
             indentation++;
             foreach (var statement in section.Statements)
@@ -415,7 +413,7 @@ internal sealed class CudaCppBodyEmitter(
         EmitPrefix(returned.Expression);
         WriteIndent();
         output.Append("return ").Append(returned.Expression.Value.Code);
-        WriteLine(";");
+        WriteLine(';');
     }
 
     private void EmitContinue()
@@ -429,7 +427,7 @@ internal sealed class CudaCppBodyEmitter(
         context.Used = true;
         WriteIndent();
         output.Append("goto ").Append(context.Label);
-        WriteLine(";");
+        WriteLine(';');
     }
 
     private void EmitPrefix(CudaExpressionIr expression)
@@ -457,7 +455,8 @@ internal sealed class CudaCppBodyEmitter(
     {
         if (unroll is not { } pragma)
             return;
-        WriteIndent();
+        EmitLineDirectiveIfNeeded(advanceLine: false);
+        WriteIndentSpaces();
         output.Append("#pragma unroll");
         if (pragma.Count is { } count)
         {
@@ -465,27 +464,21 @@ internal sealed class CudaCppBodyEmitter(
             AppendInt(output, count);
         }
         output.Append('\n');
-        if (emitLineDirectives && current is { } wanted)
-        {
-            if (assumed != wanted)
-                InsertLineDirective(wanted);
-            // Keep assumed == wanted so no #line directive separates the pragma from the loop header.
-            assumed = wanted;
-        }
-        else if (assumed is { } counted)
-        {
-            assumed = (counted.Path, counted.Line + 1);
-        }
-        lineStart = output.Length;
     }
 
     private void WriteIndentedLine(string text)
     {
         WriteIndent();
-        WriteLine(text);
+        output.Append(text).Append('\n');
     }
 
     private void WriteIndent()
+    {
+        EmitLineDirectiveIfNeeded(advanceLine: true);
+        WriteIndentSpaces();
+    }
+
+    private void WriteIndentSpaces()
     {
         var count = indentation * 4;
         if (count == 0)
@@ -500,41 +493,48 @@ internal sealed class CudaCppBodyEmitter(
     {
         if (!emitLineDirectives)
             return;
-        var mapped = sourceMapper.Map(location);
-        if (mapped is null)
+        if (sourceMapper.Map(location) is not { } mapped)
             return;
 
-        current = (mapped.SourcePath, mapped.SourceLine);
+        current = mapped;
     }
 
-    private void WriteLine(string text = "")
-    {
+    private void WriteLine() =>
+        output.Append('\n');
+
+    private void WriteLine(char character) =>
+        output.Append(character).Append('\n');
+
+    private void WriteLine(string text) =>
         output.Append(text).Append('\n');
-        if (emitLineDirectives && current is { } wanted)
+
+    private void EmitLineDirectiveIfNeeded(bool advanceLine)
+    {
+        if (!emitLineDirectives)
+            return;
+
+        if (current is { } wanted)
         {
             if (assumed != wanted)
-                InsertLineDirective(wanted);
-            assumed = (wanted.Path, wanted.Line + 1);
+                AppendLineDirective(wanted);
+            // Keep assumed == wanted for #pragma unroll so no #line directive separates the pragma from the loop header.
+            assumed = advanceLine
+                ? wanted with { SourceLine = wanted.SourceLine + 1 }
+                : wanted;
         }
         else if (assumed is { } counted)
         {
-            assumed = (counted.Path, counted.Line + 1);
+            assumed = counted with { SourceLine = counted.SourceLine + 1 };
         }
-
-        lineStart = output.Length;
     }
 
-    private void InsertLineDirective((string Path, int Line) wanted)
+    private void AppendLineDirective(CudaMappedLocation wanted)
     {
-        var buffer = directiveBuffer ??= new StringBuilder();
-        buffer.Clear();
-        buffer.Append("#line ");
-        AppendInt(buffer, wanted.Line);
-        buffer.Append(" \"")
-            .Append(CudaSourcePathMapper.EscapeDirectivePath(wanted.Path))
-            .Append('"')
-            .Append('\n');
-        output.Insert(lineStart, buffer.ToString());
+        output.Append("#line ");
+        AppendInt(output, wanted.SourceLine);
+        output.Append(" \"")
+            .Append(wanted.EscapedSourcePath)
+            .Append("\"\n");
     }
 
     private static void AppendInt(StringBuilder target, int value)

@@ -1,7 +1,6 @@
-using Microsoft.CodeAnalysis;
-
 namespace Supprocom.CSharp2CUDA.Emission;
 
-internal sealed record CudaMappedLocation(
+internal readonly record struct CudaMappedLocation(
     string SourcePath,
-    int SourceLine);
+    int SourceLine,
+    string EscapedSourcePath);

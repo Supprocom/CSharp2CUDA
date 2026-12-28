@@ -12,61 +12,21 @@ namespace Supprocom.CSharp2CUDA;
 // A holder is an expression that leads to the array: the array, a view or a pointer. A place is one of its elements.
 internal sealed class CudaConstantArrayUses
 {
-    private static readonly FrozenSet<string> ReadOnlyTypes = new[]
+    // The .NET methods of System.Array and System.MemoryExtensions that only read the array or a view of it.
+    private static readonly FrozenSet<string> ArrayReaders = new[]
     {
-        "System.ReadOnlySpan<T>",
-        "System.ReadOnlyMemory<T>",
-        "System.Collections.IEnumerable",
-        "System.Collections.Generic.IEnumerable<T>",
-        "System.Collections.Generic.IReadOnlyCollection<T>",
-        "System.Collections.Generic.IReadOnlyList<T>",
-        "System.Collections.IStructuralComparable",
-        "System.Collections.IStructuralEquatable",
-        "string"
+        "AsReadOnly", "BinarySearch", "Clone", "ConvertAll", "Equals", "Exists", "Find", "FindAll", "FindIndex",
+        "FindLast", "FindLastIndex", "ForEach", "GetEnumerator", "GetLength", "GetLongLength", "GetLowerBound",
+        "GetUpperBound", "GetValue", "IndexOf", "LastIndexOf", "TrueForAll"
     }.ToFrozenSet(StringComparer.Ordinal);
 
-    private static readonly FrozenSet<string> ViewTypes = new[]
+    private static readonly FrozenSet<string> MemoryExtensionsReaders = new[]
     {
-        "System.Span<T>",
-        "System.ReadOnlySpan<T>",
-        "System.Memory<T>",
-        "System.ReadOnlyMemory<T>",
-        "System.ArraySegment<T>"
-    }.ToFrozenSet(StringComparer.Ordinal);
-
-    // The .NET methods that take the array, or a writable view of it, and only read it.
-    private static readonly FrozenDictionary<string, FrozenSet<string>> Readers = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["System.Array"] = "AsReadOnly BinarySearch ConvertAll Exists Find FindAll FindIndex FindLast FindLastIndex ForEach " +
-            "Equals GetEnumerator GetLength GetLongLength GetLowerBound GetUpperBound GetValue IndexOf LastIndexOf TrueForAll Clone",
-        ["System.Buffer"] = "ByteLength GetByte",
-        ["object"] = "GetHashCode GetType ReferenceEquals ToString",
-        ["string"] = "Concat Join",
-        ["System.Console"] = "Write WriteLine",
-        ["System.GC"] = "KeepAlive",
-        ["System.ArgumentNullException"] = "ThrowIfNull",
-        ["System.MemoryExtensions"] = "AsMemory AsSpan BinarySearch CommonPrefixLength Contains ContainsAny ContainsAnyExcept " +
-            "ContainsAnyExceptInRange ContainsAnyInRange Count EndsWith IndexOf IndexOfAny IndexOfAnyExcept IndexOfAnyExceptInRange " +
-            "IndexOfAnyInRange LastIndexOf LastIndexOfAny LastIndexOfAnyExcept LastIndexOfAnyExceptInRange LastIndexOfAnyInRange " +
-            "SequenceCompareTo SequenceEqual StartsWith",
-        ["System.Span<T>"] = "Equals GetEnumerator GetHashCode GetPinnableReference Slice ToArray ToString",
-        ["System.Span<T>.Enumerator"] = "MoveNext",
-        ["System.ReadOnlySpan<T>.Enumerator"] = "MoveNext",
-        ["System.Memory<T>"] = "Equals GetHashCode Slice ToArray ToString",
-        ["System.ArraySegment<T>"] = "Equals GetEnumerator GetHashCode Slice ToArray",
-        ["System.Collections.Generic.ICollection<T>"] = "Contains",
-        ["System.Collections.Generic.IList<T>"] = "IndexOf",
-        ["System.Collections.ICollection"] = "",
-        ["System.Collections.IList"] = "Contains IndexOf"
-    }.ToFrozenDictionary(
-        static pair => pair.Key,
-        static pair => pair.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToFrozenSet(StringComparer.Ordinal),
-        StringComparer.Ordinal);
-
-    // These only print, compare or keep alive what they are given.
-    private static readonly FrozenSet<string> TakesAnyArgument = new[]
-    {
-        "object", "string", "System.ArgumentNullException", "System.Console", "System.GC"
+        "AsMemory", "AsSpan", "BinarySearch", "CommonPrefixLength", "Contains", "ContainsAny", "ContainsAnyExcept",
+        "ContainsAnyExceptInRange", "ContainsAnyInRange", "Count", "EndsWith", "IndexOf", "IndexOfAny",
+        "IndexOfAnyExcept", "IndexOfAnyExceptInRange", "IndexOfAnyInRange", "LastIndexOf", "LastIndexOfAny",
+        "LastIndexOfAnyExcept", "LastIndexOfAnyExceptInRange", "LastIndexOfAnyInRange", "SequenceCompareTo",
+        "SequenceEqual", "StartsWith"
     }.ToFrozenSet(StringComparer.Ordinal);
 
     // These read what they are called on, or their first argument, and write what they copy it to.
@@ -115,17 +75,14 @@ internal sealed class CudaConstantArrayUses
     {
         if (symbol is not (ILocalSymbol or IParameterSymbol))
         {
-            foreach (var name in source.Named(symbol.Name))
+            foreach (var name in source.NamedSpan(symbol.Name))
                 VisitReference(name, symbol, isPlace);
             return;
         }
         foreach (var root in DeclaringMembers(symbol))
         {
-            foreach (var name in root.DescendantNodes().OfType<SimpleNameSyntax>())
-            {
-                if (string.Equals(name.Identifier.ValueText, symbol.Name, StringComparison.Ordinal))
-                    VisitReference(name, symbol, isPlace);
-            }
+            foreach (var name in source.NamedIn(symbol.Name, root))
+                VisitReference(name, symbol, isPlace);
         }
     }
 
@@ -242,8 +199,9 @@ internal sealed class CudaConstantArrayUses
                 Follow(local, isPlace: true);
                 return null;
             case AssignmentExpressionSyntax assignment
-                when model.GetSymbolInfo(assignment.Left).Symbol is ILocalSymbol or IParameterSymbol:
-                Follow(model.GetSymbolInfo(assignment.Left).Symbol!, isPlace: true);
+                when model.GetSymbolInfo(assignment.Left).Symbol is { } assigned &&
+                    assigned is ILocalSymbol or IParameterSymbol:
+                Follow(assigned, isPlace: true);
                 return assignment;
             case ReturnStatementSyntax or ArrowExpressionClauseSyntax:
                 VisitReturn(reference, isPlace: true, model);
@@ -453,10 +411,11 @@ internal sealed class CudaConstantArrayUses
         ref bool isPlace,
         SemanticModel model)
     {
-        var isRange = arguments.Arguments.Any(argument =>
-            string.Equals(model.GetTypeInfo(argument.Expression).Type?.ToDisplayString(), "System.Range", StringComparison.Ordinal));
-        if (isRange)
-            return model.GetTypeInfo(holder).Type is IArrayTypeSymbol ? null : element;
+        foreach (var argument in arguments.Arguments)
+        {
+            if (IsSystemRange(model.GetTypeInfo(argument.Expression).Type))
+                return model.GetTypeInfo(holder).Type is IArrayTypeSymbol ? null : element;
+        }
         isPlace = true;
         return element;
     }
@@ -565,14 +524,14 @@ internal sealed class CudaConstantArrayUses
             return call;
         }
         var type = method.MethodKind == MethodKind.Constructor ? method.ContainingType : method.ReturnType;
-        var declaring = method.ContainingType.ToDisplayString();
+        var containing = method.ContainingType;
         var same = type is IPointerTypeSymbol ||
             IsView(type) ||
             type.ContainingType is { } outer && IsView(outer) ||
-            declaring is "System.Runtime.CompilerServices.Unsafe" or "System.Runtime.InteropServices.MemoryMarshal" &&
+            IsUnsafeOrMemoryMarshal(containing) &&
                 !method.ReturnsVoid && type.SpecialType is SpecialType.None or SpecialType.System_Object ||
             method.Name is "AsEnumerable" or "AsQueryable" or "Cast" &&
-                declaring is "System.Linq.Enumerable" or "System.Linq.Queryable";
+                IsLinqEnumerableOrQueryable(containing);
         isPlace = false;
         return same ? call : null;
     }
@@ -646,15 +605,41 @@ internal sealed class CudaConstantArrayUses
             !HasExternalAttribute(definition);
     }
 
-    private static bool HasExternalAttribute(IMethodSymbol method) =>
-        method.GetAttributes().Any(static attribute => attribute.AttributeClass?.ToDisplayString() is
-            CudaEmissionPlan.ExternalAttributeName or CudaEmissionPlan.ExternalDeviceAttributeName);
+    private static bool HasExternalAttribute(IMethodSymbol method)
+    {
+        foreach (var attribute in method.GetAttributes())
+        {
+            if (attribute.AttributeClass is
+                {
+                    Arity: 0,
+                    ContainingType: null,
+                    Name: "CudaExternalAttribute" or "CudaExternalDeviceAttribute"
+                } attributeClass &&
+                IsNamespace(attributeClass.ContainingNamespace, "Supprocom", "CSharp2CUDA"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
-    private static bool IsReadOnlyParameter(IParameterSymbol parameter) =>
-        parameter.GetAttributes().Any(static attribute => string.Equals(
-            attribute.AttributeClass?.ToDisplayString(),
-            CudaEmissionPlan.ReadOnlyAttributeName,
-            StringComparison.Ordinal));
+    private static bool IsReadOnlyParameter(IParameterSymbol parameter)
+    {
+        foreach (var attribute in parameter.GetAttributes())
+        {
+            if (attribute.AttributeClass is
+                {
+                    Arity: 0,
+                    ContainingType: null,
+                    Name: "CudaReadOnlyAttribute"
+                } attributeClass &&
+                IsNamespace(attributeClass.ContainingNamespace, "Supprocom", "CSharp2CUDA"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // parameter is null when the method is called on the array or on a view of it.
     private static bool IsReader(IMethodSymbol method, IParameterSymbol? parameter)
@@ -670,16 +655,152 @@ internal sealed class CudaConstantArrayUses
             return parameter is null;
         if (CopiesFromSource.Contains(name))
             return parameter is null || method.IsStatic && parameter.Ordinal == 0;
-        var declaring = type.ToDisplayString();
-        if (!Readers.TryGetValue(declaring, out var readers) || !readers.Contains(name))
+        if (!IsReaderMethod(type, name, out var takesAnyArgument))
             return false;
         // As another argument the array can reach code of the developer, such as an Equals or a comparer.
-        return parameter is null || TakesAnyArgument.Contains(declaring) || method.IsStatic && parameter.Ordinal == 0;
+        return parameter is null || takesAnyArgument || method.IsStatic && parameter.Ordinal == 0;
     }
 
-    private static bool IsReadOnlyType(ITypeSymbol type) => ReadOnlyTypes.Contains(type.OriginalDefinition.ToDisplayString());
+    private static bool IsReaderMethod(INamedTypeSymbol type, string name, out bool takesAnyArgument)
+    {
+        takesAnyArgument = false;
+        if (type.ContainingType is { } outer)
+        {
+            return type is { Name: "Enumerator", Arity: 0 } &&
+                outer is { Name: "Span" or "ReadOnlySpan", Arity: 1, ContainingType: null } &&
+                IsNamespace(outer.ContainingNamespace, "System") &&
+                string.Equals(name, "MoveNext", StringComparison.Ordinal);
+        }
+        if (IsNamespace(type.ContainingNamespace, "System"))
+            return IsSystemReaderMethod(type, name, out takesAnyArgument);
+        if (IsNamespace(type.ContainingNamespace, "System", "Collections", "Generic"))
+        {
+            return type.Arity == 1 && type.Name switch
+            {
+                "ICollection" => string.Equals(name, "Contains", StringComparison.Ordinal),
+                "IList" => string.Equals(name, "IndexOf", StringComparison.Ordinal),
+                _ => false
+            };
+        }
+        if (IsNamespace(type.ContainingNamespace, "System", "Collections"))
+            return type is { Name: "IList", Arity: 0 } && name is "Contains" or "IndexOf";
+        return false;
+    }
 
-    private static bool IsView(ITypeSymbol type) => ViewTypes.Contains(type.OriginalDefinition.ToDisplayString());
+    private static bool IsSystemReaderMethod(INamedTypeSymbol type, string name, out bool takesAnyArgument)
+    {
+        takesAnyArgument = false;
+        if (type.Arity == 0)
+        {
+            switch (type.Name)
+            {
+                case "Array":
+                    return ArrayReaders.Contains(name);
+                case "Buffer":
+                    return name is "ByteLength" or "GetByte";
+                case "Object":
+                    takesAnyArgument = true;
+                    return name is "GetHashCode" or "GetType" or "ReferenceEquals" or "ToString";
+                case "String":
+                    takesAnyArgument = true;
+                    return name is "Concat" or "Join";
+                case "Console":
+                    takesAnyArgument = true;
+                    return name is "Write" or "WriteLine";
+                case "GC":
+                    takesAnyArgument = true;
+                    return string.Equals(name, "KeepAlive", StringComparison.Ordinal);
+                case "ArgumentNullException":
+                    takesAnyArgument = true;
+                    return string.Equals(name, "ThrowIfNull", StringComparison.Ordinal);
+                case "MemoryExtensions":
+                    return MemoryExtensionsReaders.Contains(name);
+                default:
+                    return false;
+            }
+        }
+        if (type.Arity == 1)
+        {
+            return type.Name switch
+            {
+                "Span" => name is "Equals" or "GetEnumerator" or "GetHashCode" or
+                    "GetPinnableReference" or "Slice" or "ToArray" or "ToString",
+                "Memory" => name is "Equals" or "GetHashCode" or "Slice" or "ToArray" or "ToString",
+                "ArraySegment" => name is "Equals" or "GetEnumerator" or "GetHashCode" or "Slice" or "ToArray",
+                _ => false
+            };
+        }
+        return false;
+    }
+
+    private static bool IsReadOnlyType(ITypeSymbol type)
+    {
+        if (type.SpecialType is SpecialType.System_String or
+            SpecialType.System_Collections_IEnumerable or
+            SpecialType.System_Collections_Generic_IEnumerable_T or
+            SpecialType.System_Collections_Generic_IReadOnlyCollection_T or
+            SpecialType.System_Collections_Generic_IReadOnlyList_T)
+        {
+            return true;
+        }
+        if (type.OriginalDefinition is not INamedTypeSymbol { ContainingType: null } named)
+            return false;
+        if (IsNamespace(named.ContainingNamespace, "System"))
+        {
+            return named.Arity == 0 && string.Equals(named.Name, "String", StringComparison.Ordinal) ||
+                named.Arity == 1 && named.Name is "ReadOnlySpan" or "ReadOnlyMemory";
+        }
+        if (IsNamespace(named.ContainingNamespace, "System", "Collections"))
+        {
+            return named.Arity == 0 &&
+                named.Name is "IEnumerable" or "IStructuralComparable" or "IStructuralEquatable";
+        }
+        if (IsNamespace(named.ContainingNamespace, "System", "Collections", "Generic"))
+        {
+            return named.Arity == 1 &&
+                named.Name is "IEnumerable" or "IReadOnlyCollection" or "IReadOnlyList";
+        }
+        return false;
+    }
+
+    private static bool IsView(ITypeSymbol type) =>
+        type.OriginalDefinition is INamedTypeSymbol
+        {
+            Arity: 1,
+            ContainingType: null,
+            Name: "Span" or "ReadOnlySpan" or "Memory" or "ReadOnlyMemory" or "ArraySegment"
+        } named &&
+        IsNamespace(named.ContainingNamespace, "System");
+
+    private static bool IsSystemRange(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Name: "Range", Arity: 0, ContainingType: null } named &&
+        IsNamespace(named.ContainingNamespace, "System");
+
+    private static bool IsUnsafeOrMemoryMarshal(INamedTypeSymbol? type) =>
+        type is { Arity: 0, ContainingType: null } &&
+        (string.Equals(type.Name, "Unsafe", StringComparison.Ordinal) &&
+            IsNamespace(type.ContainingNamespace, "System", "Runtime", "CompilerServices") ||
+         string.Equals(type.Name, "MemoryMarshal", StringComparison.Ordinal) &&
+            IsNamespace(type.ContainingNamespace, "System", "Runtime", "InteropServices"));
+
+    private static bool IsLinqEnumerableOrQueryable(INamedTypeSymbol? type) =>
+        type is { Arity: 0, ContainingType: null, Name: "Enumerable" or "Queryable" } &&
+        IsNamespace(type.ContainingNamespace, "System", "Linq");
+
+    private static bool IsNamespace(INamespaceSymbol? ns, string name) =>
+        ns is { IsGlobalNamespace: false } &&
+        string.Equals(ns.Name, name, StringComparison.Ordinal) &&
+        ns.ContainingNamespace is { IsGlobalNamespace: true };
+
+    private static bool IsNamespace(INamespaceSymbol? ns, string first, string second) =>
+        ns is { IsGlobalNamespace: false } &&
+        string.Equals(ns.Name, second, StringComparison.Ordinal) &&
+        IsNamespace(ns.ContainingNamespace, first);
+
+    private static bool IsNamespace(INamespaceSymbol? ns, string first, string second, string third) =>
+        ns is { IsGlobalNamespace: false } &&
+        string.Equals(ns.Name, third, StringComparison.Ordinal) &&
+        IsNamespace(ns.ContainingNamespace, first, second);
 
     // A referenced project has source too, but it is another assembly.
     private bool IsInSource(ISymbol symbol) =>

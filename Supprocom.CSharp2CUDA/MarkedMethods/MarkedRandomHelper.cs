@@ -193,8 +193,8 @@ internal static class MarkedRandomHelper
         """;
 
     public static bool IsRandomType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol named &&
-        string.Equals(named.ToDisplayString(), "System.Random", StringComparison.Ordinal);
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, ContainingType: null, Arity: 0, Name: "Random" } named &&
+        MarkedContext.IsNamespaceSystem(named.ContainingNamespace);
 
     public static bool IsParameterlessRandomConstructor(IMethodSymbol? method) =>
         method is { MethodKind: MethodKind.Constructor, Parameters.Length: 0 } &&

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 using Supprocom.CSharp2CUDA.LoopAnalysis;
 using Supprocom.CSharp2CUDA.Semantics;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
@@ -73,6 +74,26 @@ internal sealed class MarkedContext(
         string ErrorVar,
         string CaughtFullName);
 
+    internal sealed class HeapFlagSummary(
+        bool directMemoryArena,
+        bool directError,
+        List<MarkedMethodPlan>? calledMethods,
+        List<MarkedConstructorPlan>? calledConstructors,
+        List<MarkedPropertyPlan>? accessedProperties)
+    {
+        public bool DirectMemoryArena { get; } = directMemoryArena;
+        public bool DirectError { get; } = directError;
+        public List<MarkedMethodPlan>? CalledMethods { get; } = calledMethods;
+        public List<MarkedConstructorPlan>? CalledConstructors { get; } = calledConstructors;
+        public List<MarkedPropertyPlan>? AccessedProperties { get; } = accessedProperties;
+    }
+
+    internal readonly record struct MarkedCallArgEdge(
+        MarkedMethodPlan Callee,
+        int CalleeParamIndex,
+        int CallerParamIndex,
+        IFieldSymbol? StaticField);
+
     internal sealed class MarkedMethodPlan(
         IMethodSymbol symbol,
         MethodDeclarationSyntax syntax,
@@ -123,6 +144,8 @@ internal sealed class MarkedContext(
 
     private readonly List<MarkedErrorEntry> errors = [];
     private readonly Dictionary<(string Exception, int Line, string Message), int> errorMap = [];
+    private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
+    private readonly Dictionary<SyntaxTree, TextLineCollection> textLines = [];
 
     public CSharpCompilation Compilation { get; } = compilation;
     public CudaTranspilationOptions Options { get; } = options;
@@ -176,6 +199,89 @@ internal sealed class MarkedContext(
     public List<string> EmittedExtraHelpers { get; } = [];
     public IReadOnlyList<MarkedErrorEntry> Errors => errors;
     public List<PendingCatch> PendingCatches { get; } = [];
+    public Dictionary<SyntaxNode, HeapFlagSummary> HeapFlagSummaries { get; } = [];
+    public Dictionary<MarkedMethodPlan, List<MarkedCallArgEdge>> CallArgEdges { get; } = [];
+    public HashSet<MarkedMethodPlan> CollectedWrittenParams { get; } = [];
+    public MarkedRecursionLowerer.RecursionAnalysisResult? RecursionAnalysis { get; set; }
+
+    public SemanticModel GetSemanticModel(SyntaxTree tree)
+    {
+        if (!semanticModels.TryGetValue(tree, out var model))
+        {
+            model = Compilation.GetSemanticModel(tree, ignoreAccessibility: true);
+            semanticModels[tree] = model;
+        }
+        return model;
+    }
+
+    public int GetLineNumber(SyntaxNode node) =>
+        GetLineNumber(node.SyntaxTree, node.SpanStart);
+
+    public int GetLineNumber(Location location) =>
+        location.SourceTree is { } tree
+            ? GetLineNumber(tree, location.SourceSpan.Start)
+            : location.GetLineSpan().StartLinePosition.Line + 1;
+
+    private int GetLineNumber(SyntaxTree tree, int position)
+    {
+        if (!textLines.TryGetValue(tree, out var lines))
+        {
+            lines = tree.GetText().Lines;
+            textLines[tree] = lines;
+        }
+        return lines.IndexOf(position) + 1;
+    }
+
+    public static bool IsNamespaceSystem(INamespaceSymbol? ns) =>
+        ns is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
+
+    public static bool IsNamespaceSystemCollectionsGeneric(INamespaceSymbol? ns) =>
+        ns is
+        {
+            Name: "Generic",
+            ContainingNamespace:
+            {
+                Name: "Collections",
+                ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
+            }
+        };
+
+    public static bool IsNamespaceSystemNumerics(INamespaceSymbol? ns) =>
+        ns is { Name: "Numerics", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
+
+    public static bool IsNamespaceSystemThreading(INamespaceSymbol? ns) =>
+        ns is { Name: "Threading", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
+
+    public static bool IsNamespaceSystemRuntimeIntrinsics(INamespaceSymbol? ns) =>
+        ns is
+        {
+            Name: "Intrinsics",
+            ContainingNamespace:
+            {
+                Name: "Runtime",
+                ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
+            }
+        };
+
+    public static bool IsNamespaceSystemRuntimeInteropServices(INamespaceSymbol? ns) =>
+        ns is
+        {
+            Name: "InteropServices",
+            ContainingNamespace:
+            {
+                Name: "Runtime",
+                ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true }
+            }
+        };
+
+    public static bool IsExactSystemType(ITypeSymbol? type, string name) =>
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, ContainingType: null, Arity: 0 } named &&
+        string.Equals(named.Name, name, StringComparison.Ordinal) &&
+        IsNamespaceSystem(named.ContainingNamespace);
+
+    public static bool IsMathOrMathFType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, ContainingType: null, Arity: 0, Name: "Math" or "MathF" } named &&
+        IsNamespaceSystem(named.ContainingNamespace);
 
     public void RecordFunctionsTypeHeaders(ITypeSymbol? type)
     {
@@ -373,10 +479,12 @@ internal sealed class MarkedContext(
         StructNames.TryGetValue(symbol, out var name) ? name : symbol.Name;
 
     public IEnumerable<MarkedStaticEntry> GetUsedStatics(MarkedMethodPlan method) =>
-        method.UsedStaticSymbols
-            .OrderBy(static s => s.Name, StringComparer.Ordinal)
-            .ThenBy(static s => s.ContainingType?.ToDisplayString() ?? string.Empty, StringComparer.Ordinal)
-            .Select(s => Statics[s]);
+        method.UsedStaticSymbols.Count == 0
+            ? []
+            : method.UsedStaticSymbols
+                .OrderBy(static s => s.Name, StringComparer.Ordinal)
+                .ThenBy(static s => s.ContainingType?.ToDisplayString() ?? string.Empty, StringComparer.Ordinal)
+                .Select(s => Statics[s]);
 
     public int RegisterError(string exceptionName, int line, string message, string? messageTemplate = null)
     {
@@ -394,8 +502,7 @@ internal sealed class MarkedContext(
 
     public static bool IsNonExactMathMethod(IMethodSymbol method)
     {
-        var typeName = method.ContainingType?.ToDisplayString();
-        if (typeName is not ("System.Math" or "System.MathF"))
+        if (!IsMathOrMathFType(method.ContainingType))
             return false;
         return method.Name is "Acos" or "Acosh" or "Asin" or "Asinh" or "Atan" or "Atan2" or
             "Atanh" or "Cbrt" or "Cos" or "Cosh" or "Exp" or "Log" or "Log10" or "Log2" or
@@ -404,16 +511,14 @@ internal sealed class MarkedContext(
 
     public static bool IsExactMathMethod(IMethodSymbol method)
     {
-        var typeName = method.ContainingType?.ToDisplayString();
-        if (typeName is not ("System.Math" or "System.MathF"))
+        if (!IsMathOrMathFType(method.ContainingType))
             return false;
         return method.Name is "Sqrt" or "Floor" or "Ceiling" or "FusedMultiplyAdd";
     }
 
     public static bool IsExactMinMaxMethod(IMethodSymbol method)
     {
-        var typeName = method.ContainingType?.ToDisplayString();
-        if (typeName is not ("System.Math" or "System.MathF"))
+        if (method.ContainingType is not { } owner || !IsMathOrMathFType(owner))
             return false;
         if (method.Name is not ("Min" or "Max") || method.Parameters.Length != 2)
             return false;
@@ -421,7 +526,7 @@ internal sealed class MarkedContext(
         var p1 = method.Parameters[1].Type.SpecialType;
         if (p0 != p1)
             return false;
-        return string.Equals(typeName, "System.MathF", StringComparison.Ordinal)
+        return string.Equals(owner.Name, "MathF", StringComparison.Ordinal)
             ? p0 == SpecialType.System_Single
             : p0 is SpecialType.System_Double or SpecialType.System_Single or SpecialType.System_Int32 or SpecialType.System_Int64;
     }

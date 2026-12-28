@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -8,6 +10,15 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 // The one answer to "is this a variable or a value?" for receivers, references and assignment targets, as C# gives it.
 internal static class CudaStorageAnalysis
 {
+    private sealed class TypeNeverSetCache(ConcurrentDictionary<IFieldSymbol, bool>? fields)
+    {
+        public static readonly TypeNeverSetCache HasStaticConstructor = new(null);
+
+        public ConcurrentDictionary<IFieldSymbol, bool>? Fields { get; } = fields;
+    }
+
+    private static readonly ConditionalWeakTable<INamedTypeSymbol, TypeNeverSetCache> NeverSetByType = new();
+
     public static CudaStorage Classify(IOperation operation, CudaFunctionPlan function) => operation switch
     {
         IParenthesizedOperation parenthesized => Classify(parenthesized.Operand, function),
@@ -97,9 +108,23 @@ internal static class CudaStorageAnalysis
             : CudaStorage.Variable;
 
     // A static readonly struct without an initializer and without a static constructor holds its default for good.
-    public static bool IsNeverSet(IFieldSymbol field) =>
-        field is { IsStatic: true, IsReadOnly: true, Type: { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } } &&
-        field.ContainingType.StaticConstructors.IsEmpty &&
+    public static bool IsNeverSet(IFieldSymbol field)
+    {
+        if (field is not { IsStatic: true, IsReadOnly: true, Type: { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } })
+            return false;
+        var containingType = field.ContainingType;
+        if (containingType is null)
+            return false;
+        var typeCache = NeverSetByType.GetValue(
+            containingType.OriginalDefinition,
+            static type => type.StaticConstructors.IsEmpty
+                ? new TypeNeverSetCache(new ConcurrentDictionary<IFieldSymbol, bool>(SymbolEqualityComparer.Default))
+                : TypeNeverSetCache.HasStaticConstructor);
+        return typeCache.Fields is { } fields &&
+            fields.GetOrAdd(field.OriginalDefinition, static symbol => HasNullInitializer(symbol));
+    }
+
+    private static bool HasNullInitializer(IFieldSymbol field) =>
         field.DeclaringSyntaxReferences is [var reference] &&
         reference.GetSyntax() is VariableDeclaratorSyntax { Initializer: null };
 

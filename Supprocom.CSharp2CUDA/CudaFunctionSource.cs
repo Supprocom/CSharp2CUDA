@@ -13,6 +13,33 @@ namespace Supprocom.CSharp2CUDA;
 
 internal sealed class CudaFunctionSource
 {
+    internal readonly record struct OperationFeatures(
+        bool HasArrayRanges,
+        bool HasExpandedParams,
+        bool HasLocalArrayCreation,
+        bool HasClosureOrDelegate,
+        bool HasAllRootOperations);
+
+    private sealed class CachedOperationData(
+        SemanticModel model,
+        ImmutableArray<IOperation> allOperations,
+        IOperation? bodyRoot,
+        ImmutableArray<IOperation> bodyOperations,
+        ImmutableArray<IInvocationOperation> callSites,
+        OperationFeatures features)
+    {
+        public SemanticModel Model { get; } = model;
+        public ImmutableArray<IOperation> AllOperations { get; } = allOperations;
+        public IOperation? BodyRoot { get; } = bodyRoot;
+        public ImmutableArray<IOperation> BodyOperations { get; } = bodyOperations;
+        public ImmutableArray<IInvocationOperation> CallSites { get; } = callSites;
+        public OperationFeatures Features { get; } = features;
+    }
+
+    private readonly Lock cacheLock = new();
+    private SyntaxNode[]? operationRoots;
+    private volatile CachedOperationData? operationCache;
+
     private CudaFunctionSource(
         SyntaxNode node,
         SyntaxToken identifier,
@@ -108,20 +135,200 @@ internal sealed class CudaFunctionSource
             declared.ParameterList.Parameters.Count == 0 && !declared.Modifiers.Any(SyntaxKind.StaticKeyword));
 
     // The syntax that has the operations of the function.
-    public IReadOnlyList<SyntaxNode> OperationRoots
+    public IReadOnlyList<SyntaxNode> OperationRoots =>
+        operationRoots ?? BuildOperationRoots();
+
+    private SyntaxNode[] BuildOperationRoots()
     {
-        get
+        var roots = new List<SyntaxNode>();
+        if (Node is ConstructorDeclarationSyntax { Initializer: { } chained })
+            roots.Add(chained);
+        if (InitializedRecord is { } record)
         {
-            var roots = new List<SyntaxNode>();
-            if (Node is ConstructorDeclarationSyntax { Initializer: { } chained })
-                roots.Add(chained);
-            if (InitializedRecord is { } record)
-                roots.AddRange(GetInstanceInitializers(record).Select(static item => item.Value));
-            if (Body is not null)
-                roots.Add(Body);
-            else if (OperationBodyExpression is { } expression)
-                roots.Add(expression);
-            return roots;
+            foreach (var item in GetInstanceInitializers(record))
+                roots.Add(item.Value);
+        }
+        if (Body is not null)
+            roots.Add(Body);
+        else if (OperationBodyExpression is { } expression)
+            roots.Add(expression);
+        SyntaxNode[] built = roots.Count == 0 ? [] : [.. roots];
+        return Interlocked.CompareExchange(ref operationRoots, built, null) ?? built;
+    }
+
+    public ImmutableArray<IOperation> GetFlatOperations(SemanticModel model) =>
+        GetOperationData(model).AllOperations;
+
+    public IOperation? GetBodyRoot(SemanticModel model) =>
+        GetOperationData(model).BodyRoot;
+
+    public ImmutableArray<IOperation> GetBodyOperations(SemanticModel model) =>
+        GetOperationData(model).BodyOperations;
+
+    public ImmutableArray<IInvocationOperation> GetCallSites(SemanticModel model) =>
+        GetOperationData(model).CallSites;
+
+    public OperationFeatures GetFeatures(SemanticModel model) =>
+        GetOperationData(model).Features;
+
+    private CachedOperationData GetOperationData(SemanticModel model)
+    {
+        var cached = operationCache;
+        if (cached is not null && ReferenceEquals(cached.Model, model))
+            return cached;
+        return BuildOperationData(model);
+    }
+
+    private CachedOperationData BuildOperationData(SemanticModel model)
+    {
+        lock (cacheLock)
+        {
+            if (operationCache is { } existing && ReferenceEquals(existing.Model, model))
+                return existing;
+
+            var data = CollectOperationData(model);
+            operationCache = data;
+            return data;
+        }
+    }
+
+    private CachedOperationData CollectOperationData(SemanticModel model)
+    {
+        var roots = OperationRoots;
+        var bodySyntax = (SyntaxNode?)Body ?? OperationBodyExpression;
+        var allOps = ImmutableArray.CreateBuilder<IOperation>();
+        var callSites = ImmutableArray.CreateBuilder<IInvocationOperation>();
+        IOperation? bodyRoot = null;
+        ImmutableArray<IOperation> bodyOps = [];
+        var bodySharesAll = false;
+        var hasAllRootOperations = roots.Count > 0;
+        var flags = new FeatureFlags();
+        var stack = new Stack<IOperation>();
+        var children = new List<IOperation>();
+
+        for (var index = 0; index < roots.Count; index++)
+        {
+            var rootSyntax = roots[index];
+            var rootOperation = model.GetOperation(rootSyntax);
+            if (rootOperation is null)
+            {
+                hasAllRootOperations = false;
+                continue;
+            }
+
+            var start = allOps.Count;
+            WalkOperationsIterative(rootOperation, stack, children, allOps, callSites, ref flags);
+            if (ReferenceEquals(rootSyntax, bodySyntax))
+            {
+                bodyRoot = rootOperation;
+                if (start == 0 && roots.Count == 1)
+                    bodySharesAll = true;
+                else
+                    bodyOps = SliceOperations(allOps, start);
+            }
+        }
+
+        var allImmutable = allOps.ToImmutable();
+        if (bodySharesAll)
+            bodyOps = allImmutable;
+
+        var features = new OperationFeatures(
+            flags.HasArrayRanges,
+            flags.HasExpandedParams,
+            flags.HasLocalArrayCreation,
+            flags.HasClosureOrDelegate,
+            hasAllRootOperations);
+        return new CachedOperationData(model, allImmutable, bodyRoot, bodyOps, callSites.ToImmutable(), features);
+    }
+
+    private struct FeatureFlags
+    {
+        public bool HasArrayRanges;
+        public bool HasExpandedParams;
+        public bool HasLocalArrayCreation;
+        public bool HasClosureOrDelegate;
+    }
+
+    private static ImmutableArray<IOperation> SliceOperations(
+        ImmutableArray<IOperation>.Builder source,
+        int start)
+    {
+        var length = source.Count - start;
+        var builder = ImmutableArray.CreateBuilder<IOperation>(length);
+        for (var index = start; index < source.Count; index++)
+            builder.Add(source[index]);
+        return builder.MoveToImmutable();
+    }
+
+    private static void WalkOperationsIterative(
+        IOperation root,
+        Stack<IOperation> stack,
+        List<IOperation> children,
+        ImmutableArray<IOperation>.Builder output,
+        ImmutableArray<IInvocationOperation>.Builder callSites,
+        ref FeatureFlags flags)
+    {
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            output.Add(current);
+            ClassifyOperation(current, callSites, ref flags);
+            if (current is ILocalFunctionOperation or IAnonymousFunctionOperation)
+                continue;
+
+            foreach (var child in current.ChildOperations)
+                children.Add(child);
+            for (var index = children.Count - 1; index >= 0; index--)
+                stack.Push(children[index]);
+            children.Clear();
+        }
+    }
+
+    private static void ClassifyOperation(
+        IOperation operation,
+        ImmutableArray<IInvocationOperation>.Builder callSites,
+        ref FeatureFlags flags)
+    {
+        switch (operation)
+        {
+            case IInvocationOperation invocation:
+                callSites.Add(invocation);
+                break;
+            case IArrayElementReferenceOperation { Indices: [IRangeOperation] } arrayRange:
+                flags.HasLocalArrayCreation = true;
+                if (arrayRange.ArrayReference.Type is IArrayTypeSymbol { Rank: 1 })
+                    flags.HasArrayRanges = true;
+                break;
+            case IImplicitIndexerReferenceOperation { Argument: IRangeOperation } indexerRange:
+                if (indexerRange.Instance.Type is IArrayTypeSymbol { Rank: 1 })
+                {
+                    flags.HasArrayRanges = true;
+                    flags.HasLocalArrayCreation = true;
+                }
+                else if (indexerRange.Instance.Type is IArrayTypeSymbol)
+                {
+                    flags.HasLocalArrayCreation = true;
+                }
+                break;
+            case IArgumentOperation { ArgumentKind: ArgumentKind.ParamArray or ArgumentKind.ParamCollection } expanded
+                when expanded.Value is IArrayCreationOperation { Initializer.ElementValues.Length: > 0 } or
+                    ICollectionExpressionOperation { Elements.Length: > 0 }:
+                flags.HasExpandedParams = true;
+                break;
+            case IArrayCreationOperation or ICollectionExpressionOperation:
+                flags.HasLocalArrayCreation = true;
+                break;
+            case IDelegateCreationOperation or ILocalFunctionOperation or IAnonymousFunctionOperation:
+                flags.HasClosureOrDelegate = true;
+                break;
+            default:
+                if (operation.Kind == OperationKind.None &&
+                    operation.Syntax is StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax)
+                {
+                    flags.HasLocalArrayCreation = true;
+                }
+                break;
         }
     }
     public bool IsLocalFunction { get; }

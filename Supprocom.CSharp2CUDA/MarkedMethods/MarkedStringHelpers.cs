@@ -409,8 +409,8 @@ internal static class MarkedStringHelpers
         type?.SpecialType == SpecialType.System_String;
 
     public static bool IsStringComparisonType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Name: "StringComparison" } named &&
-        string.Equals(named.ContainingNamespace?.ToDisplayString(), "System", StringComparison.Ordinal);
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, ContainingType: null, Arity: 0, Name: "StringComparison" } named &&
+        MarkedContext.IsNamespaceSystem(named.ContainingNamespace);
 
     public static ImmutableArray<(string Type, string Name)> GetKernelStringParameters(string paramName) =>
         [("const unsigned short*", paramName), ("int", paramName + "_length")];

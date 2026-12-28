@@ -197,6 +197,7 @@ internal sealed partial class CudaOperationLowerer
     {
         parsed = default;
         if (statement is not ExpressionStatementSyntax { Expression: InvocationExpressionSyntax syntax } ||
+            !MayBeUnrollInvocation(syntax) ||
             semanticModel.GetOperation(syntax) is not IInvocationOperation invocation ||
             !plan.IsCudaType(invocation.TargetMethod.ContainingType) ||
             !string.Equals(invocation.TargetMethod.Name, nameof(Cuda.Unroll), StringComparison.Ordinal))
@@ -221,6 +222,21 @@ internal sealed partial class CudaOperationLowerer
         ReportInvalidUnroll(statement.GetLocation(), InvalidUnrollCountMessage);
         parsed = new PendingUnroll(null, statement.GetLocation());
         return true;
+    }
+
+    private static bool MayBeUnrollInvocation(InvocationExpressionSyntax syntax)
+    {
+        var expression = syntax.Expression;
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+        return expression switch
+        {
+            IdentifierNameSyntax name =>
+                string.Equals(name.Identifier.ValueText, nameof(Cuda.Unroll), StringComparison.Ordinal),
+            MemberAccessExpressionSyntax { Name: IdentifierNameSyntax memberName } =>
+                string.Equals(memberName.Identifier.ValueText, nameof(Cuda.Unroll), StringComparison.Ordinal),
+            _ => false
+        };
     }
 
     private CudaExpressionIr LowerUnrollOrStorage(IInvocationOperation invocation, CudaCallKind kind)

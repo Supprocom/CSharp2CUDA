@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
@@ -6,13 +7,19 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFunctionPlan function)
 {
+    private readonly ConcurrentDictionary<IOperation, CudaOperandAccess> cache =
+        new(ReferenceEqualityComparer.Instance);
     private HashSet<ISymbol>? escaped;
 
     public CudaOperandAccess Analyze(IOperation operation)
     {
-        var access = new CudaOperandAccess();
-        Visit(operation, access);
-        return access;
+        if (IsTriviallyEmpty(operation))
+            return CudaOperandAccess.Empty;
+        if (cache.TryGetValue(operation, out var cached))
+            return cached;
+        var builder = new AccessBuilder();
+        Visit(operation, ref builder);
+        return cache.GetOrAdd(operation, builder.Build());
     }
 
     /// <summary>True when running <paramref name="later"/> can change what <paramref name="earlier"/> reads.</summary>
@@ -20,15 +27,24 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
     {
         if (!later.Writes)
             return false;
-        if (earlier.ReadLocals.Overlaps(later.WrittenLocals))
+        if (earlier.ReadsOverlapWrites(later))
             return true;
         if (directOnly || !later.WritesMemory)
             return false;
         if (earlier.ReadsMemory)
             return true;
+        if (!earlier.HasReadLocals)
+            return false;
         var escapedSymbols = GetEscaped();
-        return earlier.ReadLocals.Overlaps(escapedSymbols);
+        return earlier.ReadsOverlap(escapedSymbols);
     }
+
+    private static bool IsTriviallyEmpty(IOperation operation) => operation is
+        ILiteralOperation or
+        IDefaultValueOperation or
+        ITypeOfOperation or
+        ISizeOfOperation or
+        IDiscardOperation;
 
     private static IOperation? GetAssignedTarget(IOperation operation) => operation switch
     {
@@ -40,18 +56,32 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
         _ => null
     };
 
-    private void Visit(IOperation operation, CudaOperandAccess access)
+    private void Visit(IOperation operation, ref AccessBuilder access)
     {
         if (GetAssignedTarget(operation) is { } assigned)
-            NoteWrite(assigned, access);
-        NoteOperatorCalls(operation, access);
+            NoteWrite(assigned, ref access);
+        NoteOperatorCalls(operation, ref access);
+        VisitNode(operation, ref access);
+        foreach (var child in operation.ChildOperations)
+        {
+            if (IsTriviallyEmpty(child))
+                continue;
+            if (cache.TryGetValue(child, out var cachedChild))
+                access.MergeFrom(cachedChild);
+            else
+                Visit(child, ref access);
+        }
+    }
+
+    private void VisitNode(IOperation operation, ref AccessBuilder access)
+    {
         switch (operation)
         {
             case ILocalReferenceOperation local:
-                NoteRead(local.Local, access);
+                NoteRead(local.Local, ref access);
                 break;
             case IParameterReferenceOperation parameter:
-                NoteRead(parameter.Parameter, access);
+                NoteRead(parameter.Parameter, ref access);
                 break;
             case IFieldReferenceOperation field:
                 if (!field.Field.IsConst && !(field.Field.IsStatic && field.Field.IsReadOnly))
@@ -65,7 +95,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                 break;
             case IPropertyReferenceOperation property:
                 access.ReadsMemory = true;
-                NoteReceiverWrite(property.Instance, property.Property.GetMethod, access);
+                NoteReceiverWrite(property.Instance, property.Property.GetMethod, ref access);
                 if (!plan.TryGetProperty(property.Property, out _) &&
                     property.Property.GetMethod is { } getter &&
                     !plan.IsPureCall(getter))
@@ -74,14 +104,14 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                 }
                 break;
             case IInvocationOperation invocation:
-                NoteCall(invocation.TargetMethod, invocation.Arguments, access);
-                NoteReceiverWrite(invocation.Instance, invocation.TargetMethod, access);
+                NoteCall(invocation.TargetMethod, invocation.Arguments, ref access);
+                NoteReceiverWrite(invocation.Instance, invocation.TargetMethod, ref access);
                 break;
             case IObjectCreationOperation creation:
                 if (creation.Constructor is { } constructor && !constructor.IsImplicitlyDeclared)
-                    NoteCall(constructor, creation.Arguments, access);
+                    NoteCall(constructor, creation.Arguments, ref access);
                 else
-                    NoteRefArguments(creation.Arguments, access);
+                    NoteRefArguments(creation.Arguments, ref access);
                 break;
             case { Kind: OperationKind.None }:
                 access.ReadsMemory = true; // pointer indirection and pointer element access have no public operation type
@@ -90,12 +120,10 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                 access.WritesMemory = true;
                 break;
         }
-        foreach (var child in operation.ChildOperations)
-            Visit(child, access);
     }
 
     // A member of a struct that writes changes the variable it is called on, like an assignment to it.
-    private void NoteReceiverWrite(IOperation? instance, IMethodSymbol? member, CudaOperandAccess access)
+    private void NoteReceiverWrite(IOperation? instance, IMethodSymbol? member, ref AccessBuilder access)
     {
         if (instance is not null &&
             member is not null &&
@@ -103,11 +131,11 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
             // A setter that writes only its own struct counts as one that only reads: the struct is its caller's.
             (member.MethodKind == MethodKind.PropertySet || !plan.OnlyReads(member)))
         {
-            NoteWrite(instance, access);
+            NoteWrite(instance, ref access);
         }
     }
 
-    private void NoteOperatorCalls(IOperation operation, CudaOperandAccess access)
+    private void NoteOperatorCalls(IOperation operation, ref AccessBuilder access)
     {
         var userOperator = operation switch
         {
@@ -124,48 +152,52 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
             if (CudaEmissionPlan.IsGeneratedRecordMember(userOperator))
             {
                 foreach (var method in CudaEmissionPlan.GetComparedEquals(userOperator.Parameters[0].Type))
-                    NoteCall(method, [], access);
+                    NoteCall(method, [], ref access);
             }
             else
             {
-                NoteCall(userOperator, [], access);
+                NoteCall(userOperator, [], ref access);
             }
         }
-        // A declared Deconstruct and the conversion operators of elements are called without a node of their own.
-        foreach (var method in plan.GetImplicitCalls(operation))
-            NoteCall(method, [], access);
+        if (operation is IDeconstructionAssignmentOperation or
+            IConversionOperation { Operand.Type: INamedTypeSymbol { IsTupleType: true } })
+        {
+            // A declared Deconstruct and the conversion operators of elements are called without a node of their own.
+            foreach (var method in plan.GetImplicitCalls(operation))
+                NoteCall(method, [], ref access);
+        }
     }
 
     private void NoteCall(
         IMethodSymbol method,
         ImmutableArray<IArgumentOperation> arguments,
-        CudaOperandAccess access)
+        ref AccessBuilder access)
     {
         if (!plan.IsPureCall(method))
             access.WritesMemory = true;
         else if (plan.TryGetFunction(method, out _))
             access.ReadsMemory = true; // a pure function of ours can still read static data or memory behind its arguments
-        NoteRefArguments(arguments, access);
+        NoteRefArguments(arguments, ref access);
     }
 
-    private void NoteRefArguments(ImmutableArray<IArgumentOperation> arguments, CudaOperandAccess access)
+    private void NoteRefArguments(ImmutableArray<IArgumentOperation> arguments, ref AccessBuilder access)
     {
         foreach (var argument in arguments)
         {
             if (argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out)
-                NoteWrite(argument.Value, access);
+                NoteWrite(argument.Value, ref access);
         }
     }
 
-    private void NoteRead(ISymbol symbol, CudaOperandAccess access)
+    private void NoteRead(ISymbol symbol, ref AccessBuilder access)
     {
         if (IsRefSymbol(symbol) || !IsOwnSymbol(symbol))
             access.ReadsMemory = true;
         else
-            access.ReadLocals.Add(symbol);
+            access.AddReadLocal(symbol);
     }
 
-    private void NoteWrite(IOperation target, CudaOperandAccess access)
+    private void NoteWrite(IOperation target, ref AccessBuilder access)
     {
         switch (target)
         {
@@ -173,28 +205,28 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
                 return;
             case ITupleOperation tuple:
                 foreach (var element in tuple.Elements)
-                    NoteWrite(element, access);
+                    NoteWrite(element, ref access);
                 return;
             case IConversionOperation conversion:
-                NoteWrite(conversion.Operand, access);
+                NoteWrite(conversion.Operand, ref access);
                 return;
             case IParenthesizedOperation parenthesized:
-                NoteWrite(parenthesized.Operand, access);
+                NoteWrite(parenthesized.Operand, ref access);
                 return;
             case IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional:
-                NoteWrite(conditional.WhenTrue, access);
-                NoteWrite(whenFalse, access);
+                NoteWrite(conditional.WhenTrue, ref access);
+                NoteWrite(whenFalse, ref access);
                 return;
             case IPropertyReferenceOperation property:
-                NoteReceiverWrite(property.Instance, property.Property.SetMethod, access);
+                NoteReceiverWrite(property.Instance, property.Property.SetMethod, ref access);
                 break;
             case IFieldReferenceOperation { Instance: { Type.IsValueType: true } holder, Field.IsStatic: false }:
-                NoteWrite(holder, access);
+                NoteWrite(holder, ref access);
                 return;
         }
         var root = GetRootSymbol(target);
         if (root is not null && !IsRefSymbol(root) && IsOwnSymbol(root))
-            access.WrittenLocals.Add(root);
+            access.AddWrittenLocal(root);
         else
             access.WritesMemory = true;
     }
@@ -239,17 +271,15 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
     /// <summary>Locals whose storage another name can reach: address taken, passed by reference, aliased, or used by a nested function.</summary>
     private HashSet<ISymbol> GetEscaped()
     {
-        if (escaped is not null)
-            return escaped;
+        if (escaped is { } cached)
+            return cached;
         var result = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        escaped = result;
         // A property or indexer declaration with an expression body has no operation; its arrow clause has one.
         var root = function.Model.GetOperation(function.Syntax.Node) ??
             (function.Syntax.ExpressionBody is { } arrow ? function.Model.GetOperation(arrow) : null);
-        if (root is null)
-            return result;
-        CollectEscaped(root, result);
-        return result;
+        if (root is not null)
+            CollectEscaped(root, result);
+        return Interlocked.CompareExchange(ref escaped, result, null) ?? result;
     }
 
     private static void CollectEscaped(IOperation operation, HashSet<ISymbol> result)
@@ -300,5 +330,88 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
 
         if (GetRootSymbol(operation) is { } symbol)
             set.Add(symbol);
+    }
+
+    private ref struct AccessBuilder
+    {
+        private ISymbol? singleReadLocal;
+        private HashSet<ISymbol>? readLocals;
+        private ISymbol? singleWrittenLocal;
+        private HashSet<ISymbol>? writtenLocals;
+
+        public bool ReadsMemory { get; set; }
+
+        public bool WritesMemory { get; set; }
+
+        public void AddReadLocal(ISymbol symbol)
+        {
+            if (readLocals is not null)
+            {
+                readLocals.Add(symbol);
+                return;
+            }
+            if (singleReadLocal is null)
+            {
+                singleReadLocal = symbol;
+                return;
+            }
+            if (SymbolEqualityComparer.Default.Equals(singleReadLocal, symbol))
+                return;
+            readLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { singleReadLocal, symbol };
+            singleReadLocal = null;
+        }
+
+        public void AddWrittenLocal(ISymbol symbol)
+        {
+            if (writtenLocals is not null)
+            {
+                writtenLocals.Add(symbol);
+                return;
+            }
+            if (singleWrittenLocal is null)
+            {
+                singleWrittenLocal = symbol;
+                return;
+            }
+            if (SymbolEqualityComparer.Default.Equals(singleWrittenLocal, symbol))
+                return;
+            writtenLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default) { singleWrittenLocal, symbol };
+            singleWrittenLocal = null;
+        }
+
+        public void MergeFrom(CudaOperandAccess access)
+        {
+            if (access.ReadsMemory)
+                ReadsMemory = true;
+            if (access.WritesMemory)
+                WritesMemory = true;
+            if (access.SingleReadLocal is { } read)
+            {
+                AddReadLocal(read);
+            }
+            else if (access.ReadLocalSet is { } reads)
+            {
+                foreach (var symbol in reads)
+                    AddReadLocal(symbol);
+            }
+            if (access.SingleWrittenLocal is { } written)
+            {
+                AddWrittenLocal(written);
+            }
+            else if (access.WrittenLocalSet is { } writes)
+            {
+                foreach (var symbol in writes)
+                    AddWrittenLocal(symbol);
+            }
+        }
+
+        public readonly CudaOperandAccess Build() =>
+            CudaOperandAccess.Create(
+                singleReadLocal,
+                readLocals,
+                singleWrittenLocal,
+                writtenLocals,
+                ReadsMemory,
+                WritesMemory);
     }
 }

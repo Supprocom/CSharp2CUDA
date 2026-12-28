@@ -8,7 +8,6 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed partial class CudaOperationLowerer
 {
-    private static readonly HashSet<int> EmptyTemplateParamOrdinals = [];
     private readonly List<CudaStatementIr> functionsSharedDeclarations = [];
     private readonly Dictionary<string, (string TypeName, int Length)> functionsSharedNames =
         new(StringComparer.Ordinal);
@@ -55,12 +54,12 @@ internal sealed partial class CudaOperationLowerer
         plan.RecordFloatFtzHelpers(ftzPlan);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(
-            invocation, targetMethod, call.Name, EmptyTemplateParamOrdinals, prefix, location);
+            invocation, targetMethod, call.Name, ImmutableHashSet<int>.Empty, prefix, location);
         var callCode = FormatFunctionsFloatFtzCall(ftzPlan, targetMethod, argList);
         if (callCode is null)
             return UnsupportedExpression(invocation);
         var resultType = ResolveType(invocation.Type);
-        plan.RecordFunctionsTypeHeaders(resultType);
+        RecordFunctionsTypeHeaders(resultType);
         return FinalizeFunctionsCallResult(
             targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, location);
     }
@@ -121,8 +120,17 @@ internal sealed partial class CudaOperationLowerer
                 new CudaValueIr(ptrCode, ResolveType(invocation.Type), CudaEffectIr.None, false, location));
         }
         var receiver = LowerFunctionsInstanceReceiver(invocation, targetMethod, prefix);
-        var templateParamOrdinals = new HashSet<int>();
-        var templateSuffix = BuildFunctionsTemplateSuffix(invocation, targetMethod, call.Name, location, templateParamOrdinals);
+        IReadOnlySet<int> templateParamOrdinals = ImmutableHashSet<int>.Empty;
+        var templateSuffix = string.Empty;
+        if (targetMethod.IsGenericMethod ||
+            call.Name.StartsWith("cuda::tiles::", StringComparison.Ordinal) ||
+            CudaFunctionsMetadata.HasTemplateArgumentParameters(targetMethod))
+        {
+            var collectedOrdinals = new HashSet<int>();
+            templateSuffix = BuildFunctionsTemplateSuffix(invocation, targetMethod, call.Name, location, collectedOrdinals);
+            if (collectedOrdinals.Count > 0)
+                templateParamOrdinals = collectedOrdinals;
+        }
         var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(invocation, targetMethod, call.Name, templateParamOrdinals, prefix, location);
         var callee = receiver is null
             ? FormatFunctionsStaticCallee(targetMethod, call.Name)
@@ -131,7 +139,7 @@ internal sealed partial class CudaOperationLowerer
             ? $"{callee}{{{string.Join(", ", argList)}}}"
             : $"{callee}{templateSuffix}({string.Join(", ", argList)})";
         var resultType = ResolveType(invocation.Type);
-        plan.RecordFunctionsTypeHeaders(resultType);
+        RecordFunctionsTypeHeaders(resultType);
         return FinalizeFunctionsCallResult(
             targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, location);
     }
@@ -152,7 +160,7 @@ internal sealed partial class CudaOperationLowerer
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         string callName,
-        HashSet<int> templateParamOrdinals,
+        IReadOnlySet<int> templateParamOrdinals,
         ImmutableArray<CudaStatementIr>.Builder prefix,
         Location location)
     {
@@ -199,7 +207,7 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         string?[] arguments,
         List<string>? paramsExpanded,
-        HashSet<int> templateParamOrdinals,
+        IReadOnlySet<int> templateParamOrdinals,
         Location location)
     {
         var result = new List<string>(arguments.Length + (paramsExpanded?.Count ?? 0));
@@ -246,7 +254,7 @@ internal sealed partial class CudaOperationLowerer
             return LowerFunctionsDelegateArgument(operation, prefix);
         if (parameterType.TypeKind == TypeKind.Enum)
         {
-            plan.RecordFunctionsTypeHeaders(parameterType);
+            RecordFunctionsTypeHeaders(parameterType);
             if (parameter.RefKind == RefKind.None &&
                 operation.ConstantValue is { HasValue: true, Value: not null } enumConst &&
                 CudaFunctionsMetadata.TryGetEnumValueCudaName(parameterType, enumConst.Value, out var enumCudaName))
@@ -434,7 +442,7 @@ internal sealed partial class CudaOperationLowerer
         var arguments = LowerFunctionsAtomicRefArguments(invocation, targetMethod, prefix);
         var code = $"{wrappedReceiver}.{call.Name}({string.Join(", ", arguments)})";
         var resultType = ResolveType(invocation.Type);
-        plan.RecordFunctionsTypeHeaders(resultType);
+        RecordFunctionsTypeHeaders(resultType);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
             new CudaValueIr(code, resultType, CudaEffectIr.Call, false, location));
@@ -518,20 +526,20 @@ internal sealed partial class CudaOperationLowerer
             parameter.ExplicitDefaultValue is not null &&
             CudaFunctionsMetadata.TryGetEnumValueCudaName(parameterType, parameter.ExplicitDefaultValue, out var enumName))
         {
-            plan.RecordFunctionsTypeHeaders(parameterType);
+            RecordFunctionsTypeHeaders(parameterType);
             return enumName;
         }
         var cudaType = FormatType(parameterType, false, location);
         if (parameter.ExplicitDefaultValue is null && parameterType.IsValueType)
         {
-            plan.RecordFunctionsTypeHeaders(parameterType);
+            RecordFunctionsTypeHeaders(parameterType);
             return $"{cudaType}{{}}";
         }
         var literal = FormatConstant(parameter.ExplicitDefaultValue, parameterType);
         if (parameterType.TypeKind == TypeKind.Enum &&
             CudaFunctionsMetadata.TryGetBuiltInTypeName(parameterType, out _))
         {
-            plan.RecordFunctionsTypeHeaders(parameterType);
+            RecordFunctionsTypeHeaders(parameterType);
             return $"(({cudaType})({literal}))";
         }
         return CudaFunctionsMetadata.IsScalarOrCLongCastType(parameterType)
@@ -542,19 +550,20 @@ internal sealed partial class CudaOperationLowerer
     private string? TryGetFunctionsLocalTypeName(
         ILocalSymbol local,
         ExpressionSyntax? initializerSyntax,
-        Location location)
+        Location location,
+        IOperation? initializerOperation = null)
     {
         if (CudaFunctionsMetadata.IsTileBraceType(local.Type))
             return "auto";
         while (initializerSyntax is ParenthesizedExpressionSyntax parenthesized)
             initializerSyntax = parenthesized.Expression;
         if (CudaFunctionsMetadata.IsPipelineSharedStateType(local.Type))
-            return TryGetPipelineStateLocalTypeName(local, initializerSyntax, location);
+            return TryGetPipelineStateLocalTypeName(local, initializerSyntax, location, initializerOperation);
         if (CudaFunctionsMetadata.IsTemplateConstructorType(local.Type))
-            return TryGetFunctionsTemplateLocalTypeName(local, initializerSyntax);
+            return TryGetFunctionsTemplateLocalTypeName(local, initializerSyntax, initializerOperation);
         if (!CudaFunctionsMetadata.IsAtomicRefType(local.Type))
             return null;
-        return TryGetAtomicRefLocalTypeName(local, initializerSyntax, location);
+        return TryGetAtomicRefLocalTypeName(local, initializerSyntax, location, initializerOperation);
     }
 
     private bool RejectScopedAtomicRefArgument(IOperation argumentValue, IParameterSymbol parameter)
@@ -712,7 +721,7 @@ internal sealed partial class CudaOperationLowerer
             CudaStorageAnalysis.IsConstInCuda(target, function);
         var address = PinAddress(readOnly ? place with { IsConst = true } : place, prefix);
         var elementType = ResolveType(invocation.Type) ?? invocation.Type!;
-        plan.RecordFunctionsTypeHeaders(elementType);
+        RecordFunctionsTypeHeaders(elementType);
         var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, location);
         var pointerCast = readOnly ? $"{cudaType} const volatile*" : $"{cudaType} volatile*";
         return new CudaExpressionIr(
@@ -753,7 +762,7 @@ internal sealed partial class CudaOperationLowerer
                 value = code;
         }
         var elementType = ResolveType(targetArg.Type) ?? targetArg.Type!;
-        plan.RecordFunctionsTypeHeaders(elementType);
+        RecordFunctionsTypeHeaders(elementType);
         var cudaType = FormatType(elementType, false, location);
         return new CudaExpressionIr(
             prefix.ToImmutable(),
