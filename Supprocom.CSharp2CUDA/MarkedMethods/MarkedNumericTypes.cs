@@ -213,7 +213,10 @@ internal static class MarkedNumericTypes
             }
             int cmp = csharp2cuda_dec_u192_cmp(ma, mb);
             if (cmp == 0)
-                return csharp2cuda_dec_pack(0u, 0u, 0u, s, (sa < sb && csharp2cuda_dec_is_zero(a)) ? nb : na);
+            {
+                bool zero_neg = sa == sb ? na : (sa < sb ? (csharp2cuda_dec_is_zero(a) ? nb : na) : (csharp2cuda_dec_is_zero(b) ? na : nb));
+                return csharp2cuda_dec_pack(0u, 0u, 0u, s, zero_neg);
+            }
             if (cmp > 0)
                 return csharp2cuda_dec_normalize_192(csharp2cuda_dec_u192_sub(ma, mb), s, na, error, ovf_code);
             return csharp2cuda_dec_normalize_192(csharp2cuda_dec_u192_sub(mb, ma), s, nb, error, ovf_code);
@@ -228,6 +231,15 @@ internal static class MarkedNumericTypes
         }
         static __device__ __forceinline__ csharp2cuda_decimal csharp2cuda_decimal_mul(csharp2cuda_decimal a, csharp2cuda_decimal b, csharp2cuda_error* error, int ovf_code)
         {
+            int s = csharp2cuda_dec_scale(a) + csharp2cuda_dec_scale(b);
+            if ((a.mid | a.hi | b.mid | b.hi) == 0u)
+            {
+                if (s > 47) return {};
+            }
+            else if (csharp2cuda_dec_is_zero(a) || csharp2cuda_dec_is_zero(b))
+            {
+                return {};
+            }
             unsigned int aw[3] = { a.lo, a.mid, a.hi };
             unsigned int bw[3] = { b.lo, b.mid, b.hi };
             csharp2cuda_dec_u192 prod = {};
@@ -242,7 +254,6 @@ internal static class MarkedNumericTypes
                 }
                 prod.w[i + 3] = (unsigned int)((unsigned long long)prod.w[i + 3] + carry);
             }
-            int s = csharp2cuda_dec_scale(a) + csharp2cuda_dec_scale(b);
             bool neg = csharp2cuda_dec_neg(a) != csharp2cuda_dec_neg(b);
             return csharp2cuda_dec_normalize_192(prod, s, neg, error, ovf_code);
         }
@@ -296,14 +307,15 @@ internal static class MarkedNumericTypes
                 csharp2cuda_throw(error, div0_code);
                 return {};
             }
-            if (csharp2cuda_dec_is_zero(a)) return {};
             bool neg = csharp2cuda_dec_neg(a) != csharp2cuda_dec_neg(b);
             int scale = csharp2cuda_dec_scale(a) - csharp2cuda_dec_scale(b);
+            if (csharp2cuda_dec_is_zero(a)) return csharp2cuda_dec_pack(0u, 0u, 0u, scale > 0 ? scale : 0, neg);
             unsigned int ma[3] = { a.lo, a.mid, a.hi };
             unsigned int mb[3] = { b.lo, b.mid, b.hi };
             unsigned int q[3] = { 0u, 0u, 0u };
             unsigned int r[3] = { 0u, 0u, 0u };
             csharp2cuda_dec_u96_div_rem(ma, mb, q, r);
+            bool had_rem = (r[0] | r[1] | r[2]) != 0u;
             unsigned int div4[4] = { mb[0], mb[1], mb[2], 0u };
             while (scale < 0 || ((r[0] | r[1] | r[2]) != 0u && scale < 28))
             {
@@ -374,6 +386,23 @@ internal static class MarkedNumericTypes
                     }
                 }
             }
+            if (had_rem)
+            {
+                while (scale > 0)
+                {
+                    unsigned long long rem10 = 0ull;
+                    unsigned int tq[3] = { q[0], q[1], q[2] };
+                    for (int i = 2; i >= 0; i--)
+                    {
+                        unsigned long long cur = (rem10 << 32) | (unsigned long long)tq[i];
+                        tq[i] = (unsigned int)(cur / 10ull);
+                        rem10 = cur % 10ull;
+                    }
+                    if (rem10 != 0ull) break;
+                    q[0] = tq[0]; q[1] = tq[1]; q[2] = tq[2];
+                    scale--;
+                }
+            }
             return csharp2cuda_dec_pack(q[0], q[1], q[2], scale, neg);
         }
         static __device__ __forceinline__ csharp2cuda_decimal csharp2cuda_decimal_rem(csharp2cuda_decimal a, csharp2cuda_decimal b, csharp2cuda_error* error, int div0_code)
@@ -383,15 +412,16 @@ internal static class MarkedNumericTypes
                 csharp2cuda_throw(error, div0_code);
                 return {};
             }
+            if (csharp2cuda_dec_is_zero(a)) return a;
             int sa = csharp2cuda_dec_scale(a);
             int sb = csharp2cuda_dec_scale(b);
             int s = sa > sb ? sa : sb;
             bool neg = csharp2cuda_dec_neg(a);
-            if (csharp2cuda_dec_is_zero(a)) return csharp2cuda_dec_pack(0u, 0u, 0u, s, neg);
             csharp2cuda_dec_u192 ma = csharp2cuda_dec_u192_from96(a.lo, a.mid, a.hi);
             csharp2cuda_dec_u192 mb = csharp2cuda_dec_u192_from96(b.lo, b.mid, b.hi);
             if (sa < s) csharp2cuda_dec_u192_scale10(&ma, s - sa);
             if (sb < s) csharp2cuda_dec_u192_scale10(&mb, s - sb);
+            if (csharp2cuda_dec_u192_cmp(ma, mb) < 0) return a;
             csharp2cuda_dec_u192 rem = {};
             for (int bit = 191; bit >= 0; bit--)
             {
@@ -790,7 +820,7 @@ internal static class MarkedNumericTypes
         """;
 
     public const string HalfHelper = """
-        // Pure IEEE 754 binary16 (System.Half) without CUDA __half / cuda_fp16.h dependency.
+        // Standalone IEEE 754 binary16 (System.Half) helper with zero external header dependencies.
         struct csharp2cuda_half
         {
             unsigned short bits;
@@ -906,7 +936,7 @@ internal static class MarkedNumericTypes
         """;
 
     public const string Int128ExtendedHelper = """
-        // Extends MarkedExactSumHelpers.Int128Helper (struct csharp2cuda_i128 + base add/sub/lt/gt/from_i64/to_i64).
+        // Extends MarkedExactSumHelpers.Int128Helper (reuses existing csharp2cuda_i128 + base add/sub/lt/gt/from_i64/to_i64).
         struct csharp2cuda_u128 { unsigned long long hi; unsigned long long lo; };
         static __device__ __forceinline__ csharp2cuda_u128 csharp2cuda_u128_from_u64(unsigned long long v) { return { 0ull, v }; }
         static __device__ __forceinline__ csharp2cuda_u128 csharp2cuda_i128_to_u128(csharp2cuda_i128 v) { return { (unsigned long long)v.hi, v.lo }; }

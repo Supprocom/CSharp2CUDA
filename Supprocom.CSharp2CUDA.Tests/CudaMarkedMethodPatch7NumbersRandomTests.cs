@@ -470,6 +470,8 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         AssertDecimalBitsEqual(1.0m + 0.00m, ParityDecimal.Add(ParityDecimal.FromDecimal(1.0m), ParityDecimal.FromDecimal(0.00m), ref err, 1));
         AssertDecimalBitsEqual(0.00m + 1.0m, ParityDecimal.Add(ParityDecimal.FromDecimal(0.00m), ParityDecimal.FromDecimal(1.0m), ref err, 1));
         AssertDecimalBitsEqual(0.00m - 1.0m, ParityDecimal.Sub(ParityDecimal.FromDecimal(0.00m), ParityDecimal.FromDecimal(1.0m), ref err, 1));
+        AssertDecimalBitsEqual(1.00m - 1.0m, ParityDecimal.Sub(ParityDecimal.FromDecimal(1.00m), ParityDecimal.FromDecimal(1.0m), ref err, 1));
+        AssertDecimalBitsEqual(tiny * tiny, ParityDecimal.Mul(ParityDecimal.FromDecimal(tiny), ParityDecimal.FromDecimal(tiny), ref err, 1));
         AssertDecimalBitsEqual(decimal.MaxValue + 0.00m, ParityDecimal.Add(ParityDecimal.FromDecimal(decimal.MaxValue), ParityDecimal.FromDecimal(0.00m), ref err, 1));
         Assert.Equal(0, err);
 
@@ -501,7 +503,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             (1m, 3m), (2m, 3m), (1.00m, 2m), (1.00m, 2.00m),
             (decimal.MaxValue, 2m), (decimal.MaxValue, 3m), (decimal.MaxValue, 7m),
             (10.5m, 3.00m), (5m, 2.00m), (-5m, 2m), (5m, -2m),
-            (1m, 0.3m), (decimal.MaxValue, 0.3m), (0m, 5m)
+            (1m, 0.3m), (decimal.MaxValue, 3.0m), (0m, 5m)
         ];
 
         foreach (var (a, b) in pairs)
@@ -524,6 +526,9 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
         Assert.Equal(5, errDiv);
         errDiv = 0;
         _ = ParityDecimal.Div(ParityDecimal.FromDecimal(decimal.MaxValue), ParityDecimal.FromDecimal(0.1m), ref errDiv, 5, 6);
+        Assert.Equal(6, errDiv);
+        errDiv = 0;
+        _ = ParityDecimal.Div(ParityDecimal.FromDecimal(decimal.MaxValue), ParityDecimal.FromDecimal(0.3m), ref errDiv, 5, 6);
         Assert.Equal(6, errDiv);
     }
 
@@ -1047,6 +1052,15 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
 
         public static ParityDecimal Mul(ParityDecimal a, ParityDecimal b, ref int err, int ovfCode)
         {
+            var scale = a.Scale + b.Scale;
+            if ((a.Mid | a.Hi | b.Mid | b.Hi) == 0u)
+            {
+                if (scale > 47) return default;
+            }
+            else if (a.IsZero || b.IsZero)
+            {
+                return default;
+            }
             uint[] aw = [a.Lo, a.Mid, a.Hi];
             uint[] bw = [b.Lo, b.Mid, b.Hi];
             var prod = new uint[6];
@@ -1061,40 +1075,43 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
                 }
                 prod[i + 3] = (uint)(prod[i + 3] + carry);
             }
-            return Normalize192(prod, a.Scale + b.Scale, a.IsNegative != b.IsNegative, ref err, ovfCode);
+            return Normalize192(prod, scale, a.IsNegative != b.IsNegative, ref err, ovfCode);
         }
 
         public static ParityDecimal Div(ParityDecimal a, ParityDecimal b, ref int err, int div0Code, int ovfCode)
         {
             if (b.IsZero)
                 return Fail(ref err, div0Code);
-            if (a.IsZero)
-                return default;
             var neg = a.IsNegative != b.IsNegative;
             var scale = a.Scale - b.Scale;
+            if (a.IsZero)
+                return Pack(0u, 0u, 0u, scale > 0 ? scale : 0, neg);
             uint[] ma = [a.Lo, a.Mid, a.Hi];
             uint[] mb = [b.Lo, b.Mid, b.Hi];
             DivRem96(ma, mb, out var q, out var r);
+            var hadRem = (r[0] | r[1] | r[2]) != 0u;
             uint[] div4 = [mb[0], mb[1], mb[2], 0u];
             while (scale < 0 || ((r[0] | r[1] | r[2]) != 0u && scale < 28))
             {
                 if (!DivScaleStep(q, r, div4, ref scale, ref err, ovfCode))
-                    return err != 0 ? default : PackRoundedDiv(q, r, div4, scale, neg, ref err, ovfCode);
+                    return err != 0 ? default : PackRoundedDiv(q, r, div4, scale, neg, hadRem, ref err, ovfCode);
             }
-            return PackRoundedDiv(q, r, div4, scale, neg, ref err, ovfCode);
+            return PackRoundedDiv(q, r, div4, scale, neg, hadRem, ref err, ovfCode);
         }
 
         public static ParityDecimal Rem(ParityDecimal a, ParityDecimal b, ref int err, int div0Code)
         {
             if (b.IsZero)
                 return Fail(ref err, div0Code);
-            var s = Math.Max(a.Scale, b.Scale);
             if (a.IsZero)
-                return Pack(0u, 0u, 0u, s, a.IsNegative);
+                return a;
+            var s = Math.Max(a.Scale, b.Scale);
             var ma = From96(a);
             var mb = From96(b);
             if (a.Scale < s) Scale10(ma, s - a.Scale);
             if (b.Scale < s) Scale10(mb, s - b.Scale);
+            if (Cmp192(ma, mb) < 0)
+                return a;
             var rem = new uint[6];
             for (var bit = 191; bit >= 0; bit--)
             {
@@ -1335,7 +1352,13 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             if (b.Scale < s) Scale10(mb, s - b.Scale);
             if (na == nb) return Normalize192(Add192(ma, mb), s, na, ref err, ovfCode);
             var cmp = Cmp192(ma, mb);
-            if (cmp == 0) return Pack(0u, 0u, 0u, s, (a.Scale < b.Scale && a.IsZero) ? nb : na);
+            if (cmp == 0)
+            {
+                var zeroNeg = a.Scale == b.Scale
+                    ? na
+                    : (a.Scale < b.Scale ? (a.IsZero ? nb : na) : (b.IsZero ? na : nb));
+                return Pack(0u, 0u, 0u, s, zeroNeg);
+            }
             return cmp > 0
                 ? Normalize192(Sub192(ma, mb), s, na, ref err, ovfCode)
                 : Normalize192(Sub192(mb, ma), s, nb, ref err, ovfCode);
@@ -1442,7 +1465,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
             return digit;
         }
 
-        private static ParityDecimal PackRoundedDiv(uint[] q, uint[] r, uint[] div4, int scale, bool neg, ref int err, int ovfCode)
+        private static ParityDecimal PackRoundedDiv(uint[] q, uint[] r, uint[] div4, int scale, bool neg, bool hadRem, ref int err, int ovfCode)
         {
             if ((r[0] | r[1] | r[2]) != 0u)
             {
@@ -1454,11 +1477,36 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
                     if (Inc96(ref q[0], ref q[1], ref q[2]))
                     {
                         if (scale == 0) return Fail(ref err, ovfCode);
-                        return Pack(0x9999999Au, 0x99999999u, 0x19999999u, scale - 1, neg);
+                        q[0] = 0x9999999Au;
+                        q[1] = 0x99999999u;
+                        q[2] = 0x19999999u;
+                        scale--;
                     }
                 }
             }
+            if (hadRem)
+                UnscaleU96(q, ref scale);
             return Pack(q[0], q[1], q[2], scale, neg);
+        }
+
+        private static void UnscaleU96(uint[] q, ref int scale)
+        {
+            while (scale > 0)
+            {
+                ulong rem10 = 0;
+                uint[] tq = [q[0], q[1], q[2]];
+                for (var i = 2; i >= 0; i--)
+                {
+                    var cur = (rem10 << 32) | tq[i];
+                    tq[i] = (uint)(cur / 10UL);
+                    rem10 = cur % 10UL;
+                }
+                if (rem10 != 0UL) break;
+                q[0] = tq[0];
+                q[1] = tq[1];
+                q[2] = tq[2];
+                scale--;
+            }
         }
 
         private static ParityDecimal Fail(ref int err, int code)
