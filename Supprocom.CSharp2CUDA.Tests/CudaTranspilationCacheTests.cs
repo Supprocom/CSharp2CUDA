@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -44,8 +45,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var disabled = new CudaTranspilationCache(maxMemoryEntries: 0);
         var sourcePath = WriteSourceFile("disabled", "kernel.cs", SimpleKernelSource("output[0] = 1;"));
         var options = new CudaTranspilationOptions { Cache = disabled };
-        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([sourcePath], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([sourcePath], options: options).Succeeded);
         Assert.Equal(0, disabled.GetStatistics().MemoryHits);
         Assert.Equal(0, disabled.GetStatistics().Misses);
         Assert.NotNull(CudaTranspilationCache.Default);
@@ -58,8 +59,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var sourcePath = WriteSourceFile("mem", "kernel.cs", SimpleKernelSource("int idx = 0; output[idx] = 42;"));
         var options = new CudaTranspilationOptions { Cache = cache };
 
-        var first = CudaTranspiler.TranspileFile(sourcePath, options: options);
-        var second = CudaTranspiler.TranspileFile(sourcePath, options: options);
+        var first = CudaTranspiler.TranspileFiles([sourcePath], options: options);
+        var second = CudaTranspiler.TranspileFiles([sourcePath], options: options);
 
         Assert.True(first.Succeeded, FormatDiagnostics(first));
         Assert.True(second.Succeeded, FormatDiagnostics(second));
@@ -204,8 +205,6 @@ public sealed class CudaTranspilationCacheTests : IDisposable
 
         WriteText(pathA, baseSource);
         ExpectMiss(cache, pathA, ref misses,
-            transpilationOptions: new CudaTranspilationOptions { NewLine = "\r\n", Cache = cache });
-        ExpectMiss(cache, pathA, ref misses,
             transpilationOptions: new CudaTranspilationOptions { EmitLineDirectives = false, Cache = cache });
         ExpectMiss(cache, pathA, ref misses,
             transpilationOptions: new CudaTranspilationOptions { SourceRoot = rootDir, Cache = cache });
@@ -231,8 +230,6 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         });
         ExpectMiss(cache, sourcePath, ref misses,
             compilationOptions: new CudaFileCompilationOptions { PreprocessorSymbols = AltBranchSymbols });
-        ExpectMiss(cache, sourcePath, ref misses,
-            compilationOptions: new CudaFileCompilationOptions { LanguageVersion = "13.0" });
     }
 
     [Fact]
@@ -267,6 +264,15 @@ public sealed class CudaTranspilationCacheTests : IDisposable
                 new TestSyntaxTreeOptionsProvider(GeneratedKind.MarkedGenerated)));
         Assert.True(CudaTranspiler.Transpile(generatedComp, options).Succeeded);
         Assert.Equal(5, cache.GetStatistics().Misses);
+
+        var lang13Comp = baseComp.ReplaceSyntaxTree(
+            baseComp.SyntaxTrees[0],
+            CSharpSyntaxTree.ParseText(
+                SimpleKernelSource("output[0] = 1;"),
+                new CSharpParseOptions(LanguageVersion.CSharp13),
+                "opts.cs"));
+        Assert.True(CudaTranspiler.Transpile(lang13Comp, options).Succeeded);
+        Assert.Equal(6, cache.GetStatistics().Misses);
     }
 
     [Fact]
@@ -360,20 +366,27 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var diskDir = CreateSubdirectory("corrupt");
         var sourcePath = WriteSourceFile("corrupt-src", "kernel.cs", SimpleKernelSource("output[0] = 7;"));
         var seedCache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
-        var expected = CudaTranspiler.TranspileFile(sourcePath, options: new CudaTranspilationOptions { Cache = seedCache });
+        var expected = CudaTranspiler.TranspileFiles([sourcePath], options: new CudaTranspilationOptions { Cache = seedCache });
         Assert.True(expected.Succeeded, FormatDiagnostics(expected));
 
         var files = Directory.GetFiles(diskDir, "*.cu.cache");
         var fileCount = files.Length;
         Assert.Equal(1, fileCount);
         var cacheFile = files[0];
-        var flipped = File.ReadAllBytes(cacheFile);
+        var rawEntry = File.ReadAllBytes(cacheFile);
+        Assert.Equal(
+            4,
+            BinaryPrimitives.ReadInt32LittleEndian(rawEntry.AsSpan("C2CCACHE\x01"u8.Length + SHA256.HashSizeInBytes)));
+        var flipped = (byte[])rawEntry.Clone();
         flipped[^1] ^= 0x55;
+        var v3SchemaPayload = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(v3SchemaPayload, 3);
 
         var corruptPayloads = new byte[][]
         {
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             flipped,
+            WrapEnvelope(v3SchemaPayload),
             WrapEnvelope(Encoding.UTF8.GetBytes("{not-valid-payload")),
             WrapEnvelope(Encoding.UTF8.GetBytes("{}"))
         };
@@ -382,7 +395,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         {
             File.WriteAllBytes(cacheFile, corrupt);
             var reader = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
-            var actual = CudaTranspiler.TranspileFile(sourcePath, options: new CudaTranspilationOptions { Cache = reader });
+            var actual = CudaTranspiler.TranspileFiles([sourcePath], options: new CudaTranspilationOptions { Cache = reader });
             Assert.True(actual.Succeeded, FormatDiagnostics(actual));
             Assert.Equal(expected.Source, actual.Source);
             Assert.Equal(Sha256Hex(expected.Source), Sha256Hex(actual.Source));
@@ -402,8 +415,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var sourcePath = WriteSourceFile("unwritable-src", "kernel.cs", SimpleKernelSource("output[0] = 9;"));
 
         var cache = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: blocker);
-        var result = CudaTranspiler.TranspileFile(
-            sourcePath,
+        var result = CudaTranspiler.TranspileFiles(
+            [sourcePath],
             options: new CudaTranspilationOptions { Cache = cache });
 
         Assert.True(result.Succeeded, FormatDiagnostics(result));
@@ -426,14 +439,14 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var pathB = WriteSourceFile("ro-src", "b.cs", SimpleKernelSource("output[0] = 20;"));
 
         var writer = new CudaTranspilationCache(maxMemoryEntries: 256, diskCacheDirectory: diskDir);
-        var expectedA = CudaTranspiler.TranspileFile(pathA, options: new CudaTranspilationOptions { Cache = writer });
+        var expectedA = CudaTranspiler.TranspileFiles([pathA], options: new CudaTranspilationOptions { Cache = writer });
         Assert.True(expectedA.Succeeded, FormatDiagnostics(expectedA));
         Assert.True(Directory.GetFiles(diskDir, "*.cu.cache").Length == 1);
 
         var reader = new CudaTranspilationCache(256, diskDir, readOnlyDiskCache: true);
         var options = new CudaTranspilationOptions { Cache = reader };
-        var actualA = CudaTranspiler.TranspileFile(pathA, options: options);
-        var actualB = CudaTranspiler.TranspileFile(pathB, options: options);
+        var actualA = CudaTranspiler.TranspileFiles([pathA], options: options);
+        var actualB = CudaTranspiler.TranspileFiles([pathB], options: options);
 
         Assert.True(actualA.Succeeded, FormatDiagnostics(actualA));
         Assert.True(actualB.Succeeded, FormatDiagnostics(actualB));
@@ -462,8 +475,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var expected = new string[paths.Length];
         for (var i = 0; i < paths.Length; i++)
         {
-            var baseline = CudaTranspiler.TranspileFile(
-                paths[i],
+            var baseline = CudaTranspiler.TranspileFiles(
+                [paths[i]],
                 options: new CudaTranspilationOptions { Cache = disabledCache });
             Assert.True(baseline.Succeeded, FormatDiagnostics(baseline));
             expected[i] = Sha256Hex(baseline.Source);
@@ -472,7 +485,7 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         const int workers = 8;
         var results = new CudaTranspilationResult[workers];
         _ = Parallel.For(0, workers, index =>
-            results[index] = CudaTranspiler.TranspileFile(paths[index % paths.Length], options: options));
+            results[index] = CudaTranspiler.TranspileFiles([paths[index % paths.Length]], options: options));
 
         for (var i = 0; i < workers; i++)
         {
@@ -496,20 +509,20 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var k3 = WriteSourceFile("evict", "k3.cs", SimpleKernelSource("output[0] = 3;"));
         var k4 = WriteSourceFile("evict", "k4.cs", SimpleKernelSource("output[0] = 4;"));
 
-        Assert.True(CudaTranspiler.TranspileFile(k1, options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileFile(k2, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k1], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k2], options: options).Succeeded);
         Assert.Equal(2, cache.GetStatistics().Misses);
-        Assert.True(CudaTranspiler.TranspileFile(k1, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k1], options: options).Succeeded);
         Assert.Equal(1, cache.GetStatistics().MemoryHits);
-        Assert.True(CudaTranspiler.TranspileFile(k3, options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileFile(k4, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k3], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k4], options: options).Succeeded);
         Assert.Equal(4, cache.GetStatistics().Misses);
-        Assert.True(CudaTranspiler.TranspileFile(k3, options: options).Succeeded);
-        Assert.True(CudaTranspiler.TranspileFile(k4, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k3], options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k4], options: options).Succeeded);
         Assert.Equal(3, cache.GetStatistics().MemoryHits);
-        Assert.True(CudaTranspiler.TranspileFile(k2, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k2], options: options).Succeeded);
         Assert.Equal(5, cache.GetStatistics().Misses);
-        Assert.True(CudaTranspiler.TranspileFile(k1, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([k1], options: options).Succeeded);
         Assert.Equal(6, cache.GetStatistics().Misses);
     }
 
@@ -521,12 +534,12 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var options = new CudaTranspilationOptions { Cache = cache };
 
         var errorPath = WriteSourceFile("uncached-src", "err.cs", SimpleKernelSource("output[0] = missingIdentifier;"));
-        Assert.False(CudaTranspiler.TranspileFile(errorPath, options: options).Succeeded);
-        Assert.False(CudaTranspiler.TranspileFile(errorPath, options: options).Succeeded);
+        Assert.False(CudaTranspiler.TranspileFiles([errorPath], options: options).Succeeded);
+        Assert.False(CudaTranspiler.TranspileFiles([errorPath], options: options).Succeeded);
 
         var warningPath = WriteSourceFile("uncached-src", "warn.cs", SimpleKernelSource("int unusedLocal = 1; output[0] = 2;"));
-        var warnFirst = CudaTranspiler.TranspileFile(warningPath, options: options);
-        var warnSecond = CudaTranspiler.TranspileFile(warningPath, options: options);
+        var warnFirst = CudaTranspiler.TranspileFiles([warningPath], options: options);
+        var warnSecond = CudaTranspiler.TranspileFiles([warningPath], options: options);
         Assert.True(warnFirst.Succeeded, FormatDiagnostics(warnFirst));
         Assert.True(warnSecond.Succeeded, FormatDiagnostics(warnSecond));
         _ = FindDiagnostic(warnFirst.Diagnostics, "CS0219");
@@ -545,9 +558,9 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var options = new CudaTranspilationOptions { Cache = cache };
         var sourcePath = WriteSourceFile("clear-src", "kernel.cs", SimpleKernelSource("output[0] = 77;"));
 
-        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([sourcePath], options: options).Succeeded);
         cache.ClearMemory();
-        Assert.True(CudaTranspiler.TranspileFile(sourcePath, options: options).Succeeded);
+        Assert.True(CudaTranspiler.TranspileFiles([sourcePath], options: options).Succeeded);
 
         var stats = cache.GetStatistics();
         Assert.Equal(1, stats.Misses);
@@ -563,8 +576,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         var cache = new CudaTranspilationCache(maxMemoryEntries: 0, diskCacheDirectory: diskDir);
         var options = new CudaTranspilationOptions { Cache = cache };
 
-        var first = CudaTranspiler.TranspileFile(sourcePath, options: options);
-        var second = CudaTranspiler.TranspileFile(sourcePath, options: options);
+        var first = CudaTranspiler.TranspileFiles([sourcePath], options: options);
+        var second = CudaTranspiler.TranspileFiles([sourcePath], options: options);
         Assert.True(first.Succeeded, FormatDiagnostics(first));
         Assert.True(second.Succeeded, FormatDiagnostics(second));
         Assert.Equal(first.Source, second.Source);
@@ -600,8 +613,8 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         CudaFileCompilationOptions? compilationOptions = null,
         CudaTranspilationOptions? transpilationOptions = null)
     {
-        var result = CudaTranspiler.TranspileFile(
-            sourcePath,
+        var result = CudaTranspiler.TranspileFiles(
+            [sourcePath],
             compilationOptions,
             transpilationOptions ?? new CudaTranspilationOptions { Cache = cache });
         Assert.True(result.Succeeded, FormatDiagnostics(result));
@@ -694,7 +707,6 @@ public sealed class CudaTranspilationCacheTests : IDisposable
         Assert.Equal(Sha256Hex(expected.Source), Sha256Hex(actual.Source));
         Assert.Equal(expected.RequestedOutputPath, actual.RequestedOutputPath);
         AssertEntryPointsEqual(expected.EntryPoints, actual.EntryPoints);
-        AssertSourceMapEqual(expected.SourceMap, actual.SourceMap);
         Assert.Equal(expected.Diagnostics.Length, actual.Diagnostics.Length);
 
         var index = 0;
@@ -726,21 +738,6 @@ public sealed class CudaTranspilationCacheTests : IDisposable
             var actualItem = actual[index++];
             Assert.Equal(expectedItem.ManagedName, actualItem.ManagedName);
             Assert.Equal(expectedItem.CudaName, actualItem.CudaName);
-        }
-    }
-
-    private static void AssertSourceMapEqual(
-        ImmutableArray<CudaSourceMapEntry> expected,
-        ImmutableArray<CudaSourceMapEntry> actual)
-    {
-        Assert.Equal(expected.Length, actual.Length);
-        var index = 0;
-        foreach (var expectedItem in expected)
-        {
-            var actualItem = actual[index++];
-            Assert.Equal(expectedItem.SourcePath, actualItem.SourcePath);
-            Assert.Equal(expectedItem.SourceLine, actualItem.SourceLine);
-            Assert.Equal(expectedItem.GeneratedLine, actualItem.GeneratedLine);
         }
     }
 

@@ -89,7 +89,7 @@ public sealed class PortabilityCorpusTests
         Assert.Contains("GenericSelect_Choose_", result.Source, StringComparison.Ordinal);
         Assert.Contains("struct SamplePoint", result.Source, StringComparison.Ordinal);
         Assert.Contains("ScaleInPlace_Apply_", result.Source, StringComparison.Ordinal);
-        Assert.NotEmpty(result.SourceMap);
+        Assert.Contains("#line ", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

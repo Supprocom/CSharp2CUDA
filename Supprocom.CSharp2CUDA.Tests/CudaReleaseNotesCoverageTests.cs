@@ -19,7 +19,9 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
     ];
 
     private const string OobKernelSource = """
+        using System;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
         public static unsafe class OobKernel
@@ -27,15 +29,16 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
             [CudaGlobal]
             public static void Run(int* result)
             {
-                int* lanes = Cuda.SharedArray<int>(16);
+                Span<int> lanes = sharedArray<int>("lanes_buf", 16);
                 lanes[16] = 3;
-                result[Cuda.ThreadIdx.X] = lanes[0];
+                result[(int)threadIdx.x] = lanes[0];
             }
         }
         """;
 
     private const string RaceKernelSource = """
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
         public static unsafe class RaceKernel
@@ -43,13 +46,14 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
             [CudaGlobal]
             public static void Run(int* result)
             {
-                result[0] = Cuda.ThreadIdx.X;
+                result[0] = (int)threadIdx.x;
             }
         }
         """;
 
     private const string QualifiersModuleSource = """
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
         public static unsafe class QualifiersModule
@@ -72,7 +76,7 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
                 AddPtx(out sum, (uint)DevCounter, (uint)ManagedValue);
                 Cuda.Unroll(2);
                 for (int i = 0; i < 4; i++)
-                    output[Cuda.ThreadIdx.X + i] = ConstBias + (float)(sum + (uint)(scale * i));
+                    output[(int)threadIdx.x + i] = ConstBias + (float)(sum + (uint)(scale * i));
             }
         }
         """;
@@ -95,6 +99,7 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
         using System.Runtime.CompilerServices;
         using System.Threading;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         namespace ReleaseNotesDemo;
 
@@ -119,7 +124,7 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
                     goto finish;
                 scratch[0] = 0;
             finish:
-                output[Cuda.ThreadIdx.X] = scratch[0];
+                output[(int)threadIdx.x] = scratch[0];
             }
         }
         """;
@@ -131,9 +136,9 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
         public static unsafe class CachedKernel
         {
             [CudaGlobal(Name = "cached_k")]
-            public static void Run(int* output)
+            public static void Run(int* output, int index)
             {
-                output[Cuda.ThreadIdx.X] = 7;
+                output[index] = 7;
             }
         }
         """;
@@ -307,18 +312,18 @@ public sealed class CudaReleaseNotesCoverageTests : IDisposable
         var cache = new CudaTranspilationCache(maxMemoryEntries: 16, diskCacheDirectory: cacheDir);
         var options = new CudaTranspilationOptions { Cache = cache, SourceRoot = tempDir };
 
-        var cold = CudaTranspiler.TranspileFile(sourcePath, options: options);
+        var cold = CudaTranspiler.TranspileFiles([sourcePath], options: options);
         Assert.True(cold.Succeeded, FormatDiagnostics(cold.Diagnostics));
         AssertCacheStats(cache, misses: 1, memoryHits: 0, diskHits: 0);
 
-        var memoryHit = CudaTranspiler.TranspileFile(sourcePath, options: options);
+        var memoryHit = CudaTranspiler.TranspileFiles([sourcePath], options: options);
         Assert.True(memoryHit.Succeeded, FormatDiagnostics(memoryHit.Diagnostics));
         AssertCacheStats(cache, misses: 1, memoryHits: 1, diskHits: 0);
         Assert.Equal(cold.Source, memoryHit.Source, StringComparer.Ordinal);
 
         var freshCache = new CudaTranspilationCache(maxMemoryEntries: 16, diskCacheDirectory: cacheDir);
         var freshOptions = new CudaTranspilationOptions { Cache = freshCache, SourceRoot = tempDir };
-        var diskHit = CudaTranspiler.TranspileFile(sourcePath, options: freshOptions);
+        var diskHit = CudaTranspiler.TranspileFiles([sourcePath], options: freshOptions);
         Assert.True(diskHit.Succeeded, FormatDiagnostics(diskHit.Diagnostics));
         AssertCacheStats(freshCache, misses: 0, memoryHits: 0, diskHits: 1);
         Assert.Equal(cold.Source, diskHit.Source, StringComparer.Ordinal);

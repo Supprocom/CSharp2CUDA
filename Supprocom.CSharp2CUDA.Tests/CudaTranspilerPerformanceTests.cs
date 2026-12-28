@@ -50,7 +50,6 @@ public sealed class CudaTranspilerPerformanceTests
             Assert.Equal(Sha256Hex(uncached.Source), Sha256Hex(coldCached.Source), StringComparer.Ordinal);
             Assert.Equal(Sha256Hex(uncached.Source), Sha256Hex(warmCached.Source), StringComparer.Ordinal);
             Assert.Equal(2, uncached.EntryPoints.Length);
-            Assert.Equal(uncached.SourceMap.Length, warmCached.SourceMap.Length);
             for (var index = 0; index < 12; index++)
             {
                 Assert.Contains(
@@ -160,6 +159,7 @@ public sealed class CudaTranspilerPerformanceTests
         }
         return $$"""
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             public static unsafe class MultiKernelModule
@@ -168,7 +168,7 @@ public sealed class CudaTranspilerPerformanceTests
                 [CudaGlobal(Name = "kernel_a")]
                 public static void KernelA(int* output, int n)
                 {
-                    int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                    int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
                     if (i >= n) return;
                     output[i] = Helper00(i) + Helper01(i) + Helper02(i) + Helper03(i) + Helper04(i) + Helper05(i);
                 }
@@ -176,7 +176,7 @@ public sealed class CudaTranspilerPerformanceTests
                 [CudaGlobal(Name = "kernel_b")]
                 public static void KernelB(int* output, int n)
                 {
-                    int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                    int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
                     if (i >= n) return;
                     output[i] = Helper06(i) + Helper07(i) + Helper08(i) + Helper09(i) + Helper10(i) + Helper11(i);
                 }

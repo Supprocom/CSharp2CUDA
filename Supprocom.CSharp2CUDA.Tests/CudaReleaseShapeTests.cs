@@ -70,8 +70,6 @@ public sealed class CudaReleaseShapeTests
     [InlineData("stackalloc_argument_span", "CS2CUDA005")]
     [InlineData("stackalloc_argument_overload_int", "CS2CUDA005")]
     [InlineData("stackalloc_conditional", "CS2CUDA005")]
-    [InlineData("inline_array_equality", "CS2CUDA005")]
-    [InlineData("inline_array_inequality", "CS2CUDA005")]
     [InlineData("constant_changed_by_static_constructor", "CS2CUDA020")]
     [InlineData("constant_written_through_ref_local", "CS2CUDA020")]
     [InlineData("constant_written_through_ref_argument", "CS2CUDA020")]
@@ -81,6 +79,16 @@ public sealed class CudaReleaseShapeTests
         var result = CudaTestCompiler.Transpile(Shapes[shape]);
 
         CudaTestCompiler.AssertRefused(result, id);
+    }
+
+    [Theory]
+    [InlineData("fixed_buffer_equality")]
+    [InlineData("fixed_buffer_inequality")]
+    public void TranspileAcceptsFixedBufferEquality(string shape)
+    {
+        var result = CudaTestCompiler.Transpile(Shapes[shape]);
+
+        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
     }
 
     private static readonly Dictionary<string, string> Shapes = new(StringComparer.Ordinal)
@@ -228,6 +236,7 @@ public sealed class CudaReleaseShapeTests
         ["named_atomic_add"] = """
             using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             public static unsafe class MeaningModule
@@ -241,13 +250,14 @@ public sealed class CudaReleaseShapeTests
                 [CudaGlobal(Name = "k")]
                 private static void K(int* input, int* result)
                 {
-                    result[0] = input[0]; Cuda.AtomicAdd(value: input[1], location: ref result[0]);
+                    result[0] = input[0]; atomicAdd(val: input[1], address: ref result[0]);
                 }
             }
             """,
         ["named_atomic_exchange"] = """
             using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             public static unsafe class MeaningModule
@@ -261,13 +271,14 @@ public sealed class CudaReleaseShapeTests
                 [CudaGlobal(Name = "k")]
                 private static void K(int* input, int* result)
                 {
-                    result[0] = input[0]; Cuda.AtomicExchange(value: input[1], location: ref result[0]);
+                    result[0] = input[0]; atomicExch(val: input[1], address: ref result[0]);
                 }
             }
             """,
         ["named_atomic_min"] = """
             using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             public static unsafe class MeaningModule
@@ -281,13 +292,14 @@ public sealed class CudaReleaseShapeTests
                 [CudaGlobal(Name = "k")]
                 private static void K(int* input, int* result)
                 {
-                    result[0] = input[0]; Cuda.AtomicMin(value: input[1], location: ref result[0]);
+                    result[0] = input[0]; atomicMin(val: input[1], address: ref result[0]);
                 }
             }
             """,
         ["named_atomic_xor"] = """
             using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             public static unsafe class MeaningModule
@@ -301,13 +313,14 @@ public sealed class CudaReleaseShapeTests
                 [CudaGlobal(Name = "k")]
                 private static void K(int* input, int* result)
                 {
-                    result[0] = input[0]; Cuda.AtomicXor(value: input[1], location: ref result[0]);
+                    result[0] = input[0]; atomicXor(val: input[1], address: ref result[0]);
                 }
             }
             """,
         ["named_atomic_compare_exchange_variables"] = """
             using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             public static unsafe class MeaningModule
@@ -321,7 +334,7 @@ public sealed class CudaReleaseShapeTests
                 [CudaGlobal(Name = "k")]
                 private static void K(int* input, int* result)
                 {
-                    result[0] = input[0]; int v = input[0] + 7; int c = input[1]; Cuda.AtomicCompareExchange(value: v, compare: c, location: ref result[0]);
+                    result[0] = input[0]; int v = input[0] + 7; int c = input[1]; atomicCAS(val: v, compare: c, address: ref result[0]);
                 }
             }
             """,
@@ -949,10 +962,10 @@ public sealed class CudaReleaseShapeTests
                 }
             }
             """,
-        ["inline_array_equality"] = """
+        ["fixed_buffer_equality"] = """
             using System;
             using Supprocom.CSharp2CUDA;
-            public unsafe struct H { [CudaInlineArray(4)] public int* V; }
+            public unsafe struct H { public fixed int V[4]; }
             [TranspileToCUDA]
             public static unsafe class MeaningModule
             {
@@ -969,10 +982,10 @@ public sealed class CudaReleaseShapeTests
                 }
             }
             """,
-        ["inline_array_inequality"] = """
+        ["fixed_buffer_inequality"] = """
             using System;
             using Supprocom.CSharp2CUDA;
-            public unsafe struct H { [CudaInlineArray(4)] public int* V; }
+            public unsafe struct H { public fixed int V[4]; }
             [TranspileToCUDA]
             public static unsafe class MeaningModule
             {

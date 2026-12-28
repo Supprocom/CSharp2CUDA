@@ -24,11 +24,10 @@ public sealed unsafe class CudaStructOrderTests
         var compilation = CudaTestCompiler.CreateCompilation(Source(shape));
         var assembly = Load(compilation);
         var type = assembly.GetType("S")!;
-#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
-        var units = compilation.SyntaxTrees.Single().GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>()
+        var units = compilation.SyntaxTrees
+            .SelectMany(static tree => tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>())
             .Where(static unit => string.Equals(unit.Identifier.ValueText, "Module", StringComparison.Ordinal))
             .ToArray();
-#pragma warning restore HLQ005
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
 
         var plan = CudaEmissionPlan.Create(compilation, units, [], new CudaTranspilationOptions(), diagnostics);
@@ -165,7 +164,7 @@ public sealed unsafe class CudaStructOrderTests
 
         CudaTestCompiler.AssertRefused(result, "CS2CUDA064");
         Assert.Equal(
-            "input.cs(26,58): error CS2CUDA064: 'all[i].B' is not aligned to its size in its packed layout, so CUDA cannot use an address of it. Use a local copy and assign it back: 'var copy = all[i].B;', pass 'ref copy' or use the copy, then 'all[i].B = copy;'.",
+            "input.cs(27,58): error CS2CUDA064: 'all[i].B' is not aligned to its size in its packed layout, so CUDA cannot use an address of it. Use a local copy and assign it back: 'var copy = all[i].B;', pass 'ref copy' or use the copy, then 'all[i].B = copy;'.",
             string.Join('\n', result.Diagnostics.Select(static item => item.ToString())));
     }
 
@@ -186,6 +185,7 @@ public sealed unsafe class CudaStructOrderTests
         return $$"""
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [StructLayout(LayoutKind.Sequential, Pack = 1)]
             public struct PackedInner
@@ -214,7 +214,7 @@ public sealed unsafe class CudaStructOrderTests
                 [CudaGlobal(Name = "k")]
                 static void K(Packed* all, long* output, int n)
                 {
-                    int i = Cuda.ThreadIdx.X;
+                    int i = (int)threadIdx.x;
                     if (i < n) output[i] = Run(all, i);
                 }
             }
@@ -232,6 +232,7 @@ public sealed unsafe class CudaStructOrderTests
     private const string ModuleTemplate = """
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             {{declaration}}
 
@@ -247,14 +248,14 @@ public sealed unsafe class CudaStructOrderTests
                 [CudaGlobal(Name = "w")]
                 static void Write(byte* memory, int n)
                 {
-                    int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                    int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
                     if (i < n) Fill((S*)memory, i);
                 }
 
                 [CudaGlobal(Name = "r")]
                 static void Load(byte* memory, long* output, int n)
                 {
-                    int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                    int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
                     if (i < n) output[i] = Read((S*)memory, i);
                 }
             }

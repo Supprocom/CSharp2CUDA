@@ -30,19 +30,19 @@ public sealed class CudaSameMeaningTests
     {
         {
             "atomic_add_with_named_arguments_out_of_order",
-            "s[0] = a; int v = b + 10; Cuda.AtomicAdd(value: v, location: ref s[0]); return s[0] * 100 + v;"
+            "s[0] = a; int v = b + 10; atomicAdd(val: v, address: ref s[0]); return s[0] * 100 + v;"
         },
         {
             "atomic_add_takes_its_target_before_its_value",
-            "for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; Cuda.AtomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;"
+            "for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; atomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;"
         },
         {
             "atomic_compare_exchange_with_named_arguments_out_of_order",
-            "s[0] = a; Cuda.AtomicCompareExchange(value: 7, compare: b, location: ref s[0]); return s[0];"
+            "s[0] = a; atomicCAS(val: 7, compare: b, address: ref s[0]); return s[0];"
         },
         {
             "read_only_array_with_named_arguments_out_of_order",
-            "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; int[] v = Cuda.ReadOnlyArray<int>(length: 5, address: s + 2); return v.Length * 100 + v[0];"
+            "int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; return Use(s); static int Use(int* p) { ReadOnlySpan<int> v = new ReadOnlySpan<int>(length: 5, pointer: p + 2); return v.Length * 100 + v[0]; }"
         },
     };
 
@@ -56,14 +56,14 @@ public sealed class CudaSameMeaningTests
 
     // PTX has atomics for global and shared memory only.
     [Theory]
-    [InlineData("int x = 0; Cuda.AtomicAdd(ref x, 1); return x;")]
-    [InlineData("long x = 0; Cuda.AtomicAdd(ref x, 1L); return (int)x;")]
-    [InlineData("Cuda.AtomicAdd(ref a, 1); return a;")]
-    [InlineData("Item x = default; Cuda.AtomicAdd(ref x.A, 1); return x.A;")]
-    [InlineData("Item x = default; Cuda.AtomicExchange(ref x.A, 1); return x.A;")]
-    [InlineData("int* s = stackalloc int[2]; Cuda.AtomicAdd(ref s[1], 1); return s[1];")]
-    [InlineData("int* s = stackalloc int[2]; Cuda.AtomicCompareExchange(ref *(s + 1), 0, 1); return s[1];")]
-    [InlineData("Buffered x = default; Cuda.AtomicAdd(ref x.V[0], 1); return 0;")]
+    [InlineData("int x = 0; atomicAdd(ref x, 1); return x;")]
+    [InlineData("ulong x = 0; atomicAdd(ref x, 1UL); return (int)x;")]
+    [InlineData("atomicAdd(ref a, 1); return a;")]
+    [InlineData("Item x = default; atomicAdd(ref x.A, 1); return x.A;")]
+    [InlineData("Item x = default; atomicExch(ref x.A, 1); return x.A;")]
+    [InlineData("int* s = stackalloc int[2]; atomicAdd(ref s[1], 1); return s[1];")]
+    [InlineData("int* s = stackalloc int[2]; atomicCAS(ref *(s + 1), 0, 1); return s[1];")]
+    [InlineData("Buffered x = default; atomicAdd(ref x.V[0], 1); return 0;")]
     public void TranspileRefusesAnAtomicOnLocalMemory(string body)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(body));
@@ -76,7 +76,7 @@ public sealed class CudaSameMeaningTests
     {
         var source = ModuleSource("return a;").Replace(
             "result[0] = Case(input[0], input[1]);",
-            "int c = Cuda.Shared<int>(); Cuda.AtomicAdd(ref c, 1); result[0] = c;",
+            "ref int c = ref shared<int>(\"c_shared\"); atomicAdd(ref c, 1); result[0] = c;",
             StringComparison.Ordinal);
 
         var result = CudaTestCompiler.Transpile(source);
@@ -91,11 +91,11 @@ public sealed class CudaSameMeaningTests
     public void TranspileAcceptsAnAtomicThroughAStackPointerOnlyWhenItIsSurelyAssignedAgain(string assignment, bool accepted)
     {
         var source = ModuleSource(
-                $"int* s = stackalloc int[4]; s[0] = 0; {assignment} Cuda.AtomicAdd(ref s[0], 1); return s[0];")
+                $"int* s = stackalloc int[4]; s[0] = 0; {assignment} atomicAdd(ref s[0], 1); return s[0];")
             .Replace("Case(int a, int b)", "Case(int* cells, int a, int b)", StringComparison.Ordinal)
             .Replace(
                 "result[0] = Case(input[0], input[1]);",
-                "int* cells = Cuda.SharedArray<int>(4); result[0] = Case(cells, input[0], input[1]);",
+                "result[0] = Case(input, input[0], input[1]);",
                 StringComparison.Ordinal);
 
         var result = CudaTestCompiler.Transpile(source);
@@ -141,12 +141,12 @@ public sealed class CudaSameMeaningTests
 
     // Only a kernel declares shared memory, so it declares the array and the case takes it.
     private static string SharedMemoryModuleSource(string body) =>
-        body.Contains("Cuda.Atomic", StringComparison.Ordinal)
+        body.Contains("atomic", StringComparison.Ordinal)
             ? ModuleSource(body)
-                .Replace("Case(int a, int b)", "Case(int* s, int a, int b)", StringComparison.Ordinal)
+                .Replace("Case(int a, int b)", "Case(Span<int> s, int a, int b)", StringComparison.Ordinal)
                 .Replace(
                     "result[0] = Case(input[0], input[1]);",
-                    "int* s = Cuda.SharedArray<int>(8); result[0] = Case(s, input[0], input[1]);",
+                    "Span<int> s = sharedArray<int>(\"s_buf\", 8); result[0] = Case(s, input[0], input[1]);",
                     StringComparison.Ordinal)
             : ModuleSource(body);
 
@@ -253,32 +253,46 @@ public sealed class CudaSameMeaningTests
         CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
-    // A record cannot declare a pointer field, so it cannot hold a [CudaInlineArray] of its own.
+    // A record cannot declare a pointer field.
     [Fact]
-    public void TheCompilerRefusesAnInlineArrayInARecord()
+    public void TheCompilerRefusesAPointerFieldInARecord()
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(
             "return 0;",
-            "internal readonly unsafe record struct R(int X) { [CudaInlineArray(4)] public readonly int* Items; }"));
+            "internal readonly unsafe record struct R(int X) { public readonly int* Items; }"));
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS8908", StringComparison.Ordinal));
     }
 
-    private const string Held = "internal unsafe struct Held { [CudaInlineArray(4)] public int* Values; }";
+    private const string Held = "internal unsafe struct Held { public fixed int Values[4]; }";
 
     [Theory]
-    [InlineData("x.Values == y.Values")]
-    [InlineData("x.Values != y.Values")]
-    [InlineData("(byte*)x.Values == (byte*)y.Values")]
-    [InlineData("(void*)x.Values != y.Values")]
-    public void TranspileRefusesAComparisonOfTwoInlineArrayMembers(string comparison)
+    [InlineData("x.Values < y.Values")]
+    [InlineData("x.Values <= y.Values")]
+    [InlineData("(byte*)x.Values < (byte*)y.Values")]
+    [InlineData("(byte*)x.Values >= (byte*)y.Values")]
+    public void TranspileRefusesOrderingOfTwoFixedBufferMembers(string comparison)
     {
         var result = CudaTestCompiler.Transpile(ModuleSource(
             $"Held x = default; Held y = x; return {comparison} ? 1 : 0;",
             Held));
 
         CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+    }
+
+    [Theory]
+    [InlineData("x.Values == y.Values")]
+    [InlineData("x.Values != y.Values")]
+    [InlineData("(byte*)x.Values == (byte*)y.Values")]
+    [InlineData("(void*)x.Values != y.Values")]
+    public void TranspileAcceptsEqualityOfTwoFixedBufferMembers(string comparison)
+    {
+        var result = CudaTestCompiler.Transpile(ModuleSource(
+            $"Held x = default; Held y = x; return {comparison} ? 1 : 0;",
+            Held));
+
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
     }
 
     // The device holds the elements in the structure, so a loop over them compares a member with another pointer.
@@ -314,13 +328,13 @@ public sealed class CudaSameMeaningTests
     [InlineData("Framed f = default; Pair* q = &f.In; return q->A;")]
     [InlineData("Moved m = default; m.In.Bump(); return 0;")]
     [InlineData("Moved m = default; Moved* q = &m; q->In.P = 3; return 0;")]
-    [InlineData("Tight t = default; Cuda.AtomicAdd(ref t.B, 1L); return 0;")]
+    [InlineData("Framed f = default; atomicAdd(ref f.In.A, 1); return 0;")]
     [InlineData("Framed f = default; int y; default(Bumping).Deconstruct(out f.In.A, out y); return y;")]
     [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; ref int r = ref p->V[0]; r = 1; return 0;")]
     [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; int* q = &p->V[0]; return *q;")]
     [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; Set(ref p->V[a & 1]); return 0; static void Set(ref int v) => v = 1;")]
-    [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; Cuda.AtomicAdd(ref p->V[0], 1); return 0;")]
-    [InlineData("PackedCells c = default; PackedCells* p = &c; Set(ref p->Items[0].X); return 0; static void Set(ref int v) => v = 1;")]
+    [InlineData("PackedBuffered h = default; PackedBuffered* p = &h; atomicAdd(ref p->V[0], 1); return 0;")]
+    [InlineData("PackedCells c = default; PackedCells* p = &c; foreach (ref var item in p->Items) item.X = 1; return 0;")]
     [InlineData("Tight t = default; return (int)F(in t.B, &t); static long F(in long v, Tight* p) { p->B = 5; return v; }")]
     [InlineData("Tight t = default; return (int)G(in t.B, t.B = 5); static long G(in long v, long w) { return v + w; }")]
     [InlineData("Moved m = default; Moved* q = &m; return m.In.Write(q);")]
@@ -384,6 +398,7 @@ public sealed class CudaSameMeaningTests
     private const string ModuleTemplate = """
         using System;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         internal struct Item
         {
@@ -499,7 +514,7 @@ public sealed class CudaSameMeaningTests
         internal unsafe struct PackedBuffered
         {
             public byte Head;
-            [CudaInlineArray(2)] public int* V;
+            public fixed int V[2];
         }
 
         internal struct Cell
@@ -508,17 +523,23 @@ public sealed class CudaSameMeaningTests
             public int Y;
         }
 
+        [System.Runtime.CompilerServices.InlineArray(2)]
+        internal struct Cell2
+        {
+            private Cell element0;
+        }
+
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
-        internal unsafe struct PackedCells
+        internal struct PackedCells
         {
             public byte Head;
-            [CudaInlineArray(2)] public Cell* Items;
+            public Cell2 Items;
         }
 
         internal unsafe struct Buffered
         {
             public byte Head;
-            [CudaInlineArray(2)] public int* V;
+            public fixed int V[2];
         }
 
         internal unsafe struct Writer
