@@ -1,6 +1,4 @@
-using System.Collections.Immutable;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Semantics;
@@ -8,7 +6,6 @@ using Supprocom.CSharp2CUDA.Semantics;
 namespace Supprocom.CSharp2CUDA.Emission;
 
 internal sealed class CudaCppBodyEmitter(
-    string newLine,
     CudaSourcePathMapper sourceMapper,
     bool emitLineDirectives)
 {
@@ -16,15 +13,12 @@ internal sealed class CudaCppBodyEmitter(
     private static readonly string IndentSpaces = new(' ', CachedIndentLevels * 4);
     private readonly StringBuilder output = new();
     private StringBuilder? directiveBuffer;
-    private readonly List<CudaSourceMapEntry> sourceMap = [];
     private readonly Stack<LoopEmissionContext> loops = [];
     private int indentation;
-    private int generatedLine = 1;
     private int lineStart;
     // The C# line of the statement being written, and the line the preprocessor gives the next generated line.
     private (string Path, int Line)? current;
     private (string Path, int Line)? assumed;
-    private readonly List<(string Path, int Line)> unmapped = [];
 
     public CudaBodyEmission Emit(CudaFunctionBodyIr body)
     {
@@ -32,9 +26,7 @@ internal sealed class CudaCppBodyEmitter(
         var length = output.Length;
         while (length > 0 && output[length - 1] is '\r' or '\n')
             length--;
-        return new CudaBodyEmission(
-            output.ToString(0, length),
-            sourceMap.ToImmutableArray());
+        return new CudaBodyEmission(output.ToString(0, length));
     }
 
     private void EmitStatement(CudaStatementIr statement)
@@ -472,7 +464,7 @@ internal sealed class CudaCppBodyEmitter(
             output.Append(' ');
             AppendInt(output, count);
         }
-        output.Append(newLine);
+        output.Append('\n');
         if (emitLineDirectives && current is { } wanted)
         {
             if (assumed != wanted)
@@ -484,7 +476,6 @@ internal sealed class CudaCppBodyEmitter(
         {
             assumed = (counted.Path, counted.Line + 1);
         }
-        generatedLine++;
         lineStart = output.Length;
     }
 
@@ -507,17 +498,18 @@ internal sealed class CudaCppBodyEmitter(
 
     private void EmitLocation(Location location)
     {
+        if (!emitLineDirectives)
+            return;
         var mapped = sourceMapper.Map(location);
         if (mapped is null)
             return;
 
         current = (mapped.SourcePath, mapped.SourceLine);
-        unmapped.Add((mapped.SourcePath, mapped.SourceLine));
     }
 
     private void WriteLine(string text = "")
     {
-        output.Append(text).Append(newLine);
+        output.Append(text).Append('\n');
         if (emitLineDirectives && current is { } wanted)
         {
             if (assumed != wanted)
@@ -529,10 +521,6 @@ internal sealed class CudaCppBodyEmitter(
             assumed = (counted.Path, counted.Line + 1);
         }
 
-        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(unmapped))
-            sourceMap.Add(new CudaSourceMapEntry(entry.Path, entry.Line, generatedLine));
-        unmapped.Clear();
-        generatedLine++;
         lineStart = output.Length;
     }
 
@@ -545,9 +533,8 @@ internal sealed class CudaCppBodyEmitter(
         buffer.Append(" \"")
             .Append(CudaSourcePathMapper.EscapeDirectivePath(wanted.Path))
             .Append('"')
-            .Append(newLine);
+            .Append('\n');
         output.Insert(lineStart, buffer.ToString());
-        generatedLine++;
     }
 
     private static void AppendInt(StringBuilder target, int value)

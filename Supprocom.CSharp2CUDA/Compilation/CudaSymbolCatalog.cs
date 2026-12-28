@@ -61,10 +61,6 @@ internal sealed class CudaSymbolCatalog
     public CudaSymbolCatalog(CSharpCompilation compilation)
     {
         CudaType = ResolvePackageType(compilation, "Supprocom.CSharp2CUDA.Cuda");
-        CudaDimensionType = ResolvePackageType(
-            compilation,
-            "Supprocom.CSharp2CUDA.CudaDimension");
-        CudaInt32Type = ResolvePackageType(compilation, "Supprocom.CSharp2CUDA.CudaInt32");
         SpanType = compilation.GetTypeByMetadataName("System.Span`1");
         ReadOnlySpanType = compilation.GetTypeByMetadataName("System.ReadOnlySpan`1");
         IndexType = compilation.GetTypeByMetadataName("System.Index");
@@ -77,10 +73,6 @@ internal sealed class CudaSymbolCatalog
             CudaEmissionPlan.InlineArrayStructAttributeName);
         MethodImplAttributeType = compilation.GetTypeByMetadataName(
             CudaEmissionPlan.MethodImplAttributeName);
-        CudaLogMethod = ResolveMethod(
-            CudaType,
-            nameof(Cuda.Log),
-            SpecialType.System_Double);
 
         RegisterPackageAttributes(compilation);
 
@@ -100,7 +92,6 @@ internal sealed class CudaSymbolCatalog
     {
         AddPackageAttribute(compilation, CudaEmissionPlan.ExternalAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ExternalDeviceAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.InlineArrayAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ConstantAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.ParameterAttributeName);
         AddPackageAttribute(compilation, CudaEmissionPlan.InlineHintAttributeName);
@@ -125,15 +116,16 @@ internal sealed class CudaSymbolCatalog
     {
         foreach (var (name, function, names) in RefusedMathEntries)
         {
-            var cudaMethod = name is "Exp" or "Log" or "Pow" ? $"Write Cuda.{name} to use CUDA's function" : null;
+            var doubleAdvice = DeclareExternal("double", function, names);
+            var floatAdvice = DeclareExternal("float", function + "f", names);
             AddRefused(compilation, "System.Math", "Math", name, SpecialType.System_Double,
-                names.Length, cudaMethod ?? DeclareExternal("double", function, names));
+                names.Length, doubleAdvice);
             AddRefused(compilation, "System.Double", "double", name, SpecialType.System_Double,
-                names.Length, cudaMethod ?? DeclareExternal("double", function, names));
+                names.Length, doubleAdvice);
             AddRefused(compilation, "System.MathF", "MathF", name, SpecialType.System_Single,
-                names.Length, DeclareExternal("float", function + "f", names));
+                names.Length, floatAdvice);
             AddRefused(compilation, "System.Single", "float", name, SpecialType.System_Single,
-                names.Length, DeclareExternal("float", function + "f", names));
+                names.Length, floatAdvice);
         }
     }
 
@@ -378,10 +370,6 @@ internal sealed class CudaSymbolCatalog
 
     public INamedTypeSymbol? CudaType { get; }
 
-    public INamedTypeSymbol? CudaDimensionType { get; }
-
-    public INamedTypeSymbol? CudaInt32Type { get; }
-
     public INamedTypeSymbol? SpanType { get; }
 
     public INamedTypeSymbol? ReadOnlySpanType { get; }
@@ -398,14 +386,7 @@ internal sealed class CudaSymbolCatalog
 
     public INamedTypeSymbol? MethodImplAttributeType { get; }
 
-    public IMethodSymbol? CudaLogMethod { get; }
-
     public bool IsCudaType(ITypeSymbol? type) => IsType(type, CudaType);
-
-    public bool IsCudaDimensionType(ITypeSymbol? type) =>
-        IsType(type, CudaDimensionType);
-
-    public bool IsCudaInt32Type(ITypeSymbol? type) => IsType(type, CudaInt32Type);
 
     public bool IsSpanType(ITypeSymbol? type, out bool readOnly)
     {

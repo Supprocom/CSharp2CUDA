@@ -374,7 +374,6 @@ public sealed class CudaTranspilationCache
             result.Source,
             result.RequestedOutputPath,
             result.EntryPoints,
-            result.SourceMap,
             capturedDiagnostics.MoveToImmutable());
         return true;
     }
@@ -399,9 +398,8 @@ public sealed class CudaTranspilationCache
         result = new CudaTranspilationResult(
             entry.Source,
             diagnostics.MoveToImmutable(),
-            entry.RequestedOutputPath,
-            entry.EntryPoints,
-            entry.SourceMap);
+            entryPoints: entry.EntryPoints,
+            requestedOutputPath: entry.RequestedOutputPath);
         return true;
     }
 
