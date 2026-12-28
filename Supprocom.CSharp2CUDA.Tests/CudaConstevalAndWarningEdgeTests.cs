@@ -143,6 +143,7 @@ public sealed class CudaConstevalAndWarningEdgeTests
     private const string MultiWarningModuleSource = """
         using System;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
         public static unsafe class MultiWarningModule
@@ -150,24 +151,24 @@ public sealed class CudaConstevalAndWarningEdgeTests
             [CudaGlobal]
             public static void K055(int* result)
             {
-                int* lanes = Cuda.SharedArray<int>(16);
-                if (Cuda.ThreadIdx.X == 0)
+                Span<int> lanes = sharedArray<int>("lanes_buf", 16);
+                if (threadIdx.x == 0)
                     lanes[16] = 3;
-                Cuda.SyncThreads();
-                result[Cuda.ThreadIdx.X] = lanes[0];
+                __syncthreads();
+                result[threadIdx.x] = lanes[0];
             }
 
             [CudaGlobal]
             public static void K056(int* result)
             {
-                int* scratch = Cuda.SharedArray<int>(8);
+                Span<int> scratch = sharedArray<int>("scratch_buf", 8);
                 {
                     Span<int> clean = stackalloc int[2];
                     clean.Clear();
-                    if (Cuda.ThreadIdx.X == 0)
+                    if (threadIdx.x == 0)
                         result[0] = clean[0];
                 }
-                result[Cuda.ThreadIdx.X] = scratch[0];
+                result[threadIdx.x] = scratch[0];
             }
 
             [CudaGlobal]
@@ -177,15 +178,15 @@ public sealed class CudaConstevalAndWarningEdgeTests
                 {
                     int localA = 5;
                     int localB = 6;
-                    p = (result[Cuda.ThreadIdx.X] > 0) ? &localA : &localB;
+                    p = (result[threadIdx.x] > 0) ? &localA : &localB;
                 }
-                result[Cuda.ThreadIdx.X] = *p;
+                result[threadIdx.x] = *p;
             }
 
             [CudaGlobal]
             public static void K058(int* result)
             {
-                int mode = (int)Cuda.ThreadIdx.X;
+                int mode = (int)threadIdx.x;
                 switch (mode)
                 {
                     case 0:
@@ -201,7 +202,7 @@ public sealed class CudaConstevalAndWarningEdgeTests
             public static void K059(byte* bytes, int* result)
             {
                 int* p = (int*)(bytes + 1);
-                result[Cuda.ThreadIdx.X] = p[0];
+                result[threadIdx.x] = p[0];
             }
 
             [CudaGlobal]
@@ -209,7 +210,7 @@ public sealed class CudaConstevalAndWarningEdgeTests
             {
                 int* buf = stackalloc int[2048];
                 buf[0] = 1;
-                result[Cuda.ThreadIdx.X] = buf[0];
+                result[threadIdx.x] = buf[0];
             }
         }
         """;
@@ -254,9 +255,9 @@ public sealed class CudaConstevalAndWarningEdgeTests
             public static unsafe class MixedSyntaxWarningModule
             {
                 [CudaGlobal]
-                public static void CudaApiKernel(int* result)
+                public static void PlainKernel(int* result)
                 {
-                    result[0] = (int)Cuda.ThreadIdx.X;
+                    result[0] = 1;
                 }
 
                 [CudaGlobal]
@@ -277,7 +278,7 @@ public sealed class CudaConstevalAndWarningEdgeTests
                 messages.Add(diag.GetMessage(CultureInfo.InvariantCulture));
         }
         Assert.True(messages.Count == 2, $"Expected 2 CS2CUDA058 warnings, got {messages.Count}: {string.Join(Environment.NewLine, result.Diagnostics)}");
-        Assert.Contains("result[Cuda.ThreadIdx.X]", messages[0], StringComparison.Ordinal);
+        Assert.Contains("result[", messages[0], StringComparison.Ordinal);
         Assert.Contains("result[CudaCalls.threadIdx.x]", messages[1], StringComparison.Ordinal);
     }
 

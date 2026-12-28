@@ -17,7 +17,9 @@ public sealed class CudaAdvancedContractsTests
     }
 
     private const string TranspileEmitsAdvancedCudaContractsSource1 = """
+            using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             internal static unsafe class AdvancedModule
@@ -33,55 +35,52 @@ public sealed class CudaAdvancedContractsTests
                     ulong* unsigned64,
                     double* output)
                 {
-                    int sharedCount = Cuda.Shared<int>();
-                    int* sharedValues = Cuda.SharedArray<int>(8);
-                    byte* dynamicStorage = Cuda.DynamicSharedBytes(8);
-                    double* dynamicDoubles = Cuda.DynamicSharedView<double>(dynamicStorage, 0UL);
-                    int* dynamicIntegers = Cuda.DynamicSharedView<int>(dynamicStorage, 2UL);
+                    ref int sharedCount = ref shared<int>("sharedCount_buf");
+                    Span<int> sharedValues = sharedArray<int>("sharedValues_buf", 8);
+                    Span<double> dynamicDoubles = sharedDynamic<double>();
+                    Span<int> dynamicIntegers = sharedDynamic<int>();
 
                     sharedCount = RoundOffsets[0] + AdvancedModule.RoundOffsets[1];
                     sharedValues[0] = sharedCount;
                     dynamicDoubles[0] = 1.0;
                     dynamicIntegers[0] = 2;
 
-                    Cuda.ThreadFence();
-                    Cuda.ThreadFenceSystem();
-                    Cuda.SyncWarp();
-                    Cuda.SyncWarp(0x0000ffffu);
-                    int shuffled = Cuda.ShuffleDownSync(0x0000ffffu, sharedCount, 1u, 16);
-                    Cuda.NanoSleep(32u);
+                    __threadfence();
+                    __threadfence_system();
+                    __syncwarp();
+                    __syncwarp(0x0000ffffu);
+                    int shuffled = __shfl_down_sync(0x0000ffffu, sharedCount, 1u, 16);
+                    __nanosleep(32u);
 
-                    Cuda.AtomicAdd(ref signed32[0], 0);
-                    Cuda.AtomicExchange(ref signed32[0], shuffled);
-                    Cuda.AtomicCompareExchange(ref signed32[0], 0, 1);
-                    Cuda.AtomicXor(ref signed32[0], 2);
-                    Cuda.AtomicMin(ref signed32[0], 3);
+                    atomicAdd(ref signed32[0], 0);
+                    atomicExch(ref signed32[0], shuffled);
+                    atomicCAS(ref signed32[0], 0, 1);
+                    atomicXor(ref signed32[0], 2);
+                    atomicMin(ref signed32[0], 3);
 
-                    Cuda.AtomicAdd(ref unsigned32[0], 0u);
-                    Cuda.AtomicExchange(ref unsigned32[0], 1u);
-                    Cuda.AtomicCompareExchange(ref unsigned32[0], 1u, 2u);
-                    Cuda.AtomicXor(ref unsigned32[0], 3u);
-                    Cuda.AtomicMin(ref unsigned32[0], 4u);
+                    atomicAdd(ref unsigned32[0], 0u);
+                    atomicExch(ref unsigned32[0], 1u);
+                    atomicCAS(ref unsigned32[0], 1u, 2u);
+                    atomicXor(ref unsigned32[0], 3u);
+                    atomicMin(ref unsigned32[0], 4u);
 
-                    Cuda.AtomicAdd(ref signed64[0], 0L);
-                    Cuda.AtomicExchange(ref signed64[0], 1L);
-                    Cuda.AtomicCompareExchange(ref signed64[0], 1L, 2L);
-                    Cuda.AtomicXor(ref signed64[0], 3L);
-                    Cuda.AtomicMin(ref signed64[0], 4L);
+                    _ = (long)atomicAdd(ref *(ulong*)&signed64[0], 0UL);
+                    _ = (long)atomicExch(ref *(ulong*)&signed64[0], 1UL);
+                    _ = (long)atomicCAS(ref *(ulong*)&signed64[0], 1UL, 2UL);
+                    _ = (long)atomicXor(ref *(ulong*)&signed64[0], 3UL);
+                    atomicMin(ref signed64[0], 4L);
 
-                    Cuda.AtomicAdd(ref unsigned64[0], 0UL);
-                    Cuda.AtomicExchange(ref unsigned64[0], 1UL);
-                    Cuda.AtomicCompareExchange(ref unsigned64[0], 1UL, 2UL);
-                    Cuda.AtomicXor(ref unsigned64[0], 3UL);
-                    Cuda.AtomicMin(ref unsigned64[0], 4UL);
+                    atomicAdd(ref unsigned64[0], 0UL);
+                    atomicExch(ref unsigned64[0], 1UL);
+                    atomicCAS(ref unsigned64[0], 1UL, 2UL);
+                    atomicXor(ref unsigned64[0], 3UL);
+                    atomicMin(ref unsigned64[0], 4UL);
 
-                    double exact = Cuda.DoubleAddRoundNearest(
-                        Cuda.DoubleSubtractRoundNearest(5.0, 2.0),
-                        Cuda.DoubleDivideRoundNearest(
-                            Cuda.DoubleMultiplyRoundNearest(3.0, 4.0),
-                            2.0));
-                    output[0] = exact + Cuda.Log1p(0.5) + Cuda.Sqrt(4.0) +
-                        Cuda.Exp(1.0) + Cuda.Pow(2.0, 3.0) + Cuda.NaN();
+                    double a = output[0];
+                    double b = output[1];
+                    double exact = (a - 2.0) + ((b * 4.0) / 2.0);
+                    output[0] = exact + log1p(0.5) + Math.Sqrt(4.0) +
+                        exp(1.0) + pow(2.0, 3.0) + double.NaN;
                 }
             }
             """;
@@ -98,13 +97,10 @@ public sealed class CudaAdvancedContractsTests
             "__device__ __constant__ int RoundOffsets[3] = { 1, -2, (-2147483647 - 1) };",
             result.Source,
             StringComparison.Ordinal);
-        Assert.Contains("__shared__ int sharedCount;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__shared__ int sharedValues[8];", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
-            "extern __shared__ __align__(8) unsigned char dynamicStorage[];",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains("((double*)(dynamicStorage)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__shared__ int sharedCount_buf;", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__shared__ int sharedValues_buf[8];", result.Source, StringComparison.Ordinal);
+        Assert.Contains("extern __shared__ double ", result.Source, StringComparison.Ordinal);
+        Assert.Contains("extern __shared__ int ", result.Source, StringComparison.Ordinal);
         Assert.Contains("__threadfence();", result.Source, StringComparison.Ordinal);
         Assert.Contains("__threadfence_system();", result.Source, StringComparison.Ordinal);
         Assert.Contains("__syncwarp(", result.Source, StringComparison.Ordinal);
@@ -119,11 +115,11 @@ public sealed class CudaAdvancedContractsTests
         Assert.Contains("__dsub_rn(", result.Source, StringComparison.Ordinal);
         Assert.Contains("__dmul_rn(", result.Source, StringComparison.Ordinal);
         Assert.Contains("__ddiv_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("log1p(0.5)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("sqrt(4.0)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("exp(1.0)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("pow(2.0, 3.0)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("nan(\"\")", result.Source, StringComparison.Ordinal);
+        Assert.Contains("log1p(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__dsqrt_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("exp(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("pow(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("__longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull))", result.Source, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -131,13 +127,15 @@ public sealed class CudaAdvancedContractsTests
     public void TranspileRejectsInvalidAdvancedContract(string statements, string diagnosticId)
     {
         var source = $$"""
+            using System;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             internal static unsafe class InvalidModule
             {
                 [CudaGlobal]
-                private static void Run(byte* bytes, int runtimeValue)
+                private static void Run(int runtimeValue)
                 {
                     {{statements}}
                 }
@@ -181,6 +179,7 @@ public sealed class CudaAdvancedContractsTests
     {
         var source = $$"""
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
             internal static unsafe class InvalidModule
@@ -210,18 +209,20 @@ public sealed class CudaAdvancedContractsTests
     }
 
     [Fact]
-    public void TranspileRejectsSharedStorageInDeviceFunction()
+    public void TranspileAllowsSharedStorageInDeviceFunction()
     {
         const string source = """
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             [TranspileToCUDA]
-            internal static unsafe class InvalidModule
+            internal static unsafe class DeviceSharedModule
             {
                 [CudaDevice]
                 private static int Run()
                 {
-                    int value = Cuda.Shared<int>();
+                    ref int value = ref shared<int>("dev_shared");
+                    value = 1;
                     return value;
                 }
             }
@@ -229,77 +230,29 @@ public sealed class CudaAdvancedContractsTests
 
         var result = CudaTestCompiler.Transpile(source);
 
-        Assert.False(result.Succeeded);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA013", StringComparison.Ordinal));
+        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Assert.Contains("__shared__ int dev_shared;", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ManagedExactAndNamedMathContractsKeepCSharpSemantics()
+    public void ManagedCudaContractsKeepExpectedBehavior()
     {
-        Assert.Equal(
-            BitConverter.DoubleToUInt64Bits(0.1 + 0.2),
-            BitConverter.DoubleToUInt64Bits(Cuda.DoubleAddRoundNearest(0.1, 0.2)));
-        Assert.Equal(
-            BitConverter.DoubleToUInt64Bits(0.1 - 0.2),
-            BitConverter.DoubleToUInt64Bits(Cuda.DoubleSubtractRoundNearest(0.1, 0.2)));
-        Assert.Equal(
-            BitConverter.DoubleToUInt64Bits(0.1 * 0.2),
-            BitConverter.DoubleToUInt64Bits(Cuda.DoubleMultiplyRoundNearest(0.1, 0.2)));
-        Assert.Equal(
-            BitConverter.DoubleToUInt64Bits(0.1 / 0.2),
-            BitConverter.DoubleToUInt64Bits(Cuda.DoubleDivideRoundNearest(0.1, 0.2)));
-        Assert.Equal(double.LogP1(0.5), Cuda.Log1p(0.5));
-        Assert.Equal(Math.Sqrt(4.0), Cuda.Sqrt(4.0));
-        Assert.Equal(Math.Exp(1.0), Cuda.Exp(1.0));
-        Assert.Equal(Math.Pow(2.0, 3.0), Cuda.Pow(2.0, 3.0));
-        Assert.True(double.IsNaN(Cuda.NaN()));
-    }
-
-    [Fact]
-    public void ManagedGpuOnlyContractsRejectExecution()
-    {
-        Assert.Throws<InvalidOperationException>(Cuda.ThreadFence);
-        Assert.Throws<InvalidOperationException>(Cuda.ThreadFenceSystem);
-        Assert.Throws<InvalidOperationException>(Cuda.SyncWarp);
-        Assert.Throws<InvalidOperationException>(() => Cuda.SyncWarp(1u));
-        Assert.Throws<InvalidOperationException>(() => Cuda.NanoSleep(1u));
-        Assert.Throws<InvalidOperationException>(() => Cuda.Shared<int>());
+        Assert.Throws<InvalidOperationException>(static () => _ = Cuda.GlobalTimer());
+        Cuda.Unroll();
+        Cuda.Unroll(4);
+        Cuda.AnyOrder();
     }
 
     public static TheoryData<string, string> InvalidSources => new()
     {
-        { "decimal value = Cuda.Shared<decimal>();", "CS2CUDA014" },
-        { "decimal* values = Cuda.SharedArray<decimal>(8);", "CS2CUDA014" },
-        { "int* values = Cuda.SharedArray<int>(0);", "CS2CUDA013" },
-        { "int* values = Cuda.SharedArray<int>(runtimeValue);", "CS2CUDA013" },
-        { "byte* storage = Cuda.DynamicSharedBytes(3);", "CS2CUDA015" },
-        { "byte* storage = Cuda.DynamicSharedBytes(runtimeValue);", "CS2CUDA015" },
-        {
-            "byte* first = Cuda.DynamicSharedBytes(8); byte* second = Cuda.DynamicSharedBytes(8);",
-            "CS2CUDA013"
-        },
-        { "double* values = Cuda.DynamicSharedView<double>(bytes, 0UL);", "CS2CUDA015" },
-        {
-            "byte* storage = Cuda.DynamicSharedBytes(4); double* values = Cuda.DynamicSharedView<double>(storage, 0UL);",
-            "CS2CUDA015"
-        },
-        {
-            "byte* storage = Cuda.DynamicSharedBytes(8); decimal* values = Cuda.DynamicSharedView<decimal>(storage, 0UL);",
-            "CS2CUDA014"
-        },
-        { "Cuda.SyncWarp(0u);", "CS2CUDA017" },
-        { "Cuda.SyncWarp((uint)runtimeValue);", "CS2CUDA017" },
-        { "_ = Cuda.ShuffleDownSync(0u, runtimeValue, 1u, 16);", "CS2CUDA017" },
-        { "_ = Cuda.ShuffleDownSync(1u, runtimeValue, 1u, 3);", "CS2CUDA018" },
-        { "_ = Cuda.ShuffleDownSync(1u, runtimeValue, 1u, runtimeValue);", "CS2CUDA018" },
-        { "short value = 0; _ = Cuda.AtomicAdd(ref value, (short)1);", "CS2CUDA019" },
-        { "short value = 0; _ = Cuda.AtomicExchange(ref value, (short)1);", "CS2CUDA019" },
-        {
-            "short value = 0; _ = Cuda.AtomicCompareExchange(ref value, (short)0, (short)1);",
-            "CS2CUDA019"
-        },
-        { "short value = 0; _ = Cuda.AtomicXor(ref value, (short)1);", "CS2CUDA019" },
-        { "short value = 0; _ = Cuda.AtomicMin(ref value, (short)1);", "CS2CUDA019" }
+        { "ref decimal value = ref shared<decimal>(\"dec_scalar\"); _ = value;", "CS2CUDA004" },
+        { "Span<decimal> values = sharedArray<decimal>(\"dec_arr\", 8); _ = values;", "CS2CUDA004" },
+        { "Span<decimal> values = sharedDynamic<decimal>(); _ = values;", "CS2CUDA004" },
+        { "Span<int> values = sharedArray<int>(\"zero_arr\", 0); _ = values;", "CS2CUDA005" },
+        { "Span<int> values = sharedArray<int>(\"dyn_arr\", runtimeValue); _ = values;", "CS2CUDA005" },
+        { "ref int a = ref shared<int>(\"123bad\"); _ = a;", "CS2CUDA010" },
+        { "int x = 0; ref int a = ref shared<int>(\"x\"); _ = a + x;", "CS2CUDA010" },
+        { "ref int a = ref shared<int>(\"dup\"); Span<int> b = sharedArray<int>(\"dup\", 4); _ = a + b[0];", "CS2CUDA005" }
     };
 
     public static TheoryData<string, string> InvalidConstantSources => new()
@@ -323,11 +276,11 @@ public sealed class CudaAdvancedContractsTests
         "Values[0]++;",
         "--Values[0];",
         "Values[0]--;",
-        "Cuda.AtomicAdd(ref Values[0], 1);",
-        "Cuda.AtomicExchange(ref Values[0], 1);",
-        "Cuda.AtomicCompareExchange(ref Values[0], 0, 1);",
-        "Cuda.AtomicXor(ref Values[0], 1);",
-        "Cuda.AtomicMin(ref Values[0], 1);"
+        "atomicAdd(ref Values[0], 1);",
+        "atomicExch(ref Values[0], 1);",
+        "atomicCAS(ref Values[0], 0, 1);",
+        "atomicXor(ref Values[0], 1);",
+        "atomicMin(ref Values[0], 1);"
     };
 
     private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>

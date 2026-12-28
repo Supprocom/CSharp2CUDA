@@ -54,7 +54,9 @@ public sealed class CudaDeviceBoundaryTranslationTests
             diagnostic.ToString()));
 
     private const string MappedRingSource = """
+        using System.Threading;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
         internal static unsafe class MappedRingModule
@@ -66,31 +68,32 @@ public sealed class CudaDeviceBoundaryTranslationTests
                 {
                     int slot = (sequence - 1) % 2;
                     int slotOffset = slot * 32;
-                    while (Cuda.VolatileLoadInt32(mapped, (ulong)slotOffset) != 0)
-                        Cuda.NanoSleep(128u);
-                    while (Cuda.VolatileLoad((ulong*)(mapped + 64)) < (ulong)(sequence - 1))
-                        Cuda.NanoSleep(128u);
+                    while (Volatile.Read(ref *(int*)(mapped + slotOffset)) != 0)
+                        __nanosleep(128u);
+                    while (Volatile.Read(ref *(ulong*)(mapped + 64)) < (ulong)(sequence - 1))
+                        __nanosleep(128u);
 
-                    Cuda.VolatileStoreUInt64(mapped, (ulong)(slotOffset + 8), (ulong)sequence);
-                    Cuda.VolatileStore((int*)(mapped + slotOffset + 16), sequence * 10);
-                    Cuda.VolatileStoreInt32(mapped, (ulong)(slotOffset + 20), sequence);
-                    Cuda.ThreadFenceSystem();
-                    Cuda.VolatileStore((int*)(mapped + slotOffset), 1);
-                    Cuda.ThreadFenceSystem();
+                    Volatile.Write(ref *(ulong*)(mapped + slotOffset + 8), (ulong)sequence);
+                    Volatile.Write(ref *(int*)(mapped + slotOffset + 16), sequence * 10);
+                    Volatile.Write(ref *(int*)(mapped + slotOffset + 20), sequence);
+                    __threadfence_system();
+                    Volatile.Write(ref *(int*)(mapped + slotOffset), 1);
+                    __threadfence_system();
                 }
 
-                while (Cuda.VolatileLoad((ulong*)(mapped + 64)) < 8UL)
-                    Cuda.NanoSleep(128u);
-                Cuda.VolatileStore((ulong*)(mapped + 80), 8UL);
-                Cuda.ThreadFenceSystem();
-                Cuda.VolatileStoreInt32(mapped, 72UL, 1);
-                Cuda.ThreadFenceSystem();
+                while (Volatile.Read(ref *(ulong*)(mapped + 64)) < 8UL)
+                    __nanosleep(128u);
+                Volatile.Write(ref *(ulong*)(mapped + 80), 8UL);
+                __threadfence_system();
+                Volatile.Write(ref *(int*)(mapped + 72), 1);
+                __threadfence_system();
             }
         }
         """;
 
     private const string GlobalTimerSource = """
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
         internal static unsafe class GlobalTimerModule
@@ -101,13 +104,14 @@ public sealed class CudaDeviceBoundaryTranslationTests
                 for (int index = 0; index < 8; index++)
                 {
                     output[index] = Cuda.GlobalTimer();
-                    Cuda.NanoSleep(1000u);
+                    __nanosleep(1000u);
                 }
             }
         }
         """;
 
     private const string InlineArraySource = """
+        using System.Runtime.CompilerServices;
         using Supprocom.CSharp2CUDA;
 
         [TranspileToCUDA]
@@ -119,24 +123,25 @@ public sealed class CudaDeviceBoundaryTranslationTests
                 public ulong value;
             }
 
+            [InlineArray(5)]
+            public struct InlineElementBuffer5
+            {
+                private InlineElement _element0;
+            }
+
             public struct InlinePayload
             {
                 public byte prefix;
 
-                [CudaInlineArray(3)]
-                public int* input_kinds;
+                public fixed int input_kinds[3];
 
-                [CudaInlineArray(3)]
-                public int* operands;
+                public fixed int operands[3];
 
-                [CudaInlineArray(3)]
-                public int* operand_kinds;
+                public fixed int operand_kinds[3];
 
-                [CudaInlineArray(5)]
-                public InlineElement* nodes;
+                public InlineElementBuffer5 nodes;
 
-                [CudaInlineArray(4)]
-                public ulong* runtime_invalid_by_operation;
+                public fixed ulong runtime_invalid_by_operation[4];
 
                 public int suffix;
             }
@@ -152,24 +157,24 @@ public sealed class CudaDeviceBoundaryTranslationTests
             {
                 InlineAlignmentProbe* probe = (InlineAlignmentProbe*)storage;
                 InlinePayload* value = &probe->payload;
+                InlineElement* structures = (InlineElement*)&value->nodes;
                 ulong address = (ulong)value;
                 output[0] = (ulong)(value + 1) - address;
                 output[1] = (ulong)&probe->payload - (ulong)probe;
                 output[2] = (ulong)&value->input_kinds[0] - address;
                 output[3] = (ulong)&value->operands[0] - address;
                 output[4] = (ulong)&value->operand_kinds[0] - address;
-                output[5] = (ulong)&value->nodes[0] - address;
+                output[5] = (ulong)&structures[0] - address;
                 output[6] = (ulong)&value->runtime_invalid_by_operation[0] - address;
                 output[7] = (ulong)&value->suffix - address;
-                output[8] = (ulong)(&value->nodes[1] + 1) - (ulong)&value->nodes[1];
-                output[9] = (ulong)&value->nodes[1].value - (ulong)&value->nodes[1];
+                output[8] = (ulong)(&structures[1] + 1) - (ulong)&structures[1];
+                output[9] = (ulong)&structures[1].value - (ulong)&structures[1];
 
                 value->input_kinds[2] = 17;
                 value->operand_kinds[1] = 23;
                 value->runtime_invalid_by_operation[3] = 29UL;
                 int* primitive = value->operands;
                 primitive[2] = 31;
-                InlineElement* structures = value->nodes;
                 structures[4].code = 37;
                 structures[4].value = 41UL;
                 output[10] = (ulong)value->input_kinds[2];

@@ -164,8 +164,7 @@ public sealed class CudaCutileHintAndClusterTests
             """;
         return CudaTestCompiler.Transpile(source, new CudaTranspilationOptions
         {
-            EmitLineDirectives = false,
-            NewLine = "\n"
+            EmitLineDirectives = false
         });
     }
 
