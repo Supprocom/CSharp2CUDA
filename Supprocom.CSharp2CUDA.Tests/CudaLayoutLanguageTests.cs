@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven and implemented Phase 2 rows from the C++ language feature table (memory shapes and initialisation).
+// Memory shape and initialisation translation tests.
 public sealed class CudaLayoutLanguageTests
 {
     internal static readonly string[] CaseNames =

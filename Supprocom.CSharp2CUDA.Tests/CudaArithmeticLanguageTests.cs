@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven and implemented Phase 2 rows from the C++ language feature table (integer and floating-point rules).
+// Integer and floating-point arithmetic translation tests.
 // sizeof_long is still excluded because CudaCalls.@sizeof<CLong>() is not in dev yet (waiting on Functions Patch 1).
 public sealed class CudaArithmeticLanguageTests
 {

@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven and implemented Phase 2 rows from the C++ language feature table (compile-time parameters).
+// Compile-time parameter translation tests.
 public sealed class CudaCompileTimeLanguageTests
 {
     internal static readonly string[] CaseNames =

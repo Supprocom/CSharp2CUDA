@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven and implemented Phase 2 rows from the C++ language feature table (statements, macros and pointer operations).
+// Statement, macro, and pointer operation translation tests.
 public sealed class CudaStatementLanguageTests
 {
     internal static readonly string[] CaseNames =
