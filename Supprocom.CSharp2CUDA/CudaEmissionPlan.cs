@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -165,8 +166,11 @@ internal sealed partial class CudaEmissionPlan
     public bool UsesTileHeader { get; private set; }
 
     private readonly SortedSet<string> systemHeaders = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> floatFtzHelpers = new(StringComparer.Ordinal);
 
     public IEnumerable<string> SystemHeaders => systemHeaders;
+
+    public ICollection<string> FloatFtzHelpers => floatFtzHelpers.Keys;
 
     private bool usesAtomics;
     private bool usesReadOnly;
@@ -183,6 +187,11 @@ internal sealed partial class CudaEmissionPlan
     public void RequireTileHeader() => UsesTileHeader = true;
 
     public void RequireSystemHeader(string header) => systemHeaders.Add(header);
+
+    public void RecordFloatFtzHelpers(CudaFloatFtzPlan plan) =>
+        CudaFloatFtzMetadata.CollectHelperDependencies(
+            plan,
+            helperKey => floatFtzHelpers.TryAdd(helperKey, 0));
 
     public void RecordFunctionsTypeHeaders(ITypeSymbol? type)
     {
@@ -667,10 +676,16 @@ string.Equals(method.Name, "AsSpan", StringComparison.Ordinal) &&
             }
             if (functionsCall.Kind is CudaCallKind.FunctionsVolatileLoad or CudaCallKind.FunctionsVolatileStore ||
                 (functionsCall.Kind == CudaCallKind.FunctionsCall &&
-                 (CudaFunctionsMetadata.IsReadOnlyLoad(functionsCall.Name) ||
-                  method.Parameters.Any(parameter => CudaFunctionsMetadata.IsWrittenRefParameter(functionsCall.Name, parameter)))))
+                 CudaFunctionsMetadata.IsReadOnlyLoad(functionsCall.Name)) ||
+                (functionsCall.Kind is CudaCallKind.FunctionsCall or CudaCallKind.FunctionsFloatFtz &&
+                 method.Parameters.Any(parameter => CudaFunctionsMetadata.IsWrittenRefParameter(functionsCall.Name, parameter))))
             {
                 usesReadOnly = true;
+            }
+            if (functionsCall.Kind == CudaCallKind.FunctionsFloatFtz &&
+                CudaFloatFtzMetadata.TryGetPlan(functionsCall.Name, out var ftzPlan))
+            {
+                RecordFloatFtzHelpers(ftzPlan);
             }
             return functionsCall;
         }

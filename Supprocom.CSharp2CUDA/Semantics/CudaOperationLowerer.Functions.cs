@@ -8,6 +8,7 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed partial class CudaOperationLowerer
 {
+    private static readonly HashSet<int> EmptyTemplateParamOrdinals = [];
     private readonly List<CudaStatementIr> functionsSharedDeclarations = [];
     private readonly Dictionary<string, (string TypeName, int Length)> functionsSharedNames =
         new(StringComparer.Ordinal);
@@ -23,6 +24,7 @@ internal sealed partial class CudaOperationLowerer
         CudaCallPlan call,
         bool preserveReference) => call.Kind switch
         {
+            CudaCallKind.FunctionsFloatFtz => LowerFunctionsFloatFtzCall(invocation, targetMethod, call, preserveReference),
             CudaCallKind.FunctionsLaunch => LowerFunctionsLaunchCore(invocation, isClusterLaunch: false),
             CudaCallKind.FunctionsClusterLaunch => LowerFunctionsLaunchCore(invocation, isClusterLaunch: true),
             CudaCallKind.FunctionsTileLaunch => LowerFunctionsTileLaunch(invocation),
@@ -39,6 +41,66 @@ internal sealed partial class CudaOperationLowerer
                      targetMethod.ReturnsByRef => LowerFunctionsAssumeAligned(invocation, targetMethod, preserveReference),
             _ => LowerFunctionsCall(invocation, targetMethod, call, preserveReference)
         };
+
+    private CudaExpressionIr LowerFunctionsFloatFtzCall(
+        IInvocationOperation invocation,
+        IMethodSymbol targetMethod,
+        CudaCallPlan call,
+        bool preserveReference)
+    {
+        if (!CudaFloatFtzMetadata.TryGetPlan(call.Name, out var ftzPlan))
+            return UnsupportedExpression(invocation);
+        var location = invocation.Syntax.GetLocation();
+        CudaFunctionsMetadata.CollectHeadersForCallName(call.Name, targetMethod, plan);
+        plan.RecordFloatFtzHelpers(ftzPlan);
+        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(
+            invocation, targetMethod, call.Name, EmptyTemplateParamOrdinals, prefix, location);
+        var callCode = FormatFunctionsFloatFtzCall(ftzPlan, targetMethod, argList);
+        if (callCode is null)
+            return UnsupportedExpression(invocation);
+        var resultType = ResolveType(invocation.Type);
+        plan.RecordFunctionsTypeHeaders(resultType);
+        return FinalizeFunctionsCallResult(
+            targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, location);
+    }
+
+    private string? FormatFunctionsFloatFtzCall(
+        CudaFloatFtzPlan ftzPlan,
+        IMethodSymbol targetMethod,
+        List<string> arguments) => ftzPlan.Strategy switch
+        {
+            CudaFloatFtzStrategy.HelperCall =>
+                $"{ftzPlan.TargetName}({string.Join(", ", arguments)})",
+            CudaFloatFtzStrategy.WrapAllFloatInOut =>
+                $"{CudaFloatFtzMetadata.FlushHelperName}({ftzPlan.TargetName}({FormatWrappedFloatFtzArguments(arguments, targetMethod, wrapFloatOnly: false)}))",
+            CudaFloatFtzStrategy.WrapFloatArgsOnly =>
+                $"{CudaFloatFtzMetadata.FlushHelperName}({ftzPlan.TargetName}({FormatWrappedFloatFtzArguments(arguments, targetMethod, wrapFloatOnly: true)}))",
+            CudaFloatFtzStrategy.WrapInputOnly =>
+                $"{ftzPlan.TargetName}({FormatWrappedFloatFtzArguments(arguments, targetMethod, wrapFloatOnly: false)})",
+            _ => null
+        };
+
+    private string FormatWrappedFloatFtzArguments(
+        List<string> arguments,
+        IMethodSymbol targetMethod,
+        bool wrapFloatOnly)
+    {
+        if (arguments.Count == 0)
+            return string.Empty;
+        var wrapped = new string[arguments.Count];
+        for (var index = 0; index < arguments.Count; index++)
+        {
+            var shouldWrap = !wrapFloatOnly ||
+                (index < targetMethod.Parameters.Length &&
+                 (ResolveType(targetMethod.Parameters[index].Type) ?? targetMethod.Parameters[index].Type).SpecialType ==
+                     SpecialType.System_Single);
+            wrapped[index] = shouldWrap
+                ? $"{CudaFloatFtzMetadata.FlushHelperName}({arguments[index]})"
+                : arguments[index];
+        }
+        return string.Join(", ", wrapped);
+    }
 
     private CudaExpressionIr LowerFunctionsCall(
         IInvocationOperation invocation,
@@ -564,7 +626,7 @@ internal sealed partial class CudaOperationLowerer
         var lengthArg = FindArgumentByOrdinal(invocation.Arguments, 1)?.Value;
         if (!TryGetValidSharedName(nameArg, out var name))
             return InvalidExpression(location);
-        if (lengthArg?.ConstantValue is not { HasValue: true, Value: int length } || length <= 0)
+        if (!TryGetSharedArrayLength(lengthArg, out var length) || length <= 0)
         {
             ReportUnsupported(lengthArg?.Syntax ?? invocation.Syntax);
             return InvalidExpression(location);
@@ -583,6 +645,22 @@ internal sealed partial class CudaOperationLowerer
         {
             ViewMutability = CudaViewMutability.Writable
         });
+    }
+
+    private bool TryGetSharedArrayLength(IOperation? lengthArg, out int length)
+    {
+        if (lengthArg?.ConstantValue is { HasValue: true, Value: int constant })
+        {
+            length = constant;
+            return true;
+        }
+        if (lengthArg?.Syntax is ExpressionSyntax expression &&
+            plan.TryGetCompileTimeInt(expression, semanticModel, out length))
+        {
+            return true;
+        }
+        length = 0;
+        return false;
     }
 
     private CudaExpressionIr LowerFunctionsSharedDynamic(

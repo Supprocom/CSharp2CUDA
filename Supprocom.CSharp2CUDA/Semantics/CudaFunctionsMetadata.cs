@@ -329,7 +329,7 @@ internal static partial class CudaFunctionsMetadata
     public static bool IsRefusedFunctionsCall(IMethodSymbol method)
     {
         if (IsFloatFtzType(method.ContainingType))
-            return true;
+            return !TryGetCudaName(method, out var ftzName) || !CudaFloatFtzMetadata.IsSupported(ftzName);
         return IsInFunctionsNamespace(method.ContainingType) &&
             TryGetCudaName(method, out var name) &&
             IsHostOnlyRuntimeApi(name);
@@ -345,6 +345,13 @@ internal static partial class CudaFunctionsMetadata
             !TryGetCudaName(method, out var name))
         {
             return false;
+        }
+        if (IsFloatFtzType(method.ContainingType))
+        {
+            if (!CudaFloatFtzMetadata.IsSupported(name))
+                return false;
+            plan = new CudaCallPlan(CudaCallKind.FunctionsFloatFtz, name);
+            return true;
         }
         if (IsAtomicRefType(method.ContainingType))
         {
@@ -451,6 +458,7 @@ internal static partial class CudaFunctionsMetadata
 
     public static bool IsFunctionsCallKind(CudaCallKind kind) => kind is
         CudaCallKind.FunctionsCall or
+        CudaCallKind.FunctionsFloatFtz or
         CudaCallKind.FunctionsLaunch or
         CudaCallKind.FunctionsClusterLaunch or
         CudaCallKind.FunctionsTileLaunch or

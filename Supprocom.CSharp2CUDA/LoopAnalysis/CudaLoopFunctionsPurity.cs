@@ -136,7 +136,7 @@ internal static class CudaLoopFunctionsPurity
             method.ReturnType.SpecialType == SpecialType.System_Void ||
             !CudaFunctionsMetadata.IsInFunctionsNamespace(method.ContainingType) ||
             !CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var plan) ||
-            plan.Kind != CudaCallKind.FunctionsCall ||
+            plan.Kind is not (CudaCallKind.FunctionsCall or CudaCallKind.FunctionsFloatFtz) ||
             !IsPureFunctionsCallName(plan.Name) ||
             !IsPureFunctionsValueType(method.ReturnType))
         {
