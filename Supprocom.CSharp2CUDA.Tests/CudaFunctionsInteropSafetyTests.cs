@@ -1,4 +1,7 @@
+using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -145,7 +148,7 @@ public sealed class CudaFunctionsInteropSafetyTests
                 }
             }
             """,
-            new CudaTranspilationOptions { EmitLineDirectives = false, NewLine = "\n" });
+            new CudaTranspilationOptions { EmitLineDirectives = false });
 
     private static CudaTranspilationResult TranspileMarkedMethods(string methods) =>
         CudaTestCompiler.Transpile(
@@ -156,7 +159,7 @@ public sealed class CudaFunctionsInteropSafetyTests
                 {{methods}}
             }
             """,
-            new CudaTranspilationOptions { EmitLineDirectives = false, NewLine = "\n" });
+            new CudaTranspilationOptions { EmitLineDirectives = false });
 
     private static string Format(CudaTranspilationResult result) =>
         string.Join(Environment.NewLine, result.Diagnostics.Select(static d => d.ToString()));
@@ -343,12 +346,18 @@ public sealed class CudaFunctionsInteropSafetyTests
             }
             """;
 
-        var kernelCompilation = CudaTestCompiler.CreateCompilation(kernelSource, "MetadataKernel.cs")
+        var kernelTree = CSharpSyntaxTree.ParseText(
+            SourceText.From(kernelSource, Encoding.UTF8),
+            new CSharpParseOptions(LanguageVersion.CSharp14),
+            "MetadataKernel.cs");
+        var kernelCompilation = stubCompilation
+            .WithAssemblyName("Supprocom.CSharp2CUDA.Tests.Input")
+            .RemoveAllSyntaxTrees()
+            .AddSyntaxTrees(kernelTree)
             .AddReferences(metadataRef);
         var result = CudaTestCompiler.Transpile(kernelCompilation, new CudaTranspilationOptions
         {
-            EmitLineDirectives = false,
-            NewLine = "\n"
+            EmitLineDirectives = false
         });
         Assert.True(result.Succeeded, Format(result));
         Assert.Contains("__popc(", result.Source, StringComparison.Ordinal);

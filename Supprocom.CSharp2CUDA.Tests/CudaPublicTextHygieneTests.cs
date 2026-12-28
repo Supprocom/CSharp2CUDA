@@ -36,13 +36,14 @@ public sealed partial class CudaPublicTextHygieneTests
     {
         var globalResult = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
             [TranspileToCUDA]
             public static unsafe class GlobalSample
             {
                 [CudaGlobal]
                 public static void Add(float* a, float* b, float* o)
                 {
-                    int i = Cuda.ThreadIdx.X;
+                    int i = (int)threadIdx.x;
                     o[i] = a[i] + b[i];
                 }
             }
@@ -176,13 +177,14 @@ public sealed partial class CudaPublicTextHygieneTests
     {
         const string globalSource = """
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
             [TranspileToCUDA]
             public static unsafe class GlobalFloat
             {
                 [CudaGlobal]
                 public static void Add(float* a, float* b, float* o)
                 {
-                    int i = Cuda.ThreadIdx.X;
+                    int i = (int)threadIdx.x;
                     o[i] = a[i] + b[i];
                 }
             }
@@ -196,8 +198,8 @@ public sealed partial class CudaPublicTextHygieneTests
             }
             """;
 
-        var withGuardOptions = new CudaTranspilationOptions { RequireExactMathOptions = true, NewLine = "\n" };
-        var withoutGuardOptions = new CudaTranspilationOptions { RequireExactMathOptions = false, NewLine = "\n" };
+        var withGuardOptions = new CudaTranspilationOptions { RequireExactMathOptions = true };
+        var withoutGuardOptions = new CudaTranspilationOptions { RequireExactMathOptions = false };
 
         var globalWith = CudaTestCompiler.Transpile(globalSource, withGuardOptions);
         var markedWith = CudaTestCompiler.Transpile(markedSource, withGuardOptions);

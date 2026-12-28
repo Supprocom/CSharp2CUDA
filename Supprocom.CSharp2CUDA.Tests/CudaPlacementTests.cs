@@ -9,6 +9,7 @@ public sealed class CudaPlacementTests
             $$"""
             using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             namespace Demo;
 
@@ -216,7 +217,7 @@ public sealed class CudaPlacementTests
             [CudaGlobal]
             private static void Kernel(int* output)
             {
-                int* shared = Cuda.SharedArray<int>(Table.Length);
+                System.Span<int> shared = sharedArray<int>("shared_buf", Table.Length);
                 shared[0] = Table.Length;
                 int sum = 0;
                 for (var i = 0; i < Table.Length; i++) sum += Table[i];
@@ -226,6 +227,6 @@ public sealed class CudaPlacementTests
         Assert.True(result.Succeeded, Describe(result));
         Assert.DoesNotContain("Table.length", result.Source, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("(csharp2cuda_readonly_array_view<int>(Table, 5)).get_length()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("shared[5];", result.Source, StringComparison.Ordinal);
+        Assert.Contains("shared_buf[5];", result.Source, StringComparison.Ordinal);
     }
 }

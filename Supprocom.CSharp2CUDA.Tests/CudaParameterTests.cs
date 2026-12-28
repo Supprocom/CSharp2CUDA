@@ -10,6 +10,7 @@ public sealed class CudaParameterTests
     private static string Module(string members, string typeModifiers = "static", string attribute = "[CudaParameter]") =>
         $$"""
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         namespace Demo;
 
@@ -150,7 +151,7 @@ public sealed class CudaParameterTests
             [CudaGlobal]
             private static void Run(int* output)
             {
-                int* shared = Cuda.SharedArray<int>(Rows);
+                System.Span<int> shared = sharedArray<int>("shared_buf", Rows);
                 int* stack = stackalloc int[Rows];
                 int[] fixedArray = new int[Rows];
                 shared[0] = stack[0] + fixedArray[0];
@@ -167,11 +168,11 @@ public sealed class CudaParameterTests
     [Fact]
     public void OtherNonConstantShapesKeepTheirDiagnostics()
     {
-        var members = "[CudaGlobal] private static void Run(int* output, int n) { int* shared = Cuda.SharedArray<int>(n); output[0] = 1; }";
+        var members = "[CudaGlobal] private static void Run(int* output, int n) { System.Span<int> shared = sharedArray<int>(\"shared_buf\", n); output[0] = 1; }";
 
         var result = CudaTestCompiler.Transpile(Module(members));
 
-        AssertFailsWith(result, "CS2CUDA013");
+        AssertFailsWith(result, "CS2CUDA005");
     }
 
     [Theory]
@@ -304,6 +305,7 @@ public sealed class CudaParameterTests
     {
         var source = """
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             namespace Demo;
 
@@ -311,7 +313,7 @@ public sealed class CudaParameterTests
             internal static unsafe class Layout
             {
                 [CudaGlobal]
-                private static void Run(int* output) { int* s = Cuda.SharedArray<int>(Rows); s[0] = 1; output[0] = s[0]; }
+                private static void Run(int* output) { System.Span<int> s = sharedArray<int>("s_buf", Rows); s[0] = 1; output[0] = s[0]; }
 
                 [CudaParameter] public static int Rows = 32;
             }
@@ -362,7 +364,7 @@ public sealed class CudaParameterTests
             [CudaGlobal]
             private static void Run(int* output)
             {
-                int* shared = Cuda.SharedArray<int>(Rows * 2);
+                System.Span<int> shared = sharedArray<int>("shared_buf", Rows * 2);
                 int* stack = stackalloc int[Rows + Pad];
                 int[] fixedArray = new int[(Rows << 1) / 3];
                 int* negated = stackalloc int[-(-Base) + (int)Pad % 7 - (Pad ^ 8) * 0 + 1];
@@ -383,7 +385,7 @@ public sealed class CudaParameterTests
     [Fact]
     public void FoldingHonorsSpecializationValues()
     {
-        var members = "[CudaGlobal] private static void Run(int* output) { int* shared = Cuda.SharedArray<int>(Rows * 3); shared[0] = 1; output[0] = shared[0]; }";
+        var members = "[CudaGlobal] private static void Run(int* output) { System.Span<int> shared = sharedArray<int>(\"shared_buf\", Rows * 3); shared[0] = 1; output[0] = shared[0]; }";
 
         var result = CudaTestCompiler.Transpile(Module(members), Options(Spec(Rows, 5)));
 
@@ -399,11 +401,11 @@ public sealed class CudaParameterTests
     [InlineData("Rows * 100000000")]
     public void OverflowAndDivisionByZeroAreNotConstants(string expression)
     {
-        var members = $"[CudaGlobal] private static void Run(int* output) {{ int* s = Cuda.SharedArray<int>({expression}); output[0] = 1; }}";
+        var members = $"[CudaGlobal] private static void Run(int* output) {{ System.Span<int> s = sharedArray<int>(\"s_buf\", {expression}); output[0] = 1; }}";
 
         var result = CudaTestCompiler.Transpile(Module(members));
 
-        AssertFailsWith(result, "CS2CUDA013");
+        AssertFailsWith(result, "CS2CUDA005");
     }
 
     [Theory]
