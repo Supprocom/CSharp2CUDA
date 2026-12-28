@@ -8,7 +8,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch5LinqYieldTests
+public sealed class CudaMarkedMethodLinqYieldTests
 {
     private const string YieldBasicSource = """
         using System.Collections.Generic;
@@ -190,7 +190,7 @@ public sealed class CudaMarkedMethodPatch5LinqYieldTests
         var (ctx1, model1, method1, inv1) = PrepareSingleLinqCall(source, "SumDouble");
         Assert.True(MarkedLinqLowerer.TryDecomposeChain(inv1, method1, model1, ctx1, out var plan1, out _));
         Assert.NotNull(plan1);
-        Assert.True(MarkedLinqLowerer.CanHandOffToPatch3ExactSum(plan1));
+        Assert.True(MarkedLinqLowerer.CanHandOffToExactSum(plan1));
         var sb1 = new StringBuilder();
         Assert.True(MarkedLinqLowerer.TryLowerLinqInvocation(inv1, method1, model1, ctx1, sb1, "    ", out var res1));
         Assert.NotNull(res1);

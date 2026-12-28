@@ -5,7 +5,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaFunctionsPatch3To5EdgeTests
+public sealed class CudaFunctionsExtendedEdgeTests
 {
     private const string Stubs = """
         namespace Supprocom.CSharp2CUDA.Functions

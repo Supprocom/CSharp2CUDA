@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// Proven and implemented Phase 2 Table A rows from the C++ language feature table (small remaining features).
+// Small C# language feature lowering coverage.
 public sealed class CudaSmallLanguageTests
 {
     internal static readonly string[] CaseNames =
@@ -238,7 +238,7 @@ public sealed class CudaSmallLanguageTests
             [CudaDevice] static long Run(int a, int b) => 1;
             """
         ),
-        // Not as ordered: C# raises CS0220 without unchecked on constant unsigned subtraction (4UL - 5UL).
+        // C# raises CS0220 without unchecked on constant unsigned subtraction (4UL - 5UL).
         (
             "size_t_literal", 0, 0, 1,
             """

@@ -10,7 +10,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch7NumbersRandomTests
+public sealed class CudaMarkedMethodNumbersRandomTests
 {
     private static readonly int[] RandomTestSeeds = [0, 42, -1, int.MinValue, int.MaxValue];
     private static readonly string[] RoundArgs = ["a", "2", "1"];
@@ -261,7 +261,7 @@ public sealed class CudaMarkedMethodPatch7NumbersRandomTests
     }
 
     [Fact]
-    public void RoslynTypeClassificationCudaTypeFormattingAndVectorConstantsWorkForAllPatch7Types()
+    public void RoslynTypeClassificationCudaTypeFormattingAndVectorConstantsWorkForAllNumericTypes()
     {
         const string source = """
             using System;

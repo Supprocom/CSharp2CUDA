@@ -10,7 +10,7 @@ using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedStringHelpers;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch6StringsRecursionTests
+public sealed class CudaMarkedMethodStringsRecursionTests
 {
     [Fact]
     public void StringLiteralEncodingProducesExactUtf16UnitsAndDeduplicatesPool()

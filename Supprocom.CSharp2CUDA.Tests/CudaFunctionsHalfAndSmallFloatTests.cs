@@ -2,7 +2,7 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaFunctionsPatch1And2Tests
+public sealed class CudaFunctionsHalfAndSmallFloatTests
 {
     private const string Stubs = """
         namespace Supprocom.CSharp2CUDA.Functions

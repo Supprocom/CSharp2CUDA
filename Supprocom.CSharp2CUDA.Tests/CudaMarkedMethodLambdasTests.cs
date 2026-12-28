@@ -10,7 +10,7 @@ using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedLambdaAnalyzer;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch5LambdasTests
+public sealed class CudaMarkedMethodLambdasTests
 {
     private static readonly string[] SingleXArgument = ["x"];
 

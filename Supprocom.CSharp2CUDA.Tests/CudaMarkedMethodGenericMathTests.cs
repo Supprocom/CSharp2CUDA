@@ -11,7 +11,7 @@ using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedGenericMathSpecializer;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMarkedMethodPatch5GenericMathTests
+public sealed class CudaMarkedMethodGenericMathTests
 {
     [Fact]
     public void SumGenericMethodMonomorphizesForIntDoubleAndFloat()

@@ -13,8 +13,8 @@ a diagnostic and emits no partial CUDA source.
 
 | Area | Portable forms | Boundary |
 | --- | --- | --- |
-| Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, `BitConverter` bit-reinterpretation helpers, `CompareTo` on primitive types, UTF-8 string literals (`"..."u8` as `ReadOnlySpan<byte>`), plain `static readonly` constant scalars, and supported unmanaged structs (including offset-0 `LayoutKind.Explicit` unions) | No `decimal`, `Int128`/`UInt128`, native-sized integers outside `Supprocom.CSharp2CUDA.Functions` interop (see [cuda-interop.md](cuda-interop.md)), nullable values, managed strings, `object`, or boxing; classes and `List<T>` are supported inside `[TranspileToCUDA]` marked methods via the runtime `memory` arena |
-| Methods | Statically reachable static and struct instance methods, closed generic methods, `static abstract` interface members, `System.Numerics` operator interfaces on core primitives, calls through a generic interface constraint on a struct (`where T : struct, IBump`), optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | Inside explicit `[CudaGlobal]`/`[CudaDevice]` modules: no virtual dispatch, runtime interface dispatch, recursion (`CS2CUDA027`), exceptions, async methods, iterators, or reflection. Marked `[TranspileToCUDA]` methods additionally support polymorphic class hierarchies (type-tag switch dispatch), collection interface specialization, and structured exceptions via error status |
+| Values | `bool`, integral and floating-point primitives, `char`, enums, pointers, `BitConverter` bit-reinterpretation helpers, `CompareTo` on primitive types, UTF-8 string literals (`"..."u8` as `ReadOnlySpan<byte>`), plain `static readonly` constant scalars, and supported unmanaged structs (including offset-0 `LayoutKind.Explicit` unions) | No `decimal`, `Int128`/`UInt128`, native-sized integers outside `Supprocom.CSharp2CUDA.Functions` interop (see [cuda-interop.md](cuda-interop.md)), nullable values, managed strings, `object`, or boxing; classes and `List<T>` are supported inside `[TranspileToCUDA]` marked methods with the `memory` parameter |
+| Methods | Statically reachable static and struct instance methods, closed generic methods, `static abstract` interface members, `System.Numerics` operator interfaces on core primitives, calls through a generic interface constraint on a struct (`where T : struct, IBump`), optional arguments, extension methods, and `in`/`ref`/`out` helper parameters | Inside explicit `[CudaGlobal]`/`[CudaDevice]` modules: no virtual dispatch, runtime interface dispatch, recursion (`CS2CUDA027`), exceptions, async methods, iterators, or reflection. Marked `[TranspileToCUDA]` methods additionally support polymorphic class hierarchies, collection interface specialization, and structured exceptions via error status |
 | Arrays and views | One-dimensional array views, `Span<T>`, `ReadOnlySpan<T>`, indexing, slicing, ranges, fixed local collections, runtime `stackalloc T[n]` (`alloca` outside loops), `Unsafe.SizeOf`/`Add`/`AreSame`/`IsAddressLessThan`/`ByteOffset`, `Volatile.Read`/`Write`, and bounded span operations; plus runtime-sized 1D/2D arrays and `List<T>` inside `[TranspileToCUDA]` marked methods | Inside explicit `[CudaGlobal]`/`[CudaDevice]` modules: no multidimensional or jagged arrays, `Memory<T>` (except tile kernel parameters), or observable managed array identity |
 | Value types | Ordinary portable structs with field and property initializers and `this(...)`, structs that implement interfaces, offset-0 unions, closed portable generic structs, device-internal tuples of arity 2–7, and record structs (plus record classes in marked methods) | Tuples and record structs cannot cross a global or external CUDA ABI |
 | Functional forms | Nonescaping local functions with portable captures and directly invoked lambdas | No general delegates, escaping closures, events, LINQ, or observable delegate identity |
@@ -205,27 +205,12 @@ closure; `CS2CUDA035` reports an invalid lifetime or mutability path.
 
 ## Marked methods (`[TranspileToCUDA]` on ordinary static methods)
 
-Placing `[TranspileToCUDA]` directly on an ordinary `static` method translates
-the whole method into a CUDA kernel without writing a manual `[CudaGlobal]`
-adapter:
+Placing `[TranspileToCUDA]` directly on an ordinary `static` method translates the whole method into a CUDA kernel.
 
-- **Parallel loops and `Cuda.AnyOrder()`:** Proven-independent loops run
-  across threads with cooperative waiting. `Cuda.AnyOrder();` directly before
-  a loop says its steps do not conflict. See [Getting started](getting-started.md)
-  for the loop diagnostics and suppression pragma.
-- **Parallel patterns and exact sums:** Reductions, prefix sums, min/max, and
-  safe loop rewrites are recognized automatically. Floating-point sum loops
-  preserve C#'s exact addition order by default. Checked integer sums preserve
-  overflow semantics deterministically.
-- **Runtime `memory` arena:** Marked methods support runtime-sized 1D and 2D
-  arrays, `List<T>` (`Add`, `Clear`, `Count`, indexer, `Contains`, `IndexOf`,
-  `ToArray`, `foreach`), non-escaping stack-lowered classes, arena-allocated
-  classes with null checks, record structs and record classes (`with` and value
-  equality), polymorphic class hierarchies (type-tag switch dispatch), and
-  per-call-site collection interface specialization.
-- **Warnings and exact-math rules:** Static memory and data-race warnings are
-  listed in [Getting started](getting-started.md). Non-exact `Math`/`MathF`
-  methods (`Exp`, `Log`, `Pow`, `Sin`, etc.) remain refused with `CS2CUDA061`.
+- **Loops:** A loop whose steps don't depend on each other runs on many threads. `Cuda.AnyOrder();` directly before a loop says that its steps don't conflict. See [Getting started](getting-started.md) for the diagnostics.
+- **Sums:** Floating-point sums are added in C#'s order. A `checked` integer sum reports overflow.
+- **Data:** 1D and 2D arrays with a size known at run time, `List<T>` (`Add`, `Clear`, `Count`, indexer, `Contains`, `IndexOf`, `ToArray`, `foreach`), classes, virtual methods, and record structs and record classes with `with` and value equality. What they need comes out of the `memory` parameter.
+- **Boundary:** No `switch`, `goto`, tuples, collection expressions, `new[] { ... }`, local functions or lambdas. `checked` applies to a single statement or sum. A framework method without a CUDA translation is refused with `CS2CUDA061`, which names it.
 
 ## Trap policy
 
