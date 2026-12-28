@@ -1144,7 +1144,7 @@ internal static class BclSourceCatalog
                 RequiresMemoryArena: false,
                 UsesError: false,
                 RefusalReason: $"{shortType}.{name} has no C# source and CUDA's function differs from .NET in the last digits.",
-                RefusalSuggestion: $"Write Cuda.{name} where CUDA's function is wanted."));
+                RefusalSuggestion: "Use Supprocom.CSharp2CUDA.Functions or [CudaExternal] where CUDA's function is wanted."));
         }
     }
 }

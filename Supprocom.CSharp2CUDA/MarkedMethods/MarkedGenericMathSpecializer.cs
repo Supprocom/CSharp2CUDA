@@ -886,7 +886,7 @@ internal static class MarkedGenericMathSpecializer
                 caller,
                 location,
                 $"generic math '{concreteType.Name}.{method.Name}' has no bit-exact CUDA equivalent (CUDA differs from .NET in the last digits)",
-                $"Write Cuda.{method.Name} where CUDA rounding is intended");
+                "Use Supprocom.CSharp2CUDA.Functions or [CudaExternal] where CUDA rounding is intended");
             lowering = new StaticAbstractLowering("0", []);
             return true;
         }

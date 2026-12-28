@@ -4,6 +4,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.BclSources;
 using Supprocom.CSharp2CUDA.Semantics;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
@@ -90,20 +91,7 @@ internal static class CudaMarkedMethodTranspiler
         if (context.HasErrors())
             return Failed(diagnostics);
 
-        AssignDisambiguatedNames(context);
-        PropagateHeapAllocationFlags(context);
-        RunCombinedMutabilityStaticAndErrorFixpoint(context);
-        SpecializeCollectionHelpers(context);
-        PropagateHeapAllocationFlags(context);
-        DetectRecursion(context);
-        ValidateObjectTypes(context);
-        ValidateNonEntrySequenceHelpers(context);
-        if (context.HasErrors())
-            return Failed(diagnostics);
-
-        RunCombinedMutabilityStaticAndErrorFixpoint(context);
-        AssignParameterNames(context);
-        AnalyzeAllLoops(context);
+        RunAnalysisAndLoweringPasses(context);
         if (context.HasErrors())
             return Failed(diagnostics);
 
@@ -112,16 +100,56 @@ internal static class CudaMarkedMethodTranspiler
         if (context.HasErrors())
             return Failed(diagnostics);
 
-        var entryPoints = context.EntryPoints
-            .Select(static m => new CudaEntryPoint(
-                $"{m.Symbol.ContainingType?.ToDisplayString()}.{m.Symbol.Name}",
-                m.EmittedName))
-            .ToImmutableArray();
+        var entryPoints = BuildEntryPointList(context);
         return new CudaTranspilationResult(
             source,
             diagnostics.ToImmutable(),
             requestedOutputPath: requestedPath,
             entryPoints: entryPoints);
+    }
+
+    private static ImmutableArray<CudaEntryPoint> BuildEntryPointList(MarkedContext context)
+    {
+        var builder = ImmutableArray.CreateBuilder<CudaEntryPoint>(context.EntryPoints.Count);
+        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(context.EntryPoints))
+        {
+            builder.Add(new CudaEntryPoint(
+                $"{entry.Symbol.ContainingType?.ToDisplayString()}.{entry.Symbol.Name}",
+                entry.EmittedName));
+        }
+        return builder.MoveToImmutable();
+    }
+
+    private static void RunAnalysisAndLoweringPasses(MarkedContext context)
+    {
+        ValidateYieldIterators(context);
+        if (context.HasErrors())
+            return;
+
+        AssignDisambiguatedNames(context);
+        PropagateHeapAllocationFlags(context);
+        RunCombinedMutabilityStaticAndErrorFixpoint(context);
+        SpecializeCollectionHelpers(context);
+        PropagateHeapAllocationFlags(context);
+        AnalyzeLambdas(context);
+        if (context.HasErrors())
+            return;
+
+        ValidateRecursionSupport(context);
+        ValidateObjectTypes(context);
+        ValidateNonEntrySequenceHelpers(context);
+        if (context.HasErrors())
+            return;
+
+        if (context.GenericMathCatalog is { } genericCatalog)
+            CudaMarkedMethodEmitter.PropagateGenericSpecializationFlags(genericCatalog);
+        RunCombinedMutabilityStaticAndErrorFixpoint(context);
+        AssignParameterNames(context);
+        LowerSupportedRecursion(context);
+        if (context.HasErrors())
+            return;
+
+        AnalyzeAllLoops(context);
     }
 
     private static CudaTranspilationResult Failed(ImmutableArray<Diagnostic>.Builder diagnostics) =>
@@ -180,7 +208,39 @@ internal static class CudaMarkedMethodTranspiler
             plan.UsesNullable = true;
             context.UsesNullable = true;
         }
+        if (!isEntryPoint && MarkedYieldInliner.IsYieldIteratorMethod(syntax))
+            plan.IsUnspecializedTemplate = true;
+        RecordMethodSignatureTypeUsage(symbol, plan, context);
         return plan;
+    }
+
+    private static void RecordMethodSignatureTypeUsage(IMethodSymbol symbol, MarkedMethodPlan plan, MarkedContext context)
+    {
+        for (var i = 0; i < symbol.Parameters.Length; i++)
+            RecordTypeUsageForMethod(symbol.Parameters[i].Type, plan, context);
+        RecordTypeUsageForMethod(symbol.ReturnType, plan, context);
+    }
+
+    private static void RecordTypeUsageForMethod(ITypeSymbol? type, MarkedMethodPlan method, MarkedContext context)
+    {
+        if (type is null)
+            return;
+        if (MarkedStringHelpers.IsStringType(type))
+        {
+            context.UsesStringHelper = true;
+            return;
+        }
+        if (IsDictionaryType(type) || IsHashSetType(type))
+        {
+            context.UsesDictionaryHelper = true;
+            return;
+        }
+        if (MarkedRandomHelper.IsRandomType(type))
+        {
+            context.UsesRandomHelper = true;
+            return;
+        }
+        RecordMethodNumericType(type, method, context);
     }
 
     internal static MarkedMethodPlan CreateInstanceMethodPlan(
@@ -202,6 +262,7 @@ internal static class CudaMarkedMethodTranspiler
     {
         var scannedCtors = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var scannedProps = new HashSet<IPropertySymbol>(SymbolEqualityComparer.Default);
+        var scannedGenericMethods = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var progress = true;
         while (progress)
         {
@@ -213,11 +274,44 @@ internal static class CudaMarkedMethodTranspiler
             ScanPendingConstructors(scannedCtors, context, queue);
             ScanPendingProperties(scannedProps, context, queue);
             AnalyzeClasses(context, queue);
+            DiscoverGenericAndInterfaceCalls(scannedGenericMethods, context, queue);
             progress = queue.Count > 0 ||
                        context.ClassList.Count != beforeClasses ||
                        context.Methods.Count != beforeMethods ||
                        context.ConstructorPlans.Count != beforeCtors ||
                        context.PropertyPlans.Count != beforeProps;
+        }
+        context.GenericMathCatalog = MarkedGenericMathSpecializer.GetCatalog(context);
+    }
+
+    private static void DiscoverGenericAndInterfaceCalls(
+        HashSet<IMethodSymbol> scannedGenericMethods,
+        MarkedContext context,
+        Queue<MarkedMethodPlan> queue)
+    {
+        var snapshot = new List<MarkedMethodPlan>(context.Methods.Count);
+        var known = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        foreach (var pair in context.Methods)
+        {
+            snapshot.Add(pair.Value);
+            known.Add(pair.Key);
+        }
+
+        for (var i = 0; i < snapshot.Count; i++)
+        {
+            var method = snapshot[i];
+            if (!scannedGenericMethods.Add(method.Symbol))
+                continue;
+            MarkedGenericMathSpecializer.DiscoverGenericCallsInMethod(method, context);
+        }
+
+        if (context.Methods.Count == known.Count)
+            return;
+
+        foreach (var pair in context.Methods)
+        {
+            if (known.Add(pair.Key))
+                queue.Enqueue(pair.Value);
         }
     }
 
@@ -279,7 +373,7 @@ internal static class CudaMarkedMethodTranspiler
     {
         foreach (var method in context.Methods.Values)
         {
-            if (!method.IsUnspecializedTemplate)
+            if (!method.IsUnspecializedTemplate && !context.RecursionHelpers.ContainsKey(method.Symbol))
                 CudaMarkedLoopAdapter.Analyze(method, context);
         }
         for (var i = 0; i < context.EmittedSpecializations.Count; i++)
@@ -451,46 +545,191 @@ internal static class CudaMarkedMethodTranspiler
         return name;
     }
 
-    private static void DetectRecursion(MarkedContext context)
+    private static void ValidateYieldIterators(MarkedContext context)
     {
-        var state = new Dictionary<IMethodSymbol, int>(SymbolEqualityComparer.Default);
-        var path = new List<IMethodSymbol>();
         foreach (var method in context.Methods.Values)
+            MarkedYieldInliner.ValidateNoEscapingIterators(method.Syntax, method.Symbol, method.Model, context, method.IsEntryPoint);
+    }
+
+    private static void AnalyzeLambdas(MarkedContext context)
+    {
+        var analysis = MarkedLambdaAnalyzer.Analyze(context);
+        context.LambdaAnalysis = analysis;
+        foreach (var templateSymbol in analysis.UnspecializedDelegateTemplates)
         {
-            if (!method.IsUnspecializedTemplate && state.GetValueOrDefault(method.Symbol) == 0)
-                VisitForCycle(method, context, state, path);
+            if (context.Methods.TryGetValue(templateSymbol, out var templatePlan))
+                templatePlan.IsUnspecializedTemplate = true;
         }
     }
 
-    private static void VisitForCycle(
-        MarkedMethodPlan current,
-        MarkedContext context,
-        Dictionary<IMethodSymbol, int> state,
-        List<IMethodSymbol> path)
+    private static void ValidateRecursionSupport(MarkedContext context)
     {
-        state[current.Symbol] = 1;
-        path.Add(current.Symbol);
-        foreach (var calleeSymbol in current.Callees)
+        var analysis = MarkedRecursionLowerer.Analyze(context);
+        for (var i = 0; i < analysis.RecursiveComponents.Length; i++)
         {
-            if (!context.Methods.TryGetValue(calleeSymbol, out var callee))
-                continue;
-            var calleeState = state.GetValueOrDefault(calleeSymbol);
-            if (calleeState == 1)
+            var component = analysis.RecursiveComponents[i];
+            if (!IsLowerableRecursionComponent(component, context))
+                ReportUnsupportedRecursionCycle(component, context);
+        }
+    }
+
+    private static bool IsLowerableRecursionComponent(
+        MarkedRecursionLowerer.RecursionComponent component,
+        MarkedContext context)
+    {
+        for (var i = 0; i < component.Members.Length; i++)
+        {
+            if (!context.Methods.TryGetValue(component.Members[i], out var plan))
+                return false;
+            if (plan.IsEntryPoint || plan.IsInstanceMember ||
+                plan.ReturnKind is MarkedReturnKind.Sequence or MarkedReturnKind.Tuple)
             {
-                var start = path.IndexOf(calleeSymbol);
-                var cycle = string.Join(" -> ", path.Skip(start).Append(calleeSymbol).Select(static s => s.Name));
-                context.Diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.RecursiveCall,
-                    current.Syntax.Identifier.GetLocation(),
-                    cycle));
+                return false;
             }
-            else if (calleeState == 0)
+            for (var p = 0; p < plan.Parameters.Length; p++)
             {
-                VisitForCycle(callee, context, state, path);
+                if (plan.Parameters[p].Kind != MarkedParamKind.Scalar)
+                    return false;
             }
         }
-        path.RemoveAt(path.Count - 1);
-        state[current.Symbol] = 2;
+        return true;
+    }
+
+    private static void ReportUnsupportedRecursionCycle(
+        MarkedRecursionLowerer.RecursionComponent component,
+        MarkedContext context)
+    {
+        var count = component.Members.Length;
+        if (count == 0)
+            return;
+        var names = new string[count + 1];
+        for (var i = 0; i < count; i++)
+            names[i] = component.Members[i].Name;
+        names[count] = component.Members[0].Name;
+        var cycle = string.Join(" -> ", names);
+        var anchor = context.Methods.TryGetValue(component.Members[0], out var first)
+            ? first.Syntax.Identifier.GetLocation()
+            : Location.None;
+        context.Diagnostics.Add(Diagnostic.Create(CudaDiagnostics.RecursiveCall, anchor, cycle));
+    }
+
+    private static void LowerSupportedRecursion(MarkedContext context)
+    {
+        var analysis = MarkedRecursionLowerer.Analyze(context);
+        if (analysis.RecursiveComponents.Length == 0)
+            return;
+        var addedStackHelper = false;
+        var addedDivHelpers = false;
+        var flagsChanged = false;
+        for (var i = 0; i < analysis.RecursiveComponents.Length; i++)
+        {
+            var component = analysis.RecursiveComponents[i];
+            if (!IsLowerableRecursionComponent(component, context))
+                continue;
+            if (component.IsMutual)
+                LowerMutualRecursionComponent(component, analysis, context, ref addedStackHelper, ref addedDivHelpers, ref flagsChanged);
+            else
+                LowerSelfRecursionComponent(component, analysis, context, ref addedStackHelper, ref addedDivHelpers, ref flagsChanged);
+        }
+        if (flagsChanged)
+            RunCombinedMutabilityStaticAndErrorFixpoint(context);
+    }
+
+    private static void LowerMutualRecursionComponent(
+        MarkedRecursionLowerer.RecursionComponent component,
+        MarkedRecursionLowerer.RecursionAnalysisResult analysis,
+        MarkedContext context,
+        ref bool addedStackHelper,
+        ref bool addedDivHelpers,
+        ref bool flagsChanged)
+    {
+        Func<ITypeSymbol, string> formatType = type => FormatRecursionCudaType(type, context);
+        var dispatched = MarkedRecursionLowerer.LowerMutualComponent(component, context, formatType);
+        ApplyRecursionExtraHelpers(dispatched, context, ref addedStackHelper, ref addedDivHelpers);
+        for (var i = 0; i < component.Members.Length; i++)
+        {
+            var memberSymbol = component.Members[i];
+            if (!context.Methods.TryGetValue(memberSymbol, out var plan))
+                continue;
+            var memberLowered = MarkedRecursionLowerer.LowerMethod(plan, analysis, context, formatType);
+            ApplyRecursionExtraHelpers(memberLowered, context, ref addedStackHelper, ref addedDivHelpers);
+            ApplyRecursionFlagsToMethod(plan, dispatched, context, ref flagsChanged);
+            ApplyRecursionFlagsToMethod(plan, memberLowered, context, ref flagsChanged);
+            context.RecursionHelpers[memberSymbol] = memberLowered.LoweredBody;
+        }
+    }
+
+    private static void LowerSelfRecursionComponent(
+        MarkedRecursionLowerer.RecursionComponent component,
+        MarkedRecursionLowerer.RecursionAnalysisResult analysis,
+        MarkedContext context,
+        ref bool addedStackHelper,
+        ref bool addedDivHelpers,
+        ref bool flagsChanged)
+    {
+        var memberSymbol = component.Members[0];
+        if (!context.Methods.TryGetValue(memberSymbol, out var plan))
+            return;
+        Func<ITypeSymbol, string> formatType = type => FormatRecursionCudaType(type, context);
+        var lowered = MarkedRecursionLowerer.LowerMethod(plan, analysis, context, formatType);
+        ApplyRecursionExtraHelpers(lowered, context, ref addedStackHelper, ref addedDivHelpers);
+        ApplyRecursionFlagsToMethod(plan, lowered, context, ref flagsChanged);
+        context.RecursionHelpers[memberSymbol] = lowered.LoweredBody;
+    }
+
+    private static void ApplyRecursionExtraHelpers(
+        MarkedRecursionLowerer.RecursionLowerResult result,
+        MarkedContext context,
+        ref bool addedStackHelper,
+        ref bool addedDivHelpers)
+    {
+        if (result.UsesStackHelper && !addedStackHelper)
+        {
+            addedStackHelper = true;
+            context.EmittedExtraHelpers.Add(MarkedRecursionLowerer.StackHelper);
+        }
+        if (result.UsesDivHelpers && !addedDivHelpers)
+        {
+            addedDivHelpers = true;
+            context.EmittedExtraHelpers.Add(MarkedRecursionLowerer.DivHelpers);
+        }
+        if (result.FrameStructDefinition.Length > 0)
+            context.EmittedExtraHelpers.Add(result.FrameStructDefinition);
+        if (result.DispatcherDefinition.Length > 0)
+            context.EmittedExtraHelpers.Add(result.DispatcherDefinition);
+        if (result.UsesIntHelpers)
+            context.UsesIntHelpers = true;
+    }
+
+    private static void ApplyRecursionFlagsToMethod(
+        MarkedMethodPlan plan,
+        MarkedRecursionLowerer.RecursionLowerResult result,
+        MarkedContext context,
+        ref bool flagsChanged)
+    {
+        if (result.UsesMemoryArena)
+        {
+            context.UsesMemoryArena = true;
+            if (!plan.UsesMemoryArena)
+            {
+                plan.UsesMemoryArena = true;
+                flagsChanged = true;
+            }
+        }
+        if (result.UsesError && !plan.UsesError)
+        {
+            plan.UsesError = true;
+            flagsChanged = true;
+        }
+    }
+
+    private static string FormatRecursionCudaType(ITypeSymbol type, MarkedContext context)
+    {
+        if (MarkedNumericTypes.TryFormatCudaType(type, elem => FormatRecursionCudaType(elem, context), out var numericCuda))
+            return numericCuda;
+        if (type is INamedTypeSymbol named && context.StructNames.TryGetValue(named, out var structName))
+            return structName;
+        return MarkedRecursionLowerer.DefaultFormatType(type);
     }
 
     private static void ValidateNonEntrySequenceHelpers(MarkedContext context)
@@ -642,8 +881,12 @@ internal static class CudaMarkedMethodTranspiler
     private static void RegisterStructTypesInMethod(MarkedMethodPlan method, MarkedContext context)
     {
         foreach (var param in method.Symbol.Parameters)
+        {
             RegisterStructIfNeeded(param.Type, context);
+            RecordMethodNumericType(param.Type, method, context);
+        }
         RegisterStructIfNeeded(method.Symbol.ReturnType, context);
+        RecordMethodNumericType(method.Symbol.ReturnType, method, context);
     }
 
     private static void RegisterStructIfNeeded(ITypeSymbol? type, MarkedContext context)
@@ -672,20 +915,127 @@ internal static class CudaMarkedMethodTranspiler
             RegisterStructIfNeeded(ptrType.PointedAtType, context);
             return;
         }
-        if (CudaFunctionsMetadata.IsFunctionsNamedType(type) || CudaFunctionsMetadata.IsInFunctionsNamespace(type))
-        {
-            context.RecordFunctionsTypeHeaders(type);
+        if (TryRegisterSpecialRuntimeType(type, context))
             return;
-        }
         if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } named &&
             !IsSystemNamespace(named.ContainingNamespace) &&
             context.StructSet.Add(named))
         {
-            foreach (var field in named.GetMembers().OfType<IFieldSymbol>().Where(static f => !f.IsStatic))
-                RegisterStructIfNeeded(field.Type, context);
+            foreach (var member in named.GetMembers())
+            {
+                if (member is IFieldSymbol { IsStatic: false } field)
+                    RegisterStructIfNeeded(field.Type, context);
+            }
             context.Structs.Add(named);
         }
         RegisterUserType(type, context);
+    }
+
+    private static bool TryRegisterSpecialRuntimeType(ITypeSymbol type, MarkedContext context)
+    {
+        if (CudaFunctionsMetadata.IsFunctionsNamedType(type) || CudaFunctionsMetadata.IsInFunctionsNamespace(type))
+        {
+            context.RecordFunctionsTypeHeaders(type);
+            return true;
+        }
+        if (MarkedStringHelpers.IsStringType(type))
+        {
+            context.UsesStringHelper = true;
+            return true;
+        }
+        if (IsDictionaryType(type) || IsHashSetType(type))
+        {
+            context.UsesDictionaryHelper = true;
+            if (type is INamedTypeSymbol genericCol)
+            {
+                for (var i = 0; i < genericCol.TypeArguments.Length; i++)
+                    RegisterStructIfNeeded(genericCol.TypeArguments[i], context);
+            }
+            return true;
+        }
+        if (MarkedRandomHelper.IsRandomType(type))
+        {
+            context.UsesRandomHelper = true;
+            return true;
+        }
+        if (MarkedNumericTypes.IsSupportedNumericType(type))
+        {
+            RecordContextNumericType(type, context);
+            if (type is INamedTypeSymbol { IsGenericType: true } numericGeneric)
+            {
+                for (var i = 0; i < numericGeneric.TypeArguments.Length; i++)
+                    RegisterStructIfNeeded(numericGeneric.TypeArguments[i], context);
+            }
+            return true;
+        }
+        if (MarkedGenericMathSpecializer.IsUserInterface(type) && type is INamedTypeSymbol userIface)
+        {
+            MarkedGenericMathSpecializer.RegisterUserInterface(userIface, context);
+            return true;
+        }
+        return MarkedLambdaAnalyzer.IsDelegateType(type);
+    }
+
+    private static void RecordContextNumericType(ITypeSymbol? type, MarkedContext context)
+    {
+        switch (MarkedNumericTypes.ClassifyType(type))
+        {
+            case MarkedNumericTypes.NumericTypeKind.Half:
+                context.UsesHalfHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.Int128:
+            case MarkedNumericTypes.NumericTypeKind.UInt128:
+                context.UsesInt128Helper = true;
+                context.UsesInt128ExtendedHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.Decimal:
+                context.UsesDecimalHelper = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.BigInteger:
+                context.UsesMemoryArena = true;
+                break;
+            case MarkedNumericTypes.NumericTypeKind.Vector64:
+            case MarkedNumericTypes.NumericTypeKind.Vector128:
+            case MarkedNumericTypes.NumericTypeKind.Vector256:
+            case MarkedNumericTypes.NumericTypeKind.Vector:
+                if (type is INamedTypeSymbol { TypeArguments.Length: 1 } vec)
+                    RecordContextNumericType(vec.TypeArguments[0], context);
+                break;
+        }
+    }
+
+    private static void RecordMethodNumericType(ITypeSymbol? type, MarkedMethodPlan method, MarkedContext context)
+    {
+        if (type is null)
+            return;
+        if (type is IArrayTypeSymbol array)
+        {
+            RecordMethodNumericType(array.ElementType, method, context);
+            return;
+        }
+        if (IsNullableType(type) && type is INamedTypeSymbol { TypeArguments.Length: 1 } nullable)
+        {
+            RecordMethodNumericType(nullable.TypeArguments[0], method, context);
+            return;
+        }
+        var kind = MarkedNumericTypes.ClassifyType(type);
+        if (kind == MarkedNumericTypes.NumericTypeKind.None)
+            return;
+        RecordContextNumericType(type, context);
+        if (kind == MarkedNumericTypes.NumericTypeKind.Decimal)
+        {
+            method.UsesError = true;
+        }
+        else if (kind == MarkedNumericTypes.NumericTypeKind.BigInteger)
+        {
+            method.UsesMemoryArena = true;
+            method.UsesError = true;
+            context.UsesMemoryArena = true;
+        }
+        else if (type is INamedTypeSymbol { TypeArguments.Length: 1 } vec)
+        {
+            RecordMethodNumericType(vec.TypeArguments[0], method, context);
+        }
     }
 
     private static void InspectNode(
@@ -702,9 +1052,13 @@ internal static class CudaMarkedMethodTranspiler
                 break;
             case IVariableDeclaratorOperation declarator:
                 RegisterStructIfNeeded(declarator.Symbol.Type, context);
+                RecordMethodNumericType(declarator.Symbol.Type, current, context);
                 break;
             case IInvocationOperation invocation:
                 HandleInvocationDiscovery(invocation, current, context, queue);
+                break;
+            case IDelegateCreationOperation { Target: IMethodReferenceOperation methodRef }:
+                DiscoverMethodGroupTarget(methodRef.Method, current, context, queue);
                 break;
             case IFieldReferenceOperation fieldRef when fieldRef.Field.IsStatic:
                 HandleStaticFieldDiscovery(fieldRef, current, context);
@@ -712,17 +1066,14 @@ internal static class CudaMarkedMethodTranspiler
             case IPropertyReferenceOperation propRef when propRef.Property.IsStatic:
                 HandleStaticPropertyDiscovery(propRef, current, context);
                 break;
-            case IPropertyReferenceOperation propRef
-                when IsNullableType(propRef.Instance?.Type) &&
-                     string.Equals(propRef.Property.Name, "Value", StringComparison.Ordinal):
-                current.UsesError = true;
+            case IPropertyReferenceOperation propRef:
+                InspectInstancePropertyReference(propRef, current, context);
                 break;
             case IArrayElementReferenceOperation { Indices.Length: 2 }:
                 current.UsesError = true;
                 break;
-            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } bin
-                when IsIntegralType(bin.Type):
-                current.UsesError = true;
+            case IBinaryOperation bin:
+                InspectBinaryOperation(bin, current, context);
                 break;
             case ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } comp
                 when IsIntegralType(comp.Type):
@@ -738,6 +1089,102 @@ internal static class CudaMarkedMethodTranspiler
         }
     }
 
+    private static void DiscoverMethodGroupTarget(
+        IMethodSymbol target,
+        MarkedMethodPlan current,
+        MarkedContext context,
+        Queue<MarkedMethodPlan> queue)
+    {
+        if (target.IsGenericMethod || target.MethodKind == MethodKind.LocalFunction)
+            return;
+        if (target.DeclaringSyntaxReferences.Length > 0 &&
+            target.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax syntax &&
+            context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
+        {
+            RegisterUserCallee(target, syntax, current, context, queue);
+        }
+    }
+
+    private static void InspectBinaryOperation(IBinaryOperation bin, MarkedMethodPlan current, MarkedContext context)
+    {
+        if (bin.OperatorKind is BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder && IsIntegralType(bin.Type))
+            current.UsesError = true;
+        if (bin.OperatorKind == BinaryOperatorKind.Add && MarkedStringHelpers.IsStringType(bin.Type))
+        {
+            context.UsesStringHelper = true;
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesMemoryArena = true;
+        }
+        if (MarkedNumericTypes.IsSupportedNumericType(bin.Type) ||
+            MarkedNumericTypes.IsSupportedNumericType(bin.LeftOperand.Type))
+        {
+            RecordMethodNumericType(bin.Type, current, context);
+            RecordMethodNumericType(bin.LeftOperand.Type, current, context);
+        }
+        if (bin.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals &&
+            bin.LeftOperand.Type is INamedTypeSymbol recType &&
+            recType.IsRecord &&
+            IsUserObjectType(recType))
+        {
+            RegisterUserType(recType, context);
+            context.RecordEqualityTypes.Add(recType);
+        }
+    }
+
+    private static void InspectInstancePropertyReference(
+        IPropertyReferenceOperation propRef,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        var instanceType = propRef.Instance?.Type;
+        if (IsNullableType(instanceType) && string.Equals(propRef.Property.Name, "Value", StringComparison.Ordinal))
+        {
+            current.UsesError = true;
+            return;
+        }
+        if (MarkedStringHelpers.IsStringType(instanceType))
+        {
+            context.UsesStringHelper = true;
+            current.UsesError = true;
+            return;
+        }
+        if (IsDictionaryType(instanceType) || IsHashSetType(instanceType))
+        {
+            context.UsesDictionaryHelper = true;
+            if (propRef.Property.IsIndexer)
+            {
+                current.UsesError = true;
+                if (IsWrittenTarget(propRef))
+                {
+                    current.UsesMemoryArena = true;
+                    context.UsesMemoryArena = true;
+                }
+            }
+            return;
+        }
+        if (MarkedNumericTypes.IsSupportedNumericType(propRef.Property.ContainingType))
+        {
+            RecordMethodNumericType(propRef.Property.ContainingType, current, context);
+            return;
+        }
+        if (MarkedGenericMathSpecializer.IsUserInterface(propRef.Property.ContainingType) &&
+            propRef.Property.ContainingType is INamedTypeSymbol userIface)
+        {
+            MarkedGenericMathSpecializer.RegisterUserInterface(userIface, context);
+            current.UsesError = true;
+            return;
+        }
+        if (CudaFunctionsMetadata.IsInFunctionsNamespace(propRef.Property.ContainingType))
+        {
+            context.RecordFunctionsTypeHeaders(propRef.Property.ContainingType);
+            context.RecordFunctionsTypeHeaders(propRef.Property.Type);
+            return;
+        }
+        if (IsUserObjectType(propRef.Property.ContainingType))
+            HandleInstancePropertyDiscovery(propRef, current, context);
+    }
+
     private static void InspectObjectAndTypeNode(IOperation node, MarkedMethodPlan current, MarkedContext context)
     {
         switch (node)
@@ -750,18 +1197,12 @@ internal static class CudaMarkedMethodTranspiler
                 current.UsesError = true;
                 context.UsesMemoryArena = true;
                 break;
-            case IConversionOperation conv when conv.OperatorMethod is { } opMethod && CudaFunctionsMetadata.IsBuiltInConversion(opMethod):
-                context.RecordFunctionsTypeHeaders(conv.Type);
-                context.RecordFunctionsTypeHeaders(opMethod.ContainingType);
+            case IConversionOperation conv:
+                InspectConversionOperation(conv, current, context);
                 break;
-            case IPropertyReferenceOperation propRef
-                when !propRef.Property.IsStatic && CudaFunctionsMetadata.IsInFunctionsNamespace(propRef.Property.ContainingType):
-                context.RecordFunctionsTypeHeaders(propRef.Property.ContainingType);
-                context.RecordFunctionsTypeHeaders(propRef.Property.Type);
-                break;
-            case IPropertyReferenceOperation propRef
-                when !propRef.Property.IsStatic && IsUserObjectType(propRef.Property.ContainingType):
-                HandleInstancePropertyDiscovery(propRef, current, context);
+            case IUnaryOperation unary:
+                RecordMethodNumericType(unary.Type, current, context);
+                RecordMethodNumericType(unary.Operand.Type, current, context);
                 break;
             case IWithOperation withOp:
                 RegisterUserType(withOp.Type, context);
@@ -769,12 +1210,18 @@ internal static class CudaMarkedMethodTranspiler
             case IIsTypeOperation isTypeOp:
                 RegisterUserType(isTypeOp.TypeOperand, context);
                 break;
-            case IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals } eqBin
-                when eqBin.LeftOperand.Type is INamedTypeSymbol recType && recType.IsRecord && IsUserObjectType(recType):
-                RegisterUserType(recType, context);
-                context.RecordEqualityTypes.Add(recType);
-                break;
         }
+    }
+
+    private static void InspectConversionOperation(IConversionOperation conv, MarkedMethodPlan current, MarkedContext context)
+    {
+        if (conv.OperatorMethod is { } opMethod && CudaFunctionsMetadata.IsBuiltInConversion(opMethod))
+        {
+            context.RecordFunctionsTypeHeaders(conv.Type);
+            context.RecordFunctionsTypeHeaders(opMethod.ContainingType);
+        }
+        RecordMethodNumericType(conv.Type, current, context);
+        RecordMethodNumericType(conv.Operand.Type, current, context);
     }
 
     private static bool IsEntryPointReturnArrayInitializer(IArrayCreationOperation arrayCreate, MarkedMethodPlan current)
@@ -832,21 +1279,8 @@ internal static class CudaMarkedMethodTranspiler
             current.UsesError = true;
             return;
         }
-        if (IsListType(type))
-        {
-            current.UsesListHelper = true;
-            current.UsesMemoryArena = true;
-            current.UsesError = true;
-            context.UsesListHelper = true;
-            context.UsesMemoryArena = true;
+        if (TryHandleSupportedRuntimeObjectCreation(type, creation.Constructor, current, context))
             return;
-        }
-        if (IsNullableType(type))
-        {
-            current.UsesNullable = true;
-            context.UsesNullable = true;
-            return;
-        }
         if (CudaFunctionsMetadata.IsFunctionsNamedType(type) ||
             (creation.Constructor is { } fnCtor && CudaFunctionsMetadata.IsFunctionsNamedType(fnCtor.ContainingType)))
         {
@@ -874,6 +1308,53 @@ internal static class CudaMarkedMethodTranspiler
             CudaDiagnostics.ManagedAllocation,
             creation.Syntax.GetLocation(),
             $"new {type.ToDisplayString()}()"));
+    }
+
+    private static bool TryHandleSupportedRuntimeObjectCreation(
+        ITypeSymbol type,
+        IMethodSymbol? constructor,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        if (IsListType(type))
+        {
+            current.UsesListHelper = true;
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesListHelper = true;
+            context.UsesMemoryArena = true;
+            return true;
+        }
+        if (IsSupportedDictionaryOrHashSetCreation(type, constructor))
+        {
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesMemoryArena = true;
+            context.UsesDictionaryHelper = true;
+            RegisterStructIfNeeded(type, context);
+            return true;
+        }
+        if (MarkedRandomHelper.IsRandomType(type) &&
+            MarkedRandomHelper.IsSeededRandomConstructor(constructor))
+        {
+            context.UsesRandomHelper = true;
+            current.UsesError = true;
+            return true;
+        }
+        if (MarkedNumericTypes.IsSupportedNumericType(type))
+        {
+            RecordMethodNumericType(type, current, context);
+            return true;
+        }
+        if (MarkedLambdaAnalyzer.IsDelegateType(type))
+            return true;
+        if (IsNullableType(type))
+        {
+            current.UsesNullable = true;
+            context.UsesNullable = true;
+            return true;
+        }
+        return false;
     }
 
     private static void PropagateHeapAllocationFlags(MarkedContext context)
@@ -1109,7 +1590,9 @@ internal static class CudaMarkedMethodTranspiler
         if (node is BaseObjectCreationExpressionSyntax create)
         {
             var ct = model.GetTypeInfo(create).Type;
-            if (IsHeapClass(ct, context) || IsListType(ct))
+            if (IsHeapClass(ct, context) || IsListType(ct) ||
+                IsDictionaryType(ct) || IsHashSetType(ct) ||
+                MarkedNumericTypes.RequiresMemoryArena(ct))
             {
                 needArena = true;
                 needError = true;
@@ -1189,6 +1672,23 @@ internal static class CudaMarkedMethodTranspiler
         type is INamedTypeSymbol { Name: "List", TypeArguments.Length: 1 } list &&
         string.Equals(list.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal);
 
+    internal static bool IsDictionaryType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Name: "Dictionary", TypeArguments.Length: 2 } dict &&
+        string.Equals(dict.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal);
+
+    internal static bool IsHashSetType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Name: "HashSet", TypeArguments.Length: 1 } set &&
+        string.Equals(set.ContainingNamespace?.ToDisplayString(), "System.Collections.Generic", StringComparison.Ordinal);
+
+    private static bool IsSupportedDictionaryOrHashSetCreation(ITypeSymbol type, IMethodSymbol? ctor)
+    {
+        if (!IsDictionaryType(type) && !IsHashSetType(type))
+            return false;
+        if (ctor is null || ctor.Parameters.Length == 0)
+            return true;
+        return ctor.Parameters.Length == 1 && ctor.Parameters[0].Type.SpecialType == SpecialType.System_Int32;
+    }
+
     private static void HandleInvocationDiscovery(
         IInvocationOperation invocation,
         MarkedMethodPlan current,
@@ -1207,6 +1707,8 @@ internal static class CudaMarkedMethodTranspiler
             IsSupportedFunctionsCallKind(callPlan.Kind))
         {
             context.RecordFunctionsCallHeaders(method, callPlan.Name);
+            if (callPlan.Kind == CudaCallKind.FunctionsFloatFtz)
+                context.FloatFtzHelpers.Add(callPlan.Name);
             return;
         }
         if (CudaFunctionsMetadata.IsBuiltInConversion(method))
@@ -1215,6 +1717,8 @@ internal static class CudaMarkedMethodTranspiler
             context.RecordFunctionsTypeHeaders(method.ReturnType);
             return;
         }
+        if (TryHandleSpecialInvocationDiscovery(invocation, method, current, context, queue))
+            return;
         if (IsSupportedIntrinsic(method))
         {
             RecordIntrinsicUsage(method, current, context);
@@ -1234,6 +1738,222 @@ internal static class CudaMarkedMethodTranspiler
             "it has no C# source available to translate",
             "Call it before the marked method and pass the result as a parameter");
     }
+
+    private static bool TryHandleSpecialInvocationDiscovery(
+        IInvocationOperation invocation,
+        IMethodSymbol method,
+        MarkedMethodPlan current,
+        MarkedContext context,
+        Queue<MarkedMethodPlan> queue)
+    {
+        if (method.MethodKind == MethodKind.DelegateInvoke && MarkedLambdaAnalyzer.IsDelegateType(method.ContainingType))
+            return true;
+        if (method.MethodKind == MethodKind.LocalFunction && HasInCompilationSyntax(method, context))
+            return true;
+        if (MarkedStringHelpers.IsStringType(method.ContainingType))
+            return TryHandleStringInvocationDiscovery(invocation, current, context);
+        if (MarkedLinqLowerer.IsLinqEnumerableMethod(method))
+        {
+            HandleLinqInvocationDiscovery(invocation, method, current, context);
+            return true;
+        }
+        if (TryHandleGenericOrInterfaceInvocationDiscovery(invocation, method, current, context, queue))
+            return true;
+        return TryHandleBclCatalogInvocation(method, current, context);
+    }
+
+    private static bool TryHandleStringInvocationDiscovery(
+        IInvocationOperation invocation,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        if (MarkedStringHelpers.TryRefuseUnsupportedStringCall(invocation, current.Symbol, context))
+            return true;
+        if (!MarkedStringHelpers.TryClassifyStringCall(invocation, current.Symbol, context, out var strOp))
+            return false;
+        context.UsesStringHelper = true;
+        current.UsesError = true;
+        if (MarkedStringHelpers.RequiresMemoryArena(strOp))
+        {
+            current.UsesMemoryArena = true;
+            context.UsesMemoryArena = true;
+        }
+        return true;
+    }
+
+    private static void HandleLinqInvocationDiscovery(
+        IInvocationOperation invocation,
+        IMethodSymbol method,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        if (MarkedLinqLowerer.IsRefusedSetOrDictionaryOperator(method.Name))
+        {
+            context.RefuseMethod(
+                method,
+                current.Symbol,
+                invocation.Syntax.GetLocation(),
+                $"LINQ operator '{method.Name}' requires set/dictionary hashing and is not supported",
+                "Rewrite this LINQ operator with an explicit loop");
+            return;
+        }
+        if (!IsSupportedLinqMethod(method.Name))
+        {
+            context.RefuseMethod(
+                method,
+                current.Symbol,
+                invocation.Syntax.GetLocation(),
+                $"LINQ operator '{method.Name}' is not supported",
+                "Rewrite this LINQ operator with an explicit loop");
+            return;
+        }
+        RecordLinqMethodFlags(method.Name, current, context);
+    }
+
+    private static bool IsSupportedLinqMethod(string name) => name is
+        "Where" or "Select" or "Take" or "Skip" or "Reverse" or "Zip" or "SelectMany" or "Range" or
+        "Sum" or "Average" or "Count" or "LongCount" or "Any" or "All" or
+        "First" or "FirstOrDefault" or "Last" or "LastOrDefault" or
+        "Min" or "Max" or "Aggregate" or "ToArray" or "ToList";
+
+    private static void RecordLinqMethodFlags(string name, MarkedMethodPlan current, MarkedContext context)
+    {
+        if (string.Equals(name, "ToArray", StringComparison.Ordinal))
+        {
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesMemoryArena = true;
+        }
+        else if (string.Equals(name, "ToList", StringComparison.Ordinal))
+        {
+            current.UsesListHelper = true;
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesListHelper = true;
+            context.UsesMemoryArena = true;
+        }
+        else if (name is "Sum" or "Average" or "First" or "Last" or "Min" or "Max" or
+                 "Range" or "Take" or "Skip" or "Reverse" or "Zip" or "Aggregate")
+        {
+            current.UsesError = true;
+        }
+    }
+
+    private static bool TryHandleGenericOrInterfaceInvocationDiscovery(
+        IInvocationOperation invocation,
+        IMethodSymbol method,
+        MarkedMethodPlan current,
+        MarkedContext context,
+        Queue<MarkedMethodPlan> queue)
+    {
+        if (MarkedGenericMathSpecializer.IsSupportedGenericMathInterface(method.ContainingType) ||
+            method.ContainingType is ITypeParameterSymbol)
+        {
+            if (MarkedGenericMathSpecializer.IsNonExactGenericMathMethod(method))
+            {
+                context.RefuseMethod(
+                    method,
+                    current.Symbol,
+                    invocation.Syntax.GetLocation(),
+                    $"generic math '{method.ContainingType?.Name}.{method.Name}' has no bit-exact CUDA equivalent",
+                    "Use Supprocom.CSharp2CUDA.Functions or [CudaExternal] where CUDA rounding is intended");
+            }
+            return true;
+        }
+        if (!method.IsStatic &&
+            MarkedGenericMathSpecializer.IsUserInterface(method.ContainingType) &&
+            method.ContainingType is INamedTypeSymbol userIface)
+        {
+            HandleUserInterfaceInvocationDiscovery(userIface, method, current, context, queue);
+            return true;
+        }
+        if (method.IsGenericMethod && HasInCompilationMethodSyntax(method.OriginalDefinition, context))
+        {
+            HandleGenericUserCalleeDiscovery(invocation, method, current, context);
+            return true;
+        }
+        return false;
+    }
+
+    private static void HandleUserInterfaceInvocationDiscovery(
+        INamedTypeSymbol userIface,
+        IMethodSymbol ifaceMethod,
+        MarkedMethodPlan current,
+        MarkedContext context,
+        Queue<MarkedMethodPlan> queue)
+    {
+        var dispatch = MarkedGenericMathSpecializer.RegisterUserInterface(userIface, context);
+        current.UsesError = true;
+        for (var i = 0; i < dispatch.Implementers.Length; i++)
+        {
+            if (dispatch.Implementers[i].NeedsHeapBox)
+            {
+                current.UsesMemoryArena = true;
+                context.UsesMemoryArena = true;
+                break;
+            }
+        }
+        var known = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        foreach (var key in context.Methods.Keys)
+            known.Add(key);
+        MarkedGenericMathSpecializer.EnsureInterfaceMethodImplementationsRegistered(userIface, ifaceMethod, context);
+        if (context.Methods.Count == known.Count)
+            return;
+        foreach (var pair in context.Methods)
+        {
+            if (known.Add(pair.Key))
+                queue.Enqueue(pair.Value);
+        }
+    }
+
+    private static void HandleGenericUserCalleeDiscovery(
+        IInvocationOperation invocation,
+        IMethodSymbol method,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        if (!MarkedGenericMathSpecializer.AreAllConstraintsSupported(method))
+        {
+            context.RefuseMethod(
+                method,
+                current.Symbol,
+                invocation.Syntax.GetLocation(),
+                "generic method has an unsupported type constraint",
+                "Use numeric generic math interfaces or user-defined interfaces as constraints");
+            return;
+        }
+        MarkedGenericMathSpecializer.RegisterClosedGenericMethod(method, context);
+    }
+
+    private static bool TryHandleBclCatalogInvocation(IMethodSymbol method, MarkedMethodPlan current, MarkedContext context)
+    {
+        if (!BclSourceCatalog.TryResolve(method, out var bclEntry) ||
+            bclEntry.ResolutionKind is not (BclSourceCatalog.BclResolutionKind.ExactCudaHelper or BclSourceCatalog.BclResolutionKind.TranspiledBclHelper))
+        {
+            return false;
+        }
+        if (bclEntry.UsesError)
+            current.UsesError = true;
+        if (bclEntry.RequiresMemoryArena)
+        {
+            current.UsesMemoryArena = true;
+            context.UsesMemoryArena = true;
+        }
+        return true;
+    }
+
+    private static bool HasInCompilationSyntax(IMethodSymbol method, MarkedContext context)
+    {
+        if (method.DeclaringSyntaxReferences.Length == 0)
+            return false;
+        var tree = method.DeclaringSyntaxReferences[0].SyntaxTree;
+        return context.Compilation.ContainsSyntaxTree(tree);
+    }
+
+    private static bool HasInCompilationMethodSyntax(IMethodSymbol method, MarkedContext context) =>
+        method.DeclaringSyntaxReferences.Length > 0 &&
+        method.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax syntax &&
+        context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree);
 
     private static bool TryRefuseKnownUnsupportedMethod(
         IInvocationOperation invocation,
@@ -1283,6 +2003,7 @@ internal static class CudaMarkedMethodTranspiler
 
     private static bool IsSupportedFunctionsCallKind(CudaCallKind kind) => kind is
         CudaCallKind.FunctionsCall or
+        CudaCallKind.FunctionsFloatFtz or
         CudaCallKind.FunctionsShared or
         CudaCallKind.FunctionsSharedArray or
         CudaCallKind.FunctionsSharedDynamic or
@@ -1296,8 +2017,41 @@ internal static class CudaMarkedMethodTranspiler
     {
         if (IsErrorThrowingIntrinsic(method))
             current.UsesError = true;
-        if (!IsListType(method.ContainingType))
+        if (IsListType(method.ContainingType))
+        {
+            RecordListIntrinsicUsage(method, current, context);
             return;
+        }
+        if (IsDictionaryType(method.ContainingType) || IsHashSetType(method.ContainingType))
+        {
+            RecordDictionaryOrHashSetIntrinsicUsage(method, current, context);
+            return;
+        }
+        if (MarkedRandomHelper.IsRandomType(method.ContainingType))
+        {
+            context.UsesRandomHelper = true;
+            current.UsesError = true;
+            return;
+        }
+        if (IsSpanType(method.ContainingType) && string.Equals(method.Name, "ToArray", StringComparison.Ordinal))
+        {
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesMemoryArena = true;
+            return;
+        }
+        if (string.Equals(method.ContainingType?.ToDisplayString(), "System.BitConverter", StringComparison.Ordinal) &&
+            method.Name.Contains("Half", StringComparison.Ordinal))
+        {
+            context.UsesHalfHelper = true;
+            return;
+        }
+        RecordMethodNumericType(method.ContainingType, current, context);
+        RecordMethodNumericType(method.ReturnType, current, context);
+    }
+
+    private static void RecordListIntrinsicUsage(IMethodSymbol method, MarkedMethodPlan current, MarkedContext context)
+    {
         if (string.Equals(method.Name, "Add", StringComparison.Ordinal))
         {
             current.UsesListHelper = true;
@@ -1313,6 +2067,17 @@ internal static class CudaMarkedMethodTranspiler
         else if (method.Name is "Contains" or "IndexOf")
         {
             context.UsesListSearchHelpers = true;
+        }
+    }
+
+    private static void RecordDictionaryOrHashSetIntrinsicUsage(IMethodSymbol method, MarkedMethodPlan current, MarkedContext context)
+    {
+        context.UsesDictionaryHelper = true;
+        if (method.Name is "Add" or "TryAdd")
+        {
+            current.UsesMemoryArena = true;
+            current.UsesError = true;
+            context.UsesMemoryArena = true;
         }
     }
 
@@ -1362,6 +2127,17 @@ internal static class CudaMarkedMethodTranspiler
         }
         if (field.HasConstantValue)
             return;
+        if (MarkedStringHelpers.IsStringType(field.ContainingType) &&
+            string.Equals(field.Name, "Empty", StringComparison.Ordinal))
+        {
+            context.UsesStringHelper = true;
+            return;
+        }
+        if (MarkedNumericTypes.IsSupportedNumericType(field.ContainingType))
+        {
+            RecordMethodNumericType(field.ContainingType, current, context);
+            return;
+        }
         if (IsObjectType(field.Type) && IsLockOperand(fieldRef))
         {
             context.LockOnlyObjects.Add(field);
@@ -1453,13 +2229,8 @@ internal static class CudaMarkedMethodTranspiler
         MarkedContext context)
     {
         var property = propRef.Property;
-        if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(property, out var propName))
-        {
-            context.RecordFunctionsTypeHeaders(property.ContainingType);
-            context.RecordFunctionsTypeHeaders(property.Type);
-            context.RecordFunctionsHeadersForTypeName(propName);
+        if (TryHandleSpecialStaticProperty(propRef, property, current, context))
             return;
-        }
         if (property.Type is not INamedTypeSymbol { Name: "ReadOnlySpan", TypeArguments.Length: 1 } spanType)
             return;
         if (context.Statics.ContainsKey(property))
@@ -1498,6 +2269,33 @@ internal static class CudaMarkedMethodTranspiler
             [],
             $"{property.ContainingType?.Name}.{property.Name}");
         current.UsedStaticSymbols.Add(property);
+    }
+
+    private static bool TryHandleSpecialStaticProperty(
+        IPropertyReferenceOperation propRef,
+        IPropertySymbol property,
+        MarkedMethodPlan current,
+        MarkedContext context)
+    {
+        if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(property, out var propName))
+        {
+            context.RecordFunctionsTypeHeaders(property.ContainingType);
+            context.RecordFunctionsTypeHeaders(property.Type);
+            context.RecordFunctionsHeadersForTypeName(propName);
+            return true;
+        }
+        if (MarkedRandomHelper.IsSharedRandomProperty(property))
+        {
+            MarkedRandomHelper.RefuseSharedRandom(property, current.Symbol, propRef.Syntax.GetLocation(), context);
+            return true;
+        }
+        if (MarkedNumericTypes.TryTranslateVectorStaticProperty(property, out _) ||
+            MarkedNumericTypes.IsSupportedNumericType(property.ContainingType))
+        {
+            RecordMethodNumericType(property.ContainingType, current, context);
+            return true;
+        }
+        return BclSourceCatalog.TryFoldHardwareAccelerationQuery(property, out _);
     }
 
     private static bool TryExtractLiteralElements(
@@ -1730,9 +2528,21 @@ internal static class CudaMarkedMethodTranspiler
                     break;
                 case IInvocationOperation invocation
                     when invocation.TargetMethod.ContainingType?.SpecialType == SpecialType.System_Array &&
-                         invocation.TargetMethod.Name is "Fill" or "Clear" &&
+                         invocation.TargetMethod.Name is "Fill" or "Clear" or "Sort" or "Reverse" &&
                          invocation.Arguments.Length >= 1:
                     MarkWrittenParam(invocation.Arguments[0].Value, written);
+                    break;
+                case IInvocationOperation invocation
+                    when MarkedRandomHelper.IsRandomType(invocation.TargetMethod.ContainingType) &&
+                         string.Equals(invocation.TargetMethod.Name, "NextBytes", StringComparison.Ordinal) &&
+                         invocation.Arguments.Length >= 1:
+                    MarkWrittenParam(invocation.Arguments[0].Value, written);
+                    break;
+                case IInvocationOperation invocation
+                    when IsSpanType(invocation.TargetMethod.ContainingType) &&
+                         invocation.TargetMethod.Name is "Fill" or "Clear" &&
+                         invocation.Instance is IParameterReferenceOperation spanParam:
+                    written.Add(spanParam.Parameter);
                     break;
                 case IInvocationOperation invocation
                     when string.Equals(invocation.TargetMethod.ContainingType?.ToDisplayString(), "System.Threading.Interlocked", StringComparison.Ordinal) &&
@@ -1799,15 +2609,76 @@ internal static class CudaMarkedMethodTranspiler
 
     internal static bool IsSupportedIntrinsic(IMethodSymbol method)
     {
-        if (MarkedContext.IsExactMathMethod(method) || MarkedContext.IsExactMinMaxMethod(method))
+        if (MarkedContext.IsExactMathMethod(method) || MarkedContext.IsExactMinMaxMethod(method) || IsSupportedExactMathIntrinsic(method))
             return true;
         if (method.ContainingType?.SpecialType is SpecialType.System_Double or SpecialType.System_Single)
-        {
-            return method.Name is "IsNaN" or "IsInfinity" or "IsFinite" or "IsPositiveInfinity" or
-                "IsNegativeInfinity" or "IsNegative" or "IsNormal" or "IsSubnormal";
-        }
+            return IsSupportedFloatingPointMethod(method.Name);
         if (method.ContainingType?.SpecialType == SpecialType.System_Array)
-            return method.Name is "Fill" or "Clear" or "GetLength";
+            return IsSupportedArrayMethod(method.Name);
+        if (IsSupportedCompareToMethod(method) || IsSupportedNumericTypeMethod(method))
+            return true;
+        return IsSupportedBclOrCollectionIntrinsic(method);
+    }
+
+    private static bool IsSupportedExactMathIntrinsic(IMethodSymbol method)
+    {
+        var typeName = method.ContainingType?.ToDisplayString();
+        if (typeName is not ("System.Math" or "System.MathF"))
+            return false;
+        return method.Name is "Abs" or "Clamp" or "Sign" or "Truncate" or "Round" or "CopySign" or
+            "Min" or "Max" or "DivRem" or "BigMul" or "BitIncrement" or "BitDecrement" or
+            "ScaleB" or "ILogB" or "MaxMagnitude" or "MinMagnitude";
+    }
+
+    private static bool IsSupportedFloatingPointMethod(string name) => name is
+        "IsNaN" or "IsInfinity" or "IsFinite" or "IsPositiveInfinity" or
+        "IsNegativeInfinity" or "IsNegative" or "IsNormal" or "IsSubnormal" or
+        "CopySign" or "ScaleB" or "BitIncrement" or "BitDecrement" or "ILogB" or
+        "FusedMultiplyAdd" or "MaxMagnitude" or "MinMagnitude";
+
+    private static bool IsSupportedArrayMethod(string name) => name is
+        "Fill" or "Clear" or "GetLength" or "Sort" or "BinarySearch" or "Reverse" or
+        "IndexOf" or "LastIndexOf" or "Copy" or "Resize" or "Exists" or "FindIndex";
+
+    private static bool IsSupportedCompareToMethod(IMethodSymbol method)
+    {
+        if (method.IsStatic || !string.Equals(method.Name, "CompareTo", StringComparison.Ordinal))
+            return false;
+        var owner = method.ContainingType;
+        if (owner is null)
+            return false;
+        if (IsIntegralType(owner) || owner.SpecialType is SpecialType.System_Boolean or SpecialType.System_Single or SpecialType.System_Double)
+            return true;
+        return MarkedNumericTypes.ClassifyType(owner) is MarkedNumericTypes.NumericTypeKind.Half or
+            MarkedNumericTypes.NumericTypeKind.Int128 or MarkedNumericTypes.NumericTypeKind.UInt128 or
+            MarkedNumericTypes.NumericTypeKind.Decimal or MarkedNumericTypes.NumericTypeKind.BigInteger;
+    }
+
+    private static bool IsSupportedNumericTypeMethod(IMethodSymbol method)
+    {
+        var owner = method.ContainingType;
+        if (owner is null)
+            return false;
+        var ownerName = owner.ConstructedFrom.ToDisplayString();
+        if (ownerName is "System.Numerics.Vector" or "System.Runtime.Intrinsics.Vector64" or
+            "System.Runtime.Intrinsics.Vector128" or "System.Runtime.Intrinsics.Vector256")
+        {
+            return method.Name is "Create" or "Add" or "Subtract" or "Multiply" or "Divide" or
+                "Min" or "Max" or "Abs" or "Sqrt" or "Sum" or "Dot" or "GetElement" or "WithElement";
+        }
+        if (!MarkedNumericTypes.IsSupportedNumericType(owner))
+            return false;
+        return method.Name is "Floor" or "Ceiling" or "Truncate" or "Negate" or "Round" or "Compare" or "Equals" or
+            "Conjugate" or "Abs" or "GreatestCommonDivisor" or "Add" or "Subtract" or "Multiply" or "Divide" or
+            "Remainder" or "Min" or "Max" or "Clamp" or "Sign" or "CopySign" or "Sqrt" or "DivRem" or
+            "IsNaN" or "IsInfinity" or "IsFinite" or "IsPositiveInfinity" or "IsNegativeInfinity" or
+            "IsNegative" or "IsNormal" or "IsSubnormal" or "LeadingZeroCount" or "TrailingZeroCount" or
+            "PopCount" or "RotateLeft" or "RotateRight" or "CreateChecked" or "CreateTruncating" or
+            "CreateSaturating" or "GetElement" or "WithElement";
+    }
+
+    private static bool IsSupportedBclOrCollectionIntrinsic(IMethodSymbol method)
+    {
         var typeName = method.ContainingType?.ToDisplayString();
         return typeName switch
         {
@@ -1819,20 +2690,70 @@ internal static class CudaMarkedMethodTranspiler
                     "ThrowIfGreaterThanOrEqual" or "ThrowIfLessThan" or "ThrowIfLessThanOrEqual",
             "System.Threading.Interlocked" =>
                 method.Name is "Increment" or "Decrement" or "Add",
-            _ when IsNullableType(method.ContainingType) &&
-                   string.Equals(method.Name, "GetValueOrDefault", StringComparison.Ordinal) => true,
-            _ when IsListType(method.ContainingType) &&
-                   method.Name is "Add" or "Clear" or "Contains" or "IndexOf" or "ToArray" => true,
-            _ => false
+            "System.Threading.Volatile" =>
+                method.Name is "Read" or "Write",
+            "System.Numerics.BitOperations" =>
+                method.Name is "PopCount" or "LeadingZeroCount" or "TrailingZeroCount" or
+                    "RotateLeft" or "RotateRight" or "Log2" or "IsPow2" or "RoundUpToPowerOf2",
+            "System.BitConverter" =>
+                method.Name is "SingleToInt32Bits" or "Int32BitsToSingle" or
+                    "SingleToUInt32Bits" or "UInt32BitsToSingle" or
+                    "DoubleToInt64Bits" or "Int64BitsToDouble" or
+                    "DoubleToUInt64Bits" or "UInt64BitsToDouble" or
+                    "HalfToInt16Bits" or "Int16BitsToHalf" or
+                    "HalfToUInt16Bits" or "UInt16BitsToHalf",
+            "System.MemoryExtensions" =>
+                method.Name is "AsSpan" or "Clear" or "Fill" or "CopyTo" or "TryCopyTo" or
+                    "IndexOf" or "Contains" or "SequenceEqual",
+            "System.Runtime.InteropServices.CollectionsMarshal" =>
+                string.Equals(method.Name, "AsSpan", StringComparison.Ordinal),
+            _ => IsSupportedGenericCollectionOrRandomIntrinsic(method)
         };
     }
 
+    private static bool IsSupportedGenericCollectionOrRandomIntrinsic(IMethodSymbol method)
+    {
+        var owner = method.ContainingType;
+        if (IsNullableType(owner))
+            return string.Equals(method.Name, "GetValueOrDefault", StringComparison.Ordinal);
+        if (IsListType(owner))
+            return method.Name is "Add" or "Clear" or "Contains" or "IndexOf" or "ToArray";
+        if (IsDictionaryType(owner))
+            return method.Name is "Add" or "TryAdd" or "TryGetValue" or "ContainsKey" or "Remove" or "Clear";
+        if (IsHashSetType(owner))
+            return method.Name is "Add" or "Contains" or "Remove" or "Clear";
+        if (MarkedRandomHelper.IsRandomType(owner))
+            return method.Name is "Next" or "NextDouble" or "NextSingle" or "NextInt64" or "NextBytes";
+        if (IsSpanType(owner))
+            return method.Name is "Slice" or "Clear" or "Fill" or "CopyTo" or "TryCopyTo" or "ToArray";
+        return false;
+    }
+
+    private static bool IsSpanType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeArguments.Length: 1 } named &&
+        string.Equals(named.ContainingNamespace?.ToDisplayString(), "System", StringComparison.Ordinal) &&
+        named.Name is "Span" or "ReadOnlySpan";
+
     private static bool IsErrorThrowingIntrinsic(IMethodSymbol method)
     {
-        if (method.ContainingType?.SpecialType == SpecialType.System_Array && method.Name is "Fill" or "Clear")
+        if (method.ContainingType?.SpecialType == SpecialType.System_Array &&
+            method.Name is "Fill" or "Clear" or "Sort" or "BinarySearch" or "Reverse" or "Copy" or "Resize")
+        {
             return true;
+        }
         var typeName = method.ContainingType?.ToDisplayString();
-        return typeName is "System.ArgumentNullException" or "System.ArgumentOutOfRangeException";
+        if (typeName is "System.ArgumentNullException" or "System.ArgumentOutOfRangeException")
+            return true;
+        if (typeName is "System.Math" or "System.MathF")
+        {
+            return method.Name is "Clamp" or "DivRem" or "Sign" or "Abs" &&
+                (method.Name is "Clamp" or "DivRem" ||
+                 (method.Parameters.Length > 0 &&
+                  (string.Equals(method.Name, "Abs", StringComparison.Ordinal)
+                      ? method.Parameters[0].Type.SpecialType is SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_Int32 or SpecialType.System_Int64
+                      : method.Parameters[0].Type.SpecialType is SpecialType.System_Single or SpecialType.System_Double)));
+        }
+        return IsSpanType(method.ContainingType) && method.Name is "Slice" or "CopyTo";
     }
 
     internal static bool IsIntegralType(ITypeSymbol? type) =>
