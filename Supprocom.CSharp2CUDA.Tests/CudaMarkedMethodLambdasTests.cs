@@ -804,7 +804,7 @@ public sealed class CudaMarkedMethodLambdasTests
         Assert.Empty(compileErrors);
 
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var context = new MarkedContext(compilation, new CudaTranspilationOptions { NewLine = "\n" }, diagnostics);
+        var context = new MarkedContext(compilation, new CudaTranspilationOptions(), diagnostics);
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
         var attrSymbol = compilation.GetTypeByMetadataName("Supprocom.CSharp2CUDA.TranspileToCUDAAttribute");

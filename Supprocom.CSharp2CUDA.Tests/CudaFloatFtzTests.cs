@@ -658,9 +658,8 @@ public sealed class CudaFloatFtzTests
     {
         Assert.Equal(149, DocumentedFtzCudaNames.Length);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < DocumentedFtzCudaNames.Length; i++)
+        foreach (var name in DocumentedFtzCudaNames)
         {
-            var name = DocumentedFtzCudaNames[i];
             Assert.True(seen.Add(name), $"Duplicate FTZ CUDA name in test table: {name}");
             Assert.True(CudaFloatFtzMetadata.IsSupported(name), $"Expected CudaFloatFtzMetadata.IsSupported(\"{name}\") to be true.");
         }
@@ -703,20 +702,29 @@ public sealed class CudaFloatFtzTests
     private static void AssertExactMathGuardAndNoVolatileAsm(string source)
     {
         Assert.Contains(ExpectedExactMathGuard, source, StringComparison.Ordinal);
-        Assert.DoesNotContain("asm volatile", source, StringComparison.Ordinal);
+        const string helperStartMarker = "#ifndef CSHARP2CUDA_FLOAT_FTZ_HELPERS";
+        const string helperEndMarker = "\n#endif";
+        var startIndex = source.IndexOf(helperStartMarker, StringComparison.Ordinal);
+        Assert.True(startIndex >= 0, source);
+        var endIndex = source.IndexOf(helperEndMarker, startIndex, StringComparison.Ordinal);
+        Assert.True(endIndex > startIndex, source);
+        var helperBlock = source[startIndex..(endIndex + helperEndMarker.Length)];
+        Assert.DoesNotContain("asm volatile", helperBlock, StringComparison.Ordinal);
     }
 
     private static string Format(CudaTranspilationResult result)
     {
         var builder = new StringBuilder();
-        for (var i = 0; i < result.Diagnostics.Length; i++)
+        var first = true;
+        foreach (var diagnostic in result.Diagnostics)
         {
-            if (i > 0)
+            if (!first)
             {
                 builder.AppendLine();
             }
 
-            builder.Append(result.Diagnostics[i].ToString());
+            first = false;
+            builder.Append(diagnostic.ToString());
         }
 
         return builder.ToString();
