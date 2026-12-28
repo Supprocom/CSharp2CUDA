@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Supprocom.CSharp2CUDA.LoopAnalysis;
@@ -210,9 +211,24 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
                 Assert.Equal(expected.ExecutionMode, actual.ExecutionMode);
                 Assert.Equal(expected.DiagnosticKind, actual.DiagnosticKind);
                 Assert.Equal(expected.DiagnosticMessage, actual.DiagnosticMessage);
-                Assert.Equal(expected.KnownPatterns, actual.KnownPatterns);
+                AssertKnownPatternsEqual(expected.KnownPatterns, actual.KnownPatterns);
                 Assert.Equal(expected.Rewrites, actual.Rewrites);
             }
+        }
+    }
+
+    private static void AssertKnownPatternsEqual(
+        ImmutableArray<CudaKnownPatternMatch> expected,
+        ImmutableArray<CudaKnownPatternMatch> actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (var i = 0; i < expected.Length; i++)
+        {
+            Assert.Equal(expected[i].Kind, actual[i].Kind);
+            Assert.Equal(expected[i].SourceLine, actual[i].SourceLine);
+            Assert.Equal(expected[i].TargetName, actual[i].TargetName);
+            Assert.Equal(expected[i].ShouldEmitCs2Cuda062, actual[i].ShouldEmitCs2Cuda062);
+            Assert.Equal(expected[i].Description, actual[i].Description);
         }
     }
 
