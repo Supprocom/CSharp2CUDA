@@ -22,10 +22,31 @@ internal static partial class CudaFunctionsMetadata
     {
         public int CudaNameState; // 0 = unknown, 1 = absent, 2 = present
         public string CudaName = string.Empty;
-        public int InFunctionsNamespaceState; // 0 = unknown, 1 = false, 2 = true
+        public int BuiltInTypeNameState; // 0 = unknown, 1 = absent, 2 = present
+        public string BuiltInTypeName = string.Empty;
+        public int MethodCallPlanState; // 0 = unknown, 1 = absent, 2 = present
+        public CudaCallPlan? MethodCallPlan;
+        public Dictionary<object, string>? EnumValueMap;
     }
 
+    private sealed class ParameterFlags(bool isCallerInfo, bool isTemplateArgument)
+    {
+        public bool IsCallerInfo { get; } = isCallerInfo;
+        public bool IsTemplateArgument { get; } = isTemplateArgument;
+    }
+
+    private static readonly object BoxedFalse = new();
+    private static readonly object BoxedTrue = new();
+    private static readonly Dictionary<object, string> EmptyEnumValueMap = [];
+    private static readonly ParameterFlags ParameterFlagsNone = new(false, false);
+    private static readonly ParameterFlags ParameterFlagsCallerInfo = new(true, false);
+    private static readonly ParameterFlags ParameterFlagsTemplateArg = new(false, true);
+    private static readonly ParameterFlags ParameterFlagsBoth = new(true, true);
+
     private static readonly ConditionalWeakTable<ISymbol, CachedSymbolInfo> SymbolInfoCache = new();
+    private static readonly ConditionalWeakTable<IMethodSymbol, object> ConstevalMethodCache = new();
+    private static readonly ConditionalWeakTable<IMethodSymbol, object> HasTemplateArgumentParametersCache = new();
+    private static readonly ConditionalWeakTable<IParameterSymbol, ParameterFlags> ParameterFlagsCache = new();
 
     private static readonly HashSet<string> HostOnlyRuntimeApis = new(StringComparer.Ordinal)
     {
@@ -50,14 +71,24 @@ internal static partial class CudaFunctionsMetadata
         "cuMemAddressReserve", "cuMemCreate", "cuMemMap", "cuMemUnmap", "cuMemRelease", "cuMemAddressFree"
     };
 
+    private static CachedSymbolInfo GetCachedSymbolInfo(ISymbol symbol) =>
+        SymbolInfoCache.GetValue(symbol, static _ => new CachedSymbolInfo());
+
     public static bool TryGetCudaName(ISymbol? symbol, out string name)
     {
-        if (symbol is null)
+        if (symbol is null || !IsInFunctionsNamespace(symbol))
         {
             name = string.Empty;
             return false;
         }
-        var cached = SymbolInfoCache.GetValue(symbol, static _ => new CachedSymbolInfo());
+        return TryGetCachedCudaName(symbol, GetCachedSymbolInfo(symbol), out name);
+    }
+
+    private static bool TryGetCudaNameCore(ISymbol symbol, out string name) =>
+        TryGetCachedCudaName(symbol, GetCachedSymbolInfo(symbol), out name);
+
+    private static bool TryGetCachedCudaName(ISymbol symbol, CachedSymbolInfo cached, out string name)
+    {
         var state = Volatile.Read(ref cached.CudaNameState);
         if (state == 0)
         {
@@ -105,59 +136,72 @@ internal static partial class CudaFunctionsMetadata
         return true;
     }
 
-    public static bool IsInFunctionsNamespace(ISymbol? symbol)
-    {
-        if (symbol is null)
-            return false;
-        var cached = SymbolInfoCache.GetValue(symbol, static _ => new CachedSymbolInfo());
-        var state = Volatile.Read(ref cached.InFunctionsNamespaceState);
-        if (state != 0)
-            return state == 2;
-        var isMatch = IsFunctionsNamespaceSymbol(symbol.ContainingNamespace);
-        Volatile.Write(ref cached.InFunctionsNamespaceState, isMatch ? 2 : 1);
-        return isMatch;
-    }
+    public static bool IsInFunctionsNamespace(ISymbol? symbol) =>
+        symbol is not null && IsFunctionsNamespaceSymbol(symbol.ContainingNamespace);
 
     private static bool IsFunctionsNamespaceSymbol(INamespaceSymbol? ns) =>
-        IsNamespacePath(ns, "Functions", "CSharp2CUDA", "Supprocom");
+        ns is
+        {
+            Name: "Functions",
+            ContainingNamespace:
+            {
+                Name: "CSharp2CUDA",
+                ContainingNamespace:
+                {
+                    Name: "Supprocom",
+                    ContainingNamespace.IsGlobalNamespace: true
+                }
+            }
+        };
 
-    private static bool IsNamespacePath(
-        INamespaceSymbol? ns,
-        string leaf,
-        string? middle = null,
-        string? root = null)
-    {
-        if (ns is null || !string.Equals(ns.Name, leaf, StringComparison.Ordinal))
-            return false;
-        var current = ns.ContainingNamespace;
-        if (middle is not null)
+    private static bool IsSystemNamespace(INamespaceSymbol? ns) =>
+        ns is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
+
+    private static bool IsSystemInteropServicesNamespace(INamespaceSymbol? ns) =>
+        ns is
         {
-            if (current is null || !string.Equals(current.Name, middle, StringComparison.Ordinal))
-                return false;
-            current = current.ContainingNamespace;
-        }
-        if (root is not null)
+            Name: "InteropServices",
+            ContainingNamespace:
+            {
+                Name: "Runtime",
+                ContainingNamespace:
+                {
+                    Name: "System",
+                    ContainingNamespace.IsGlobalNamespace: true
+                }
+            }
+        };
+
+    private static bool IsCompilerServicesNamespace(INamespaceSymbol? ns) =>
+        ns is
         {
-            if (current is null || !string.Equals(current.Name, root, StringComparison.Ordinal))
-                return false;
-            current = current.ContainingNamespace;
-        }
-        return current is { IsGlobalNamespace: true };
-    }
+            Name: "CompilerServices",
+            ContainingNamespace:
+            {
+                Name: "Runtime",
+                ContainingNamespace:
+                {
+                    Name: "System",
+                    ContainingNamespace.IsGlobalNamespace: true
+                }
+            }
+        };
 
     public static bool IsCLong(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Name: "CLong", Arity: 0, ContainingType: null } named &&
-        IsNamespacePath(named.ContainingNamespace, "InteropServices", "Runtime", "System");
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "CLong", Arity: 0, ContainingType: null } named &&
+        IsSystemInteropServicesNamespace(named.ContainingNamespace);
 
     public static bool IsCULong(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Name: "CULong", Arity: 0, ContainingType: null } named &&
-        IsNamespacePath(named.ContainingNamespace, "InteropServices", "Runtime", "System");
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "CULong", Arity: 0, ContainingType: null } named &&
+        IsSystemInteropServicesNamespace(named.ContainingNamespace);
 
-    public static bool IsCLongOrCULong(ITypeSymbol? type) => IsCLong(type) || IsCULong(type);
+    public static bool IsCLongOrCULong(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Arity: 0, ContainingType: null, Name: "CLong" or "CULong" } named &&
+        IsSystemInteropServicesNamespace(named.ContainingNamespace);
 
     public static bool IsHalf(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Name: "Half", Arity: 0, ContainingType: null } named &&
-        IsNamespacePath(named.ContainingNamespace, "System");
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "Half", Arity: 0, ContainingType: null } named &&
+        IsSystemNamespace(named.ContainingNamespace);
 
     public static bool IsNativeInt(ITypeSymbol? type) =>
         type is { IsNativeIntegerType: true, SpecialType: SpecialType.System_IntPtr };
@@ -166,9 +210,14 @@ internal static partial class CudaFunctionsMetadata
         type is { IsNativeIntegerType: true, SpecialType: SpecialType.System_UIntPtr };
 
     public static bool IsAtomicRefType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } named &&
-        IsInFunctionsNamespace(named) &&
-        TryGetCudaName(named, out var name) &&
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } named &&
+        IsFunctionsNamespaceSymbol(named.ContainingNamespace) &&
+        TryGetCudaNameCore(named, out var name) &&
+        string.Equals(name, "cuda::atomic_ref", StringComparison.Ordinal);
+
+    private static bool IsAtomicRefTypeCore(INamedTypeSymbol? named) =>
+        named is { TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } &&
+        TryGetCudaNameCore(named, out var name) &&
         string.Equals(name, "cuda::atomic_ref", StringComparison.Ordinal);
 
     public static bool IsAtomicRefCtor(IMethodSymbol? method) =>
@@ -177,35 +226,110 @@ internal static partial class CudaFunctionsMetadata
 
     public static bool TryGetBuiltInTypeName(ITypeSymbol? type, out string cudaTypeName)
     {
-        if (IsHalf(type))
+        if (type is null)
         {
-            cudaTypeName = "__half";
-            return true;
+            cudaTypeName = string.Empty;
+            return false;
         }
-        if (IsNativeInt(type))
+        var specialType = type.SpecialType;
+        if (specialType != SpecialType.None)
+            return TryGetSpecialBuiltInTypeName(type, specialType, out cudaTypeName);
+        if (type is not INamedTypeSymbol named)
         {
-            cudaTypeName = "ptrdiff_t";
-            return true;
+            cudaTypeName = string.Empty;
+            return false;
         }
-        if (IsNativeUInt(type))
+        if (TryGetSystemBuiltInTypeName(named, out cudaTypeName))
+            return true;
+        if (!IsFunctionsNamespaceSymbol(named.ContainingNamespace))
         {
-            cudaTypeName = "size_t";
-            return true;
+            cudaTypeName = string.Empty;
+            return false;
         }
-        if (IsCLong(type))
+        return TryGetCachedBuiltInTypeName(named, GetCachedSymbolInfo(named), out cudaTypeName);
+    }
+
+    private static bool TryGetSpecialBuiltInTypeName(
+        ITypeSymbol type,
+        SpecialType specialType,
+        out string cudaTypeName)
+    {
+        if (type.IsNativeIntegerType)
         {
-            cudaTypeName = "long";
-            return true;
+            if (specialType == SpecialType.System_IntPtr)
+            {
+                cudaTypeName = "ptrdiff_t";
+                return true;
+            }
+            if (specialType == SpecialType.System_UIntPtr)
+            {
+                cudaTypeName = "size_t";
+                return true;
+            }
         }
-        if (IsCULong(type))
+        cudaTypeName = string.Empty;
+        return false;
+    }
+
+    private static bool TryGetSystemBuiltInTypeName(INamedTypeSymbol named, out string cudaTypeName)
+    {
+        if (named is { Arity: 0, ContainingType: null })
         {
-            cudaTypeName = "unsigned long";
-            return true;
+            if (string.Equals(named.Name, "Half", StringComparison.Ordinal) &&
+                IsSystemNamespace(named.ContainingNamespace))
+            {
+                cudaTypeName = "__half";
+                return true;
+            }
+            if (string.Equals(named.Name, "CLong", StringComparison.Ordinal) &&
+                IsSystemInteropServicesNamespace(named.ContainingNamespace))
+            {
+                cudaTypeName = "long";
+                return true;
+            }
+            if (string.Equals(named.Name, "CULong", StringComparison.Ordinal) &&
+                IsSystemInteropServicesNamespace(named.ContainingNamespace))
+            {
+                cudaTypeName = "unsigned long";
+                return true;
+            }
         }
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Enum or TypeKind.Class, IsStatic: false } named &&
+        cudaTypeName = string.Empty;
+        return false;
+    }
+
+    private static bool TryGetCachedBuiltInTypeName(
+        INamedTypeSymbol named,
+        CachedSymbolInfo cached,
+        out string cudaTypeName)
+    {
+        var state = Volatile.Read(ref cached.BuiltInTypeNameState);
+        if (state == 0)
+        {
+            if (TryComputeFunctionsBuiltInTypeName(named, cached, out var found))
+            {
+                cached.BuiltInTypeName = found;
+                Volatile.Write(ref cached.BuiltInTypeNameState, 2);
+                state = 2;
+            }
+            else
+            {
+                Volatile.Write(ref cached.BuiltInTypeNameState, 1);
+                state = 1;
+            }
+        }
+        cudaTypeName = state == 2 ? cached.BuiltInTypeName : string.Empty;
+        return state == 2;
+    }
+
+    private static bool TryComputeFunctionsBuiltInTypeName(
+        INamedTypeSymbol named,
+        CachedSymbolInfo cached,
+        out string cudaTypeName)
+    {
+        if (named is { TypeKind: TypeKind.Struct or TypeKind.Enum or TypeKind.Class, IsStatic: false } &&
             !(named.TypeKind == TypeKind.Class && (!named.IsSealed || IsAttributeClass(named))) &&
-            IsInFunctionsNamespace(named) &&
-            TryGetCudaName(named, out var name) &&
+            TryGetCachedCudaName(named, cached, out var name) &&
             (IsValidCudaName(name) ||
              (named.TypeKind == TypeKind.Struct && (IsComplexTypeName(name) || IsNumericMarker(name) || name is "*"))))
         {
@@ -217,40 +341,68 @@ internal static partial class CudaFunctionsMetadata
     }
 
     public static bool IsFunctionsClassType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { TypeKind: TypeKind.Class, IsStatic: false, IsSealed: true } named &&
-        !IsAttributeClass(named) &&
-        IsInFunctionsNamespace(named) &&
-        TryGetCudaName(named, out var name) &&
-        IsValidCudaName(name);
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, TypeKind: TypeKind.Class, IsStatic: false, IsSealed: true } named &&
+        IsFunctionsNamespaceSymbol(named.ContainingNamespace) &&
+        TryGetCachedBuiltInTypeName(named, GetCachedSymbolInfo(named), out _);
 
-    public static bool IsFunctionsNamedType(ITypeSymbol? type) =>
-        TryGetBuiltInTypeName(type, out _) || IsAtomicRefType(type) || IsBarrierType(type) ||
-        IsPipelineSharedStateType(type) || IsTilePtrType(type) || IsSystemMemoryType(type);
+    public static bool IsFunctionsNamedType(ITypeSymbol? type)
+    {
+        if (type is null)
+            return false;
+        var specialType = type.SpecialType;
+        if (specialType != SpecialType.None)
+            return type.IsNativeIntegerType && specialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr;
+        if (type is not INamedTypeSymbol named)
+            return false;
+        if (IsSystemMemoryType(named) || TryGetSystemBuiltInTypeName(named, out _))
+            return true;
+        if (!IsFunctionsNamespaceSymbol(named.ContainingNamespace))
+            return false;
+        var cached = GetCachedSymbolInfo(named);
+        return TryGetCachedBuiltInTypeName(named, cached, out _) ||
+            IsFunctionsSpecialNamedType(named, cached);
+    }
+
+    private static bool IsFunctionsSpecialNamedType(INamedTypeSymbol named, CachedSymbolInfo cached) =>
+        named.TypeKind == TypeKind.Struct &&
+        (string.Equals(named.Name, "CudaPipelineSharedState", StringComparison.Ordinal) ||
+         (TryGetCachedCudaName(named, cached, out var name) &&
+          (string.Equals(name, "cuda::barrier", StringComparison.Ordinal) ||
+           string.Equals(name, "cuda::pipeline_shared_state", StringComparison.Ordinal) ||
+           (named is { IsGenericType: true, TypeArguments.Length: 1 } &&
+            (string.Equals(name, "cuda::atomic_ref", StringComparison.Ordinal) ||
+             string.Equals(name, "*", StringComparison.Ordinal))))));
 
     public static bool IsFunctionsVectorOrDimType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
-        IsInFunctionsNamespace(named) &&
-        TryGetCudaName(named, out var name) &&
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, TypeKind: TypeKind.Struct } named &&
+        IsFunctionsNamespaceSymbol(named.ContainingNamespace) &&
+        TryGetCudaNameCore(named, out var name) &&
         IsValidCudaName(name);
 
-    public static bool IsScalarOrCLongCastType(ITypeSymbol? type) =>
-        type is not null &&
-        (IsCLongOrCULong(type) ||
-         IsHalf(type) ||
-         type.IsNativeIntegerType ||
-         type.SpecialType is
-             SpecialType.System_Boolean or
-             SpecialType.System_SByte or
-             SpecialType.System_Byte or
-             SpecialType.System_Int16 or
-             SpecialType.System_UInt16 or
-             SpecialType.System_Char or
-             SpecialType.System_Int32 or
-             SpecialType.System_UInt32 or
-             SpecialType.System_Int64 or
-             SpecialType.System_UInt64 or
-             SpecialType.System_Single or
-             SpecialType.System_Double);
+    public static bool IsScalarOrCLongCastType(ITypeSymbol? type)
+    {
+        if (type is null)
+            return false;
+        var specialType = type.SpecialType;
+        if (specialType != SpecialType.None)
+        {
+            return type.IsNativeIntegerType ||
+                specialType is
+                    SpecialType.System_Boolean or
+                    SpecialType.System_SByte or
+                    SpecialType.System_Byte or
+                    SpecialType.System_Int16 or
+                    SpecialType.System_UInt16 or
+                    SpecialType.System_Char or
+                    SpecialType.System_Int32 or
+                    SpecialType.System_UInt32 or
+                    SpecialType.System_Int64 or
+                    SpecialType.System_UInt64 or
+                    SpecialType.System_Single or
+                    SpecialType.System_Double;
+        }
+        return IsHalf(type) || IsCLongOrCULong(type);
+    }
 
     public static bool IsHalfHeaderTypeName(string cudaTypeName) =>
         cudaTypeName is "__half" or "__half2" or "__half_raw" or "__half2_raw";
@@ -263,7 +415,7 @@ internal static partial class CudaFunctionsMetadata
         if (field.IsConst &&
             field.HasConstantValue &&
             IsInFunctionsNamespace(field.ContainingType) &&
-            TryGetCudaName(field, out var cudaName) &&
+            TryGetCudaNameCore(field, out var cudaName) &&
             IsValidCudaName(cudaName))
         {
             name = cudaName;
@@ -276,7 +428,7 @@ internal static partial class CudaFunctionsMetadata
     public static bool TryGetBuiltInPropertyName(IPropertySymbol property, out string name)
     {
         if (IsInFunctionsNamespace(property.ContainingType) &&
-            TryGetCudaName(property, out var cudaName) &&
+            TryGetCudaNameCore(property, out var cudaName) &&
             IsValidCudaName(cudaName))
         {
             name = cudaName;
@@ -294,7 +446,7 @@ internal static partial class CudaFunctionsMetadata
     {
         if (!field.IsStatic && IsFunctionsVectorOrDimType(field.ContainingType))
         {
-            if (TryGetCudaName(field, out var cudaName) && IsPlainIdentifier(cudaName))
+            if (TryGetCudaNameCore(field, out var cudaName) && IsPlainIdentifier(cudaName))
             {
                 name = cudaName;
                 return true;
@@ -310,61 +462,93 @@ internal static partial class CudaFunctionsMetadata
     {
         if (method is null || method.MethodKind != MethodKind.Conversion)
             return false;
-        if (IsCLongOrCULong(method.ContainingType))
+        var containingType = method.ContainingType;
+        if (IsCLongOrCULong(containingType))
             return true;
-        if (IsFunctionsBuiltInOperatorType(method.ContainingType) || IsFunctionsRawHalfConversion(method))
+        if (!IsInFunctionsNamespace(containingType))
+            return false;
+        if (IsFunctionsBuiltInOperatorTypeCore(containingType) || IsFunctionsRawHalfConversionCore(method, containingType))
             return true;
-        return IsInFunctionsNamespace(method.ContainingType) &&
-            TryGetCudaName(method, out var name) &&
+        return TryGetCudaNameCore(method, out var name) &&
             (string.Equals(name, "dim3", StringComparison.Ordinal) || TryParseOperatorConversionType(name, out _));
     }
 
     public static bool IsFloatFtzType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Name: "CudaFloatFtz", Arity: 0, ContainingType: null } named &&
-        IsInFunctionsNamespace(named);
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "CudaFloatFtz", Arity: 0, ContainingType: null } named &&
+        IsFunctionsNamespaceSymbol(named.ContainingNamespace);
+
+    private static bool IsFloatFtzTypeCore(INamedTypeSymbol? type) =>
+        type is { Name: "CudaFloatFtz", Arity: 0, ContainingType: null };
 
     public static bool IsHostOnlyRuntimeApi(string cudaName) =>
         HostOnlyRuntimeApis.Contains(cudaName);
 
     public static bool IsRefusedFunctionsCall(IMethodSymbol method)
     {
-        if (IsFloatFtzType(method.ContainingType))
-            return !TryGetCudaName(method, out var ftzName) || !CudaFloatFtzMetadata.IsSupported(ftzName);
-        return IsInFunctionsNamespace(method.ContainingType) &&
-            TryGetCudaName(method, out var name) &&
+        var containingType = method.ContainingType;
+        if (!IsInFunctionsNamespace(containingType))
+            return false;
+        if (IsFloatFtzTypeCore(containingType))
+            return !TryGetCudaNameCore(method, out var ftzName) || !CudaFloatFtzMetadata.IsSupported(ftzName);
+        return TryGetCudaNameCore(method, out var name) &&
             IsHostOnlyRuntimeApi(name);
     }
 
     public static bool TryGetMethodCallPlan(IMethodSymbol method, out CudaCallPlan plan)
     {
-        plan = null!;
-        if (IsRefusedFunctionsCall(method))
-            return false;
         if (method.MethodKind is MethodKind.Constructor or MethodKind.UserDefinedOperator or MethodKind.Conversion ||
-            !IsInFunctionsNamespace(method.ContainingType) ||
-            !TryGetCudaName(method, out var name))
+            !IsInFunctionsNamespace(method.ContainingType))
         {
+            plan = null!;
             return false;
         }
-        if (IsFloatFtzType(method.ContainingType))
+        var cached = GetCachedSymbolInfo(method);
+        var state = Volatile.Read(ref cached.MethodCallPlanState);
+        if (state == 0)
         {
-            if (!CudaFloatFtzMetadata.IsSupported(name))
-                return false;
-            plan = new CudaCallPlan(CudaCallKind.FunctionsFloatFtz, name);
+            var computed = ComputeMethodCallPlan(method, cached);
+            if (computed is not null)
+            {
+                cached.MethodCallPlan = computed;
+                Volatile.Write(ref cached.MethodCallPlanState, 2);
+                state = 2;
+            }
+            else
+            {
+                Volatile.Write(ref cached.MethodCallPlanState, 1);
+                state = 1;
+            }
+        }
+        if (state == 2)
+        {
+            plan = cached.MethodCallPlan!;
             return true;
         }
-        if (IsAtomicRefType(method.ContainingType))
+        plan = null!;
+        return false;
+    }
+
+    private static CudaCallPlan? ComputeMethodCallPlan(IMethodSymbol method, CachedSymbolInfo cached)
+    {
+        if (!TryGetCachedCudaName(method, cached, out var name))
+            return null;
+        var containingType = method.ContainingType;
+        if (IsFloatFtzTypeCore(containingType))
         {
-            if (!IsPlainIdentifier(name))
-                return false;
-            plan = new CudaCallPlan(CudaCallKind.FunctionsAtomicRefMethod, name);
-            return true;
+            return CudaFloatFtzMetadata.IsSupported(name)
+                ? new CudaCallPlan(CudaCallKind.FunctionsFloatFtz, name)
+                : null;
+        }
+        if (IsHostOnlyRuntimeApi(name))
+            return null;
+        if (IsAtomicRefTypeCore(containingType))
+        {
+            return IsPlainIdentifier(name)
+                ? new CudaCallPlan(CudaCallKind.FunctionsAtomicRefMethod, name)
+                : null;
         }
         var kind = ClassifyCallKind(method, name);
-        if (kind is null)
-            return false;
-        plan = new CudaCallPlan(kind.Value, name);
-        return true;
+        return kind is not null ? new CudaCallPlan(kind.Value, name) : null;
     }
 
     public static int FindLaunchKernelParameterOrdinal(IMethodSymbol method)
