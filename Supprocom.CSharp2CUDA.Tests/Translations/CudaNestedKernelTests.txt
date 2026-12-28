@@ -1,0 +1,57 @@
+=== case NestedClass
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class Module
+{
+    internal static class Inner
+    {
+        private static int Twice(int value) => value * 2;
+
+        [CudaGlobal]
+        private static void Run(int* output) => output[0] = Twice(output[1]);
+    }
+}
+--- CUDA
+extern "C" __global__ void Run(int* output);
+
+__device__ int cs2cuda_global_namespace_Inner_Twice_48c25e261ab9fa13(int value);
+
+extern "C" __global__ void Run(int* output)
+{
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    int csharp2cuda_temp_1 = (output)[1];
+    int csharp2cuda_temp_2 = cs2cuda_global_namespace_Inner_Twice_48c25e261ab9fa13(csharp2cuda_temp_1);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_2);
+}
+
+__device__ int cs2cuda_global_namespace_Inner_Twice_48c25e261ab9fa13(int value)
+{
+    return csharp2cuda_i32_mul(value, 2);
+}
+
+=== case NestedTwice
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class Module
+{
+    internal static class Middle
+    {
+        internal static class Inner
+        {
+            [CudaGlobal]
+            private static void Run(int* output) => output[0] = 1;
+        }
+    }
+}
+--- CUDA
+extern "C" __global__ void Run(int* output);
+
+extern "C" __global__ void Run(int* output)
+{
+    int* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = 1);
+}

@@ -36,9 +36,13 @@ internal static class CudaIdentifier
     private static readonly HashSet<string> RuntimeIdentifiers = new(StringComparer.Ordinal)
     {
         "CSHARP2CUDA_GLOBAL_TIMER_0_1",
+        "CSHARP2CUDA_ILOGB_0_3_7",
+        "CSHARP2CUDA_IS_NEGATIVE_0_3_7",
+        "CSHARP2CUDA_IS_NORMAL_0_3_7",
+        "CSHARP2CUDA_IEEE_REMAINDER_0_3_7",
         "CSHARP2CUDA_INTEGER_SEMANTICS_0_1",
+        "CSHARP2CUDA_SCALE_B_0_3_7",
         "CSHARP2CUDA_VOLATILE_MAPPED_MEMORY_0_1",
-        "asin",
         "atomicAdd",
         "atomicCAS",
         "atomicExch",
@@ -70,6 +74,36 @@ internal static class CudaIdentifier
         "trunc"
     };
 
+    // The functions of CUDA's math library that work on double or integers, and of C's math library. A function of the
+    // same name in the module can lose to CUDA's in overload resolution.
+    private static readonly HashSet<string> MathNames = new(
+        (
+            "acos acosh asin asinh atan atan2 atanh cbrt ceil copysign cos cosh cospi cyl_bessel_i0 cyl_bessel_i1 " +
+            "erf erfc erfcinv erfcx erfinv exp exp10 exp2 expm1 fabs fdim floor fma fmax fmin fmod frexp gamma hypot " +
+            "ilogb isfinite isinf isnan j0 j1 jn ldexp lgamma llrint llround log log10 log1p log2 logb lrint lround " +
+            "modf nan nearbyint nextafter norm3d norm4d normcdf normcdfinv pow powi rcbrt remainder remquo rhypot " +
+            "rint rnorm3d rnorm4d round rsqrt scalbln scalbn signbit sin sincos sincospi sinh sinpi sqrt tan tanh " +
+            "tgamma trunc y0 y1 yn"
+        ).Split(' '),
+        StringComparer.Ordinal);
+
+    // Integer functions and classification macros, which have no float form with an "f".
+    private static readonly HashSet<string> OtherMathNames = new(
+        (
+            "abs div drem finite fpclassify isgreater isgreaterequal isless islessequal islessgreater isnormal " +
+            "isunordered labs ldiv llabs lldiv llmax llmin max min significand ullmax ullmin umax umin"
+        ).Split(' '),
+        StringComparer.Ordinal);
+
+    public static bool IsCudaMathName(string name) =>
+        MathNames.Contains(name) ||
+        OtherMathNames.Contains(name) ||
+        (name.EndsWith('f') && MathNames.Contains(name[..^1]));
+
+    // CUDA's own name, which only a declaration of CUDA's function takes.
+    public static bool IsForExternalDeclarationsOnly(string name) =>
+        string.Equals(name, "asin", StringComparison.Ordinal);
+
     public static bool IsValid(string name)
     {
         if (name.Length == 0 ||
@@ -99,6 +133,37 @@ internal static class CudaIdentifier
         name[0] == '_' &&
         char.IsAsciiLetterLower(name[1]) &&
         IsValid(name[1..]);
+
+    public static bool ContainsNonAscii(string name)
+    {
+        foreach (var character in name)
+        {
+            if (character > 127)
+                return true;
+        }
+        return false;
+    }
+
+    // Deterministically and injectively encodes a valid non-ASCII C# identifier into a valid ASCII C++ identifier
+    // with no "__" sequence and without colliding with the "csharp2cuda_" runtime prefix.
+    public static string MangleUnicode(string name)
+    {
+        var builder = new StringBuilder(name.Length + 8);
+        builder.Append("cs2cu");
+        foreach (var character in name)
+        {
+            if (IsAsciiLetter(character) || char.IsAsciiDigit(character))
+            {
+                builder.Append(character);
+            }
+            else
+            {
+                builder.Append("_x");
+                builder.Append(((int)character).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        return builder.ToString();
+    }
 
     private static bool IsAsciiLetter(char character) =>
         character is >= 'A' and <= 'Z' or >= 'a' and <= 'z';

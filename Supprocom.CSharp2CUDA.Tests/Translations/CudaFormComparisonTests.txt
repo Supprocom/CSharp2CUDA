@@ -1,0 +1,1247 @@
+The C# of each case is what it puts into the frame below: the declarations at {{top}}, the members at {{members}} and the
+body of F at {{body}}.
+
+=== frame
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+{{top}}
+
+[TranspileToCUDA]
+public static unsafe class FormModule
+{
+    {{members}}
+
+    public static int F(int p0) { {{body}} }
+
+    [CudaGlobal(Name = "k")]
+    private static void K(int* input, int* output, int n)
+    {
+        int i = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+        if (i < n) output[i] = F(input[i]);
+    }
+}
+
+=== case array_collection_expression
+--- C#
+int[] a = [1, 2, 3]; return a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[3] = { 1, 2, 3 };
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 3, false);
+    return (a)[csharp2cuda_i32_and(p0, 1)];
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case array_of_a_length_written_and_read
+--- C#
+int[] a = new int[4]; a[1] = p0; return a[1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 4, false);
+    int* csharp2cuda_temp_1 = &((a)[1]);
+    (*(csharp2cuda_temp_1) = p0);
+    return (a)[1];
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case array_initializer
+--- C#
+int[] a = new int[] { 1, 2, 3 }; return a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[3] = { 1, 2, 3 };
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 3, false);
+    return (a)[csharp2cuda_i32_and(p0, 1)];
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case implicitly_typed_array
+--- C#
+int[] a = new[] { 1, 2, 3 }; return a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[3] = { 1, 2, 3 };
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 3, false);
+    return (a)[csharp2cuda_i32_and(p0, 1)];
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case array_length
+--- C#
+int[] a = new int[4]; return a.Length + p0;
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 4, false);
+    int csharp2cuda_temp_1 = (a).get_length();
+    return csharp2cuda_i32_add(csharp2cuda_temp_1, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case loop_over_an_array
+--- C#
+int[] a = [1, 2, 3]; int s = 0; for (int i = 0; i < a.Length; i++) s += a[i]; return s + p0;
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[3] = { 1, 2, 3 };
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 3, false);
+    int s = 0;
+    {
+        int i = 0;
+        while (true)
+        {
+            int csharp2cuda_temp_2 = (a).get_length();
+            if (!(((i) < (csharp2cuda_temp_2))))
+                break;
+            int* csharp2cuda_temp_3 = &(s);
+            int csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+            int csharp2cuda_temp_5 = (a)[i];
+            (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_5));
+            int* csharp2cuda_temp_1 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
+        }
+    }
+    return csharp2cuda_i32_add(s, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case double_array
+--- C#
+double[] a = [1.5, 2.5]; return (int)a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    double csharp2cuda_temp_0_storage[2] = { 1.5, 2.5 };
+    csharp2cuda_array_view<double> a(csharp2cuda_temp_0_storage, 2, false);
+    double csharp2cuda_temp_1 = (a)[csharp2cuda_i32_and(p0, 1)];
+    return csharp2cuda_f64_to_i32(csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case float_array
+--- C#
+float[] a = [1.5f, 2.5f]; return (int)a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    float csharp2cuda_temp_0_storage[2] = { 1.5f, 2.5f };
+    csharp2cuda_array_view<float> a(csharp2cuda_temp_0_storage, 2, false);
+    float csharp2cuda_temp_1 = (a)[csharp2cuda_i32_and(p0, 1)];
+    return csharp2cuda_f64_to_i32(csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case byte_array
+--- C#
+byte[] a = [1, 2, 3]; return a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    unsigned char csharp2cuda_temp_0_storage[3] = { ((unsigned char)(1)), ((unsigned char)(2)), ((unsigned char)(3)) };
+    csharp2cuda_array_view<unsigned char> a(csharp2cuda_temp_0_storage, 3, false);
+    unsigned char csharp2cuda_temp_1 = (a)[csharp2cuda_i32_and(p0, 1)];
+    return ((int)(csharp2cuda_temp_1));
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case long_array
+--- C#
+long[] a = [1, 2, 3]; return (int)a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    long long csharp2cuda_temp_0_storage[3] = { ((long long)(1)), ((long long)(2)), ((long long)(3)) };
+    csharp2cuda_array_view<long long> a(csharp2cuda_temp_0_storage, 3, false);
+    long long csharp2cuda_temp_1 = (a)[csharp2cuda_i32_and(p0, 1)];
+    return csharp2cuda_i32_from_bits(csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case bool_array
+--- C#
+bool[] a = [true, false]; return a[p0 & 1] ? 1 : 0;
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    bool csharp2cuda_temp_0_storage[2] = { true, false };
+    csharp2cuda_array_view<bool> a(csharp2cuda_temp_0_storage, 2, false);
+    bool csharp2cuda_temp_1 = (a)[csharp2cuda_i32_and(p0, 1)];
+    int csharp2cuda_temp_2;
+    if (csharp2cuda_temp_1)
+    {
+        csharp2cuda_temp_2 = 1;
+    }
+    else
+    {
+        csharp2cuda_temp_2 = 0;
+    }
+    return csharp2cuda_temp_2;
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case char_array
+--- C#
+char[] a = [(char)65, (char)66]; return a[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    unsigned short csharp2cuda_temp_0_storage[2] = { ((unsigned short)(65)), ((unsigned short)(66)) };
+    csharp2cuda_array_view<unsigned short> a(csharp2cuda_temp_0_storage, 2, false);
+    unsigned short csharp2cuda_temp_1 = (a)[csharp2cuda_i32_and(p0, 1)];
+    return ((int)(csharp2cuda_temp_1));
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case array_index_from_end
+--- C#
+int[] a = [1, 2, 3]; return a[^1] + p0;
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[3] = { 1, 2, 3 };
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 3, false);
+    int csharp2cuda_temp_1 = (a).get_length();
+    int csharp2cuda_temp_2 = (a)[csharp2cuda_index_from_end(csharp2cuda_temp_1, 1)];
+    return csharp2cuda_i32_add(csharp2cuda_temp_2, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case array_created_in_a_loop
+--- C#
+int s = 0; for (int k = 0; k < 3; k++) { int[] a = new int[2]; a[0] = k; s += a[0]; } return s + p0;
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int s = 0;
+    {
+        int k = 0;
+        while (true)
+        {
+            if (!(((k) < (3))))
+                break;
+            {
+                int csharp2cuda_temp_1_storage[2] = {};
+                csharp2cuda_array_view<int> a(csharp2cuda_temp_1_storage, 2, false);
+                int* csharp2cuda_temp_2 = &((a)[0]);
+                (*(csharp2cuda_temp_2) = k);
+                int* csharp2cuda_temp_3 = &(s);
+                int csharp2cuda_temp_4 = *(csharp2cuda_temp_3);
+                int csharp2cuda_temp_5 = (a)[0];
+                (*(csharp2cuda_temp_3) = csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_5));
+            }
+            int* csharp2cuda_temp_0 = &(k);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    return csharp2cuda_i32_add(s, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case two_arrays
+--- C#
+int[] a = [1, 2]; int[] b = [3, 4]; return a[p0 & 1] + b[p0 & 1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[2] = { 1, 2 };
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 2, false);
+    int csharp2cuda_temp_1_storage[2] = { 3, 4 };
+    csharp2cuda_array_view<int> b(csharp2cuda_temp_1_storage, 2, false);
+    int csharp2cuda_temp_2 = (a)[csharp2cuda_i32_and(p0, 1)];
+    int csharp2cuda_temp_3 = (b)[csharp2cuda_i32_and(p0, 1)];
+    return csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case array_element_assigned_in_an_expression
+--- C#
+int[] a = new int[3]; return (a[0] = p0) + a[0];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[3] = {};
+    csharp2cuda_array_view<int> a(csharp2cuda_temp_0_storage, 3, false);
+    int* csharp2cuda_temp_1 = &((a)[0]);
+    int csharp2cuda_temp_2 = (*(csharp2cuda_temp_1) = p0);
+    int csharp2cuda_temp_3 = (a)[0];
+    return csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case struct_array
+--- C#
+public struct Z { public int X; }
+Z[] a = new Z[2]; a[1].X = p0; return a[1].X;
+--- CUDA
+struct Z;
+
+struct Z
+{
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    Z csharp2cuda_temp_0_storage[2] = {};
+    csharp2cuda_array_view<Z> a(csharp2cuda_temp_0_storage, 2, false);
+    int* csharp2cuda_temp_1 = &(((a)[1]).X);
+    (*(csharp2cuda_temp_1) = p0);
+    return ((a)[1]).X;
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case span_of_a_new_struct_array
+--- C#
+public struct Z { public int X; }
+System.Span<Z> s = new Z[2]; s[1].X = p0; return s[1].X;
+--- CUDA
+struct Z;
+
+struct Z
+{
+    int X;
+};
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    Z csharp2cuda_temp_0_storage[2] = {};
+    csharp2cuda_array_view<Z> s(csharp2cuda_temp_0_storage, 2, false);
+    int* csharp2cuda_temp_1 = &(((s)[1]).X);
+    (*(csharp2cuda_temp_1) = p0);
+    return ((s)[1]).X;
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}
+
+=== case constant_array_element
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+return T[p0 & 3];
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    if ((unsigned long long)(csharp2cuda_i32_and(p0, 3)) >= 4ULL)
+    {
+        asm volatile("trap;");
+    }
+    return (T)[csharp2cuda_i32_and(p0, 3)];
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case constant_array_length
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+return T.Length + p0;
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0 = (csharp2cuda_readonly_array_view<int>(T, 4)).get_length();
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case foreach_over_a_constant_array
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+int s = 0; foreach (int v in T) s += v; return s + p0;
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int s = 0;
+    {
+        csharp2cuda_readonly_array_view<int> csharp2cuda_temp_0 = csharp2cuda_readonly_array_view<int>(T, 4);
+        int csharp2cuda_temp_1 = 0;
+        while (true)
+        {
+            if (!((csharp2cuda_temp_1 < csharp2cuda_temp_0.get_length())))
+                break;
+            int v = (csharp2cuda_temp_0)[csharp2cuda_temp_1];
+            int* csharp2cuda_temp_2 = &(s);
+            int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, v));
+            ++csharp2cuda_temp_1;
+        }
+    }
+    return csharp2cuda_i32_add(s, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case loop_over_a_constant_array
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+int s = 0; for (int i = 0; i < T.Length; i++) s += T[i]; return s + p0;
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int s = 0;
+    {
+        int i = 0;
+        while (true)
+        {
+            int csharp2cuda_temp_1 = (csharp2cuda_readonly_array_view<int>(T, 4)).get_length();
+            if (!(((i) < (csharp2cuda_temp_1))))
+                break;
+            int* csharp2cuda_temp_2 = &(s);
+            int csharp2cuda_temp_3 = *(csharp2cuda_temp_2);
+            if ((unsigned long long)(i) >= 4ULL)
+            {
+                asm volatile("trap;");
+            }
+            int csharp2cuda_temp_4 = (T)[i];
+            (*(csharp2cuda_temp_2) = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_temp_4));
+            int* csharp2cuda_temp_0 = &(i);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    return csharp2cuda_i32_add(s, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case read_only_span_of_a_constant_array
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+ReadOnlySpan<int> s = T; return s[p0 & 3];
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    csharp2cuda_readonly_array_view<int> s = csharp2cuda_readonly_array_view<int>(T, 4);
+    return (s)[csharp2cuda_i32_and(p0, 3)];
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case constant_array_as_an_argument
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+return At(T, p0 & 3);
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_At_09084e07b5a0c848(csharp2cuda_readonly_array_view<int> a, int i);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_At_09084e07b5a0c848(csharp2cuda_readonly_array_view<int> a, int i)
+{
+    return (a)[i];
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    return cs2cuda_global_namespace_FormModule_At_09084e07b5a0c848(csharp2cuda_readonly_array_view<int>(T, 4), csharp2cuda_i32_and(p0, 3));
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}
+
+=== case constant_array_index_from_end
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+return T[^1] + p0;
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0 = csharp2cuda_index_from_end(4, 1);
+    if ((unsigned long long)(csharp2cuda_temp_0) >= 4ULL)
+    {
+        asm volatile("trap;");
+    }
+    int csharp2cuda_temp_1 = (T)[csharp2cuda_temp_0];
+    return csharp2cuda_i32_add(csharp2cuda_temp_1, p0);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case as_span_of_a_constant_array
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+ReadOnlySpan<int> s = T.AsSpan(1, 2); return s[p0 & 1];
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    csharp2cuda_readonly_array_view<int> s = (csharp2cuda_readonly_array_view<int>(T, 4)).as_span().slice(1, 2);
+    return (s)[csharp2cuda_i32_and(p0, 1)];
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+    }
+}
+
+=== case range_of_a_constant_array
+--- C#
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
+ReadOnlySpan<int> s = T[1..3]; return s[p0 & 1] + s.Length;
+--- CUDA
+__device__ __constant__ int T[4] = { 10, 20, 30, 40 };
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    csharp2cuda_readonly_array_view<int> csharp2cuda_temp_0 = csharp2cuda_readonly_array_view<int>(T, 4);
+    int csharp2cuda_temp_1 = (csharp2cuda_temp_0).get_length();
+    int csharp2cuda_temp_2_range_storage[1024];
+    csharp2cuda_readonly_array_view<int> s = csharp2cuda_copy_array((csharp2cuda_temp_0).slice(1, (3) - (1)), csharp2cuda_temp_2_range_storage, 1024);
+    int csharp2cuda_temp_3 = (s)[csharp2cuda_i32_and(p0, 1)];
+    int csharp2cuda_temp_4 = (s).get_length();
+    return csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_temp_4);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}
+
+=== case stackalloc_in_a_local_function_called_twice
+--- C#
+int L(int x) { int* v = stackalloc int[4]; v[1] = x; return v[0] + v[1]; } return L(p0) + L(p0 + 1);
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+__device__ int cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int x);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    ;
+    return csharp2cuda_i32_add(cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(p0), cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(csharp2cuda_i32_add(p0, 1)));
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int x)
+{
+    int csharp2cuda_temp_0_storage[4] = {};
+    int* v = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((v)[1]);
+    (*(csharp2cuda_temp_1) = x);
+    int csharp2cuda_temp_2 = (v)[0];
+    int csharp2cuda_temp_3 = (v)[1];
+    return csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}
+
+=== case stackalloc_beside_a_local_function_with_stackalloc
+--- C#
+int* w = stackalloc int[2]; w[0] = p0; int L(int x) { int* v = stackalloc int[2]; v[1] = x; return v[0] + v[1]; } return L(w[0]) + w[1];
+--- CUDA
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+__device__ int cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int x);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0_storage[2] = {};
+    int* w = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((w)[0]);
+    (*(csharp2cuda_temp_1) = p0);
+    ;
+    int csharp2cuda_temp_2 = (w)[0];
+    int csharp2cuda_temp_3 = (w)[1];
+    return csharp2cuda_i32_add(cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(csharp2cuda_temp_2), csharp2cuda_temp_3);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int x)
+{
+    int csharp2cuda_temp_0_storage[2] = {};
+    int* v = csharp2cuda_temp_0_storage;
+    int* csharp2cuda_temp_1 = &((v)[1]);
+    (*(csharp2cuda_temp_1) = x);
+    int csharp2cuda_temp_2 = (v)[0];
+    int csharp2cuda_temp_3 = (v)[1];
+    return csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}
+
+=== case local_functions_of_one_name_in_two_methods
+--- C#
+static int A(int x) { int L(int v) => v + 1; return L(x); } static int B(int x) { int L(int v) => v * 3; return L(x); }
+return A(p0) * 1000 + B(p0);
+--- CUDA
+__device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v);
+
+__device__ int B_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v);
+
+__device__ int cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(int x);
+
+__device__ int cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(int x);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v)
+{
+    return csharp2cuda_i32_add(v, 1);
+}
+
+__device__ int B_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v)
+{
+    return csharp2cuda_i32_mul(v, 3);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(int x)
+{
+    ;
+    return A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(x);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(int x)
+{
+    ;
+    return B_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(x);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(p0);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(p0);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 1000), csharp2cuda_temp_1);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}
+
+=== case local_functions_of_one_name_that_capture_and_nest
+--- C#
+static int A(int x) { int L(int v) => v + x; int M(int w) => w * x; return L(x) + M(x); } static int B(int x) { int L(int v) { int M(int w) => w + 2; return M(v); } int Q(int w) => w - 7; return L(x) + Q(x); }
+return A(p0) * 1000 + B(p0);
+--- CUDA
+__device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v, int csharp2cuda_capture_x_0);
+
+__device__ int A_cs2cuda_global_namespace_FormModule_M_af64004c860229b8(int w, int csharp2cuda_capture_x_0);
+
+__device__ int B_L_cs2cuda_global_namespace_FormModule_M_af64004c860229b8(int w);
+
+__device__ int B_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v);
+
+__device__ int cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(int x);
+
+__device__ int cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(int x);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+__device__ int cs2cuda_global_namespace_FormModule_Q_af640c4c86023e1c(int w);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v, int csharp2cuda_capture_x_0)
+{
+    return csharp2cuda_i32_add(v, csharp2cuda_capture_x_0);
+}
+
+__device__ int A_cs2cuda_global_namespace_FormModule_M_af64004c860229b8(int w, int csharp2cuda_capture_x_0)
+{
+    return csharp2cuda_i32_mul(w, csharp2cuda_capture_x_0);
+}
+
+__device__ int B_L_cs2cuda_global_namespace_FormModule_M_af64004c860229b8(int w)
+{
+    return csharp2cuda_i32_add(w, 2);
+}
+
+__device__ int B_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v)
+{
+    ;
+    return B_L_cs2cuda_global_namespace_FormModule_M_af64004c860229b8(v);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(int x)
+{
+    ;
+    ;
+    int csharp2cuda_temp_0 = A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(x, x);
+    int csharp2cuda_temp_1 = A_cs2cuda_global_namespace_FormModule_M_af64004c860229b8(x, x);
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(int x)
+{
+    ;
+    ;
+    int csharp2cuda_temp_0 = B_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(x);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_FormModule_Q_af640c4c86023e1c(x);
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(p0);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(p0);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 1000), csharp2cuda_temp_1);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_Q_af640c4c86023e1c(int w)
+{
+    return csharp2cuda_i32_sub(w, 7);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}
+
+=== case local_function_name_that_collides_with_a_method
+--- C#
+static int A(int x) { int L(int v) => v + 1; return L(x); } static int B(int x) => A_L(x) + Other(x); static int A_L(int x) => x; static int Other(int x) { int L(int v) => v * 5; return L(x); }
+return A(p0) * 1000 + B(p0);
+--- CUDA
+__device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v);
+
+__device__ int Other_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v);
+
+__device__ int cs2cuda_global_namespace_FormModule_A_L_fa40dd19a082ad9f(int x);
+
+__device__ int cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(int x);
+
+__device__ int cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(int x);
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0);
+
+__device__ int cs2cuda_global_namespace_FormModule_Other_c9e494c8346b7cb5(int x);
+
+extern "C" __global__ void k(int* input, int* output, int n);
+
+__device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v)
+{
+    return csharp2cuda_i32_add(v, 1);
+}
+
+__device__ int Other_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v)
+{
+    return csharp2cuda_i32_mul(v, 5);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_A_L_fa40dd19a082ad9f(int x)
+{
+    return x;
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(int x)
+{
+    ;
+    return A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(x);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(int x)
+{
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_FormModule_A_L_fa40dd19a082ad9f(x);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_FormModule_Other_c9e494c8346b7cb5(x);
+    return csharp2cuda_i32_add(csharp2cuda_temp_0, csharp2cuda_temp_1);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
+{
+    int csharp2cuda_temp_0 = cs2cuda_global_namespace_FormModule_A_af63fc4c860222ec(p0);
+    int csharp2cuda_temp_1 = cs2cuda_global_namespace_FormModule_B_af63ff4c86022805(p0);
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_0, 1000), csharp2cuda_temp_1);
+}
+
+__device__ int cs2cuda_global_namespace_FormModule_Other_c9e494c8346b7cb5(int x)
+{
+    ;
+    return Other_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(x);
+}
+
+extern "C" __global__ void k(int* input, int* output, int n)
+{
+    int csharp2cuda_temp_0 = blockIdx.x;
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, blockDim.x);
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_1, threadIdx.x);
+    if (((i) < (n)))
+    {
+        int* csharp2cuda_temp_2 = &((output)[i]);
+        int csharp2cuda_temp_3 = (input)[i];
+        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
+        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+    }
+}

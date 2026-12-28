@@ -49,13 +49,25 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
 
         try
         {
+            // As in earlier 0.3 releases a value that is not a boolean reads as false; the warning names it.
+            var requested = GetProperty(globalOptions, EntireProjectProperty);
+            if (!string.IsNullOrWhiteSpace(requested) && !bool.TryParse(requested, out _))
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.UnreadEntireProjectValue,
+                    Location.None,
+                    requested));
+            }
+
             var entireProject = GetBoolean(globalOptions, EntireProjectProperty);
+            var designTimeBuild = GetBoolean(globalOptions, DesignTimeBuildProperty);
             if (!CudaBuildProperties.TryCreateOptions(
                     globalOptions,
                     GetProperty(globalOptions, SourceRootProperty),
                     !entireProject,
                     out var options,
-                    out var configurationError))
+                    out var configurationError,
+                    readOnlyDiskCache: designTimeBuild))
             {
                 context.ReportDiagnostic(Diagnostic.Create(
                     CudaDiagnostics.BuildFailure,
@@ -64,6 +76,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 return;
             }
 
+            ReportUnusedProjectOutputPath(context, globalOptions, entireProject);
             if (!entireProject && !CudaTranspiler.HasAttributedTranslationUnit(compilation))
                 return;
             Transpile(
@@ -72,7 +85,7 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 compilation,
                 options!,
                 entireProject,
-                GetBoolean(globalOptions, DesignTimeBuildProperty));
+                designTimeBuild);
         }
         catch (Exception exception)
         {
@@ -80,6 +93,21 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
                 CudaDiagnostics.BuildFailure,
                 Location.None,
                 exception.Message));
+        }
+    }
+
+    private static void ReportUnusedProjectOutputPath(
+        CompilationAnalysisContext context,
+        AnalyzerConfigOptions globalOptions,
+        bool entireProject)
+    {
+        var projectOutputPath = GetProperty(globalOptions, ProjectOutputPathProperty);
+        if (!entireProject && !string.IsNullOrWhiteSpace(projectOutputPath))
+        {
+            context.ReportDiagnostic(Diagnostic.Create(
+                CudaDiagnostics.UnusedProjectOutputPath,
+                Location.None,
+                projectOutputPath));
         }
     }
 
@@ -91,13 +119,30 @@ public sealed class CudaTranspilationAnalyzer : DiagnosticAnalyzer
         bool entireProject,
         bool designTimeBuild)
     {
+        var before = options.Cache?.GetStatistics();
         var result = CudaTranspiler.Transpile(
             compilation,
             options);
+        var reportedCacheUnavailable = false;
         foreach (var diagnostic in result.Diagnostics)
         {
+            if (string.Equals(diagnostic.Id, CudaDiagnostics.CacheUnavailable.Id, StringComparison.Ordinal))
+                reportedCacheUnavailable = true;
             if (diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal))
                 context.ReportDiagnostic(diagnostic);
+        }
+        if (!reportedCacheUnavailable && options.Cache is { } cache && before is not null)
+        {
+            var after = cache.GetStatistics();
+            if (after.DiskReadErrors > before.DiskReadErrors ||
+                after.DiskWriteErrors > before.DiskWriteErrors)
+            {
+                context.ReportDiagnostic(Diagnostic.Create(
+                    CudaDiagnostics.CacheUnavailable,
+                    Location.None,
+                    cache.DiskCacheDirectory ?? string.Empty,
+                    cache.LastDiskError ?? "I/O error"));
+            }
         }
         if (designTimeBuild || !result.Succeeded || string.IsNullOrEmpty(result.Source))
             return;

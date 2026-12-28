@@ -1,0 +1,39 @@
+The C# of the log module and the CUDA it must produce.
+
+=== case log_and_weekly_formula
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class LogModule
+{
+    [CudaGlobal(Name = "transpiled_log")]
+    private static void LogValue(double value, double* output)
+    {
+        output[0] = Cuda.Log(value);
+    }
+
+    [CudaGlobal(Name = "transpiled_week_profit")]
+    private static void WeekProfit(int wins, int losses, double* output)
+    {
+        output[0] = Cuda.Exp(
+            ((double)wins) * Cuda.Log(1.01) +
+            ((double)losses) * Cuda.Log(0.99)) * 10000.0 - 10000.0;
+    }
+}
+--- CUDA
+extern "C" __global__ void transpiled_log(double value, double* output);
+
+extern "C" __global__ void transpiled_week_profit(int wins, int losses, double* output);
+
+extern "C" __global__ void transpiled_log(double value, double* output)
+{
+    double* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = log(value));
+}
+
+extern "C" __global__ void transpiled_week_profit(int wins, int losses, double* output)
+{
+    double* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = __dsub_rn(__dmul_rn(exp(__dadd_rn(__dmul_rn(((double)(wins)), log(1.01)), __dmul_rn(((double)(losses)), log(0.99)))), 10000.0), 10000.0));
+}

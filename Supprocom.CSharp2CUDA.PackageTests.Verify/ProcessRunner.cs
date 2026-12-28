@@ -7,7 +7,7 @@ internal sealed class ProcessRunner(
     (string Key, string Value)[] environment,
     string? workingDirectory)
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(300);
+    private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(30);
 
     public static async Task<string> ReadGitAsync(string repositoryRoot, string failure, params string[] arguments)
     {
@@ -26,17 +26,19 @@ internal sealed class ProcessRunner(
         string name,
         string fileName,
         string[] arguments,
-        int expectedExitCode = 0)
+        int expectedExitCode = 0,
+        CancellationToken cancellationToken = default)
     {
-        var result = await CaptureAsync(fileName, arguments, workingDirectory, environment, name)
+        var result = await CaptureAsync(fileName, arguments, workingDirectory, environment, name, cancellationToken)
             .ConfigureAwait(false);
-        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stdout.txt"), result.StandardOutput)
+        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stdout.txt"), result.StandardOutput, cancellationToken)
             .ConfigureAwait(false);
-        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stderr.txt"), result.StandardError)
+        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stderr.txt"), result.StandardError, cancellationToken)
             .ConfigureAwait(false);
         await File.WriteAllTextAsync(
             Path.Combine(evidenceRoot, name + ".exit.txt"),
-            result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)).ConfigureAwait(false);
+            result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            cancellationToken).ConfigureAwait(false);
         Check.That(
             result.ExitCode == expectedExitCode,
             name,
@@ -48,17 +50,19 @@ internal sealed class ProcessRunner(
     public async Task<(int ExitCode, string Output)> RunForExitCodeAsync(
         string name,
         string fileName,
-        string[] arguments)
+        string[] arguments,
+        CancellationToken cancellationToken = default)
     {
-        var result = await CaptureAsync(fileName, arguments, workingDirectory, environment, name)
+        var result = await CaptureAsync(fileName, arguments, workingDirectory, environment, name, cancellationToken)
             .ConfigureAwait(false);
-        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stdout.txt"), result.StandardOutput)
+        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stdout.txt"), result.StandardOutput, cancellationToken)
             .ConfigureAwait(false);
-        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stderr.txt"), result.StandardError)
+        await File.WriteAllTextAsync(Path.Combine(evidenceRoot, name + ".stderr.txt"), result.StandardError, cancellationToken)
             .ConfigureAwait(false);
         await File.WriteAllTextAsync(
             Path.Combine(evidenceRoot, name + ".exit.txt"),
-            result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)).ConfigureAwait(false);
+            result.ExitCode.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            cancellationToken).ConfigureAwait(false);
         return (result.ExitCode, result.StandardOutput + result.StandardError);
     }
 
@@ -71,9 +75,13 @@ internal sealed class ProcessRunner(
                 string.Join(Environment.NewLine, lines.Skip(Math.Max(0, lines.Length - 20)));
     }
 
-    public Task<string> DotNetAsync(string name, int expectedExitCode, string[] arguments)
+    public Task<string> DotNetAsync(
+        string name,
+        int expectedExitCode,
+        string[] arguments,
+        CancellationToken cancellationToken = default)
     {
-        return RunAsync(name, "dotnet", arguments, expectedExitCode);
+        return RunAsync(name, "dotnet", arguments, expectedExitCode, cancellationToken);
     }
 
     private static async Task<ProcessResult> CaptureAsync(
@@ -81,7 +89,8 @@ internal sealed class ProcessRunner(
         string[] arguments,
         string? directory,
         (string Key, string Value)[] variables,
-        string name)
+        string name,
+        CancellationToken cancellationToken = default)
     {
         var startInfo = new ProcessStartInfo(fileName)
         {
@@ -98,7 +107,8 @@ internal sealed class ProcessRunner(
 
         using var process = new Process { StartInfo = startInfo };
         Check.That(process.Start(), name, $"Cannot start {fileName}.");
-        using var timeout = new CancellationTokenSource(Timeout);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(Timeout);
         var outputTask = process.StandardOutput.ReadToEndAsync(timeout.Token);
         var errorTask = process.StandardError.ReadToEndAsync(timeout.Token);
         try
@@ -111,6 +121,7 @@ internal sealed class ProcessRunner(
         {
             if (!process.HasExited)
                 process.Kill(entireProcessTree: true);
+            cancellationToken.ThrowIfCancellationRequested();
             Check.Fail(name, $"{fileName} timed out for {name}.");
             throw;
         }

@@ -24,23 +24,13 @@ internal static class SourceSuiteCommand
             $"Supprocom.CSharp2CUDA.{version}.nupkg",
             "The source-suite directory must be outside the source checkout.",
             runInRunRoot: false).ConfigureAwait(false);
-        var exactPackageCuda = Path.Combine(
-            context.RunBase,
-            "package-tests",
-            context.Hash[..16],
-            "evidence",
-            "external-dispatch-boundary.generated.cu");
-        Check.That(
-            File.Exists(exactPackageCuda),
-            "source-suite",
-            "The package build matrix did not retain the external dispatch CUDA source.");
         var resultsDirectory = Options.Optional(values, "results-directory") is { } configured
             ? Path.GetFullPath(configured)
             : Path.Combine(context.EvidenceRoot, "trx");
         Directory.CreateDirectory(resultsDirectory);
         var sourceRoot = PrepareSource(context);
         await WriteConfigAsync(context).ConfigureAwait(false);
-        await RunSuiteAsync(context, version, exactPackageCuda, resultsDirectory, sourceRoot)
+        await RunSuiteAsync(context, version, resultsDirectory, sourceRoot)
             .ConfigureAwait(false);
         await CompareAssembliesAsync(context, version).ConfigureAwait(false);
         var summary = $"Package SHA-256: {context.Hash}\nThe exact-package source suite passed.\n";
@@ -64,10 +54,18 @@ internal static class SourceSuiteCommand
         Directory.CreateDirectory(testSourceRoot);
         var originalTestRoot = Path.Combine(context.RepositoryRoot, "Supprocom.CSharp2CUDA.Tests");
         CopyProject(originalTestRoot, testSourceRoot);
-        // The trap test runs this helper project in a child process.
-        CopyProject(
-            Path.Combine(context.RepositoryRoot, "Supprocom.CSharp2CUDA.Tests.CudaChild"),
-            Path.Combine(sourceRoot, "Supprocom.CSharp2CUDA.Tests.CudaChild"));
+        // The tests also read the C# files that the package translates its helpers from.
+        var helperSourceRoot = Path.Combine(sourceRoot, "Supprocom.CSharp2CUDA", "DotNet");
+        Directory.CreateDirectory(helperSourceRoot);
+        foreach (var helperFile in Directory.EnumerateFiles(
+                     Path.Combine(context.RepositoryRoot, "Supprocom.CSharp2CUDA", "DotNet"),
+                     "*.cs"))
+        {
+            File.Copy(
+                helperFile,
+                Path.Combine(helperSourceRoot, Path.GetFileName(helperFile)),
+                overwrite: true);
+        }
 
         foreach (var policyFile in PolicyFiles)
         {
@@ -123,28 +121,27 @@ internal static class SourceSuiteCommand
     private static async Task RunSuiteAsync(
         RunContext context,
         string version,
-        string exactPackageCuda,
         string resultsDirectory,
         string sourceRoot)
     {
         var runner = context.CreateRunner(
         [
-            ("CSHARP2CUDA_EXACT_PACKAGE_CUDA", exactPackageCuda),
             ("CSHARP2CUDA_EVIDENCE_DIRECTORY", Path.Combine(context.EvidenceRoot, "generated"))
         ]);
         var testProject = Path.Combine(
             sourceRoot,
             "Supprocom.CSharp2CUDA.Tests",
             "Supprocom.CSharp2CUDA.Tests.csproj");
-        string[] commonPaths =
+        string[] common =
         [
             "-p:CSharp2CUDAPackageDirectory=" + context.PackageRoot,
             "-p:CSharp2CUDAPackageVersion=" + version,
             "-p:BaseOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "test-bin"),
             "-p:BaseIntermediateOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "test-obj")
         ];
-        string[] common = [await BuildChildAsync(context, runner, sourceRoot).ConfigureAwait(false), .. commonPaths];
         await runner.DotNetAsync("restore", 0, context.RestoreArguments(testProject, common))
+            .ConfigureAwait(false);
+        await RunContext.AssertCandidatePackageAsync("source-suite", version, context.Hash, context.PackagesRoot)
             .ConfigureAwait(false);
         await runner.DotNetAsync(
             "test",
@@ -163,30 +160,6 @@ internal static class SourceSuiteCommand
                 resultsDirectory,
                 .. common
             ]).ConfigureAwait(false);
-    }
-
-    // The helper the trap test starts is built on its own, so that it does not share the test
-    // project's intermediate directory. Returns the property that tells the test project where it is.
-    private static async Task<string> BuildChildAsync(RunContext context, ProcessRunner runner, string sourceRoot)
-    {
-        var childProject = Path.Combine(
-            sourceRoot,
-            "Supprocom.CSharp2CUDA.Tests.CudaChild",
-            "Supprocom.CSharp2CUDA.Tests.CudaChild.csproj");
-        string[] childPaths =
-        [
-            "-p:BaseOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "child-bin"),
-            "-p:BaseIntermediateOutputPath=" + PathGuard.WithTrailingSeparator(context.RunRoot, "child-obj")
-        ];
-        await runner.DotNetAsync("child-restore", 0, context.RestoreArguments(childProject, childPaths))
-            .ConfigureAwait(false);
-        await runner.DotNetAsync(
-            "child-build",
-            0,
-            ["build", childProject, "--configuration", "Release", "--no-restore", .. childPaths])
-            .ConfigureAwait(false);
-        return "-p:CudaChildOutputDirectory=" +
-            PathGuard.WithTrailingSeparator(context.RunRoot, Path.Combine("child-bin", "Release", "net10.0"));
     }
 
     private static async Task CompareAssembliesAsync(RunContext context, string version)

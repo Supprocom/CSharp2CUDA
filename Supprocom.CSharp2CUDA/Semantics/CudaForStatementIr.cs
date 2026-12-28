@@ -9,4 +9,5 @@ internal sealed record CudaForStatementIr(
     ImmutableArray<CudaExpressionIr> Incrementors,
     CudaStatementIr Body,
     string ContinueLabel,
-    Location Location) : CudaStatementIr(Location);
+    Location Location,
+    CudaUnrollPragma? Unroll = null) : CudaStatementIr(Location);

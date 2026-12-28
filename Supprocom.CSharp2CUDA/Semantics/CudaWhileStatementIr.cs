@@ -6,4 +6,5 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 internal sealed record CudaWhileStatementIr(
     CudaExpressionIr Condition,
     CudaStatementIr Body,
-    Location Location) : CudaStatementIr(Location);
+    Location Location,
+    CudaUnrollPragma? Unroll = null) : CudaStatementIr(Location);

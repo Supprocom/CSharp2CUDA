@@ -255,6 +255,14 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    public static readonly DiagnosticDescriptor ReadOnlyArgument = new(
+        "CS2CUDA031",
+        "CUDA view access is invalid",
+        "Read-only pointer '{0}' is passed to parameter '{1}', which is not [CudaReadOnly]; put [CudaReadOnly] on that parameter",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public static readonly DiagnosticDescriptor InvalidStructureLayout = new(
         "CS2CUDA032",
         "Structure layout cannot be preserved",
@@ -343,14 +351,6 @@ internal static class CudaDiagnostics
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
-    public static readonly DiagnosticDescriptor InlineArrayLengthLimit = new(
-        "CS2CUDA043",
-        "Inline array is too long",
-        "Inline array '{0}' has {1} elements; the configured limit is {2} elements (MaxInlineArrayLength)",
-        Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
     public static readonly DiagnosticDescriptor InvalidInlineArrayLayout = new(
         "CS2CUDA044",
         "Inline array layout is not supported",
@@ -370,15 +370,7 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor ExternalDeclarationMismatch = new(
         "CS2CUDA046",
         "External declaration does not match its definition",
-        "External declaration '{0}' does not match the definition of '{0}'",
-        Category,
-        DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
-    public static readonly DiagnosticDescriptor MissingExternalDefinition = new(
-        "CS2CUDA047",
-        "External has no definition in the module set",
-        "External '{0}' has no definition in this module set",
+        "External declaration '{0}' does not match its definition",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
@@ -394,17 +386,193 @@ internal static class CudaDiagnostics
     public static readonly DiagnosticDescriptor InvalidSpecialization = new(
         "CS2CUDA049",
         "Specialization does not match a parameter",
-        "Specialization '{0}' does not match a parameter: {1}",
+        "Specialization '{0}' does not match a [CudaParameter] field: {1}",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
-    public static readonly DiagnosticDescriptor RuntimeParameterInShape = new(
-        "CS2CUDA050",
-        "Runtime parameter used as a compile-time constant",
-        "Runtime parameter '{0}' is used where a compile-time constant is required; bake it",
+    public static readonly DiagnosticDescriptor UnreadEntireProjectValue = new(
+        "CS2CUDA051",
+        "TranspileToCUDA is not a boolean",
+        "TranspileToCUDA is '{0}', which is not a boolean. It is read as false: only classes with [TranspileToCUDA] are translated.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor LoopNotProvenIndependent = new(
+        "CS2CUDA052",
+        "Loop is not proven independent",
+        "The loop over '{0}' runs in order, because {1}. Give each step its own place, or put Cuda.AnyOrder(); before the loop when its steps do not conflict.",
+        Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor LoopCarriedDependency = new(
+        "CS2CUDA053",
+        "Loop step depends on an earlier step",
+        "The loop over '{0}' runs in order, because '{1}' needs its value from the step before (line {2}). It can become threads if each step calculates independently.",
+        Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor LoopOrderAnyConflict = new(
+        "CS2CUDA054",
+        "Loop cannot run in any order",
+        "'{0}' needs its value from the step before (line {1}), so the loop over '{2}' can't run in any order. Remove Cuda.AnyOrder().",
         Category,
         DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor OutOfBoundsAccess = new(
+        "CS2CUDA055",
+        "Access is outside the storage bounds",
+        "'{0}' has {1} elements, and this {2} element {3}. In CUDA this {4} other memory without an error. Use an index from 0 to {5}.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UninitializedRead = new(
+        "CS2CUDA056",
+        "Memory may be read before it is written",
+        "'{0}' may be read before any value is written to it. {1}.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor DanglingLocalPointer = new(
+        "CS2CUDA057",
+        "Pointer to a local variable escapes its lifetime",
+        "Pointer to local '{0}' is used after '{0}' goes out of scope or escapes '{1}'. In CUDA that memory can be reused, causing silent corruption. Keep the value in a wider scope or write to a caller buffer instead.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor KernelDataRace = new(
+        "CS2CUDA058",
+        "Every thread writes the same location",
+        "Every thread writes '{0}', and which value stays is chance. {1}.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor MisalignedPointerCast = new(
+        "CS2CUDA059",
+        "Pointer cast may be misaligned",
+        "Casting '{0}' to '{1}' requires {2}-byte alignment, but this address has byte offset {3} from a base aligned to {4} bytes. In CUDA a misaligned access traps. Copy byte by byte or use an aligned offset.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor ExcessiveLocalStorage = new(
+        "CS2CUDA060",
+        "Per-thread local storage exceeds safe limit",
+        "Function '{0}' allocates {1} bytes ({2} elements) of per-thread local storage, which exceeds the {3} and can overflow CUDA's per-thread stack. Reduce local array sizes or use global or shared memory.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor NoTranslation = new(
+        "CS2CUDA061",
+        "Method has no CUDA translation",
+        "'{0}' has no CUDA translation: {1}. {2}.",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor ExactOrderSumLoop = new(
+        "CS2CUDA062",
+        "Exact-order sum loop",
+        "The loop over '{0}' adds '{1}' in C#'s order, which is slower than a free order. Cuda.AnyOrder(); before the loop allows a free order: the last digits can then differ from C#.",
+        Category,
+        DiagnosticSeverity.Info,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UnusedProjectOutputPath = new(
+        "CS2CUDA063",
+        "TranspileToCUDAOutputPath is not used",
+        "TranspileToCUDAOutputPath is '{0}', but TranspileToCUDA is not true. The path is not used: a [TranspileToCUDA] path, or else the assembly name, names the output.",
+        Category,
+        DiagnosticSeverity.Warning,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor MisalignedAddress = new(
+        "CS2CUDA064",
+        "Member is not aligned",
+        "'{0}' is not aligned to its size in its packed layout, so CUDA cannot use an address of it. Use a local copy and assign it back: 'var copy = {0};', pass 'ref copy' or use the copy, then '{0} = copy;'.",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidRestrictParameter = new(
+        "CS2CUDA065",
+        "Restrict parameter is invalid",
+        "'{0}' is not a pointer, so it cannot use [CudaRestrict]",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidUnroll = new(
+        "CS2CUDA066",
+        "Cuda.Unroll call is invalid",
+        "{0}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidQualifierOrLaunch = new(
+        "CS2CUDA067",
+        "Qualifier or launch is invalid",
+        "Qualifier or launch on '{0}' is invalid: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidDeviceVariable = new(
+        "CS2CUDA069",
+        "Device variable is invalid",
+        "Device variable '{0}' is invalid: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidAsmMethod = new(
+        "CS2CUDA070",
+        "asm method is invalid",
+        "asm method '{0}' is invalid: {1}",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidStringArgument = new(
+        "CS2CUDA071",
+        "String argument must be constant",
+        "Argument of '{0}' must be a constant string",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidTemplateArgument = new(
+        "CS2CUDA072",
+        "Template argument must be constant",
+        "Argument of '{0}' must be a compile-time constant",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UnsupportedBarrierCompletion = new(
+        "CS2CUDA073",
+        "Barrier completion handler is not supported",
+        "Barrier completion handler is not supported: the C++ type of '{0}' names the completion function's type",
+        Category,
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor CacheUnavailable = new(
+        "CS2CUDA074",
+        "Cache directory cannot be used",
+        "The cache directory '{0}' cannot be used: {1}",
+        Category,
+        DiagnosticSeverity.Warning,
         isEnabledByDefault: true);
 
     public static ImmutableArray<DiagnosticDescriptor> All { get; } =
@@ -451,13 +619,33 @@ internal static class CudaDiagnostics
         FixedLocalStorageLimit,
         InvalidInlineArrayElement,
         InvalidInlineArrayLength,
-        InlineArrayLengthLimit,
         InvalidInlineArrayLayout,
         InlineArraySpanConversion,
         ExternalDeclarationMismatch,
-        MissingExternalDefinition,
         BakedParameterWithoutValue,
         InvalidSpecialization,
-        RuntimeParameterInShape
+        UnreadEntireProjectValue,
+        LoopNotProvenIndependent,
+        LoopCarriedDependency,
+        LoopOrderAnyConflict,
+        OutOfBoundsAccess,
+        UninitializedRead,
+        DanglingLocalPointer,
+        KernelDataRace,
+        MisalignedPointerCast,
+        ExcessiveLocalStorage,
+        NoTranslation,
+        ExactOrderSumLoop,
+        UnusedProjectOutputPath,
+        MisalignedAddress,
+        InvalidRestrictParameter,
+        InvalidUnroll,
+        InvalidQualifierOrLaunch,
+        InvalidDeviceVariable,
+        InvalidAsmMethod,
+        InvalidStringArgument,
+        InvalidTemplateArgument,
+        UnsupportedBarrierCompletion,
+        CacheUnavailable
     ];
 }

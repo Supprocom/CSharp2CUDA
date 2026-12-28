@@ -5,13 +5,58 @@ namespace Supprocom.CSharp2CUDA.Compilation;
 
 internal sealed class CudaSymbolCatalog
 {
+    private static readonly (string Name, string Function, string[] Parameters)[] RefusedMathEntries =
+    [
+        ("Acos", "acos", ["x"]), ("Acosh", "acosh", ["x"]), ("Asin", "asin", ["x"]), ("Asinh", "asinh", ["x"]),
+        ("Atan", "atan", ["x"]), ("Atan2", "atan2", ["y", "x"]), ("Atanh", "atanh", ["x"]), ("Cbrt", "cbrt", ["x"]),
+        ("Cos", "cos", ["x"]), ("Cosh", "cosh", ["x"]), ("Exp", "exp", ["x"]), ("Log", "log", ["x"]),
+        ("Log10", "log10", ["x"]), ("Log2", "log2", ["x"]), ("Pow", "pow", ["x", "y"]), ("Sin", "sin", ["x"]),
+        ("Sinh", "sinh", ["x"]), ("Tan", "tan", ["x"]), ("Tanh", "tanh", ["x"])
+    ];
+
+    private static readonly SpecialType[] SignedMathTypes =
+    [
+        SpecialType.System_SByte,
+        SpecialType.System_Int16,
+        SpecialType.System_Int32,
+        SpecialType.System_Int64
+    ];
+
+    private static readonly SpecialType[] IntegralMathTypes =
+    [
+        SpecialType.System_SByte,
+        SpecialType.System_Byte,
+        SpecialType.System_Int16,
+        SpecialType.System_UInt16,
+        SpecialType.System_Int32,
+        SpecialType.System_UInt32,
+        SpecialType.System_Int64,
+        SpecialType.System_UInt64
+    ];
+
+    private static readonly string[] FloatConstantNames =
+    [
+        "Epsilon", "MaxValue", "MinValue", "NaN", "NegativeInfinity",
+        "NegativeZero", "PositiveInfinity"
+    ];
+
+    private static readonly string[] IntegralBoundTypeNames =
+    [
+        "System.SByte", "System.Byte", "System.Int16", "System.UInt16",
+        "System.Char", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64"
+    ];
+
     private const string PackageAssemblyName = "Supprocom.CSharp2CUDA";
     private readonly Dictionary<IMethodSymbol, string> runtimeMethods =
+        new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, CudaRefusedMethod> refusedMethods =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, string?> runtimeFields =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<string, INamedTypeSymbol> packageAttributes =
         new(StringComparer.Ordinal);
+    private readonly Dictionary<(ISymbol Symbol, string MetadataName), AttributeData?> attributeCache =
+        new(SymbolStringKeyComparer.Instance);
 
     public CudaSymbolCatalog(CSharpCompilation compilation)
     {
@@ -30,20 +75,14 @@ internal sealed class CudaSymbolCatalog
             "System.Runtime.InteropServices.FieldOffsetAttribute");
         InlineArrayStructAttributeType = compilation.GetTypeByMetadataName(
             CudaEmissionPlan.InlineArrayStructAttributeName);
+        MethodImplAttributeType = compilation.GetTypeByMetadataName(
+            CudaEmissionPlan.MethodImplAttributeName);
         CudaLogMethod = ResolveMethod(
             CudaType,
             nameof(Cuda.Log),
             SpecialType.System_Double);
 
-        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalDeviceAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.InlineArrayAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ConstantAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ParameterAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.InlineAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.DeviceAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.GlobalAttributeName);
-        AddPackageAttribute(compilation, CudaEmissionPlan.ReadOnlyAttributeName);
+        RegisterPackageAttributes(compilation);
 
         RegisterSystemMathAbsThroughSystemMathFusedMultiplyAdd(compilation);
         RegisterDoubleMathExtended(compilation);
@@ -54,28 +93,83 @@ internal sealed class CudaSymbolCatalog
         RegisterSystemBitConverterSingleToInt32BitsThroughSystemMathFTau(compilation);
         RegisterSystemDoublenameThroughSystemSinglename(compilation);
         RegistertypeNameMinValueThroughtypeNameMaxValue(compilation);
+        RegisterRefusedMath(compilation);
+    }
+
+    private void RegisterPackageAttributes(CSharpCompilation compilation)
+    {
+        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ExternalDeviceAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.InlineArrayAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ConstantAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ParameterAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.InlineHintAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.DeviceAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.GlobalAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ReadOnlyAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.RestrictAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.LaunchBoundsAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.MaxRegistersAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.DeviceMemoryAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.ManagedAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.TileMemoryAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.NvPureAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.NvAbiAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.MmaThroughputAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.AsmAttributeName);
+        AddPackageAttribute(compilation, CudaEmissionPlan.AsmOperandAttributeName);
+    }
+
+    // .NET has no C# source for these, and CUDA's functions of the same names can differ in the last digits.
+    private void RegisterRefusedMath(CSharpCompilation compilation)
+    {
+        foreach (var (name, function, names) in RefusedMathEntries)
+        {
+            var cudaMethod = name is "Exp" or "Log" or "Pow" ? $"Write Cuda.{name} to use CUDA's function" : null;
+            AddRefused(compilation, "System.Math", "Math", name, SpecialType.System_Double,
+                names.Length, cudaMethod ?? DeclareExternal("double", function, names));
+            AddRefused(compilation, "System.Double", "double", name, SpecialType.System_Double,
+                names.Length, cudaMethod ?? DeclareExternal("double", function, names));
+            AddRefused(compilation, "System.MathF", "MathF", name, SpecialType.System_Single,
+                names.Length, DeclareExternal("float", function + "f", names));
+            AddRefused(compilation, "System.Single", "float", name, SpecialType.System_Single,
+                names.Length, DeclareExternal("float", function + "f", names));
+        }
+    }
+
+    private const string NoSource =
+        ".NET has no C# source for it, and CUDA's function differs from it in the last digits";
+
+    private static string DeclareExternal(string type, string function, string[] parameterNames)
+    {
+        var formatted = new string[parameterNames.Length];
+        var index = 0;
+        foreach (var parameterName in parameterNames)
+            formatted[index++] = $"{type} {parameterName}";
+        var parameters = string.Join(", ", formatted);
+        return $"To use CUDA's function, declare '{function}' with [CudaExternal] and call that, as in " +
+            $"'[CudaExternal] static {type} {function}({parameters}) => throw new System.NotSupportedException();'";
+    }
+
+    private void AddRefused(
+        CSharpCompilation compilation,
+        string metadataType,
+        string displayType,
+        string methodName,
+        SpecialType parameterType,
+        int parameterCount,
+        string advice)
+    {
+        var parameterTypes = new SpecialType[parameterCount];
+        Array.Fill(parameterTypes, parameterType);
+        if (ResolveMethod(compilation.GetTypeByMetadataName(metadataType), methodName, parameterTypes) is { } method)
+            refusedMethods[method] = new CudaRefusedMethod($"{displayType}.{methodName}", NoSource, advice);
     }
 
     private void RegisterSystemMathAbsThroughSystemMathFusedMultiplyAdd(CSharpCompilation compilation)
     {
         AddRuntime(compilation, "System.Math", "Abs", "fabs", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Acos", "acos", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Acosh", "acosh", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Asin", "asin", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Asinh", "asinh", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Atan", "atan", SpecialType.System_Double);
-        AddRuntime(
-            compilation,
-            "System.Math",
-            "Atan2",
-            "atan2",
-            SpecialType.System_Double,
-            SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Atanh", "atanh", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Cbrt", "cbrt", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Ceiling", "ceil", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Cos", "cos", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Cosh", "cosh", SpecialType.System_Double);
         AddRuntime(
             compilation,
             "System.Math",
@@ -96,7 +190,6 @@ internal sealed class CudaSymbolCatalog
             SpecialType.System_Double,
             SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Floor", "floor", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Exp", "exp", SpecialType.System_Double);
         AddRuntime(
             compilation,
             "System.Math",
@@ -109,13 +202,10 @@ internal sealed class CudaSymbolCatalog
             compilation,
             "System.Math",
             "IEEERemainder",
-            "remainder",
+            "csharp2cuda_net_f64_ieee_remainder",
             SpecialType.System_Double,
             SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "ILogB", "ilogb", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Log", "log", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Log10", "log10", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Log2", "log2", SpecialType.System_Double);
+        AddRuntime(compilation, "System.Math", "ILogB", "csharp2cuda_net_f64_ilogb", SpecialType.System_Double);
         AddRuntime(
             compilation,
             "System.Math",
@@ -127,13 +217,6 @@ internal sealed class CudaSymbolCatalog
 
     private void RegisterDoubleMathRemaining(CSharpCompilation compilation)
     {
-        AddRuntime(
-            compilation,
-            "System.Math",
-            "Pow",
-            "pow",
-            SpecialType.System_Double,
-            SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Round", "nearbyint", SpecialType.System_Double);
         AddRuntime(
             compilation,
@@ -146,65 +229,37 @@ internal sealed class CudaSymbolCatalog
             compilation,
             "System.Math",
             "ScaleB",
-            "ldexp",
+            "csharp2cuda_net_f64_scale_b",
             SpecialType.System_Double,
             SpecialType.System_Int32);
         AddRuntime(compilation, "System.Math", "Truncate", "trunc", SpecialType.System_Double);
         AddRuntime(compilation, "System.Math", "Sign", "csharp2cuda_f64_sign", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Sin", "sin", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Sinh", "sinh", SpecialType.System_Double);
+        AddRuntime(compilation, "System.Math", "Sign", "csharp2cuda_f32_sign", SpecialType.System_Single);
         AddRuntime(compilation, "System.Math", "Sqrt", "sqrt", SpecialType.System_Double);
-        AddRuntime(compilation, "System.Math", "Tan", "tan", SpecialType.System_Double);
     }
 
     private void RegisterSystemMathTanhThroughSystemMathFTruncate(CSharpCompilation compilation)
     {
-        AddRuntime(compilation, "System.Math", "Tanh", "tanh", SpecialType.System_Double);
         AddRuntime(compilation, "System.MathF", "Abs", "fabsf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Acos", "acosf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Acosh", "acoshf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Asin", "asinf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Asinh", "asinhf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Atan", "atanf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Atan2", "atan2f", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Atanh", "atanhf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Cbrt", "cbrtf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Ceiling", "ceilf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Clamp", "csharp2cuda_f32_clamp", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
+        AddRuntime(compilation, "System.Math", "Clamp", "csharp2cuda_f32_clamp", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "CopySign", "copysignf", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Cos", "cosf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Cosh", "coshf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Exp", "expf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Floor", "floorf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "FusedMultiplyAdd", "fmaf", SpecialType.System_Single, SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "IEEERemainder", "remainderf", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "ILogB", "ilogbf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Log", "logf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Log10", "log10f", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Log2", "log2f", SpecialType.System_Single);
+        AddRuntime(compilation, "System.MathF", "IEEERemainder", "csharp2cuda_net_f32_ieee_remainder", SpecialType.System_Single, SpecialType.System_Single);
+        AddRuntime(compilation, "System.MathF", "ILogB", "csharp2cuda_net_f32_ilogb", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Max", "csharp2cuda_f32_maximum", SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Min", "csharp2cuda_f32_minimum", SpecialType.System_Single, SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Pow", "powf", SpecialType.System_Single, SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Round", "nearbyintf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "ScaleB", "ldexpf", SpecialType.System_Single, SpecialType.System_Int32);
+        AddRuntime(compilation, "System.MathF", "ScaleB", "csharp2cuda_net_f32_scale_b", SpecialType.System_Single, SpecialType.System_Int32);
         AddRuntime(compilation, "System.MathF", "Sign", "csharp2cuda_f32_sign", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Sin", "sinf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Sinh", "sinhf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Sqrt", "sqrtf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Tan", "tanf", SpecialType.System_Single);
-        AddRuntime(compilation, "System.MathF", "Tanh", "tanhf", SpecialType.System_Single);
         AddRuntime(compilation, "System.MathF", "Truncate", "truncf", SpecialType.System_Single);
     }
 
     private void RegisterSystemMathAbsThroughSystemMathSign(CSharpCompilation compilation)
     {
-        foreach (var type in new[]
-        {
-            SpecialType.System_SByte,
-            SpecialType.System_Int16,
-            SpecialType.System_Int32,
-            SpecialType.System_Int64
-        })
+        foreach (var type in SignedMathTypes)
         {
             AddRuntime(compilation, "System.Math", "Abs", "csharp2cuda_integral_abs", type);
             AddRuntime(compilation, "System.Math", "Sign", "csharp2cuda_integral_sign", type);
@@ -213,17 +268,7 @@ internal sealed class CudaSymbolCatalog
 
     private void RegisterSystemMathMinThroughSystemBitConverterInt64BitsToDouble(CSharpCompilation compilation)
     {
-        foreach (var type in new[]
-        {
-            SpecialType.System_SByte,
-            SpecialType.System_Byte,
-            SpecialType.System_Int16,
-            SpecialType.System_UInt16,
-            SpecialType.System_Int32,
-            SpecialType.System_UInt32,
-            SpecialType.System_Int64,
-            SpecialType.System_UInt64
-        })
+        foreach (var type in IntegralMathTypes)
         {
             AddRuntime(compilation, "System.Math", "Min", "csharp2cuda_integral_minimum", type, type);
             AddRuntime(compilation, "System.Math", "Max", "csharp2cuda_integral_maximum", type, type);
@@ -275,6 +320,18 @@ internal sealed class CudaSymbolCatalog
             "Int32BitsToSingle",
             "__int_as_float",
             SpecialType.System_Int32);
+        AddRuntime(
+            compilation,
+            "System.BitConverter",
+            "SingleToUInt32Bits",
+            "__float_as_uint",
+            SpecialType.System_Single);
+        AddRuntime(
+            compilation,
+            "System.BitConverter",
+            "UInt32BitsToSingle",
+            "__uint_as_float",
+            SpecialType.System_UInt32);
         AddRuntime(compilation, "System.Numerics.BitOperations", "LeadingZeroCount", "__clz", SpecialType.System_UInt32);
         AddRuntime(compilation, "System.Numerics.BitOperations", "LeadingZeroCount", "__clzll", SpecialType.System_UInt64);
         AddRuntime(compilation, "System.Numerics.BitOperations", "PopCount", "__popc", SpecialType.System_UInt32);
@@ -303,11 +360,7 @@ internal sealed class CudaSymbolCatalog
 
     private void RegisterSystemDoublenameThroughSystemSinglename(CSharpCompilation compilation)
     {
-        foreach (var name in new[]
-        {
-            "Epsilon", "MaxValue", "MinValue", "NaN", "NegativeInfinity",
-            "NegativeZero", "PositiveInfinity"
-        })
+        foreach (var name in FloatConstantNames)
         {
             AddRuntimeField(compilation, "System.Double", name);
             AddRuntimeField(compilation, "System.Single", name);
@@ -316,11 +369,7 @@ internal sealed class CudaSymbolCatalog
 
     private void RegistertypeNameMinValueThroughtypeNameMaxValue(CSharpCompilation compilation)
     {
-        foreach (var typeName in new[]
-        {
-            "System.SByte", "System.Byte", "System.Int16", "System.UInt16",
-            "System.Char", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64"
-        })
+        foreach (var typeName in IntegralBoundTypeNames)
         {
             AddRuntimeField(compilation, typeName, "MinValue");
             AddRuntimeField(compilation, typeName, "MaxValue");
@@ -346,6 +395,8 @@ internal sealed class CudaSymbolCatalog
     public INamedTypeSymbol? FieldOffsetAttributeType { get; }
 
     public INamedTypeSymbol? InlineArrayStructAttributeType { get; }
+
+    public INamedTypeSymbol? MethodImplAttributeType { get; }
 
     public IMethodSymbol? CudaLogMethod { get; }
 
@@ -377,26 +428,59 @@ internal sealed class CudaSymbolCatalog
     public bool TryGetRuntimeMethod(IMethodSymbol method, out string name) =>
         runtimeMethods.TryGetValue(method.OriginalDefinition, out name!);
 
+    public bool TryGetRefusedMethod(IMethodSymbol method, out CudaRefusedMethod refused) =>
+        refusedMethods.TryGetValue(method.OriginalDefinition, out refused!);
+
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
         runtimeFields.TryGetValue(field.OriginalDefinition, out code);
 
     public AttributeData? GetAttribute(ISymbol symbol, string metadataName)
     {
-        if (!packageAttributes.TryGetValue(metadataName, out var attributeType))
-            return null;
-        return symbol.GetAttributes().FirstOrDefault(attribute =>
-            IsType(attribute.AttributeClass, attributeType));
+        var key = (symbol, metadataName);
+        if (attributeCache.TryGetValue(key, out var cached))
+            return cached;
+        AttributeData? resolved = null;
+        if (IsFunctionsLayoutAttribute(metadataName))
+            resolved = CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, metadataName);
+        else if (string.Equals(metadataName, CudaEmissionPlan.MethodImplAttributeName, StringComparison.Ordinal))
+            resolved = GetExactAttribute(symbol, MethodImplAttributeType);
+        else if (packageAttributes.TryGetValue(metadataName, out var attributeType))
+            resolved = GetExactAttribute(symbol, attributeType);
+        attributeCache[key] = resolved;
+        return resolved;
     }
 
-    public bool IsAttributeType(ITypeSymbol? type, string metadataName) =>
-        packageAttributes.TryGetValue(metadataName, out var attributeType)
-            ? IsType(type, attributeType)
-            : string.Equals(metadataName, "System.Runtime.InteropServices.StructLayoutAttribute"
-, StringComparison.Ordinal) ? IsType(type, StructLayoutAttributeType)
-                : string.Equals(metadataName, "System.Runtime.InteropServices.FieldOffsetAttribute", StringComparison.Ordinal)
-                    ? IsType(type, FieldOffsetAttributeType)
-                    : string.Equals(metadataName, CudaEmissionPlan.InlineArrayStructAttributeName, StringComparison.Ordinal) &&
-                        IsType(type, InlineArrayStructAttributeType);
+    public bool IsAttributeType(ITypeSymbol? type, string metadataName)
+    {
+        if (type is null)
+            return false;
+        if (packageAttributes.TryGetValue(metadataName, out var attributeType))
+            return IsType(type, attributeType);
+        return metadataName switch
+        {
+            "System.Runtime.InteropServices.StructLayoutAttribute" => IsType(type, StructLayoutAttributeType),
+            "System.Runtime.InteropServices.FieldOffsetAttribute" => IsType(type, FieldOffsetAttributeType),
+            CudaEmissionPlan.InlineArrayStructAttributeName => IsType(type, InlineArrayStructAttributeType),
+            CudaEmissionPlan.MethodImplAttributeName => IsType(type, MethodImplAttributeType),
+            CudaEmissionPlan.FunctionsAlignAttributeName => MatchesAttributeFullName(type, "CudaAlignAttribute", metadataName),
+            CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName => MatchesAttributeFullName(type, "CudaNoUniqueAddressAttribute", metadataName),
+            CudaEmissionPlan.FunctionsTemplateArgumentAttributeName => MatchesAttributeFullName(type, "CudaTemplateArgumentAttribute", metadataName),
+            CudaFunctionQualifiers.ClusterDimsAttributeName => MatchesAttributeFullName(type, "ClusterDimsAttribute", metadataName),
+            CudaFunctionQualifiers.CutileHintAttributeName => MatchesAttributeFullName(type, "CutileHintAttribute", metadataName),
+            "System.ObsoleteAttribute" => MatchesAttributeFullName(type, "ObsoleteAttribute", metadataName),
+            "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute" => MatchesAttributeFullName(type, "SuppressMessageAttribute", metadataName),
+            _ => false
+        };
+    }
+
+    private static bool MatchesAttributeFullName(ITypeSymbol type, string shortName, string metadataName) =>
+        string.Equals(type.Name, shortName, StringComparison.Ordinal) &&
+        string.Equals(type.ToDisplayString(), metadataName, StringComparison.Ordinal);
+
+    private static bool IsFunctionsLayoutAttribute(string metadataName) =>
+        string.Equals(metadataName, CudaEmissionPlan.FunctionsAlignAttributeName, StringComparison.Ordinal) ||
+        string.Equals(metadataName, CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName, StringComparison.Ordinal) ||
+        string.Equals(metadataName, CudaEmissionPlan.FunctionsTemplateArgumentAttributeName, StringComparison.Ordinal);
 
     public AttributeData? GetStructLayoutAttribute(INamedTypeSymbol type) =>
         GetExactAttribute(type, StructLayoutAttributeType);
@@ -442,28 +526,55 @@ internal sealed class CudaSymbolCatalog
             runtimeFields[field.OriginalDefinition] = emittedCode;
     }
 
-    // A duplicate runtime overload is a catalog error; taking the first hides it.
-#pragma warning disable HLQ005
     private static IMethodSymbol? ResolveMethod(
         INamedTypeSymbol? type,
         string name,
-        params SpecialType[] parameterTypes) => type?.GetMembers(name)
-        .OfType<IMethodSymbol>()
-        .SingleOrDefault(method =>
-            method.IsStatic &&
-            method.Arity == 0 &&
-            method.Parameters.Length == parameterTypes.Length &&
-            method.Parameters.Select(static parameter => parameter.Type.SpecialType)
-                .SequenceEqual(parameterTypes));
-#pragma warning restore HLQ005
+        params SpecialType[] parameterTypes)
+    {
+        if (type is null)
+            return null;
+        var members = type.GetMembers(name);
+        IMethodSymbol? match = null;
+        var matchCount = 0;
+        foreach (var member in members)
+        {
+            if (member is not IMethodSymbol { IsStatic: true, Arity: 0 } method ||
+                method.Parameters.Length != parameterTypes.Length)
+            {
+                continue;
+            }
+            if (!MatchesParameterTypes(method, parameterTypes))
+                continue;
+            matchCount++;
+            if (matchCount > 1)
+                throw new InvalidOperationException($"More than one matching overload found for '{type.ToDisplayString()}.{name}'.");
+            match = method;
+        }
+        return match;
+    }
+
+    private static bool MatchesParameterTypes(IMethodSymbol method, SpecialType[] parameterTypes)
+    {
+        var index = 0;
+        foreach (var parameterType in parameterTypes)
+        {
+            if (method.Parameters[index++].Type.SpecialType != parameterType)
+                return false;
+        }
+        return true;
+    }
 
     private static INamedTypeSymbol? ResolvePackageType(
         CSharpCompilation compilation,
         string metadataName)
     {
-        var packageAssembly = compilation.SourceModule.ReferencedAssemblySymbols
-            .FirstOrDefault(static assembly => string.Equals(assembly.Identity.Name, PackageAssemblyName, StringComparison.Ordinal));
-        return packageAssembly?.GetTypeByMetadataName(metadataName);
+        var assemblies = compilation.SourceModule.ReferencedAssemblySymbols;
+        foreach (var assembly in assemblies)
+        {
+            if (string.Equals(assembly.Identity.Name, PackageAssemblyName, StringComparison.Ordinal))
+                return assembly.GetTypeByMetadataName(metadataName);
+        }
+        return null;
     }
 
     private static bool IsType(ITypeSymbol? candidate, INamedTypeSymbol? expected) =>
@@ -473,8 +584,32 @@ internal sealed class CudaSymbolCatalog
 
     private static AttributeData? GetExactAttribute(
         ISymbol symbol,
-        INamedTypeSymbol? expected) => expected is null
-        ? null
-        : symbol.GetAttributes().FirstOrDefault(attribute =>
-            IsType(attribute.AttributeClass, expected));
+        INamedTypeSymbol? expected)
+    {
+        if (expected is null)
+            return null;
+        var attributes = symbol.GetAttributes();
+        foreach (var attribute in attributes)
+        {
+            if (IsType(attribute.AttributeClass, expected))
+                return attribute;
+        }
+        return null;
+    }
+
+    private sealed class SymbolStringKeyComparer : IEqualityComparer<(ISymbol Symbol, string MetadataName)>
+    {
+        public static readonly SymbolStringKeyComparer Instance = new();
+
+        public bool Equals(
+            (ISymbol Symbol, string MetadataName) x,
+            (ISymbol Symbol, string MetadataName) y) =>
+            SymbolEqualityComparer.Default.Equals(x.Symbol, y.Symbol) &&
+            string.Equals(x.MetadataName, y.MetadataName, StringComparison.Ordinal);
+
+        public int GetHashCode((ISymbol Symbol, string MetadataName) obj) =>
+            HashCode.Combine(
+                SymbolEqualityComparer.Default.GetHashCode(obj.Symbol),
+                StringComparer.Ordinal.GetHashCode(obj.MetadataName));
+    }
 }

@@ -129,21 +129,46 @@ public sealed class CudaOutputTask : Microsoft.Build.Utilities.Task
         if (!File.Exists(ManifestPath))
             return;
 
+        var staleOutputRemains = false;
         foreach (var line in File.ReadAllLines(ManifestPath))
         {
             if (string.IsNullOrWhiteSpace(line))
                 continue;
             var path = Path.GetFullPath(line.Trim());
-            if (IsBelowOutputRoot(outputRoot, path) &&
-                !HasReparsePointBelowRoot(outputRoot, path) &&
-                string.Equals(Path.GetExtension(path), ".cu", PathComparison) &&
-                File.Exists(path))
+            if (IsGone(path))
+                continue;
+            if (!IsBelowOutputRoot(outputRoot, path) ||
+                !string.Equals(Path.GetExtension(path), ".cu", PathComparison))
+            {
+                Log.LogMessage(
+                    MessageImportance.High,
+                    "CUDA output '{0}' of an earlier build is not a .cu file below '{1}' and was left in place.",
+                    path,
+                    outputRoot);
+            }
+            else if (HasReparsePointBelowRoot(outputRoot, path))
+            {
+                staleOutputRemains = true;
+                Log.LogError(
+                    subcategory: null,
+                    errorCode: "CS2CUDA023",
+                    helpKeyword: null,
+                    file: null,
+                    lineNumber: 0,
+                    columnNumber: 0,
+                    endLineNumber: 0,
+                    endColumnNumber: 0,
+                    message: $"Stale CUDA output '{path}' was not removed: it is or lies below a link, or its attributes cannot be read.");
+            }
+            else
             {
                 File.Delete(path);
             }
         }
 
-        File.Delete(ManifestPath);
+        // The manifest stays while a stale output does, so that the next build fails again.
+        if (!staleOutputRemains)
+            File.Delete(ManifestPath);
     }
 
     private void DeleteManagedOutputs(string outputRoot)
@@ -223,6 +248,26 @@ public sealed class CudaOutputTask : Microsoft.Build.Utilities.Task
         }
 
         return false;
+    }
+
+    // File.Exists is also false for a file that cannot be reached; only one that is not there may be forgotten.
+    private static bool IsGone(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return false;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or
+            DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or
+            UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static bool IsReparsePoint(string path)

@@ -3,8 +3,12 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
+// Translations/CudaLogTests.txt holds the C# of the log module and the CUDA it must produce.
 public sealed class CudaLogTests
 {
+    private const string Pairs = nameof(CudaLogTests);
+    private const string PairName = "log_and_weekly_formula";
+
     [Fact]
     public void CudaLogHasOneExactPublicContract()
     {
@@ -84,82 +88,17 @@ public sealed class CudaLogTests
         Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, diagnosticId, StringComparison.Ordinal));
     }
 
-    [CudaFact]
-    public void NvrtcCompilesGeneratedLogAndWeeklyFormulaModule()
-    {
-        using var runtime = CreateRuntime();
-        Assert.NotNull(runtime);
-    }
+    [Fact]
+    public void TranslatesLogAndTheWeeklyFormulaToTheExpectedCuda() =>
+        CudaTranslationPairs.AssertPair(
+            Pairs,
+            PairName,
+            GeneratedProbeSource,
+            CudaTestCompiler.Transpile(GeneratedProbeSource));
 
-    [CudaFact]
-    public void CudaLogMatchesDirectHandwrittenOracle()
-    {
-        using var runtime = CreateRuntime();
-        var output = runtime.Allocate<double>(new double[2]);
-        try
-        {
-            foreach (var value in GetRequiredLogValues())
-            {
-                runtime.Launch(
-                    "transpiled_log",
-                    1,
-                    1,
-                    0,
-                    BitConverter.DoubleToUInt64Bits(value),
-                    output);
-                runtime.Launch(
-                    "handwritten_log",
-                    1,
-                    1,
-                    0,
-                    BitConverter.DoubleToUInt64Bits(value),
-                    output + sizeof(double));
-
-                var actual = runtime.Read<double>(output, 2);
-                AssertPortableResult(actual[1], actual[0]);
-            }
-        }
-        finally
-        {
-            runtime.Free(output);
-        }
-    }
-
-    [CudaFact]
-    public void CudaWeeklyProfitFormulaMatchesDirectHandwrittenOracleBits()
-    {
-        using var runtime = CreateRuntime();
-        var output = runtime.Allocate<double>(new double[2]);
-        try
-        {
-            foreach (var (wins, losses) in WeeklyProfitCases)
-            {
-                runtime.Launch(
-                    "transpiled_week_profit",
-                    1,
-                    1,
-                    0,
-                    (ulong)(uint)wins,
-                    (ulong)(uint)losses,
-                    output);
-                runtime.Launch(
-                    "handwritten_week_profit",
-                    1,
-                    1,
-                    0,
-                    (ulong)(uint)wins,
-                    (ulong)(uint)losses,
-                    output + sizeof(double));
-
-                var actual = runtime.Read<double>(output, 2);
-                AssertPortableResult(actual[1], actual[0]);
-            }
-        }
-        finally
-        {
-            runtime.Free(output);
-        }
-    }
+    [Fact]
+    public void EveryTranslationPairIsUsed() =>
+        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, [PairName]);
 
     public static TheoryData<double> RequiredLogInputs => new()
     {
@@ -216,42 +155,6 @@ public sealed class CudaLogTests
         },
     };
 
-    private static readonly (int Wins, int Losses)[] WeeklyProfitCases =
-    [
-        (0, 0),
-        (1, 0),
-        (0, 1),
-        (1, 1),
-        (7, 3),
-        (3, 7),
-        (4, 0),
-        (0, 4),
-        (120, 0),
-        (0, 120),
-        (360, 0),
-        (0, 360),
-        (336, 336),
-        (672, 0),
-        (0, 672),
-        (671, 1),
-        (1, 671),
-        (int.MaxValue, 0),
-        (0, int.MaxValue)
-    ];
-
-    private static IEnumerable<double> GetRequiredLogValues()
-    {
-        foreach (var value in RequiredLogInputs)
-            yield return value;
-    }
-
-    private static CudaTestRuntime CreateRuntime()
-    {
-        var result = CudaTestCompiler.Transpile(GeneratedProbeSource);
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        return CudaTestRuntime.Create(result.Source + Environment.NewLine + HandwrittenOracleSource);
-    }
-
     private static void AssertPortableResult(double expected, double actual)
     {
         if (double.IsNaN(expected))
@@ -291,23 +194,6 @@ public sealed class CudaLogTests
                     ((double)wins) * Cuda.Log(1.01) +
                     ((double)losses) * Cuda.Log(0.99)) * 10000.0 - 10000.0;
             }
-        }
-        """;
-
-    private const string HandwrittenOracleSource = """
-        extern "C" __global__ void handwritten_log(double value, double* output)
-        {
-            output[0] = log(value);
-        }
-
-        extern "C" __global__ void handwritten_week_profit(
-            int wins,
-            int losses,
-            double* output)
-        {
-            output[0] = exp(
-                ((double)wins) * log(1.01) +
-                ((double)losses) * log(0.99)) * 10000.0 - 10000.0;
         }
         """;
 }

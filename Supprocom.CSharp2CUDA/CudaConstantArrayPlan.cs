@@ -19,4 +19,4 @@ internal sealed record CudaConstantArrayPlan(
     ITypeSymbol ElementType,
     string ElementCType,
     ImmutableArray<object> Values,
-    CudaMemory Memory = CudaMemory.Constant);
+    bool IsDeviceMemory = false);

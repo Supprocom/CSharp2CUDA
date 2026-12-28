@@ -221,12 +221,10 @@ public sealed class CudaInlineArrayTests
         const string source = """
             using Supprocom.CSharp2CUDA;
 
-            public interface IUnsupported
-            {
-            }
+            public delegate int UnsupportedCallback(int value);
 
             [TranspileToCUDA]
-            internal static unsafe class TopLevelInterfaceModule
+            internal static unsafe class TopLevelDelegateModule
             {
                 [CudaGlobal]
                 private static void Run(int* output)
@@ -255,57 +253,14 @@ public sealed class CudaInlineArrayTests
     }
 
     [Fact]
-    public void TranspileRejectsInlineArrayLongerThanTheDefaultLimit()
+    public void TranspileAcceptsLargeInlineArrayWithoutArtificialLimit()
     {
         var result = CudaTestCompiler.Transpile(CreateInlineArrayModule(
-            "[InlineArray(4097)] internal struct Long { private int _e0; }",
-            "Long* value"));
-
-        AssertRejectedWith(result, "CS2CUDA043");
-    }
-
-    [Fact]
-    public void TranspileAcceptsInlineArrayAtTheDefaultLimit()
-    {
-        var result = CudaTestCompiler.Transpile(CreateInlineArrayModule(
-            "[InlineArray(4096)] internal struct Long { private int _e0; }",
-            "Long* value"));
+            "[InlineArray(5000)] internal struct Large { private int _e0; }",
+            "Large* value"));
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("int _e0[4096];", result.Source, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData(8, true)]
-    [InlineData(9, false)]
-    public void TranspileHonorsTheConfiguredInlineArrayLimit(int length, bool accepted)
-    {
-        var options = new CudaTranspilationOptions { MaxInlineArrayLength = 8 };
-
-        var result = CudaTestCompiler.Transpile(
-            CreateInlineArrayModule(
-                $"[InlineArray({length})] internal struct Sized {{ private int _e0; }}",
-                "Sized* value"),
-            options);
-
-        if (accepted)
-            Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        else
-            AssertRejectedWith(result, "CS2CUDA043");
-    }
-
-    [Theory]
-    [InlineData(0)]
-    [InlineData(-1)]
-    public void TranspileRejectsANonPositiveInlineArrayLimitOption(int limit)
-    {
-        var options = new CudaTranspilationOptions { MaxInlineArrayLength = limit };
-
-        Assert.Throws<ArgumentException>(() => CudaTestCompiler.Transpile(
-            CreateInlineArrayModule(
-                "[InlineArray(2)] internal struct Sized { private int _e0; }",
-                "Sized* value"),
-            options));
+        Assert.Contains("int _e0[5000];", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]

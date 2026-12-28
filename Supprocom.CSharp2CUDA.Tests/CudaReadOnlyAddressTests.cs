@@ -28,7 +28,7 @@ public sealed class CudaReadOnlyAddressTests
     [InlineData("in Block value", "Probe(in blocks[0])", "return Take(in value);", "Block", true)]
     [InlineData("in Block value", "Probe(in blocks[0])", "return TakeInt(in value.rows);", "int", true)]
     [InlineData("in Block value", "Probe(in blocks[0])", "return TakeInt(in value.fixedValue);", "int", true)]
-    [InlineData("Block* blocks", "Probe(blocks)", "return TakeInt(in blocks->fixedValue);", "int", true)]
+    [InlineData("[CudaReadOnly] Block* blocks", "Probe(blocks)", "return TakeInt(in blocks->fixedValue);", "int", true)]
     public void TranspileDeclaresConstPointerTemporariesForReadOnlyPlaces(
         string parameter,
         string call,

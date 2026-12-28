@@ -1,0 +1,411 @@
+The C# of each case is a whole source file.
+
+=== case mapped_ring_with_volatile_access_and_system_fences
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class MappedRingModule
+{
+    [CudaGlobal(Name = "mapped_ring")]
+    private static void Run(byte* mapped)
+    {
+        for (int sequence = 1; sequence <= 8; sequence++)
+        {
+            int slot = (sequence - 1) % 2;
+            int slotOffset = slot * 32;
+            while (Cuda.VolatileLoadInt32(mapped, (ulong)slotOffset) != 0)
+                Cuda.NanoSleep(128u);
+            while (Cuda.VolatileLoad((ulong*)(mapped + 64)) < (ulong)(sequence - 1))
+                Cuda.NanoSleep(128u);
+
+            Cuda.VolatileStoreUInt64(mapped, (ulong)(slotOffset + 8), (ulong)sequence);
+            Cuda.VolatileStore((int*)(mapped + slotOffset + 16), sequence * 10);
+            Cuda.VolatileStoreInt32(mapped, (ulong)(slotOffset + 20), sequence);
+            Cuda.ThreadFenceSystem();
+            Cuda.VolatileStore((int*)(mapped + slotOffset), 1);
+            Cuda.ThreadFenceSystem();
+        }
+
+        while (Cuda.VolatileLoad((ulong*)(mapped + 64)) < 8UL)
+            Cuda.NanoSleep(128u);
+        Cuda.VolatileStore((ulong*)(mapped + 80), 8UL);
+        Cuda.ThreadFenceSystem();
+        Cuda.VolatileStoreInt32(mapped, 72UL, 1);
+        Cuda.ThreadFenceSystem();
+    }
+}
+--- CUDA
+extern "C" __global__ void mapped_ring(unsigned char* mapped);
+
+extern "C" __global__ void mapped_ring(unsigned char* mapped)
+{
+    {
+        int sequence = 1;
+        while (true)
+        {
+            if (!(((sequence) <= (8))))
+                break;
+            {
+                int slot = csharp2cuda_i32_rem(csharp2cuda_i32_sub(sequence, 1), 2);
+                int slotOffset = csharp2cuda_i32_mul(slot, 32);
+                while (true)
+                {
+                    int csharp2cuda_temp_1 = csharp2cuda_volatile_load_i32_bytes(mapped, ((unsigned long long)(slotOffset)));
+                    if (!(((csharp2cuda_temp_1) != (0))))
+                        break;
+                    __nanosleep(128u);
+                }
+                while (true)
+                {
+                    unsigned long long csharp2cuda_temp_2 = csharp2cuda_volatile_load_u64(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 64))));
+                    if (!(((csharp2cuda_temp_2) < (((unsigned long long)(csharp2cuda_i32_sub(sequence, 1)))))))
+                        break;
+                    __nanosleep(128u);
+                }
+                csharp2cuda_volatile_store_u64_bytes(mapped, ((unsigned long long)(csharp2cuda_i32_add(slotOffset, 8))), ((unsigned long long)(sequence)));
+                csharp2cuda_volatile_store_i32(((int*)(csharp2cuda_pointer_add(csharp2cuda_pointer_add(mapped, slotOffset), 16))), csharp2cuda_i32_mul(sequence, 10));
+                csharp2cuda_volatile_store_i32_bytes(mapped, ((unsigned long long)(csharp2cuda_i32_add(slotOffset, 20))), sequence);
+                __threadfence_system();
+                csharp2cuda_volatile_store_i32(((int*)(csharp2cuda_pointer_add(mapped, slotOffset))), 1);
+                __threadfence_system();
+            }
+            int* csharp2cuda_temp_0 = &(sequence);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+    while (true)
+    {
+        unsigned long long csharp2cuda_temp_3 = csharp2cuda_volatile_load_u64(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 64))));
+        if (!(((csharp2cuda_temp_3) < (8ull))))
+            break;
+        __nanosleep(128u);
+    }
+    csharp2cuda_volatile_store_u64(((unsigned long long*)(csharp2cuda_pointer_add(mapped, 80))), 8ull);
+    __threadfence_system();
+    csharp2cuda_volatile_store_i32_bytes(mapped, 72ull, 1);
+    __threadfence_system();
+}
+
+=== case global_timer_readings
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class GlobalTimerModule
+{
+    [CudaGlobal(Name = "global_timer_order")]
+    private static void Run(ulong* output)
+    {
+        for (int index = 0; index < 8; index++)
+        {
+            output[index] = Cuda.GlobalTimer();
+            Cuda.NanoSleep(1000u);
+        }
+    }
+}
+--- CUDA
+extern "C" __global__ void global_timer_order(unsigned long long* output);
+
+extern "C" __global__ void global_timer_order(unsigned long long* output)
+{
+    {
+        int index = 0;
+        while (true)
+        {
+            if (!(((index) < (8))))
+                break;
+            {
+                unsigned long long* csharp2cuda_temp_1 = &((output)[index]);
+                unsigned long long csharp2cuda_temp_2 = csharp2cuda_global_timer();
+                (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
+                __nanosleep(1000u);
+            }
+            int* csharp2cuda_temp_0 = &(index);
+            csharp2cuda_i32_post_increment(*(csharp2cuda_temp_0));
+        }
+    }
+}
+
+=== case inline_array_layout
+--- C#
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class InlineArrayModule
+{
+    public struct InlineElement
+    {
+        public int code;
+        public ulong value;
+    }
+
+    public struct InlinePayload
+    {
+        public byte prefix;
+
+        [CudaInlineArray(3)]
+        public int* input_kinds;
+
+        [CudaInlineArray(3)]
+        public int* operands;
+
+        [CudaInlineArray(3)]
+        public int* operand_kinds;
+
+        [CudaInlineArray(5)]
+        public InlineElement* nodes;
+
+        [CudaInlineArray(4)]
+        public ulong* runtime_invalid_by_operation;
+
+        public int suffix;
+    }
+
+    public struct InlineAlignmentProbe
+    {
+        public byte prefix;
+        public InlinePayload payload;
+    }
+
+    [CudaGlobal(Name = "generated_inline_array_abi")]
+    private static void Run(byte* storage, ulong* output)
+    {
+        InlineAlignmentProbe* probe = (InlineAlignmentProbe*)storage;
+        InlinePayload* value = &probe->payload;
+        ulong address = (ulong)value;
+        output[0] = (ulong)(value + 1) - address;
+        output[1] = (ulong)&probe->payload - (ulong)probe;
+        output[2] = (ulong)&value->input_kinds[0] - address;
+        output[3] = (ulong)&value->operands[0] - address;
+        output[4] = (ulong)&value->operand_kinds[0] - address;
+        output[5] = (ulong)&value->nodes[0] - address;
+        output[6] = (ulong)&value->runtime_invalid_by_operation[0] - address;
+        output[7] = (ulong)&value->suffix - address;
+        output[8] = (ulong)(&value->nodes[1] + 1) - (ulong)&value->nodes[1];
+        output[9] = (ulong)&value->nodes[1].value - (ulong)&value->nodes[1];
+
+        value->input_kinds[2] = 17;
+        value->operand_kinds[1] = 23;
+        value->runtime_invalid_by_operation[3] = 29UL;
+        int* primitive = value->operands;
+        primitive[2] = 31;
+        InlineElement* structures = value->nodes;
+        structures[4].code = 37;
+        structures[4].value = 41UL;
+        output[10] = (ulong)value->input_kinds[2];
+        output[11] = (ulong)value->operand_kinds[1];
+        output[12] = value->runtime_invalid_by_operation[3];
+        output[13] = (ulong)primitive[2];
+        output[14] = (ulong)structures[4].code;
+        output[15] = structures[4].value;
+    }
+}
+--- CUDA
+struct InlineElement;
+struct InlinePayload;
+struct InlineAlignmentProbe;
+
+struct InlineElement
+{
+    int code;
+    unsigned long long value;
+};
+
+struct InlinePayload
+{
+    unsigned char prefix;
+    int input_kinds[3];
+    int operands[3];
+    int operand_kinds[3];
+    InlineElement nodes[5];
+    unsigned long long runtime_invalid_by_operation[4];
+    int suffix;
+};
+
+struct InlineAlignmentProbe
+{
+    unsigned char prefix;
+    InlinePayload payload;
+};
+
+extern "C" __global__ void generated_inline_array_abi(unsigned char* storage, unsigned long long* output);
+
+extern "C" __global__ void generated_inline_array_abi(unsigned char* storage, unsigned long long* output)
+{
+    InlineAlignmentProbe* probe = ((InlineAlignmentProbe*)(storage));
+    InlinePayload* value = &((probe)->payload);
+    unsigned long long address = ((unsigned long long)(value));
+    unsigned long long* csharp2cuda_temp_0 = &((output)[0]);
+    (*(csharp2cuda_temp_0) = ((((unsigned long long)(csharp2cuda_pointer_add(value, 1)))) - (address)));
+    unsigned long long* csharp2cuda_temp_1 = &((output)[1]);
+    InlinePayload* csharp2cuda_temp_2 = &((probe)->payload);
+    (*(csharp2cuda_temp_1) = ((((unsigned long long)(csharp2cuda_temp_2))) - (((unsigned long long)(probe)))));
+    unsigned long long* csharp2cuda_temp_3 = &((output)[2]);
+    int* csharp2cuda_temp_4 = (value)->input_kinds;
+    int* csharp2cuda_temp_5 = &((csharp2cuda_temp_4)[0]);
+    (*(csharp2cuda_temp_3) = ((((unsigned long long)(csharp2cuda_temp_5))) - (address)));
+    unsigned long long* csharp2cuda_temp_6 = &((output)[3]);
+    int* csharp2cuda_temp_7 = (value)->operands;
+    int* csharp2cuda_temp_8 = &((csharp2cuda_temp_7)[0]);
+    (*(csharp2cuda_temp_6) = ((((unsigned long long)(csharp2cuda_temp_8))) - (address)));
+    unsigned long long* csharp2cuda_temp_9 = &((output)[4]);
+    int* csharp2cuda_temp_10 = (value)->operand_kinds;
+    int* csharp2cuda_temp_11 = &((csharp2cuda_temp_10)[0]);
+    (*(csharp2cuda_temp_9) = ((((unsigned long long)(csharp2cuda_temp_11))) - (address)));
+    unsigned long long* csharp2cuda_temp_12 = &((output)[5]);
+    InlineElement* csharp2cuda_temp_13 = (value)->nodes;
+    InlineElement* csharp2cuda_temp_14 = &((csharp2cuda_temp_13)[0]);
+    (*(csharp2cuda_temp_12) = ((((unsigned long long)(csharp2cuda_temp_14))) - (address)));
+    unsigned long long* csharp2cuda_temp_15 = &((output)[6]);
+    unsigned long long* csharp2cuda_temp_16 = (value)->runtime_invalid_by_operation;
+    unsigned long long* csharp2cuda_temp_17 = &((csharp2cuda_temp_16)[0]);
+    (*(csharp2cuda_temp_15) = ((((unsigned long long)(csharp2cuda_temp_17))) - (address)));
+    unsigned long long* csharp2cuda_temp_18 = &((output)[7]);
+    int* csharp2cuda_temp_19 = &((value)->suffix);
+    (*(csharp2cuda_temp_18) = ((((unsigned long long)(csharp2cuda_temp_19))) - (address)));
+    unsigned long long* csharp2cuda_temp_20 = &((output)[8]);
+    InlineElement* csharp2cuda_temp_21 = (value)->nodes;
+    InlineElement* csharp2cuda_temp_22 = &((csharp2cuda_temp_21)[1]);
+    InlineElement* csharp2cuda_temp_23 = (value)->nodes;
+    InlineElement* csharp2cuda_temp_24 = &((csharp2cuda_temp_23)[1]);
+    (*(csharp2cuda_temp_20) = ((((unsigned long long)(csharp2cuda_pointer_add(csharp2cuda_temp_22, 1)))) - (((unsigned long long)(csharp2cuda_temp_24)))));
+    unsigned long long* csharp2cuda_temp_25 = &((output)[9]);
+    InlineElement* csharp2cuda_temp_26 = (value)->nodes;
+    unsigned long long* csharp2cuda_temp_27 = &(((csharp2cuda_temp_26)[1]).value);
+    InlineElement* csharp2cuda_temp_28 = (value)->nodes;
+    InlineElement* csharp2cuda_temp_29 = &((csharp2cuda_temp_28)[1]);
+    (*(csharp2cuda_temp_25) = ((((unsigned long long)(csharp2cuda_temp_27))) - (((unsigned long long)(csharp2cuda_temp_29)))));
+    int* csharp2cuda_temp_30 = (value)->input_kinds;
+    int* csharp2cuda_temp_31 = &((csharp2cuda_temp_30)[2]);
+    (*(csharp2cuda_temp_31) = 17);
+    int* csharp2cuda_temp_32 = (value)->operand_kinds;
+    int* csharp2cuda_temp_33 = &((csharp2cuda_temp_32)[1]);
+    (*(csharp2cuda_temp_33) = 23);
+    unsigned long long* csharp2cuda_temp_34 = (value)->runtime_invalid_by_operation;
+    unsigned long long* csharp2cuda_temp_35 = &((csharp2cuda_temp_34)[3]);
+    (*(csharp2cuda_temp_35) = 29ull);
+    int* primitive = (value)->operands;
+    int* csharp2cuda_temp_36 = &((primitive)[2]);
+    (*(csharp2cuda_temp_36) = 31);
+    InlineElement* structures = (value)->nodes;
+    int* csharp2cuda_temp_37 = &(((structures)[4]).code);
+    (*(csharp2cuda_temp_37) = 37);
+    unsigned long long* csharp2cuda_temp_38 = &(((structures)[4]).value);
+    (*(csharp2cuda_temp_38) = 41ull);
+    unsigned long long* csharp2cuda_temp_39 = &((output)[10]);
+    int* csharp2cuda_temp_40 = (value)->input_kinds;
+    int csharp2cuda_temp_41 = (csharp2cuda_temp_40)[2];
+    (*(csharp2cuda_temp_39) = ((unsigned long long)(csharp2cuda_temp_41)));
+    unsigned long long* csharp2cuda_temp_42 = &((output)[11]);
+    int* csharp2cuda_temp_43 = (value)->operand_kinds;
+    int csharp2cuda_temp_44 = (csharp2cuda_temp_43)[1];
+    (*(csharp2cuda_temp_42) = ((unsigned long long)(csharp2cuda_temp_44)));
+    unsigned long long* csharp2cuda_temp_45 = &((output)[12]);
+    unsigned long long* csharp2cuda_temp_46 = (value)->runtime_invalid_by_operation;
+    unsigned long long csharp2cuda_temp_47 = (csharp2cuda_temp_46)[3];
+    (*(csharp2cuda_temp_45) = csharp2cuda_temp_47);
+    unsigned long long* csharp2cuda_temp_48 = &((output)[13]);
+    int csharp2cuda_temp_49 = (primitive)[2];
+    (*(csharp2cuda_temp_48) = ((unsigned long long)(csharp2cuda_temp_49)));
+    unsigned long long* csharp2cuda_temp_50 = &((output)[14]);
+    int csharp2cuda_temp_51 = ((structures)[4]).code;
+    (*(csharp2cuda_temp_50) = ((unsigned long long)(csharp2cuda_temp_51)));
+    unsigned long long* csharp2cuda_temp_52 = &((output)[15]);
+    unsigned long long csharp2cuda_temp_53 = ((structures)[4]).value;
+    (*(csharp2cuda_temp_52) = csharp2cuda_temp_53);
+}
+
+=== case external_device_function_and_fixed_pointer_storage
+--- C#
+using System;
+using Supprocom.CSharp2CUDA;
+
+[TranspileToCUDA]
+internal static unsafe class ExternalDeviceConsumerModule
+{
+    public struct DispatchSlot
+    {
+        public double scalar_value;
+        public ulong data_pointer;
+        public ulong scratch_pointer;
+        public int boolean_value;
+        public int valid;
+        public int rows;
+        public int columns;
+        public int count;
+        public int capacity;
+    }
+
+    [CudaExternalDevice(Name = "external_operation_dispatch")]
+    private static void Dispatch(
+        int family,
+        int opcode,
+        [CudaReadOnly] DispatchSlot** inputs,
+        int input_count,
+        DispatchSlot* output) => throw new NotSupportedException();
+
+    [CudaGlobal(Name = "external_device_consumer")]
+    private static void Run(double* output)
+    {
+        DispatchSlot* slots = stackalloc DispatchSlot[3];
+        slots[0].scalar_value = 1.5;
+        slots[1].scalar_value = 2.25;
+        DispatchSlot** inputs = stackalloc DispatchSlot*[2];
+        inputs[0] = &slots[0];
+        inputs[1] = &slots[1];
+        Dispatch(3, 5, inputs, 2, &slots[2]);
+        output[0] = slots[2].scalar_value;
+        output[1] = (double)slots[2].valid;
+    }
+}
+--- CUDA
+struct DispatchSlot;
+
+struct DispatchSlot
+{
+    double scalar_value;
+    unsigned long long data_pointer;
+    unsigned long long scratch_pointer;
+    int boolean_value;
+    int valid;
+    int rows;
+    int columns;
+    int count;
+    int capacity;
+};
+
+extern "C" __global__ void external_device_consumer(double* output);
+
+__device__ void external_operation_dispatch(
+    int family,
+    int opcode,
+    const DispatchSlot* const* inputs,
+    int input_count,
+    DispatchSlot* output);
+
+extern "C" __global__ void external_device_consumer(double* output)
+{
+    DispatchSlot csharp2cuda_temp_0_storage[3] = {};
+    DispatchSlot* slots = csharp2cuda_temp_0_storage;
+    double* csharp2cuda_temp_1 = &(((slots)[0]).scalar_value);
+    (*(csharp2cuda_temp_1) = 1.5);
+    double* csharp2cuda_temp_2 = &(((slots)[1]).scalar_value);
+    (*(csharp2cuda_temp_2) = 2.25);
+    DispatchSlot* csharp2cuda_temp_3_storage[2] = {};
+    DispatchSlot** inputs = csharp2cuda_temp_3_storage;
+    DispatchSlot** csharp2cuda_temp_4 = &((inputs)[0]);
+    DispatchSlot* csharp2cuda_temp_5 = &((slots)[0]);
+    (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
+    DispatchSlot** csharp2cuda_temp_6 = &((inputs)[1]);
+    DispatchSlot* csharp2cuda_temp_7 = &((slots)[1]);
+    (*(csharp2cuda_temp_6) = csharp2cuda_temp_7);
+    DispatchSlot* csharp2cuda_temp_8 = &((slots)[2]);
+    external_operation_dispatch(3, 5, inputs, 2, csharp2cuda_temp_8);
+    double* csharp2cuda_temp_9 = &((output)[0]);
+    double csharp2cuda_temp_10 = ((slots)[2]).scalar_value;
+    (*(csharp2cuda_temp_9) = csharp2cuda_temp_10);
+    double* csharp2cuda_temp_11 = &((output)[1]);
+    int csharp2cuda_temp_12 = ((slots)[2]).valid;
+    (*(csharp2cuda_temp_11) = ((double)(csharp2cuda_temp_12)));
+}

@@ -11,4 +11,5 @@ using Supprocom.CSharp2CUDA.Semantics;
 
 namespace Supprocom.CSharp2CUDA;
 
-internal sealed record CudaCallSite(IMethodSymbol Target, SyntaxNode Syntax);
+// ConstrainedTo is the type parameter of a static abstract call such as T.Exp.
+internal sealed record CudaCallSite(IMethodSymbol Target, SyntaxNode Syntax, ITypeSymbol? ConstrainedTo = null);

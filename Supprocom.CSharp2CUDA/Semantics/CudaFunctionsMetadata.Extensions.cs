@@ -1,0 +1,611 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Operations;
+
+namespace Supprocom.CSharp2CUDA.Semantics;
+
+internal static partial class CudaFunctionsMetadata
+{
+    private static readonly HashSet<string> ComplexHeaderFunctions = new(StringComparer.Ordinal)
+    {
+        "cuCrealf", "cuCimagf", "cuConjf",
+        "make_cuFloatComplex", "make_cuComplex", "make_cuDoubleComplex",
+        "cuCreal", "cuCimag", "cuConj",
+        "cuCadd", "cuCsub", "cuCmul", "cuCdiv", "cuCfma", "cuCabs",
+        "cuCaddf", "cuCsubf", "cuCmulf", "cuCdivf", "cuCfmaf", "cuCabsf",
+        "cuComplexDoubleToFloat", "cuComplexFloatToDouble"
+    };
+
+    private static readonly HashSet<string> StdComplexHeaderFunctions = new(StringComparer.Ordinal)
+    {
+        "cuda::std::real", "cuda::std::imag", "cuda::std::abs", "cuda::std::arg",
+        "cuda::std::norm", "cuda::std::conj", "cuda::std::proj", "cuda::std::polar",
+        "cuda::std::exp", "cuda::std::log", "cuda::std::log10", "cuda::std::pow",
+        "cuda::std::sqrt", "cuda::std::sin", "cuda::std::cos", "cuda::std::tan",
+        "cuda::std::asin", "cuda::std::acos", "cuda::std::atan",
+        "cuda::std::sinh", "cuda::std::cosh", "cuda::std::tanh",
+        "cuda::std::asinh", "cuda::std::acosh", "cuda::std::atanh"
+    };
+
+    // Identifiers joined by "::" or ".", optionally starting with "::".
+    public static bool IsValidCudaName(string name)
+    {
+        if (name.Length == 0)
+            return false;
+        var index = 0;
+        if (name.StartsWith("::", StringComparison.Ordinal))
+        {
+            index = 2;
+            if (index >= name.Length)
+                return false;
+        }
+        while (index < name.Length)
+        {
+            if (!IsIdentifierStart(name[index]))
+                return false;
+            index++;
+            while (index < name.Length && IsIdentifierPart(name[index]))
+                index++;
+            if (index == name.Length)
+                return true;
+            if (name[index] == '.')
+            {
+                index++;
+            }
+            else if (index + 1 < name.Length && name[index] == ':' && name[index + 1] == ':')
+            {
+                index += 2;
+            }
+            else
+            {
+                return false;
+            }
+            if (index >= name.Length)
+                return false;
+        }
+        return false;
+    }
+
+    internal static bool IsFunctionsNamespace(INamespaceSymbol? ns) =>
+        MatchesNamespace(ns, "Supprocom", "CSharp2CUDA", "Functions");
+
+    internal static bool MatchesNamespace(INamespaceSymbol? ns, string first) =>
+        ns is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: true } &&
+        string.Equals(ns.Name, first, StringComparison.Ordinal);
+
+    internal static bool MatchesNamespace(INamespaceSymbol? ns, string first, string second, string third) =>
+        ns is { IsGlobalNamespace: false } &&
+        string.Equals(ns.Name, third, StringComparison.Ordinal) &&
+        ns.ContainingNamespace is { IsGlobalNamespace: false } middle &&
+        string.Equals(middle.Name, second, StringComparison.Ordinal) &&
+        middle.ContainingNamespace is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: true } root &&
+        string.Equals(root.Name, first, StringComparison.Ordinal);
+
+    internal static bool MatchesFunctionsType(INamedTypeSymbol? type, string typeName) =>
+        type is { ContainingType: null, Arity: 0 } &&
+        string.Equals(type.Name, typeName, StringComparison.Ordinal) &&
+        IsFunctionsNamespace(type.ContainingNamespace);
+
+    internal static AttributeData? TryGetFunctionsAttribute(ISymbol? symbol, string attributeTypeName)
+    {
+        if (symbol is null)
+            return null;
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (MatchesFunctionsType(attribute.AttributeClass, attributeTypeName))
+                return attribute;
+        }
+        return null;
+    }
+
+    internal static ImmutableArray<AttributeData> GetFunctionsAttributes(ISymbol? symbol, string attributeTypeName)
+    {
+        if (symbol is null)
+            return [];
+        ImmutableArray<AttributeData>.Builder? builder = null;
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (MatchesFunctionsType(attribute.AttributeClass, attributeTypeName))
+                (builder ??= ImmutableArray.CreateBuilder<AttributeData>()).Add(attribute);
+        }
+        return builder?.ToImmutable() ?? [];
+    }
+
+    public static bool IsNumericMarker(string name)
+    {
+        if (name.Length == 0)
+            return false;
+        var span = name.AsSpan();
+        while (true)
+        {
+            var comma = span.IndexOf(',');
+            var segment = (comma >= 0 ? span[..comma] : span).Trim();
+            if (segment.IsEmpty)
+                return false;
+            foreach (ref readonly var ch in segment)
+            {
+                if (ch is < '0' or > '9')
+                    return false;
+            }
+            if (comma < 0)
+                return true;
+            span = span[(comma + 1)..];
+        }
+    }
+
+    public static bool IsFloat128Type(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        string.Equals(name, "__float128", StringComparison.Ordinal);
+
+    public static bool IsBarrierType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        string.Equals(name, "cuda::barrier", StringComparison.Ordinal);
+
+    public static bool IsPipelineSharedStateType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        IsInFunctionsNamespace(named) &&
+        (string.Equals(named.Name, "CudaPipelineSharedState", StringComparison.Ordinal) ||
+         (TryGetCudaName(named, out var name) &&
+          string.Equals(name, "cuda::pipeline_shared_state", StringComparison.Ordinal)));
+
+    public static bool IsTilePtrType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } named &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        string.Equals(name, "*", StringComparison.Ordinal);
+
+    public static bool IsComplexTypeName(string name) => name is
+        "cuda::std::complex<float>" or
+        "cuda::std::complex<double>" or
+        "cuda::std::complex<__half>" or
+        "cuda::std::complex<__nv_bfloat16>";
+
+    public static bool IsStdComplexFunction(string cudaName) =>
+        StdComplexHeaderFunctions.Contains(cudaName);
+
+    public static bool IsSystemMemoryType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1, ContainingType: null } named &&
+        named.Name is "Memory" or "ReadOnlyMemory" &&
+        MatchesNamespace(named.ContainingNamespace, "System");
+
+    public static bool IsTemplateConstructorType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct or TypeKind.Class } named &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        name is "cuda::aligned_size_t" or "cuda::binary_semaphore" or "cuda::counting_semaphore";
+
+    public static bool HasTemplateArgumentParameters(IMethodSymbol? method)
+    {
+        if (method is null)
+            return false;
+        foreach (var parameter in method.Parameters)
+        {
+            if (IsTemplateArgumentParameter(parameter))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsAttributeClass(INamedTypeSymbol type)
+    {
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+        {
+            if (current is { ContainingType: null, Arity: 0 } &&
+                string.Equals(current.Name, "Attribute", StringComparison.Ordinal) &&
+                MatchesNamespace(current.ContainingNamespace, "System"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool IsFunctionsRefObjectType(ITypeSymbol? type)
+    {
+        if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct } named || !IsInFunctionsNamespace(named))
+            return false;
+        if (string.Equals(named.Name, "CudaPipeline", StringComparison.Ordinal) ||
+            string.Equals(named.Name, "CudaBarrier", StringComparison.Ordinal))
+        {
+            return true;
+        }
+        return TryGetCudaName(named, out var name) && name is
+            "nvcuda::wmma::fragment" or
+            "cuda::tiles::tile" or
+            "cuda::pipeline" or
+            "cuda::barrier" or
+            "cooperative_groups::block_tile_memory" or
+            "block_tile_memory";
+    }
+
+    public static bool IsTileBraceType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        name is "cuda::tiles::extents" or "cuda::tiles::tensor_span" or "cuda::tiles::partition_view";
+
+    public static bool IsTileResultTypeFactory(string cudaName) => cudaName is
+        "cuda::tiles::zeros" or
+        "cuda::tiles::ones" or
+        "cuda::tiles::full" or
+        "cuda::tiles::iota";
+
+    public static bool IsTileCat(string cudaName) =>
+        string.Equals(cudaName, "cuda::tiles::cat", StringComparison.Ordinal);
+
+    public static bool IsFillFragmentValueParameter(string cudaName, IParameterSymbol parameter) =>
+        string.Equals(cudaName, "nvcuda::wmma::fill_fragment", StringComparison.Ordinal) &&
+        (parameter.Ordinal == 1 || string.Equals(parameter.Name, "v", StringComparison.Ordinal));
+
+    public static bool IsCallerInfoParameter(IParameterSymbol parameter)
+    {
+        foreach (var attribute in parameter.GetAttributes())
+        {
+            if (attribute.AttributeClass is { ContainingType: null, Arity: 0 } attributeClass &&
+                attributeClass.Name is
+                    "CallerFilePathAttribute" or
+                    "CallerLineNumberAttribute" or
+                    "CallerMemberNameAttribute" or
+                    "CallerArgumentExpressionAttribute" &&
+                MatchesNamespace(attributeClass.ContainingNamespace, "System", "Runtime", "CompilerServices"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool IsTemplateArgumentParameter(IParameterSymbol parameter)
+    {
+        foreach (var attribute in parameter.GetAttributes())
+        {
+            if (MatchesFunctionsType(attribute.AttributeClass, "CudaTemplateArgumentAttribute"))
+                return true;
+        }
+        return false;
+    }
+
+    public static bool IsComplexHeaderFunction(string cudaName) =>
+        ComplexHeaderFunctions.Contains(cudaName);
+
+    public static bool IsAnyFunctionsLaunch(CudaCallKind kind) => kind is
+        CudaCallKind.FunctionsLaunch or
+        CudaCallKind.FunctionsClusterLaunch or
+        CudaCallKind.FunctionsTileLaunch;
+
+    public static bool IsGenericTypeArgMentioned(ITypeParameterSymbol typeParameter, IMethodSymbol method)
+    {
+        foreach (var parameter in method.Parameters)
+        {
+            if (IsCallerInfoParameter(parameter) || IsTemplateArgumentParameter(parameter))
+                continue;
+            if (MentionsTypeParameter(parameter.Type, typeParameter))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool MentionsTypeParameter(ITypeSymbol type, ITypeParameterSymbol target)
+    {
+        switch (type)
+        {
+            case ITypeParameterSymbol candidate:
+                return SymbolEqualityComparer.Default.Equals(candidate, target);
+            case IPointerTypeSymbol pointer:
+                return MentionsTypeParameter(pointer.PointedAtType, target);
+            case IArrayTypeSymbol array:
+                return MentionsTypeParameter(array.ElementType, target);
+            case INamedTypeSymbol named:
+                foreach (var arg in named.TypeArguments)
+                {
+                    if (MentionsTypeParameter(arg, target))
+                        return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    public static bool TryParseOperatorConversionType(string cudaName, out string targetType)
+    {
+        const string prefix = "operator ";
+        targetType = string.Empty;
+        if (!cudaName.StartsWith(prefix, StringComparison.Ordinal))
+            return false;
+        var candidate = cudaName[prefix.Length..].Trim();
+        if (candidate.Length == 0)
+            return false;
+        foreach (var ch in candidate)
+        {
+            if (!IsIdentifierPart(ch) && ch is not (' ' or ':'))
+                return false;
+        }
+        targetType = candidate;
+        return true;
+    }
+
+    public static bool IsFunctionsBuiltInOperatorType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { TypeKind: TypeKind.Struct } named &&
+        IsInFunctionsNamespace(named) &&
+        TryGetCudaName(named, out var name) &&
+        (name is "__nv_bfloat16" or "__half2" or "__nv_bfloat162" or "__float128" or "cuda::tiles::tile" ||
+         IsComplexTypeName(name));
+
+    public static bool IsFunctionsRawHalfConversion(IMethodSymbol? method) =>
+        method is { MethodKind: MethodKind.Conversion } &&
+        IsInFunctionsNamespace(method.ContainingType) &&
+        TryGetCudaName(method.ContainingType, out var name) &&
+        string.Equals(name, "__half_raw", StringComparison.Ordinal) &&
+        (IsHalf(method.ReturnType) ||
+         (method.Parameters.Length == 1 && IsHalf(method.Parameters[0].Type)));
+
+    public static bool IsFunctionsBuiltInOperator(IMethodSymbol? method) =>
+        method is { MethodKind: MethodKind.UserDefinedOperator } &&
+        IsFunctionsBuiltInOperatorType(method.ContainingType);
+
+    public static bool IsFunctionsBuiltInValueCtorType(ITypeSymbol? type, out string cudaTypeName)
+    {
+        cudaTypeName = string.Empty;
+        if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct, IsGenericType: false } named ||
+            !IsInFunctionsNamespace(named) ||
+            !TryGetCudaName(named, out var name))
+        {
+            return false;
+        }
+        if (name is "__nv_bfloat16" or "__half2" or "__nv_bfloat162" or "__nv_tf32" or "cuda::device::lane_mask" ||
+            IsComplexTypeName(name) ||
+            name.StartsWith("__nv_fp8", StringComparison.Ordinal) ||
+            name.StartsWith("__nv_fp6", StringComparison.Ordinal) ||
+            name.StartsWith("__nv_fp4", StringComparison.Ordinal))
+        {
+            cudaTypeName = name;
+            return true;
+        }
+        return false;
+    }
+
+    public static bool IsConstevalMethod(IMethodSymbol? method)
+    {
+        if (method is null)
+            return false;
+        foreach (var attribute in method.GetAttributes())
+        {
+            if (MatchesFunctionsType(attribute.AttributeClass, "CudaConstevalAttribute"))
+                return true;
+        }
+        return false;
+    }
+
+    public static void CollectHeadersForTypeName(string cudaName, CudaEmissionPlan plan)
+    {
+        if (IsHalfHeaderTypeName(cudaName))
+            plan.RequireHalfHeader();
+        else if (IsBFloat16HeaderTypeName(cudaName))
+            plan.RequireBFloat16Header();
+        else if (IsComplexTypeName(cudaName))
+            CollectComplexTypeHeaders(cudaName, plan);
+        else if (string.Equals(cudaName, "__nv_saturation_t", StringComparison.Ordinal) ||
+            cudaName.StartsWith("__nv_fp8", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp8.h>");
+        else if (cudaName.StartsWith("__nv_fp6", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp6.h>");
+        else if (cudaName.StartsWith("__nv_fp4", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp4.h>");
+        else if (cudaName is "__mbarrier_t" or "__mbarrier_token_t")
+            plan.RequireSystemHeader("<cuda_awbarrier_primitives.h>");
+        else if (IsCudaDriverHeaderName(cudaName))
+            plan.RequireSystemHeader("<cuda.h>");
+        else
+            CollectNamespaceHeaders(cudaName, plan);
+    }
+
+    private static void CollectComplexTypeHeaders(string cudaName, CudaEmissionPlan plan)
+    {
+        plan.RequireSystemHeader("<cuda/std/complex>");
+        if (string.Equals(cudaName, "cuda::std::complex<__half>", StringComparison.Ordinal))
+            plan.RequireHalfHeader();
+        else if (string.Equals(cudaName, "cuda::std::complex<__nv_bfloat16>", StringComparison.Ordinal))
+            plan.RequireBFloat16Header();
+    }
+
+    private static bool IsCudaDriverHeaderName(string cudaName) =>
+        cudaName is
+            "CUtensorMap" or "CUtensorMapDataType" or "CUtensorMapFloatOOBfill" or
+            "CUtensorMapInterleave" or "CUtensorMapL2promotion" or "CUtensorMapSwizzle" or
+            "CUarrayMapInfo" or "CUarraySparseSubresourceType" or
+            "CUmemHandleType" or "CUmemOperationType" or "CUresourcetype" or
+            "cuTensorMapEncodeTiled" or "cuMemMapArrayAsync" ||
+        cudaName.StartsWith("CU_TENSOR_MAP_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_ARRAY_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_MEM_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_RESOURCE_", StringComparison.Ordinal);
+
+    public static void CollectHeadersForCallName(string cudaName, IMethodSymbol method, CudaEmissionPlan plan)
+    {
+        CollectPrecisionAndLibraryHeaders(cudaName, method, plan);
+        CollectNamespaceHeaders(cudaName, plan);
+    }
+
+    private static void CollectPrecisionAndLibraryHeaders(string cudaName, IMethodSymbol method, CudaEmissionPlan plan)
+    {
+        if (string.Equals(cudaName, "printf", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<stdio.h>");
+        else if (string.Equals(cudaName, "assert", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<assert.h>");
+        if (cudaName.Contains("fp8", StringComparison.Ordinal) ||
+            cudaName.Contains("e8m0", StringComparison.Ordinal) ||
+            cudaName.Contains("ue5m3", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp8.h>");
+        if (cudaName.Contains("fp6", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp6.h>");
+        if (cudaName.Contains("fp4", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp4.h>");
+        if (cudaName.Contains("bf16", StringComparison.Ordinal) ||
+            cudaName.Contains("bfloat16", StringComparison.Ordinal))
+            plan.RequireBFloat16Header();
+        if (cudaName.Contains("half", StringComparison.Ordinal))
+            plan.RequireHalfHeader();
+        if (cudaName.StartsWith("__pipeline_", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_pipeline.h>");
+        if (cudaName.StartsWith("__mbarrier_", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_awbarrier_primitives.h>");
+        if (IsComplexHeaderFunction(cudaName))
+            plan.RequireSystemHeader("<cuComplex.h>");
+        if (IsCudaDriverHeaderName(cudaName))
+            plan.RequireSystemHeader("<cuda.h>");
+        if (cudaName.StartsWith("__nv_fp128_", StringComparison.Ordinal) ||
+            IsFloat128Type(method.ReturnType) ||
+            HasFloat128Parameter(method))
+            plan.RequireSystemHeader("<crt/device_fp128_functions.h>");
+        plan.RecordFunctionsTypeHeaders(method.ReturnType);
+        foreach (var parameter in method.Parameters)
+            plan.RecordFunctionsTypeHeaders(parameter.Type);
+    }
+
+    private static bool HasFloat128Parameter(IMethodSymbol method)
+    {
+        foreach (var parameter in method.Parameters)
+        {
+            if (IsFloat128Type(parameter.Type))
+                return true;
+        }
+        return false;
+    }
+
+    private static void CollectNamespaceHeaders(string cudaName, CudaEmissionPlan plan)
+    {
+        if (cudaName.StartsWith("cooperative_groups::", StringComparison.Ordinal))
+            CollectCooperativeGroupsHeaders(cudaName, plan);
+        if (IsBarrierHeaderName(cudaName))
+            plan.RequireSystemHeader("<cuda/barrier>");
+        if (cudaName.StartsWith("cuda::pipeline", StringComparison.Ordinal) ||
+            string.Equals(cudaName, "cuda::make_pipeline", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda/pipeline>");
+        if (cudaName is "cuda::binary_semaphore" or "cuda::counting_semaphore")
+            plan.RequireSystemHeader("<cuda/semaphore>");
+        if (cudaName.StartsWith("cuda::ptx::", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda/ptx>");
+        if (cudaName.StartsWith("cuda::device::warp_", StringComparison.Ordinal) ||
+            string.Equals(cudaName, "cuda::device::lane_mask", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda/warp>");
+        if (string.Equals(cudaName, "cuda::atomic_thread_fence", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::thread_scope", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::std::memory_order", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda/atomic>");
+        CollectStdAndMemoryHeaders(cudaName, plan);
+    }
+
+    private static void CollectStdAndMemoryHeaders(string cudaName, CudaEmissionPlan plan)
+    {
+        if (cudaName.StartsWith("cuda::std::bit", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda/std/bit>");
+        else if (string.Equals(cudaName, "cuda::std::assume_aligned", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda/std/memory>");
+        else if (string.Equals(cudaName, "cuda::std::terminate", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda/std/exception>");
+        else if (IsStdComplexFunction(cudaName))
+            plan.RequireSystemHeader("<cuda/std/complex>");
+        if (cudaName.StartsWith("cuda::memory", StringComparison.Ordinal) ||
+            cudaName.StartsWith("cuda::device::address_space", StringComparison.Ordinal) ||
+            cudaName is "cuda::device::is_address_from" or "cuda::device::is_object_from")
+            plan.RequireSystemHeader("<cuda/memory>");
+        if (cudaName is "cuda::arch_traits" or "cuda::device::current_arch_traits")
+            plan.RequireSystemHeader("<cuda/devices>");
+        if (cudaName.StartsWith("cuda::tiles::", StringComparison.Ordinal))
+            plan.RequireTileHeader();
+        if (cudaName.StartsWith("nvcuda::wmma::", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<mma.h>");
+    }
+
+    private static bool IsBarrierHeaderName(string cudaName) =>
+        cudaName.StartsWith("cuda::barrier", StringComparison.Ordinal) ||
+        string.Equals(cudaName, "cuda::aligned_size_t", StringComparison.Ordinal) ||
+        string.Equals(cudaName, "cuda::memcpy_async", StringComparison.Ordinal) ||
+        cudaName.StartsWith("cuda::device::barrier_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("cuda::device::experimental::cp_async_bulk_tensor_", StringComparison.Ordinal) ||
+        string.Equals(cudaName, "cuda::device::experimental::fence_proxy_async_shared_cta", StringComparison.Ordinal);
+
+    private static void CollectCooperativeGroupsHeaders(string cudaName, CudaEmissionPlan plan)
+    {
+        plan.RequireSystemHeader("<cooperative_groups.h>");
+        if (cudaName is
+            "cooperative_groups::reduce" or
+            "cooperative_groups::reduce_store_async" or
+            "cooperative_groups::reduce_update_async" or
+            "cooperative_groups::plus" or
+            "cooperative_groups::less" or
+            "cooperative_groups::greater" or
+            "cooperative_groups::bit_and" or
+            "cooperative_groups::bit_or" or
+            "cooperative_groups::bit_xor")
+        {
+            plan.RequireSystemHeader("<cooperative_groups/reduce.h>");
+        }
+        else if (cudaName is
+            "cooperative_groups::inclusive_scan" or
+            "cooperative_groups::exclusive_scan" or
+            "cooperative_groups::inclusive_scan_update" or
+            "cooperative_groups::exclusive_scan_update")
+        {
+            plan.RequireSystemHeader("<cooperative_groups/scan.h>");
+        }
+        else if (cudaName is
+            "cooperative_groups::memcpy_async" or
+            "cooperative_groups::wait" or
+            "cooperative_groups::wait_prior")
+        {
+            plan.RequireSystemHeader("<cooperative_groups/memcpy_async.h>");
+        }
+    }
+
+    public static bool TryGetEnumValueCudaName(ITypeSymbol? enumType, object? constantValue, out string cudaName)
+    {
+        cudaName = string.Empty;
+        if (enumType is not INamedTypeSymbol { TypeKind: TypeKind.Enum } named || constantValue is null)
+            return false;
+        foreach (var member in named.GetMembers())
+        {
+            if (member is IFieldSymbol { IsConst: true, HasConstantValue: true } field &&
+                Equals(field.ConstantValue, constantValue) &&
+                TryGetConstFieldCudaName(field, out var name))
+            {
+                cudaName = name;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool IsMarkerCallReceiver(IMethodSymbol method) =>
+        method.MethodKind != MethodKind.Constructor &&
+        !method.IsStatic &&
+        IsInFunctionsNamespace(method.ContainingType) &&
+        TryGetCudaName(method, out var name) &&
+        IsValidCudaName(name);
+
+    public static bool IsFunctionsNonAtomicInstanceMethod(IMethodSymbol method) =>
+        method.MethodKind == MethodKind.Ordinary &&
+        !method.IsStatic &&
+        !IsAtomicRefType(method.ContainingType) &&
+        IsInFunctionsNamespace(method.ContainingType) &&
+        TryGetCudaName(method, out var name) &&
+        IsValidCudaName(name);
+
+    public static bool IsFunctionsLaunchKernelArgument(IDelegateCreationOperation creation) =>
+        creation.Parent is IArgumentOperation argument &&
+        argument.Parent is IInvocationOperation invocation &&
+        TryGetMethodCallPlan(invocation.TargetMethod, out var plan) &&
+        IsAnyFunctionsLaunch(plan.Kind) &&
+        argument.Parameter?.Ordinal == FindLaunchKernelParameterOrdinal(invocation.TargetMethod);
+
+    public static bool IsFunctionsDelegateArgument(IDelegateCreationOperation creation) =>
+        creation.Parent is IArgumentOperation argument &&
+        argument.Parent is IInvocationOperation invocation &&
+        TryGetMethodCallPlan(invocation.TargetMethod, out var plan) &&
+        plan.Kind == CudaCallKind.FunctionsCall;
+}

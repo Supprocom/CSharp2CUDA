@@ -10,7 +10,6 @@ Install the .NET 10 SDK. Use Visual Studio 2026 or the `dotnet` command when you
 You do not need the CUDA toolkit to translate C# source. You need a CUDA toolchain later when you compile and run the generated `.cu` file.
 
 Add the `Supprocom.CSharp2CUDA` package to a .NET 10 project.
-Version 0.3.4 supplies the file APIs and build integration in this guide.
 
 Add the package directly to each project that uses automatic build transpilation.
 
@@ -61,14 +60,14 @@ internal static unsafe class HelloCuda
     [CudaGlobal(Name = "hello_kernel")]
     private static void Kernel(int* output)
     {
-        output[0] = Add(Cuda.ThreadIdx.X, 1);
+        output[Cuda.ThreadIdx.X] = Add(Cuda.ThreadIdx.X, 1);
     }
 }
 ```
 
 This source defines one device function and one global function.
-The global function writes the thread index plus one to the first output
-element.
+The global function writes the thread index plus one to the output
+element at the thread index.
 
 The `unsafe` modifier is required because the example uses an `int*`
 parameter.
@@ -97,11 +96,15 @@ A missing payload for a marked class produces `CS2CUDA023`.
 The output path must identify a relative `.cu` file below the assembly output
 directory.
 An absolute path or directory traversal produces `CS2CUDA021`.
+With `TranspileToCUDAOutputPath` set and `TranspileToCUDA` not true, the path
+is not used (`CS2CUDA063`). A `TranspileToCUDA` value that is not a boolean is
+read as false (`CS2CUDA051`).
 
-## Mark a class in a managed project
+## Mark a class or method in a managed project
 
 Use `TranspileToCUDAAttribute` when the project must keep its managed assembly.
-The build selects only marked classes.
+You can place `[TranspileToCUDA]` on a class containing explicit `[CudaGlobal]`
+entry points, or directly on an ordinary static method:
 
 ```csharp
 using Supprocom.CSharp2CUDA;
@@ -112,14 +115,45 @@ internal static unsafe class HelloCuda
     [CudaGlobal(Name = "hello_kernel")]
     private static void Kernel(int* output)
     {
-        output[0] = Cuda.ThreadIdx.X + 1;
+        output[Cuda.ThreadIdx.X] = Cuda.ThreadIdx.X + 1;
     }
 }
 ```
 
+```csharp
+using Supprocom.CSharp2CUDA;
+
+internal static class NumericalWork
+{
+    [TranspileToCUDA]
+    public static double Sum(double[] values)
+    {
+        double total = 0.0;
+        Cuda.AnyOrder();
+        for (int i = 0; i < values.Length; i++)
+            total += values[i];
+        return total;
+    }
+}
+```
+
+CSharp2CUDA makes a kernel of the method. The comment above the kernel says how to launch it and what its extra parameters are:
+- `result` receives the method's return value.
+- `memory` and `memory_length` are device memory for arrays, lists and sums. If it's too small, `error` says so.
+- `error` has to be zero before the launch. Afterwards, `code` is 0, or the number of an exception in the comment's list.
+
+A kernel that needs a cooperative launch is started with `cudaLaunchCooperativeKernel` or `cuLaunchCooperativeKernel`.
+
+Place `Cuda.AnyOrder();` directly before a loop when its steps do not conflict.
+Use `#pragma warning disable CS2CUDA052` to silence the sequential-loop notice:
+- `CS2CUDA052` (Info): loop is not proven independent and runs in order.
+- `CS2CUDA053` (Info): loop step depends on an earlier step and runs in order.
+- `CS2CUDA054` (Error): `Cuda.AnyOrder()` placed on a loop with a proven dependency.
+- `CS2CUDA062` (Info): floating-point sum loop keeps C#'s exact addition order because `Cuda.AnyOrder()` is not set.
+
 Use `[TranspileToCUDA]` or `[TranspileToCUDA("")]` to select
 `<AssemblyName>.cu`.
-All marked classes form one module.
+All marked classes and methods in a project form one module.
 Their nonempty custom paths must match.
 
 ## Select files manually
@@ -161,6 +195,60 @@ already owns the selected syntax trees, references, and compilation options.
 This overload includes source-generator trees that the compilation owner added.
 `TranspileFile` and `TranspileFiles` do not run project source generators.
 
+## Caching
+
+Repeated translations of the same C# with the same options are cached in
+memory, up to 256 results. A cache hit returns the same CUDA source and
+diagnostics.
+
+Pass a `CudaTranspilationCache` via `CudaTranspilationOptions.Cache` to change
+the limit, disable memory caching (`maxMemoryEntries: 0`), or opt into an
+on-disk cache:
+
+```csharp
+var cache = new CudaTranspilationCache(
+    maxMemoryEntries: 256,
+    diskCacheDirectory: "obj/cuda-cache");
+
+var result = CudaTranspiler.TranspileFile(
+    "HelloCuda.cs",
+    options: new CudaTranspilationOptions { Cache = cache });
+
+cache.ClearMemory();
+```
+
+`ClearMemory()` clears only in-memory entries and never deletes disk files.
+`CudaTranspilationCache` throws if `maxMemoryEntries` is negative.
+
+To enable on-disk caching during `dotnet build`, set the MSBuild property:
+
+```xml
+<PropertyGroup>
+  <SupprocomCSharp2CUDACacheDirectory>obj/cuda-cache</SupprocomCSharp2CUDACacheDirectory>
+</PropertyGroup>
+```
+
+Relative paths resolve against the project directory. If the cache directory
+cannot be used, translation still succeeds and the build reports warning
+`CS2CUDA074`. Damaged cache entries are detected and translated again.
+
+CSharp2CUDA never deletes files from a cache directory; clean it explicitly
+when needed. Entry checksums detect corruption, not tampering: anyone with
+write access to the cache directory controls which CUDA text is returned.
+
+## Static memory and data-race warnings
+
+CSharp2CUDA reports six static warnings without stopping `.cu` emission
+(projects using `TreatWarningsAsErrors` will fail on each detected fault):
+- `CS2CUDA055`: Out-of-bounds access on known-length storage.
+- `CS2CUDA056`: Reading shared memory or `[SkipLocalsInit]` local storage before writing it.
+- `CS2CUDA057`: Pointer to a local variable escaping its scope or declaring function.
+- `CS2CUDA058`: Every thread writing the same thread-invariant global or shared location without synchronization.
+- `CS2CUDA059`: Pointer cast with a known misaligned byte offset.
+- `CS2CUDA060`: Per-thread local storage exceeding safe byte (4,096) or element (1,024) limits.
+
+The generated file refuses to compile with `-use_fast_math`, `-ftz=true`, `-prec-div=false` or `-prec-sqrt=false`, because its results would differ from C#. `RequireExactMathOptions = false`, or the MSBuild property `SupprocomCSharp2CUDARequireExactMathOptions`, turns this off.
+
 ## Understand the generated source
 
 The emitter writes the integer semantics helper block when the module uses functions that need it. The helper block preserves C# integer behavior in CUDA C++.
@@ -169,7 +257,7 @@ The emitter writes struct forward declarations before struct definitions. It wri
 
 The `Add` method becomes a `__device__` function. The `Kernel` method becomes an `extern "C" __global__` function named `hello_kernel`.
 
-The assignment to `output[0]` becomes a CUDA pointer write. The `Cuda.ThreadIdx.X` reference becomes `threadIdx.x`.
+The assignment to `output[Cuda.ThreadIdx.X]` becomes a CUDA pointer write; `Cuda.ThreadIdx.X` becomes `threadIdx.x`.
 
 The integer addition can become a call to a generated helper such as `csharp2cuda_i32_add`. The helper name is reserved and cannot be used by source identifiers.
 
@@ -247,7 +335,9 @@ private static readonly int[] Thresholds = [2, 4, 8, 16];
 
 Each constant array needs a nonempty compile-time initializer. CSharp2CUDA emits `__device__ __constant__` storage with the exact values.
 
-Do not write to a device constant array. The transpiler reports `CS2CUDA020` and returns empty CUDA source.
+Only read a device constant array. The CUDA holds the values of the initializer, so the transpiler follows each use of the array through the project. It reports `CS2CUDA020` and returns empty CUDA source when a use is not surely a read.
+
+These are reads: an element, `Length`, `foreach` by value, `in` and `ref readonly`, a `ReadOnlySpan<int>` or another read-only type, and the .NET methods that only read, such as `Array.IndexOf`. To give the array to code outside the project that takes an `int[]`, give it a copy.
 
 Use `CudaInlineArrayAttribute` on a structure pointer field for exact fixed CUDA storage.
 
@@ -260,7 +350,11 @@ public struct EvolutionNode
 ```
 
 The generated CUDA field is `int operands[3]`. Primitive and user-structure element types
-support indexed reads, indexed writes, and pointer access.
+support indexed reads, indexed writes, and pointer access. Pointer ordering
+operators (`<`, `<=`, `>`, `>=`) are supported for pointers into the same array. Comparing, subtracting, or
+ordering inline-array addresses is allowed only when both operands surely come
+from the same unchanged struct value; otherwise translation fails with
+`CS2CUDA005`.
 
 The user structure must be in the emitted module. The element cannot be `void`, another
 pointer, an enum, an external structure, or an unsupported managed type.
@@ -278,6 +372,8 @@ The generated source calls `__dmul_rn` and `__dadd_rn`. CUDA compilation cannot 
 
 Use `Cuda.Log`, `Cuda.Log1p`, `Cuda.Sqrt`, `Cuda.Exp`, `Cuda.Pow`, and `Cuda.NaN` for named
 CUDA math calls.
+
+`Math.Exp`, `Math.Log`, `Math.Pow`, `Math.Sin`, and the other `Math` and `MathF` functions whose CUDA results differ from C# in the last digits are refused with `CS2CUDA061`. The error names the CUDA function to use instead.
 
 `Cuda.Log` has `Math.Log` behavior during managed execution and emits direct CUDA `log`.
 
@@ -358,7 +454,7 @@ emits device helpers.
 Helper methods may use optional arguments, expanded `params`, `in`, `ref`, and
 `out` when their values and lifetimes stay in the portable profile. The
 `[CudaGlobal]` launch boundary is deliberately stricter: arrays, spans,
-references, tuples, and positional record structs cannot be kernel parameters.
+references, tuples, and record structs cannot be kernel parameters.
 Use primitive values, pointers, or an ABI-approved structure there, then adapt
 to ordinary C# views inside the kernel.
 
@@ -368,7 +464,7 @@ the bounded framework and language features listed in the
 ordinary reference types, exceptions, dynamic dispatch, and unlisted .NET
 members remain unsupported.
 
-Keep every emitted identifier within the CUDA identifier rules. Avoid C++ keywords, CUDA runtime names, double underscores, and names that start with `csharp2cuda_`.
+Keep every emitted identifier within the CUDA identifier rules. Avoid C++ keywords, CUDA runtime names, double underscores, and names that start with `csharp2cuda_`. A device method named like a CUDA math function, such as `sin` or `max`, is emitted as `Type_sin`. A kernel, or an explicit `Name`, cannot use such a name (`CS2CUDA010`).
 
 Keep expression effects visible when C# and C++ can evaluate operands in different orders. The validator rejects unsafe calls, assignments, mutations, and pointer expressions instead of emitting uncertain source.
 
@@ -380,23 +476,21 @@ Run the full test suite from the repository root.
 dotnet test Supprocom.CSharp2CUDA.slnx -c Release
 ```
 
-The tests compare complete generated CUDA modules with checked-in golden files. They also cover diagnostics, arithmetic helpers, CUDA intrinsics, external declarations, and evaluation-order rules.
+The tests compare the generated CUDA text with checked-in golden files and with the C#/CUDA pairs in `Supprocom.CSharp2CUDA.Tests/Translations`. No test needs a GPU or the CUDA toolkit. They also cover diagnostics, arithmetic helpers, CUDA intrinsics, external declarations, and evaluation-order rules.
 
 Build a package only when the repository provenance properties are available.
 
 ```powershell
 $commit = git rev-parse HEAD
-$branch = git branch --show-current
 dotnet pack Supprocom.CSharp2CUDA/Supprocom.CSharp2CUDA.csproj -c Release `
-    -p:RepositoryCommit=$commit `
-    -p:RepositoryBranch=$branch
+    -p:RepositoryCommit=$commit
 ```
 
 The package is written to `artifacts/packages`. The package ID is `Supprocom.CSharp2CUDA`.
 
 ## Continue learning
 
-Read the public API in `Supprocom.CSharp2CUDA/Cuda.cs` and `Supprocom.CSharp2CUDA/CudaAttributes.cs`. Read `Supprocom.CSharp2CUDA.Tests/Golden` for larger translation units.
+Read the public API in `Supprocom.CSharp2CUDA/Cuda.cs` and the `Cuda*Attribute.cs` files next to it. Read `Supprocom.CSharp2CUDA.Tests/Golden` for larger translation units.
 
 Read [README.md](../README.md) for the project overview,
 [portable-csharp.md](portable-csharp.md) for the language boundary,

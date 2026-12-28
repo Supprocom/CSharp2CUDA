@@ -52,6 +52,12 @@ internal static class CudaScaffoldStore
                 "CS2CUDA113",
                 $"Manifest '{manifestPath}' has an unsupported schema.");
         }
+        if (FindMissingField(manifest) is { } field)
+        {
+            throw new ToolException(
+                "CS2CUDA113",
+                $"Manifest '{manifestPath}' has no value for '{field}'.");
+        }
         foreach (var file in manifest.GeneratedFiles)
         {
             var path = ResolveOwnedPath(output, file.Path);
@@ -65,6 +71,24 @@ internal static class CudaScaffoldStore
         }
         return manifest;
     }
+
+    // The deserializer leaves an absent field null, or an absent array default. An empty name names nothing.
+    private static string? FindMissingField(CudaScaffoldManifest manifest) => manifest switch
+    {
+        _ when string.IsNullOrWhiteSpace(manifest.SourceProject) => "sourceProject",
+        _ when string.IsNullOrWhiteSpace(manifest.Method) => "method",
+        _ when string.IsNullOrWhiteSpace(manifest.Mapping) => "mapping",
+        _ when string.IsNullOrWhiteSpace(manifest.ProjectFile) => "projectFile",
+        _ when string.IsNullOrWhiteSpace(manifest.AdapterFile) => "adapterFile",
+        _ when string.IsNullOrWhiteSpace(manifest.CudaOutputPath) => "cudaOutputPath",
+        { SourceFiles.IsDefault: true } => "sourceFiles",
+        { GeneratedFiles.IsDefault: true } => "generatedFiles",
+        _ when manifest.SourceFiles.Any(static path => path is null) => "sourceFiles[]",
+        _ when manifest.GeneratedFiles.Any(static file => file is null) => "generatedFiles[]",
+        _ when manifest.GeneratedFiles.Any(static file => file.Path is null) => "generatedFiles[].path",
+        _ when manifest.GeneratedFiles.Any(static file => file.Sha256 is null) => "generatedFiles[].sha256",
+        _ => null
+    };
 
     public static void Refresh(CudaScaffoldPlan plan, CudaScaffoldManifest previous)
     {

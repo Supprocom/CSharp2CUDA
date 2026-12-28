@@ -15,12 +15,16 @@ internal static class CommandLine
             "check" => ToolCommandKind.Check,
             "scaffold" => ToolCommandKind.Scaffold,
             "refresh" => ToolCommandKind.Refresh,
+            "transpile" => ToolCommandKind.Transpile,
             _ => throw new ToolException(
                 "CS2CUDA100",
                 $"Command '{arguments[0]}' is not valid.")
         };
         var values = ParseOptions(arguments.Skip(1).ToArray());
         ValidateOptionNames(kind, values.Keys);
+        var cacheDirectory = values.TryGetValue("cache-dir", out var rawCacheDir)
+            ? RequireNonEmpty("cache-dir", rawCacheDir)
+            : null;
         return kind switch
         {
             ToolCommandKind.Check => new ToolCommand(
@@ -28,19 +32,29 @@ internal static class CommandLine
                 GetRequired(values, "project"),
                 GetRequired(values, "method"),
                 null,
-                null),
+                null,
+                cacheDirectory),
             ToolCommandKind.Scaffold => new ToolCommand(
                 kind,
                 GetRequired(values, "project"),
                 GetRequired(values, "method"),
                 ParseMapping(GetRequired(values, "mapping")),
-                GetRequired(values, "output")),
+                GetRequired(values, "output"),
+                cacheDirectory),
             ToolCommandKind.Refresh => new ToolCommand(
                 kind,
                 null,
                 null,
                 null,
-                GetRequired(values, "output")),
+                GetRequired(values, "output"),
+                cacheDirectory),
+            ToolCommandKind.Transpile => new ToolCommand(
+                kind,
+                GetRequired(values, "project"),
+                null,
+                null,
+                GetRequired(values, "output"),
+                cacheDirectory),
             _ => throw new InvalidOperationException("The command kind is not valid.")
         };
     }
@@ -49,9 +63,10 @@ internal static class CommandLine
         CSharp2CUDA project tool
 
         Usage:
-          csharp2cuda check --project <project.csproj> --method <type.method(signature)>
-          csharp2cuda scaffold --project <project.csproj> --method <type.method(signature)> --mapping <elementwise|single-thread> --output <directory>
-          csharp2cuda refresh --output <directory>
+          csharp2cuda check --project <project.csproj> --method <type.method(signature)> [--cache-dir <directory>]
+          csharp2cuda scaffold --project <project.csproj> --method <type.method(signature)> --mapping <elementwise|single-thread> --output <directory> [--cache-dir <directory>]
+          csharp2cuda refresh --output <directory> [--cache-dir <directory>]
+          csharp2cuda transpile --project <project.csproj> --output <file.cu> [--cache-dir <directory>]
         """;
 
     private static Dictionary<string, string> ParseOptions(string[] arguments)
@@ -79,16 +94,17 @@ internal static class CommandLine
         return result;
     }
 
-    private static string GetRequired(
-        Dictionary<string, string> values,
-        string name)
+    private static string GetRequired(Dictionary<string, string> values, string name)
     {
-        if (!values.TryGetValue(name, out var value) || string.IsNullOrWhiteSpace(value))
-        {
-            throw new ToolException(
-                "CS2CUDA100",
-                $"Argument '--{name}' is required.");
-        }
+        if (!values.TryGetValue(name, out var value))
+            throw new ToolException("CS2CUDA100", $"Argument '--{name}' is required.");
+        return RequireNonEmpty(name, value);
+    }
+
+    private static string RequireNonEmpty(string name, string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ToolException("CS2CUDA100", $"Argument '--{name}' is required.");
         return value;
     }
 
@@ -107,9 +123,10 @@ internal static class CommandLine
     {
         var allowed = kind switch
         {
-            ToolCommandKind.Check => new[] { "project", "method" },
-            ToolCommandKind.Scaffold => new[] { "project", "method", "mapping", "output" },
-            ToolCommandKind.Refresh => new[] { "output" },
+            ToolCommandKind.Check => new[] { "project", "method", "cache-dir" },
+            ToolCommandKind.Scaffold => new[] { "project", "method", "mapping", "output", "cache-dir" },
+            ToolCommandKind.Refresh => new[] { "output", "cache-dir" },
+            ToolCommandKind.Transpile => new[] { "project", "output", "cache-dir" },
             _ => []
         };
         var accepted = allowed.ToHashSet(StringComparer.Ordinal);

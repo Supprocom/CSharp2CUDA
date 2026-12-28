@@ -4,10 +4,10 @@ internal static class PackageCommand
 {
     public const string Usage =
         "package --package-directory <dir> --run-directory <dir> --package-version <version> "
-        + "[--expected-commit <sha>] [--expected-branch <name>]";
+        + "[--expected-commit <sha>]";
 
     private static readonly string[] Required = ["package-directory", "run-directory", "package-version"];
-    private static readonly string[] OptionalNames = ["expected-commit", "expected-branch"];
+    private static readonly string[] OptionalNames = ["expected-commit"];
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -32,14 +32,8 @@ internal static class PackageCommand
             commit.Length == 40 && commit.All(Uri.IsHexDigit),
             "package",
             "The expected repository commit is invalid.");
-        var branch = Options.Optional(values, "expected-branch")
-            ?? await ProcessRunner.ReadGitAsync(
-                context.RepositoryRoot,
-                "Cannot read the repository branch.",
-                "branch",
-                "--show-current").ConfigureAwait(false);
         await WriteConfigAsync(context).ConfigureAwait(false);
-        await new PackageVerifier(context, version).RunAsync(commit, branch).ConfigureAwait(false);
+        await new PackageVerifier(context, version).RunAsync(commit).ConfigureAwait(false);
         var summary = $"Package SHA-256: {context.Hash}\nAll package build-integration checks passed.\n";
         await File.WriteAllTextAsync(Path.Combine(context.EvidenceRoot, "summary.txt"), summary)
             .ConfigureAwait(false);

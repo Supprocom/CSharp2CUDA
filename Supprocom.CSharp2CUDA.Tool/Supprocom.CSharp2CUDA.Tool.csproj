@@ -17,8 +17,24 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>csharp2cuda</ToolCommandName>
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
-    <PackageReleaseNotes>Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 3.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
-Security support until November 2031</PackageReleaseNotes>
+    <PackageReleaseNotes>Tool:
+- New option --cache-dir keeps results on disk between runs.
+- New command csharp2cuda transpile writes a project's CUDA file and leaves it untouched when nothing changed.
+
+Translator:
+- [TranspileToCUDA] on a static method makes a CUDA kernel of it. Loops whose steps don't depend on each other run on many threads; Cuda.AnyOrder() before a loop says that its steps don't conflict.
+- New warnings for memory faults and data races: CS2CUDA055 to CS2CUDA060. With TreatWarningsAsErrors, each one stops the build.
+- Changed: the generated file refuses to compile with -use_fast_math, -ftz=true, -prec-div=false or -prec-sqrt=false, because its results would differ from C#. CudaTranspilationOptions.RequireExactMathOptions = false turns this off.
+- More of CUDA: restrict pointers, loop unrolling, launch bounds, grid constants, device, managed, constant and tile memory, and inline PTX.
+- More of Supprocom.CSharp2CUDA.Functions: textures, surfaces, FP8, FP6, FP4, __float128, complex numbers, cooperative groups, clusters, barriers, pipelines, semaphores, WMMA and tile kernels.
+- More of C#: [MethodImpl], BitConverter, Unsafe, Volatile, CompareTo, System.Numerics interfaces, static abstract members, goto, stackalloc with a size known at run time, UTF-8 literals and static readonly values.
+- [CudaParameter] fields take their value from CudaTranspilationOptions.Specializations at translation.
+- Repeated translations of the same C# with the same options are cached in memory, up to 256 results. CudaTranspilationOptions.Cache changes or disables this.
+- An optional disk cache keeps results between runs: new CudaTranspilationCache(diskCacheDirectory: "..."), or the MSBuild property SupprocomCSharp2CUDACacheDirectory.
+
+This version comes with version 4.1 of the Supprocom Commercial License.
+Dual-licensed: Commercial or AGPL-3.0. The Supprocom Commercial License 4.1 comes with a subscription (https://supprocom.mkn8rn.com/); see the COMMERCIAL-LICENSE file.
+Security support until December 2031</PackageReleaseNotes>
     <PackageOutputPath>$(MSBuildThisFileDirectory)..\artifacts\packages\</PackageOutputPath>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
@@ -65,7 +81,13 @@ Security support until November 2031</PackageReleaseNotes>
 
   <Target Name="ValidatePackageProvenance" BeforeTargets="_IntermediatePack">
     <Error Condition="'$(RepositoryCommit)' == ''" Text="RepositoryCommit is required for package creation." />
-    <Error Condition="'$(RepositoryBranch)' == ''" Text="RepositoryBranch is required for package creation." />
+  </Target>
+
+  <!-- The package names its commit and no branch, also when the SDK or the caller sets one. -->
+  <Target Name="RemoveRepositoryBranch" BeforeTargets="GenerateNuspec" DependsOnTargets="_InitializeNuspecRepositoryInformationProperties">
+    <PropertyGroup>
+      <RepositoryBranch></RepositoryBranch>
+    </PropertyGroup>
   </Target>
   <!-- The package license file is generated from the repository's COMMERCIAL-LICENSE and LICENSE files. -->
   <PropertyGroup>
@@ -81,7 +103,7 @@ Security support until November 2031</PackageReleaseNotes>
       <_SupprocomPackageLicenseText>Commercial or AGPL-3.0
 
 This package is available under your choice of two licenses:
-- the Supprocom Commercial License 3.1, for businesses with a subscription (https://supprocom.mkn8rn.com/)%3B or
+- the Supprocom Commercial License 4.1, for businesses with a subscription (https://supprocom.mkn8rn.com/)%3B or
 - the GNU Affero General Public License, version 3 (AGPL-3.0).
 
 Both texts follow. For each version, the COMMERCIAL-LICENSE file in the project's GitHub repository at the commit this package was built from prevails over this copy.

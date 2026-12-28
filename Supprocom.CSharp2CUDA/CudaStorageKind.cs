@@ -15,5 +15,6 @@ internal enum CudaStorageKind
 {
     SharedScalar,
     SharedArray,
-    DynamicSharedBytes
+    DynamicSharedBytes,
+    DynamicSharedArray
 }

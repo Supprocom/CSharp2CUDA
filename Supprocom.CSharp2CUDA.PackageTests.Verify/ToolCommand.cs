@@ -36,16 +36,13 @@ internal static partial class ToolCommand
         await context.WriteNuGetConfigAsync(
             ["Supprocom.CSharp2CUDA", "Supprocom.CSharp2CUDA.Tool"],
             ["Microsoft.*", "System.*"]).ConfigureAwait(false);
-        var tool = await InstallAsync(context, version, toolRoot).ConfigureAwait(false);
         var inputProject = Path.Combine(inputRoot, "ToolInput.csproj");
-        await context.Runner.DotNetAsync("input-restore", 0, context.RestoreArguments(inputProject, []))
+        var inputRestore = context.Runner.DotNetAsync("input-restore", 0, context.RestoreArguments(inputProject, []));
+        var toolInstall = InstallAsync(context, version, toolRoot);
+        await Task.WhenAll(inputRestore, toolInstall).ConfigureAwait(false);
+        var tool = await toolInstall.ConfigureAwait(false);
+        var cudaHash = await CheckAndBuildScaffoldAsync(context, version, coreHash, tool, inputProject, inputSource, inputHash, scaffoldRoot)
             .ConfigureAwait(false);
-        await CheckAndScaffoldAsync(context, tool, inputProject, scaffoldRoot).ConfigureAwait(false);
-        Check.That(
-            string.Equals(await FileHash.Sha256Async(inputSource).ConfigureAwait(false), inputHash, StringComparison.Ordinal),
-            "tool-scaffold",
-            "The scaffold command changed the existing algorithm source.");
-        var cudaHash = await BuildScaffoldAsync(context, version, tool, scaffoldRoot).ConfigureAwait(false);
         await WriteSummaryAsync(context, coreHash, inputHash, cudaHash).ConfigureAwait(false);
         return 0;
     }
@@ -126,39 +123,72 @@ internal static partial class ToolCommand
         return string.Empty;
     }
 
-    private static async Task CheckAndScaffoldAsync(
+    private static async Task<string> CheckAndBuildScaffoldAsync(
         RunContext context,
+        string version,
+        string coreHash,
         string tool,
         string inputProject,
+        string inputSource,
+        string inputHash,
         string scaffoldRoot)
     {
-        var output = await context.Runner.RunAsync(
+        using var checkCancellation = new CancellationTokenSource();
+        var toolCheck = context.Runner.RunAsync(
             "tool-check",
             tool,
-            ["check", "--project", inputProject, "--method", Method]).ConfigureAwait(false);
-        Check.That(
-            ElementwiseCompatible().IsMatch(output) && SingleThreadCompatible().IsMatch(output),
-            "tool-check",
-            "The installed tool did not report both supported mappings.");
-        await context.Runner.RunAsync(
-            "tool-scaffold",
-            tool,
-            [
-                "scaffold",
-                "--project",
-                inputProject,
-                "--method",
-                Method,
-                "--mapping",
-                "elementwise",
-                "--output",
-                scaffoldRoot
-            ]).ConfigureAwait(false);
+            ["check", "--project", inputProject, "--method", Method],
+            cancellationToken: checkCancellation.Token);
+        var completed = false;
+        try
+        {
+            await context.Runner.RunAsync(
+                "tool-scaffold",
+                tool,
+                [
+                    "scaffold",
+                    "--project",
+                    inputProject,
+                    "--method",
+                    Method,
+                    "--mapping",
+                    "elementwise",
+                    "--output",
+                    scaffoldRoot
+                ],
+                cancellationToken: CancellationToken.None).ConfigureAwait(false);
+            Check.That(
+                string.Equals(await FileHash.Sha256Async(inputSource).ConfigureAwait(false), inputHash, StringComparison.Ordinal),
+                "tool-scaffold",
+                "The scaffold command changed the existing algorithm source.");
+            var cudaHash = await BuildScaffoldAsync(context, version, coreHash, tool, scaffoldRoot)
+                .ConfigureAwait(false);
+            var output = await toolCheck.ConfigureAwait(false);
+            Check.That(
+                ElementwiseCompatible().IsMatch(output) && SingleThreadCompatible().IsMatch(output),
+                "tool-check",
+                "The installed tool did not report both supported mappings.");
+            completed = true;
+            return cudaHash;
+        }
+        finally
+        {
+            if (!completed)
+            {
+                await checkCancellation.CancelAsync().ConfigureAwait(false);
+                await toolCheck.ContinueWith(
+                    static task => _ = task.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default).ConfigureAwait(false);
+            }
+        }
     }
 
     private static async Task<string> BuildScaffoldAsync(
         RunContext context,
         string version,
+        string coreHash,
         string tool,
         string scaffoldRoot)
     {
@@ -172,6 +202,8 @@ internal static partial class ToolCommand
             "tool-scaffold",
             "The scaffold does not use the exact core package version.");
         await context.Runner.DotNetAsync("scaffold-restore", 0, context.RestoreArguments(projects[0], []))
+            .ConfigureAwait(false);
+        await RunContext.AssertCandidatePackageAsync("scaffold-restore", version, coreHash, context.PackagesRoot)
             .ConfigureAwait(false);
         await context.Runner.DotNetAsync(
             "scaffold-build",

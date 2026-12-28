@@ -7,4 +7,5 @@ internal sealed record CudaDoWhileStatementIr(
     CudaStatementIr Body,
     CudaExpressionIr Condition,
     string ContinueLabel,
-    Location Location) : CudaStatementIr(Location);
+    Location Location,
+    CudaUnrollPragma? Unroll = null) : CudaStatementIr(Location);

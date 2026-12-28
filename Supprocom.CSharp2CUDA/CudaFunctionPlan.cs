@@ -27,7 +27,17 @@ internal sealed record CudaFunctionPlan(
     bool HasExternalDeviceAttribute,
     bool IsInferred)
 {
-    public CudaInlining? Inlining { get; init; }
+    public CudaDeviceInlining Inlining { get; set; } = CudaDeviceInlining.None;
+    public ImmutableArray<int> LaunchBounds { get; set; } = [];
+    public int? MaxRegisters { get; set; }
+    public CudaClusterDims? ClusterDims { get; set; }
+    public ImmutableArray<CudaCutileHint> CutileHints { get; set; } = [];
+    public bool IsNvPure { get; set; }
+    public CudaNvAbiPragma? NvAbi { get; set; }
+    public bool IsMmaThroughput { get; set; }
+    public bool HasAsmAttribute { get; set; }
+    public bool IsTile { get; set; }
+    public CudaAsmPlan? Asm { get; set; }
     public CudaFunctionBodyIr? Body { get; set; }
     public ImmutableArray<CudaCapturePlan> Captures { get; set; } = [];
     public bool HasInstance => !Syntax.IsConstructor &&

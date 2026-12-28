@@ -416,7 +416,9 @@ internal static unsafe class ScalarModule
             case 21: output->scalar_value = mathblocks_sine(a); break;
             case 22: output->scalar_value = mathblocks_cosine(a); break;
             case 23: output->scalar_value = mathblocks_sine(a) / mathblocks_cosine(a); break;
-            case 24: output->scalar_value = Math.Asin(a); break;
+            case 24:
+                output->scalar_value = mathblocks_arc_tangent_2(a, mathblocks_square_root((1.0 - a) * (1.0 + a)));
+                break;
             case 25: output->scalar_value = mathblocks_arc_cosine(a); break;
             case 26: output->scalar_value = mathblocks_arc_tangent(a); break;
             case 27: output->scalar_value = mathblocks_arc_tangent_2(a, b); break;

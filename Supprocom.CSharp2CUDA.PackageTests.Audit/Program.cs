@@ -6,23 +6,19 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
-if (args.Length != 5)
+if (args.Length != 4)
 {
     throw new ArgumentException(
-        "Specify the package directory, repository directory, commit, branch, and version.", nameof(args));
+        "Specify the package directory, repository directory, commit, and version.", nameof(args));
 }
 
 var packageDirectory = Path.GetFullPath(args[0]);
 var repositoryDirectory = Path.GetFullPath(args[1]);
 var expectedCommit = args[2];
-var expectedBranch = args[3];
-var expectedVersion = args[4];
+var expectedVersion = args[3];
 Require(
     expectedCommit.Length == 40 && expectedCommit.All(Uri.IsHexDigit),
     "The expected repository commit is invalid.");
-Require(
-    !string.IsNullOrWhiteSpace(expectedBranch),
-    "The expected repository branch is invalid.");
 Require(
     Regex.IsMatch(
         expectedVersion,
@@ -47,14 +43,6 @@ Require(File.Exists(nupkgPath), "The nupkg is missing.");
 Require(File.Exists(snupkgPath), "The snupkg is missing.");
 Require(File.Exists(toolNupkgPath), "The tool nupkg is missing.");
 Require(File.Exists(toolSnupkgPath), "The tool snupkg is missing.");
-var runtimeNupkgPath = Path.Combine(
-    packageDirectory,
-    $"Supprocom.CSharp2CUDA.Runtime.{expectedVersion}.nupkg");
-var runtimeSnupkgPath = Path.Combine(
-    packageDirectory,
-    $"Supprocom.CSharp2CUDA.Runtime.{expectedVersion}.snupkg");
-Require(File.Exists(runtimeNupkgPath), "The runtime nupkg is missing.");
-Require(File.Exists(runtimeSnupkgPath), "The runtime snupkg is missing.");
 
 using var nupkg = ZipFile.OpenRead(nupkgPath);
 using var snupkg = ZipFile.OpenRead(snupkgPath);
@@ -64,10 +52,6 @@ ValidateEntries(nupkg, "nupkg");
 ValidateEntries(snupkg, "snupkg");
 ValidateEntries(toolNupkg, "tool nupkg");
 ValidateEntries(toolSnupkg, "tool snupkg");
-using var runtimeNupkg = ZipFile.OpenRead(runtimeNupkgPath);
-using var runtimeSnupkg = ZipFile.OpenRead(runtimeSnupkgPath);
-ValidateEntries(runtimeNupkg, "runtime nupkg");
-ValidateEntries(runtimeSnupkg, "runtime snupkg");
 Require(nupkg.Entries.Count == 23, "The nupkg entry count is incorrect.");
 Require(snupkg.Entries.Count == 7, "The snupkg entry count is incorrect.");
 Require(toolNupkg.Entries.Count == 129, "The tool nupkg entry count is incorrect.");
@@ -112,9 +96,7 @@ var repository = metadata["repository"];
 Require(
 string.Equals(repository.Attribute("url")?.Value, "https://github.com/Supprocom/CSharp2CUDA", StringComparison.Ordinal),
     "The repository URL is incorrect.");
-Require(
-string.Equals(repository.Attribute("branch")?.Value, expectedBranch, StringComparison.Ordinal),
-    "The repository branch is incorrect.");
+Require(repository.Attribute("branch") is null, "The package names a repository branch.");
 Require(
 string.Equals(repository.Attribute("commit")?.Value, expectedCommit, StringComparison.Ordinal),
     "The repository commit is incorrect.");
@@ -263,9 +245,9 @@ string.Equals(toolMetadata["license"].Value, "PACKAGE-LICENSE.txt", StringCompar
 string.Equals(toolMetadata["license"].Attribute("type")?.Value, "file", StringComparison.Ordinal),
     "The tool package license is incorrect.");
 var toolRepository = toolMetadata["repository"];
+Require(toolRepository.Attribute("branch") is null, "The tool package names a repository branch.");
 Require(
 string.Equals(toolRepository.Attribute("url")?.Value, "https://github.com/Supprocom/CSharp2CUDA", StringComparison.Ordinal) &&
-string.Equals(toolRepository.Attribute("branch")?.Value, expectedBranch, StringComparison.Ordinal) &&
 string.Equals(toolRepository.Attribute("commit")?.Value, expectedCommit, StringComparison.Ordinal),
     "The tool repository provenance is incorrect.");
 #pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
@@ -298,68 +280,6 @@ CompareEntry(
     "docs/tool.md",
     Path.Combine(repositoryDirectory, "docs", "tool.md"));
 
-Require(runtimeNupkg.Entries.Count == 6, "The runtime nupkg entry count is incorrect.");
-Require(runtimeSnupkg.Entries.Count == 5, "The runtime snupkg entry count is incorrect.");
-const string RuntimeLibrary = "lib/net10.0/Supprocom.CSharp2CUDA.Runtime.dll";
-var runtimeDllBytes = ReadEntry(RequireEntry(runtimeNupkg, RuntimeLibrary));
-RequireEntry(runtimeNupkg, "PACKAGE-LICENSE.txt");
-var runtimeSymbolBytes = ReadEntry(RequireEntry(
-    runtimeSnupkg,
-    "lib/net10.0/Supprocom.CSharp2CUDA.Runtime.pdb"));
-ValidatePdb(
-    runtimeSymbolBytes,
-    "/Supprocom.CSharp2CUDA.Runtime/CudaCompiler.cs",
-    expectedCommit);
-string[] nvidiaNames = ["NVRTC", "CUDA", "CUDART", "LIBCUDA"];
-foreach (var entry in runtimeNupkg.Entries)
-{
-    var lower = entry.FullName.ToUpperInvariant();
-    var native = lower.StartsWith("NATIVE/", StringComparison.Ordinal)
-        || lower.StartsWith("RUNTIMES/", StringComparison.Ordinal);
-    Require(
-        !(native && nvidiaNames.Any(name => lower.Contains(name, StringComparison.Ordinal))),
-        "The runtime package contains an NVIDIA file.");
-    var isLibrary = lower.EndsWith(".SO", StringComparison.Ordinal)
-        || lower.EndsWith(".DLL", StringComparison.Ordinal)
-        || lower.Contains(".SO.", StringComparison.Ordinal);
-    Require(
-        !isLibrary || string.Equals(entry.FullName, RuntimeLibrary, StringComparison.Ordinal),
-        "The runtime package contains a native or extra library.");
-}
-var runtimeNuspec = XDocument.Parse(
-    Encoding.UTF8.GetString(ReadEntry(ExactlyOne(
-        runtimeNupkg.Entries.Where(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal)),
-        "The runtime nuspec"))).TrimStart('\uFEFF'));
-var runtimeMetadata = ExactlyOne(runtimeNuspec.Root!.Elements(), "The runtime nuspec package element").Elements()
-    .ToDictionary(element => element.Name.LocalName, element => element, StringComparer.Ordinal);
-Require(
-string.Equals(runtimeMetadata["id"].Value, "Supprocom.CSharp2CUDA.Runtime", StringComparison.Ordinal),
-    "The runtime package ID is incorrect.");
-Require(
-string.Equals(runtimeMetadata["version"].Value, expectedVersion, StringComparison.Ordinal),
-    "The runtime package version is incorrect.");
-Require(
-string.Equals(runtimeMetadata["license"].Value, "PACKAGE-LICENSE.txt", StringComparison.Ordinal) &&
-string.Equals(runtimeMetadata["license"].Attribute("type")?.Value, "file", StringComparison.Ordinal),
-    "The runtime package license is incorrect.");
-var runtimeRepository = runtimeMetadata["repository"];
-Require(
-string.Equals(runtimeRepository.Attribute("url")?.Value, "https://github.com/Supprocom/CSharp2CUDA", StringComparison.Ordinal) &&
-string.Equals(runtimeRepository.Attribute("branch")?.Value, expectedBranch, StringComparison.Ordinal) &&
-string.Equals(runtimeRepository.Attribute("commit")?.Value, expectedCommit, StringComparison.Ordinal),
-    "The runtime repository provenance is incorrect.");
-var runtimeDependency = ExactlyOne(
-    runtimeMetadata["dependencies"].Descendants()
-        .Where(element => string.Equals(element.Name.LocalName, "dependency", StringComparison.Ordinal)),
-    "The runtime dependency");
-Require(
-string.Equals(runtimeDependency.Attribute("id")?.Value, "Supprocom.CSharp2CUDA", StringComparison.Ordinal) &&
-string.Equals(runtimeDependency.Attribute("version")?.Value, expectedVersion, StringComparison.Ordinal),
-    "The runtime dependency on the core package is incorrect.");
-
-Console.WriteLine($"RuntimeNupkgSha256={HashFile(runtimeNupkgPath)}");
-Console.WriteLine($"RuntimeSnupkgSha256={HashFile(runtimeSnupkgPath)}");
-Console.WriteLine($"RuntimeDllSha256={HashBytes(runtimeDllBytes)}");
 Console.WriteLine($"NupkgSha256={HashFile(nupkgPath)}");
 Console.WriteLine($"SnupkgSha256={HashFile(snupkgPath)}");
 Console.WriteLine($"CoreDllSha256={HashBytes(libraryBytes)}");
@@ -448,13 +368,6 @@ static string HashFile(string path)
 }
 
 static string HashBytes(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-
-static T ExactlyOne<T>(IEnumerable<T> items, string what)
-{
-    var all = items.ToArray();
-    Require(all.Length == 1, $"{what} must occur exactly once.");
-    return all[0];
-}
 
 static void Require(bool condition, string message)
 {

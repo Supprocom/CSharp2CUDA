@@ -25,10 +25,35 @@ internal sealed class CudaStructPlan(
     public SemanticModel Model { get; } = model;
     public string EmittedName { get; } = emittedName;
     public bool IsExternal { get; } = isExternal;
-    public bool IsPositionalRecord => Syntax is RecordDeclarationSyntax { ParameterList: not null };
+    public bool IsRecord => Syntax is RecordDeclarationSyntax;
     public List<CudaFieldPlan> Fields { get; } = [];
     public List<CudaPropertyPlan> Properties { get; } = [];
     public CudaStructLayout? Layout { get; set; }
     public bool IsInlineArray { get; set; }
     public int InlineArrayLength { get; set; }
+
+    // Fields and auto-property backing fields in the one order .NET stores them: the order in which Roslyn lists the
+    // backing storage (source order; the parameters of a positional record first).
+    public ImmutableArray<CudaStorageMember> StorageMembers
+    {
+        get
+        {
+            var order = new Dictionary<ISymbol, int>(SymbolEqualityComparer.Default);
+            foreach (var stored in Symbol.GetMembers().OfType<IFieldSymbol>().Where(static member => !member.IsStatic))
+                order[stored.AssociatedSymbol ?? (ISymbol)stored] = order.Count;
+            return Fields
+                .Select(static plan => new CudaStorageMember(
+                    plan.Symbol,
+                    plan.Symbol.Type,
+                    plan.InlineArrayLength,
+                    plan.Declaration.Declaration.Type.GetLocation()))
+                .Concat(Properties.Select(static property => new CudaStorageMember(
+                    property.Symbol,
+                    property.Symbol.Type,
+                    0,
+                    property.TypeSyntax.GetLocation())))
+                .OrderBy(member => order.GetValueOrDefault(member.Symbol, int.MaxValue))
+                .ToImmutableArray();
+        }
+    }
 }
