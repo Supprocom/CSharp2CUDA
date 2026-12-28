@@ -8,11 +8,13 @@ public sealed class CheckAcceptsArrayAlgorithmOnlyForSingleThreadMappingTest : T
     public async Task CheckAcceptsArrayAlgorithmOnlyForSingleThreadMapping()
     {
         var project = CreateProject("""
+            using System;
+
             namespace Algorithms;
 
             public static class Statistics
             {
-                public static int Sum(int[] values)
+                public static int Sum(ReadOnlySpan<int> values)
                 {
                     var result = 0;
                     for (var index = 0; index < values.Length; index++)
@@ -27,7 +29,37 @@ public sealed class CheckAcceptsArrayAlgorithmOnlyForSingleThreadMappingTest : T
             "--project",
             project,
             "--method",
-            "Algorithms.Statistics.Sum(int[])");
+            "Algorithms.Statistics.Sum(System.ReadOnlySpan<int>)");
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Contains("elementwise   Not supported", result.Output, StringComparison.Ordinal);
+        Assert.Contains("single-thread Compatible", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CheckAcceptsMutableSpanAlgorithmOnlyForSingleThreadMapping()
+    {
+        var project = CreateProject("""
+            using System;
+
+            namespace Algorithms;
+
+            public static class Statistics
+            {
+                public static void Clear(Span<int> values)
+                {
+                    for (var index = 0; index < values.Length; index++)
+                        values[index] = 0;
+                }
+            }
+            """);
+
+        var result = await RunAsync(
+            "check",
+            "--project",
+            project,
+            "--method",
+            "Algorithms.Statistics.Clear(System.Span<int>)");
 
         Assert.Equal(0, result.ExitCode);
         Assert.Contains("elementwise   Not supported", result.Output, StringComparison.Ordinal);
