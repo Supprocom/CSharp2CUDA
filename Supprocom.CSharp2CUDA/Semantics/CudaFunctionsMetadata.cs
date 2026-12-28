@@ -27,6 +27,29 @@ internal static partial class CudaFunctionsMetadata
 
     private static readonly ConditionalWeakTable<ISymbol, CachedSymbolInfo> SymbolInfoCache = new();
 
+    private static readonly HashSet<string> HostOnlyRuntimeApis = new(StringComparer.Ordinal)
+    {
+        "cudaMallocPitch", "cudaMalloc3D", "cudaMallocArray", "cudaMalloc3DArray",
+        "cudaMallocMipmappedArray", "cudaFreeArray", "cudaFreeMipmappedArray", "cudaGetMipmappedArrayLevel",
+        "cudaCreateChannelDesc", "cudaCreateChannelDescHalf", "cudaCreateChannelDescHalf1",
+        "cudaCreateChannelDescHalf2", "cudaCreateChannelDescHalf4", "cudaCreateChannelDescNV12",
+        "cudaGetChannelDesc", "cudaArrayGetInfo", "cudaArrayGetPlane",
+        "cudaArrayGetSparseProperties", "cudaMipmappedArrayGetSparseProperties",
+        "cudaCreateTextureObject", "cudaDestroyTextureObject",
+        "cudaGetTextureObjectResourceDesc", "cudaGetTextureObjectTextureDesc", "cudaGetTextureObjectResourceViewDesc",
+        "cudaCreateSurfaceObject", "cudaDestroySurfaceObject", "cudaGetSurfaceObjectResourceDesc",
+        "cudaMemcpy", "cudaMemcpy2D", "cudaMemcpy3D",
+        "cudaMemcpy2DToArray", "cudaMemcpy2DToArrayAsync",
+        "cudaMemcpy2DFromArray", "cudaMemcpy2DFromArrayAsync",
+        "cudaMemcpy2DArrayToArray", "cudaMemcpyToArray", "cudaMemcpyFromArray",
+        "cudaMemset", "cudaMemset2D", "cudaMemset3D",
+        "cudaDeviceSetLimit", "cudaDeviceSetCacheConfig",
+        "cudaDeviceSynchronize", "cudaStreamSynchronize", "cudaEventSynchronize", "cudaRuntimeGetVersion",
+        "cudaFuncSetAttribute", "cudaLaunchCooperativeKernel",
+        "cuMemMapArrayAsync", "cuTensorMapEncodeTiled", "cuTensorMapEncodeIm2col",
+        "cuMemAddressReserve", "cuMemCreate", "cuMemMap", "cuMemUnmap", "cuMemRelease", "cuMemAddressFree"
+    };
+
     public static bool TryGetCudaName(ISymbol? symbol, out string name)
     {
         if (symbol is null)
@@ -296,9 +319,27 @@ internal static partial class CudaFunctionsMetadata
             (string.Equals(name, "dim3", StringComparison.Ordinal) || TryParseOperatorConversionType(name, out _));
     }
 
+    public static bool IsFloatFtzType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Name: "CudaFloatFtz", Arity: 0, ContainingType: null } named &&
+        IsInFunctionsNamespace(named);
+
+    public static bool IsHostOnlyRuntimeApi(string cudaName) =>
+        HostOnlyRuntimeApis.Contains(cudaName);
+
+    public static bool IsRefusedFunctionsCall(IMethodSymbol method)
+    {
+        if (IsFloatFtzType(method.ContainingType))
+            return true;
+        return IsInFunctionsNamespace(method.ContainingType) &&
+            TryGetCudaName(method, out var name) &&
+            IsHostOnlyRuntimeApi(name);
+    }
+
     public static bool TryGetMethodCallPlan(IMethodSymbol method, out CudaCallPlan plan)
     {
         plan = null!;
+        if (IsRefusedFunctionsCall(method))
+            return false;
         if (method.MethodKind is MethodKind.Constructor or MethodKind.UserDefinedOperator or MethodKind.Conversion ||
             !IsInFunctionsNamespace(method.ContainingType) ||
             !TryGetCudaName(method, out var name))
