@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
+using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Supprocom.CSharp2CUDA.Emission;
 
@@ -7,11 +10,31 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
     private readonly string? normalizedSourceRoot = sourceRoot is null
         ? null
         : Path.GetFullPath(sourceRoot);
+    private readonly ConcurrentDictionary<SyntaxTree, TreeEntry> treeCache =
+        new(ReferenceEqualityComparer.Instance);
+    private readonly ConcurrentDictionary<string, CachedPath?> pathCache =
+        new(StringComparer.Ordinal);
 
     public CudaMappedLocation? Map(Location location)
     {
-        if (location == Location.None || !location.IsInSource)
+        if (location == Location.None || !location.IsInSource || location.SourceTree is not { } tree)
             return null;
+
+        var entry = treeCache.GetOrAdd(
+            tree,
+            static (syntaxTree, mapper) => mapper.CreateTreeEntry(syntaxTree),
+            this);
+        if (!entry.HasLineMappings)
+        {
+            if (entry.Path is not { } cachedPath || entry.Lines is not { } lines)
+                return null;
+
+            var line = lines.IndexOf(location.SourceSpan.Start) + 1;
+            return new CudaMappedLocation(
+                cachedPath.Normalized,
+                line,
+                cachedPath.Escaped);
+        }
 
         var span = location.GetMappedLineSpan();
         if (!span.IsValid || string.IsNullOrWhiteSpace(span.Path))
@@ -19,18 +42,30 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         if (!span.IsValid || string.IsNullOrWhiteSpace(span.Path))
             return null;
 
-        var path = NormalizePath(span.Path);
-        if (path.Length == 0)
+        if (GetOrAddPath(span.Path) is not { } mappedPath)
             return null;
 
         return new CudaMappedLocation(
-            path,
-            span.StartLinePosition.Line + 1);
+            mappedPath.Normalized,
+            span.StartLinePosition.Line + 1,
+            mappedPath.Escaped);
     }
 
     public static string EscapeDirectivePath(string path)
     {
-        var result = new System.Text.StringBuilder(path.Length);
+        var needsEscape = false;
+        foreach (var character in path)
+        {
+            if (character is '\\' or '"' || char.IsControl(character))
+            {
+                needsEscape = true;
+                break;
+            }
+        }
+        if (!needsEscape)
+            return path;
+
+        var result = new StringBuilder(path.Length + 4);
         foreach (var character in path)
         {
             switch (character)
@@ -55,6 +90,42 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         return result.ToString();
     }
 
+    private TreeEntry CreateTreeEntry(SyntaxTree tree)
+    {
+        if (HasAnyLineMappings(tree))
+            return new TreeEntry(HasLineMappings: true, Lines: null, Path: null);
+
+        var path = string.IsNullOrWhiteSpace(tree.FilePath)
+            ? null
+            : GetOrAddPath(tree.FilePath);
+        var lines = path is null ? null : tree.GetText().Lines;
+        return new TreeEntry(HasLineMappings: false, Lines: lines, Path: path);
+    }
+
+    private static bool HasAnyLineMappings(SyntaxTree tree)
+    {
+        if (!tree.GetRoot().ContainsDirectives)
+            return false;
+
+        using var enumerator = tree.GetLineMappings().GetEnumerator();
+        return enumerator.MoveNext();
+    }
+
+    private CachedPath? GetOrAddPath(string rawPath) =>
+        pathCache.GetOrAdd(
+            rawPath,
+            static (path, mapper) => mapper.CreateCachedPath(path),
+            this);
+
+    private CachedPath? CreateCachedPath(string rawPath)
+    {
+        var normalized = NormalizePath(rawPath);
+        if (normalized.Length == 0)
+            return null;
+
+        return new CachedPath(normalized, EscapeDirectivePath(normalized));
+    }
+
     private string NormalizePath(string path)
     {
         try
@@ -75,9 +146,18 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         }
 
         var normalized = path.Replace('\\', '/');
-        var result = new System.Text.StringBuilder(normalized.Length);
+        var result = new StringBuilder(normalized.Length);
         foreach (var character in normalized)
             result.Append(char.IsControl(character) ? '_' : character);
         return result.ToString();
     }
+
+    private readonly record struct CachedPath(
+        string Normalized,
+        string Escaped);
+
+    private readonly record struct TreeEntry(
+        bool HasLineMappings,
+        TextLineCollection? Lines,
+        CachedPath? Path);
 }
