@@ -613,15 +613,6 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private ITypeSymbol? ElementTypeOf(ITypeSymbol? type) => plan.GetElementType(type);
 
-    private bool IsSharedVariable(ILocalSymbol local) =>
-        local.DeclaringSyntaxReferences.Length == 1 &&
-        local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax
-        {
-            Parent.Parent: LocalDeclarationStatementSyntax declaration
-        } &&
-        plan.TryGetStorageDeclaration(declaration, out var storage) &&
-        storage.Kind == CudaStorageKind.SharedScalar;
-
     private bool IsElements(IFieldSymbol field) =>
         field.IsFixedSizeBuffer || plan.TryGetField(field, out var member) && member.InlineArrayLength > 0;
 
@@ -696,9 +687,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         switch (operation)
         {
             case ILocalReferenceOperation { Local: var local }:
-                if (local.RefKind != RefKind.None)
-                    return Load(PointerTo(Variable(local)));
-                return IsSharedVariable(local) ? Unknown : PointerTo(Variable(local));
+                return local.RefKind != RefKind.None
+                    ? Load(PointerTo(Variable(local)))
+                    : PointerTo(Variable(local));
             case IParameterReferenceOperation { Parameter: var parameter }:
                 return parameter.RefKind != RefKind.None
                     ? Load(PointerTo(Variable(parameter)))
@@ -1456,10 +1447,6 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         for (var index = 0; index < operands.Count; index++)
             operands[index] = operands[index] with { Value = Current(operands[index].Value, after[index]) };
 
-        if (kind is CudaCallKind.Atomic or CudaCallKind.SignedInt64Atomic)
-            return Atomic(invocation, operands);
-        if (kind == CudaCallKind.Storage)
-            return Unknown;
         if (call is not null && CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
             return AnalyzeFunctionsCall(invocation, resolved, call, operands);
         if (TryAnalyzeLanguageCall(invocation, kind, operands, out var languageResult))
@@ -1476,11 +1463,10 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             return Run(target, instance is null ? Nothing : operands[0].Value, arguments);
         }
         CheckComparingCall(invocation.TargetMethod, operands, invocation.Syntax);
-        var result = External(
+        return External(
             operands,
             invocation.Type,
             invocation.TargetMethod.ReturnsByRef || invocation.TargetMethod.ReturnsByRefReadonly);
-        return kind is CudaCallKind.Unwrap or CudaCallKind.ReadOnlyArrayView ? result.Add(ReadOnlyMark) : result;
     }
 
     private bool TryAnalyzeLanguageCall(
@@ -1644,16 +1630,13 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return operation;
     }
 
-    // Copying, filling and clearing a view, a volatile store, and a writable view over a pointer.
+    // Copying, filling and clearing a view.
     private void CheckIntrinsicWrite(IInvocationOperation invocation, CudaCallKind? kind, List<Operand> operands)
     {
         var written = kind switch
         {
             CudaCallKind.CopyView or CudaCallKind.TryCopyView => operands.Count - 1,
-            CudaCallKind.FillView or CudaCallKind.ClearView or CudaCallKind.ArrayView => 0,
-            _ when invocation.TargetMethod.Name.StartsWith("VolatileStore", StringComparison.Ordinal) &&
-                string.Equals(invocation.TargetMethod.ContainingType.Name, nameof(Cuda), StringComparison.Ordinal) =>
-                FindArgumentIndex(invocation.Arguments, 0),
+            CudaCallKind.FillView or CudaCallKind.ClearView => 0,
             _ => -1
         };
         if (written < 0 || written >= operands.Count)
@@ -1662,16 +1645,6 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         var contentType = Content(operands[written]);
         WroteStruct(operands[written].Value, contentType);
         WroteTargets(operands[written].Value, contentType);
-    }
-
-    private static int FindArgumentIndex(ImmutableArray<IArgumentOperation> arguments, int ordinal)
-    {
-        for (var index = 0; index < arguments.Length; index++)
-        {
-            if (arguments[index].Parameter?.Ordinal == ordinal)
-                return index;
-        }
-        return arguments.Length;
     }
 
     private static IArgumentOperation? FindArgument(ImmutableArray<IArgumentOperation> arguments, int ordinal)
@@ -1692,30 +1665,6 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 return true;
         }
         return false;
-    }
-
-    private ImmutableHashSet<Entry> Atomic(IInvocationOperation invocation, List<Operand> operands)
-    {
-        var location = Nothing;
-        var values = Nothing;
-        for (var index = 0; index < operands.Count; index++)
-        {
-            if (invocation.Arguments[index].Parameter?.Ordinal != 0)
-            {
-                values = values.Union(operands[index].Value);
-                continue;
-            }
-            location = operands[index].Value;
-            // PTX has atomics for global and shared memory only.
-            if (ContainsOwn(location))
-                Report(invocation.Arguments[index].Value.Syntax);
-            CheckWrite(location, invocation.Arguments[index].Value.Syntax);
-        }
-        if (!CanHold(invocation.Type))
-            return Nothing;
-        var old = Load(location);
-        Store(location, values);
-        return old;
     }
 
     private ImmutableHashSet<Entry> Create(IObjectCreationOperation creation)

@@ -354,17 +354,6 @@ internal sealed partial class CudaOperationLowerer(
 
     private CudaStatementIr LowerLocalDeclaration(LocalDeclarationStatementSyntax syntax)
     {
-        if (plan.TryGetStorageDeclaration(syntax, out var storage))
-        {
-            return new CudaStorageDeclarationStatementIr(
-                FormatType(storage.ElementType, false, syntax.Declaration.Type.GetLocation()),
-                plan.GetIdentifier(storage.Symbol),
-                storage.Kind,
-                storage.Length,
-                storage.Alignment,
-                syntax.GetLocation());
-        }
-
         if (plan.TryGetFixedLocalArray(syntax, out var fixedArray))
             return LowerFixedArray(syntax, fixedArray);
 
@@ -476,12 +465,8 @@ internal sealed partial class CudaOperationLowerer(
             if (viewMutability != CudaViewMutability.None)
                 viewMutabilities[local] = viewMutability;
 
-            var deepReadOnly = variable.Initializer?.Value is InvocationExpressionSyntax invocation &&
-                semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method &&
-                GetCallPlan(method)?.Kind == CudaCallKind.Unwrap;
             var readOnlyPointer = local.Type is IPointerTypeSymbol &&
-                (deepReadOnly ||
-                 viewMutability == CudaViewMutability.ReadOnly ||
+                (viewMutability == CudaViewMutability.ReadOnly ||
                  initializer?.Value.PointsToReadOnly == true ||
                  variable.Initializer?.Value is { } initializerSyntax &&
                  semanticModel.GetOperation(initializerSyntax) is { } initializerOperation &&
@@ -1681,11 +1666,6 @@ internal sealed partial class CudaOperationLowerer(
                     false,
                     property.Syntax.GetLocation()));
         }
-        if (property.Syntax is MemberAccessExpressionSyntax member &&
-            plan.TryGetDimensionReplacement(member, out var replacement))
-        {
-            return ReferenceExpression(replacement, property.Type, property.Syntax.GetLocation());
-        }
         if (property.Instance is not null &&
             property.Property is { Name: "Length", ContainingType.SpecialType: SpecialType.System_Array } &&
             TryGetParameterField(property.Instance) is { IsArray: true } lengthParameter)
@@ -2231,20 +2211,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return InvalidExpression(invocation.Syntax.GetLocation());
         }
 
-        ValidateIntrinsicInvocation(invocation, targetMethod, call);
-
-        if (call.Kind is CudaCallKind.Atomic or CudaCallKind.SignedInt64Atomic)
-            return LowerAtomic(invocation, call);
         if (CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
         {
             if (TryLowerFunctionsLayoutInvocation(invocation, targetMethod, call, out var layoutResult))
                 return layoutResult;
             return LowerFunctionsInvocation(invocation, targetMethod, call, preserveReference);
         }
-        if (call.Kind == CudaCallKind.DynamicSharedView)
-            return LowerDynamicSharedView(invocation);
-        if (call.Kind is CudaCallKind.ArrayView or CudaCallKind.ReadOnlyArrayView)
-            return LowerArrayView(invocation, call.Kind == CudaCallKind.ReadOnlyArrayView);
         if (call.Kind == CudaCallKind.SliceView)
             return LowerSliceView(invocation);
         if (call.Kind == CudaCallKind.AsSpanView)
@@ -2273,37 +2245,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             result = LowerViewOperation(invocation, call);
             return true;
         }
-        if (call.Kind == CudaCallKind.NaN)
-        {
-            result = ValueExpression(new CudaValueIr(
-                "nan(\"\")",
-                invocation.Type,
-                CudaEffectIr.None,
-                false,
-                invocation.Syntax.GetLocation()));
-            return true;
-        }
-        if (call.Kind is CudaCallKind.BooleanToInteger or
-            CudaCallKind.IntegerToBoolean or
-            CudaCallKind.SignedToUnsigned or
-            CudaCallKind.Unwrap)
-        {
-            result = LowerConversionIntrinsic(invocation, call.Kind);
-            return true;
-        }
-        if (call.Kind == CudaCallKind.InvalidAtomic)
-        {
-            var type = invocation.Arguments.FirstOrDefault()?.Value.Type?.ToDisplayString() ??
-                targetMethod.TypeArguments.FirstOrDefault()?.ToDisplayString() ?? "unknown";
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidAtomicType,
-                invocation.Syntax.GetLocation(),
-                type,
-                targetMethod.Name));
-            result = InvalidExpression(invocation.Syntax.GetLocation());
-            return true;
-        }
-        if (call.Kind is CudaCallKind.Unroll or CudaCallKind.Storage)
+        if (call.Kind == CudaCallKind.Unroll)
         {
             result = LowerUnrollOrStorage(invocation, call.Kind);
             return true;
@@ -2737,59 +2679,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return AddressOfCopy(value, parameter.Type, prefix, operation.Syntax.GetLocation());
     }
 
-    private CudaExpressionIr LowerAtomic(IInvocationOperation invocation, CudaCallPlan call)
-    {
-        // Named arguments may be written in another order: they are evaluated as written and passed by parameter.
-        var written = OrderArgumentsBySource(invocation.Arguments);
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var slots = new List<OperandSlot>();
-        var values = new OperandSlot?[written.Length];
-        var address = "nullptr";
-        for (var index = 0; index < written.Length; index++)
-        {
-            var argument = written[index];
-            var ordinal = argument.Parameter?.Ordinal ?? index;
-            if (ordinal != 0)
-            {
-                values[ordinal] = AddOperand(slots, argument.Value, prefix);
-                continue;
-            }
-            PinEarlierOperands(slots, argument.Value, prefix);
-            var location = LowerPlace(argument.Value);
-            RejectWrite(location, argument.Value);
-            // The address is that of this point, also when a later argument changes what it is computed from.
-            if (HasLaterWrite(written, index + 1))
-            {
-                address = MaterializeAddress(location, prefix).Code;
-            }
-            else
-            {
-                prefix.AddRange(location.Prefix);
-                address = EscapingAddress(location);
-            }
-        }
-        if (call.Kind == CudaCallKind.SignedInt64Atomic)
-            address = $"(unsigned long long*)({address})";
-        var arguments = new List<string>(values.Length) { address };
-        foreach (ref readonly var value in values.AsSpan(1))
-        {
-            arguments.Add(call.Kind == CudaCallKind.SignedInt64Atomic
-                ? $"(unsigned long long)({value!.Code})"
-                : value!.Code);
-        }
-        var code = call.Format(arguments);
-        if (call.Kind == CudaCallKind.SignedInt64Atomic)
-            code = $"csharp2cuda_i64_from_bits({code})";
-        return new CudaExpressionIr(
-            prefix.ToImmutable(),
-            new CudaValueIr(
-                code,
-                invocation.Type,
-                CudaEffectIr.Atomic | CudaEffectIr.Read | CudaEffectIr.Write,
-                false,
-                invocation.Syntax.GetLocation()));
-    }
-
     private bool TryLowerBuiltInCall(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
@@ -2947,55 +2836,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 CudaEffectIr.None,
                 false,
                 invocation.Syntax.GetLocation()));
-    }
-
-    private CudaExpressionIr LowerDynamicSharedView(IInvocationOperation invocation)
-    {
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var arguments = AddArgumentsByParameter(invocation.Arguments, prefix);
-        var storage = arguments[0].Value;
-        var offset = arguments[1].Value;
-        var elementType = plan.ResolveMethod(invocation.TargetMethod, function).TypeArguments[0];
-        var pointerType = FormatType(elementType, false, invocation.Syntax.GetLocation()) + "*";
-        return new CudaExpressionIr(
-            prefix.ToImmutable(),
-            new CudaValueIr(
-                $"(({pointerType})({storage.Code}) + ({offset.Code}))",
-                invocation.Type,
-                CudaEffectIr.None,
-                false,
-                invocation.Syntax.GetLocation()));
-    }
-
-    private CudaExpressionIr LowerArrayView(
-        IInvocationOperation invocation,
-        bool readOnly)
-    {
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var arguments = AddArgumentsByParameter(invocation.Arguments, prefix);
-        var address = arguments[0].Value;
-        var length = arguments[1].Value;
-        var elementType = plan.ResolveMethod(invocation.TargetMethod, function).TypeArguments[0];
-        var elementName = FormatType(
-            elementType,
-            false,
-            invocation.Syntax.GetLocation());
-        var viewName = readOnly
-            ? "csharp2cuda_readonly_array_view"
-            : "csharp2cuda_array_view";
-        return new CudaExpressionIr(
-            prefix.ToImmutable(),
-            new CudaValueIr(
-                $"{viewName}<{elementName}>({address.Code}, {length.Code}, ({address.Code} == nullptr))",
-                invocation.Type,
-                CudaEffectIr.None,
-                false,
-                invocation.Syntax.GetLocation())
-            {
-                ViewMutability = readOnly
-                    ? CudaViewMutability.ReadOnly
-                    : CudaViewMutability.Writable
-            });
     }
 
     private CudaExpressionIr LowerStructObjectCreation(
@@ -3409,30 +3249,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 invocation.Syntax.GetLocation()));
     }
 
-    private CudaExpressionIr LowerConversionIntrinsic(
-        IInvocationOperation invocation,
-        CudaCallKind kind)
-    {
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var argument = Materialize(LowerOperation(invocation.Arguments[0].Value), prefix);
-        var code = kind switch
-        {
-            CudaCallKind.BooleanToInteger => $"(({argument.Code}) ? 1 : 0)",
-            CudaCallKind.IntegerToBoolean => $"(({argument.Code}) != 0)",
-            CudaCallKind.SignedToUnsigned => $"((unsigned long long)({argument.Code}))",
-            CudaCallKind.Unwrap => argument.Code,
-            _ => throw new InvalidOperationException($"Unknown conversion intrinsic '{kind}'.")
-        };
-        return new CudaExpressionIr(
-            prefix.ToImmutable(),
-            new CudaValueIr(
-                code,
-                invocation.Type,
-                CudaEffectIr.None,
-                false,
-                invocation.Syntax.GetLocation()));
-    }
-
     private CudaExpressionIr LowerConversion(IConversionOperation conversion)
     {
         if (conversion.GetConversion().IsInlineArray)
@@ -3465,8 +3281,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         // `this = default` wraps the default of the struct in a conversion to the same type that is not an identity one.
         if (conversion.Conversion.IsIdentity ||
             conversion.Operand is IDefaultValueOperation &&
-            SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type) ||
-            plan.IsCudaInt32Type(conversion.OperatorMethod?.ContainingType))
+            SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type))
         {
             return operand with
             {
@@ -3679,7 +3494,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return value with { Type = targetType };
         var classified = ((CSharpCompilation)semanticModel.Compilation)
             .ClassifyConversion(sourceType, targetType);
-        if (classified.IsIdentity || plan.IsCudaInt32Type(classified.MethodSymbol?.ContainingType))
+        if (classified.IsIdentity)
             return value with { Type = targetType };
 
         if (sourceType is INamedTypeSymbol sourceTuple &&
@@ -5352,7 +5167,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     {
         target = null!;
         call = null!;
-        if (method is null || plan.IsCudaInt32Type(method.ContainingType))
+        if (method is null)
             return false;
         target = plan.ResolveMethod(method, function);
         if (plan.GetCallPlan(target) is not { Kind: CudaCallKind.PlannedFunction } planned)
@@ -7261,16 +7076,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         return result;
     }
 
-    private bool HasLaterWrite(IArgumentOperation[] arguments, int startIndex)
-    {
-        foreach (ref readonly var argument in arguments.AsSpan(startIndex))
-        {
-            if (OperandOrder.Analyze(argument.Value).Writes)
-                return true;
-        }
-        return false;
-    }
-
     private OperandSlot AddArgumentOperand(
         List<OperandSlot> earlier,
         IOperation operation,
@@ -7614,89 +7419,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private string NewTemporaryName() => $"csharp2cuda_temp_{temporaryIndex++}";
 
-    private void ValidateIntrinsicInvocation(
-        IInvocationOperation invocation,
-        IMethodSymbol targetMethod,
-        CudaCallPlan call)
-    {
-        if (!plan.IsCudaType(targetMethod.ContainingType))
-            return;
-
-        if (string.Equals(targetMethod.Name, nameof(Cuda.SyncWarp), StringComparison.Ordinal) && invocation.Arguments.Length == 1)
-        {
-            ValidateWarpMask(invocation.Arguments[0].Value);
-        }
-        else if (string.Equals(targetMethod.Name, nameof(Cuda.ShuffleDownSync), StringComparison.Ordinal) &&
-            invocation.Arguments.Length == 4)
-        {
-            ValidateWarpMask(invocation.Arguments[0].Value);
-            ValidateWarpWidth(invocation.Arguments[3].Value);
-        }
-
-        if (call.Kind != CudaCallKind.DynamicSharedView)
-            return;
-        var elementType = targetMethod.TypeArguments[0];
-        if (!CudaEmissionPlan.IsStorageElementType(elementType))
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidStorageType,
-                invocation.Syntax.GetLocation(),
-                elementType.ToDisplayString(),
-                nameof(Cuda.DynamicSharedView)));
-            return;
-        }
-
-        var storageOperation = invocation.Arguments[0].Value;
-        var storageSymbol = storageOperation switch
-        {
-            ILocalReferenceOperation local => (ISymbol)local.Local,
-            IConversionOperation { Operand: ILocalReferenceOperation local } => local.Local,
-            _ => null
-        };
-        var requiredAlignment = CudaEmissionPlan.GetNaturalAlignment(elementType);
-        if (storageSymbol is null ||
-            !plan.TryGetDynamicSharedStorage(storageSymbol, out var storage) ||
-            storage.Alignment < requiredAlignment)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidAlignment,
-                storageOperation.Syntax.GetLocation(),
-                storageSymbol is not null &&
-                    plan.TryGetDynamicSharedStorage(storageSymbol, out var candidate)
-                    ? candidate.Alignment.ToString(CultureInfo.InvariantCulture)
-                    : "unplanned",
-                nameof(Cuda.DynamicSharedView)));
-        }
-    }
-
-    private void ValidateWarpMask(IOperation operation)
-    {
-        if (!operation.ConstantValue.HasValue ||
-            operation.ConstantValue.Value is not uint value || value == 0u)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidWarpMask,
-                operation.Syntax.GetLocation()));
-        }
-    }
-
-    private void ValidateWarpWidth(IOperation operation)
-    {
-        if (!operation.ConstantValue.HasValue ||
-            operation.ConstantValue.Value is not int value ||
-            value is not (1 or 2 or 4 or 8 or 16 or 32))
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.InvalidWarpWidth,
-                operation.Syntax.GetLocation()));
-        }
-    }
-
     private bool TryPlanBinary(IBinaryOperation operation, out string? helper)
     {
         helper = null;
         if (operation.OperatorMethod is { } operatorMethod &&
-            !plan.IsCudaInt32Type(operatorMethod.ContainingType) &&
             !plan.IsBuiltInNumericInterfaceOperator(operatorMethod, function))
         {
             return false;
@@ -8087,9 +7813,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         type = ResolveType(type);
         return type is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumeration
             ? enumeration.EnumUnderlyingType?.SpecialType ?? SpecialType.None
-            : plan.IsCudaInt32Type(type)
-                ? SpecialType.System_Int32
-                : type?.SpecialType ?? SpecialType.None;
+            : type?.SpecialType ?? SpecialType.None;
     }
 
     private ITypeSymbol? GetViewElementType(ITypeSymbol? type) => type switch
@@ -8293,9 +8017,6 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private static bool IsPointerElement(IOperation operation) =>
         CudaStorageAnalysis.IsPointerElement(operation);
-
-    private CudaCallPlan? GetCallPlan(IMethodSymbol method) =>
-        plan.GetCallPlan(plan.ResolveMethod(method, function));
 
     private ITypeSymbol? ResolveType(ITypeSymbol? type)
     {

@@ -2445,7 +2445,7 @@ internal static class MarkedLinqLowerer
             return inv.ToString();
         if (MarkedContext.IsNonExactMathMethod(method))
         {
-            state.Context.RefuseMethod(method, state.CallerSymbol, inv.GetLocation(), "non-exact math function has no bit-exact CUDA equivalent", "Use Cuda." + method.Name);
+            state.Context.RefuseMethod(method, state.CallerSymbol, inv.GetLocation(), "non-exact math function has no bit-exact CUDA equivalent", "Use Supprocom.CSharp2CUDA.Functions if CUDA rounding is intended");
             return "0";
         }
         var args = new StringBuilder();

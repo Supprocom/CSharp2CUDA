@@ -118,7 +118,7 @@ internal sealed class CudaOperandOrderAnalysis(CudaEmissionPlan plan, CudaFuncti
             IIncrementOrDecrementOperation increment => increment.OperatorMethod,
             _ => null
         };
-        if (userOperator is not null && !plan.IsCudaInt32Type(userOperator.ContainingType))
+        if (userOperator is not null)
         {
             // A record's generated == calls only the Equals methods that records declare.
             if (CudaEmissionPlan.IsGeneratedRecordMember(userOperator))

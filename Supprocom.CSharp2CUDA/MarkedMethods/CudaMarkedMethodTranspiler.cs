@@ -108,7 +108,7 @@ internal static class CudaMarkedMethodTranspiler
             return Failed(diagnostics);
 
         var emitter = new CudaMarkedMethodEmitter(context);
-        var output = emitter.Emit();
+        var source = emitter.Emit();
         if (context.HasErrors())
             return Failed(diagnostics);
 
@@ -118,11 +118,10 @@ internal static class CudaMarkedMethodTranspiler
                 m.EmittedName))
             .ToImmutableArray();
         return new CudaTranspilationResult(
-            output.Source,
+            source,
             diagnostics.ToImmutable(),
-            requestedPath,
-            entryPoints,
-            output.SourceMap);
+            requestedOutputPath: requestedPath,
+            entryPoints: entryPoints);
     }
 
     private static CudaTranspilationResult Failed(ImmutableArray<Diagnostic>.Builder diagnostics) =>
@@ -1259,7 +1258,7 @@ internal static class CudaMarkedMethodTranspiler
                 current.Symbol,
                 invocation.Syntax.GetLocation(),
                 $".NET's {method.ContainingType.Name}.{method.Name} differs from CUDA's version in the last digits and has no C# source",
-                $"Use Cuda.{method.Name} if CUDA's rounding is intended");
+                "Use Supprocom.CSharp2CUDA.Functions if CUDA's rounding is intended");
             return true;
         }
         return false;

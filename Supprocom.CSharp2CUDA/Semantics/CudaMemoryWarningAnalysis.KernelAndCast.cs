@@ -24,7 +24,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
         }
     }
 
-    private void ResolveThreadVaryingLocals(List<ThreadVaryingCandidate> candidates, FunctionState state)
+    private static void ResolveThreadVaryingLocals(List<ThreadVaryingCandidate> candidates, FunctionState state)
     {
         var span = CollectionsMarshal.AsSpan(candidates);
         bool changed;
@@ -216,7 +216,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
         return false;
     }
 
-    private bool HasThreadVaryingOperation(ImmutableArray<IOperation> operations, FunctionState state)
+    private static bool HasThreadVaryingOperation(ImmutableArray<IOperation> operations, FunctionState state)
     {
         foreach (var operation in operations)
         {
@@ -226,7 +226,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
         return false;
     }
 
-    private bool HasThreadVaryingArgument(ImmutableArray<IArgumentOperation> arguments, FunctionState state)
+    private static bool HasThreadVaryingArgument(ImmutableArray<IArgumentOperation> arguments, FunctionState state)
     {
         foreach (var argument in arguments)
         {
@@ -236,18 +236,18 @@ internal sealed partial class CudaMemoryWarningAnalysis
         return false;
     }
 
-    private bool IsThreadVarying(IOperation operation, FunctionState state)
+    private static bool IsThreadVarying(IOperation operation, FunctionState state)
     {
         foreach (var node in operation.DescendantsAndSelf())
         {
             switch (node)
             {
                 case IPropertyReferenceOperation property
-                    when plan.IsThreadCoordinateMember(property.Property, property.Instance):
+                    when CudaEmissionPlan.IsThreadCoordinateMember(property.Property, property.Instance):
                     return true;
                 case IFieldReferenceOperation field
                     when field.Instance is IPropertyReferenceOperation parent &&
-                         plan.IsThreadCoordinateProperty(parent.Property):
+                         CudaEmissionPlan.IsThreadCoordinateProperty(parent.Property):
                     return true;
                 case ILocalReferenceOperation localRef
                     when state.ThreadVaryingLocals.Contains(localRef.Local):
@@ -268,11 +268,11 @@ internal sealed partial class CudaMemoryWarningAnalysis
             switch (node)
             {
                 case IPropertyReferenceOperation property
-                    when plan.IsIntraBlockThreadMember(property.Property, property.Instance):
+                    when CudaEmissionPlan.IsIntraBlockThreadMember(property.Property, property.Instance):
                     return true;
                 case IFieldReferenceOperation field
                     when field.Instance is IPropertyReferenceOperation parent &&
-                         plan.IsIntraBlockThreadProperty(parent.Property):
+                         CudaEmissionPlan.IsIntraBlockThreadProperty(parent.Property):
                     return true;
                 case ILocalReferenceOperation localRef
                     when IsLocalIntraBlockVarying(localRef.Local, state):
@@ -351,15 +351,15 @@ internal sealed partial class CudaMemoryWarningAnalysis
     {
         var unwrapped = UnwrapExpression(target);
         if (unwrapped is ILocalReferenceOperation localRef && state.SharedScalarLocals.Contains(localRef.Local))
-            return "Let one thread write, or use a function such as Cuda.AtomicAdd";
+            return "Let one thread write, or use a function such as atomicAdd";
         var indexExpression = UsesFunctionsSyntax(state.Function.Syntax.Node)
             ? "CudaCalls.threadIdx.x"
-            : "Cuda.ThreadIdx.X";
+            : "threadIdx.x";
         if (target.Syntax is ElementAccessExpressionSyntax element)
-            return $"Write to '{element.Expression}[{indexExpression}]', let one thread write, or use a function such as Cuda.AtomicAdd";
+            return $"Write to '{element.Expression}[{indexExpression}]', let one thread write, or use a function such as atomicAdd";
         if (target.Syntax is PrefixUnaryExpressionSyntax prefix && prefix.IsKind(SyntaxKind.PointerIndirectionExpression))
-            return $"Write to '{prefix.Operand}[{indexExpression}]', let one thread write, or use a function such as Cuda.AtomicAdd";
-        return $"Write to a per-thread element using {indexExpression}, let one thread write, or use a function such as Cuda.AtomicAdd";
+            return $"Write to '{prefix.Operand}[{indexExpression}]', let one thread write, or use a function such as atomicAdd";
+        return $"Write to a per-thread element using {indexExpression}, let one thread write, or use a function such as atomicAdd";
     }
 
     private bool UsesFunctionsSyntax(SyntaxNode node)
