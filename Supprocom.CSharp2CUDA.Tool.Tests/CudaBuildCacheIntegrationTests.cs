@@ -15,17 +15,55 @@ public sealed class CudaBuildCacheIntegrationTests
     private const string CachePropertyName = "SupprocomCSharp2CUDACacheDirectory";
 
     private const string KernelSource = """
+        using System;
         using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
-        namespace Demo;
-
-        [TranspileToCUDA]
-        public static unsafe class CachedKernel
+        namespace Supprocom.CSharp2CUDA.Functions
         {
-            [CudaGlobal]
-            public static void Fill(int* output)
+            [AttributeUsage(AttributeTargets.All, Inherited = false)]
+            internal sealed class CudaNameAttribute : Attribute
             {
-                output[Cuda.ThreadIdx.X] = 7;
+                public CudaNameAttribute(string name)
+                {
+                    Name = name;
+                }
+
+                public string Name { get; }
+            }
+
+            [CudaName("uint3")]
+            internal struct CudaUint3
+            {
+                public uint x;
+                public uint y;
+                public uint z;
+
+                public CudaUint3(uint x, uint y, uint z)
+                {
+                    this.x = x;
+                    this.y = y;
+                    this.z = z;
+                }
+            }
+
+            internal static class CudaCalls
+            {
+                [CudaName("threadIdx")]
+                public static CudaUint3 threadIdx => default;
+            }
+        }
+
+        namespace Demo
+        {
+            [TranspileToCUDA]
+            public static unsafe class CachedKernel
+            {
+                [CudaGlobal]
+                public static void Fill(int* output)
+                {
+                    output[(int)threadIdx.x] = 7;
+                }
             }
         }
         """;

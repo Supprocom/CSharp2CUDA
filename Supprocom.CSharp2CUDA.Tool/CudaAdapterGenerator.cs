@@ -8,6 +8,36 @@ namespace Supprocom.CSharp2CUDA.Tool;
 
 internal static class CudaAdapterGenerator
 {
+    private const string CudaNameStub = """
+            [global::System.AttributeUsage(global::System.AttributeTargets.All, Inherited = false)]
+            internal sealed class CudaNameAttribute : global::System.Attribute
+            {
+                public CudaNameAttribute(string name)
+                {
+                    Name = name;
+                }
+
+                public string Name { get; }
+            }
+        """;
+
+    private const string CudaUint3Stub = """
+            [CudaName("uint3")]
+            internal struct CudaUint3
+            {
+                public uint x;
+                public uint y;
+                public uint z;
+
+                public CudaUint3(uint x, uint y, uint z)
+                {
+                    this.x = x;
+                    this.y = y;
+                    this.z = z;
+                }
+            }
+        """;
+
     private static readonly SymbolDisplayFormat TypeFormat =
         SymbolDisplayFormat.FullyQualifiedFormat.WithMiscellaneousOptions(
             SymbolDisplayMiscellaneousOptions.UseSpecialTypes |
@@ -29,7 +59,10 @@ internal static class CudaAdapterGenerator
         }
         return mapping switch
         {
-            CudaAdapterMapping.Elementwise => GenerateElementwise(method, cudaOutputPath),
+            CudaAdapterMapping.Elementwise => GenerateElementwise(
+                compilation,
+                method,
+                cudaOutputPath),
             CudaAdapterMapping.SingleThread => GenerateSingleThread(
                 compilation,
                 method,
@@ -65,6 +98,7 @@ internal static class CudaAdapterGenerator
     }
 
     private static CudaAdapterSource GenerateElementwise(
+        CSharpCompilation compilation,
         CudaMethodSelection method,
         string outputPath)
     {
@@ -97,12 +131,12 @@ internal static class CudaAdapterGenerator
 
         var call = CreateCall(method, arguments);
         var body = $"""
-                int cs2cuda_index = Cuda.BlockIdx.X * Cuda.BlockDim.X + Cuda.ThreadIdx.X;
+                int cs2cuda_index = (int)(blockIdx.x * blockDim.x + threadIdx.x);
                 if ((uint)cs2cuda_index >= (uint)cs2cuda_length)
                     return;
                 cs2cuda_output[cs2cuda_index] = {call};
             """;
-        return CreateSource(method, outputPath, "elementwise", parameters, body);
+        return CreateSource(compilation, method, outputPath, "elementwise", parameters, body);
     }
 
     private static CudaAdapterSource GenerateSingleThread(
@@ -139,15 +173,15 @@ internal static class CudaAdapterGenerator
                 parameters.Add($"{(readOnly ? "[CudaReadOnly] " : string.Empty)}{typeName}* {pointerName}");
                 parameters.Add($"int {lengthName}");
                 arguments.Add(readOnly
-                    ? $"Cuda.ReadOnlyArray<{typeName}>({pointerName}, {lengthName})"
-                    : $"Cuda.Array<{typeName}>({pointerName}, {lengthName})");
+                    ? $"new global::System.ReadOnlySpan<{typeName}>({pointerName}, {lengthName})"
+                    : $"new global::System.Span<{typeName}>({pointerName}, {lengthName})");
                 continue;
             }
             if (!IsScalar(parameter.Type))
             {
                 throw new ToolException(
                     "CS2CUDA110",
-                    $"Parameter '{parameter.Name}' is not a supported scalar, array, or span.");
+                    $"Parameter '{parameter.Name}' is not a supported scalar or span.");
             }
 
             var name = $"cs2cuda_value_{index.ToString(CultureInfo.InvariantCulture)}";
@@ -162,14 +196,15 @@ internal static class CudaAdapterGenerator
             ? call + ";"
             : "*cs2cuda_output = " + call + ";";
         var body = $"""
-                if (Cuda.BlockIdx.X != 0 || Cuda.ThreadIdx.X != 0)
+                if (blockIdx.x != 0u || threadIdx.x != 0u)
                     return;
                 {invocation}
             """;
-        return CreateSource(method, outputPath, "single_thread", parameters, body);
+        return CreateSource(compilation, method, outputPath, "single_thread", parameters, body);
     }
 
     private static CudaAdapterSource CreateSource(
+        CSharpCompilation compilation,
         CudaMethodSelection method,
         string outputPath,
         string mappingName,
@@ -178,10 +213,23 @@ internal static class CudaAdapterGenerator
     {
         var hash = ComputeHash(method.CanonicalName + "|" + mappingName);
         var kernelName = $"cs2cuda_{NormalizeIdentifier(method.Symbol.ContainingType.Name)}_{NormalizeIdentifier(method.Symbol.Name)}_{mappingName}_{hash:x8}";
-        var parameterText = string.Join(",\n        ", parameters);
         var outputLiteral = SymbolDisplay.FormatLiteral(outputPath, quote: true);
-        var source = $$"""
+        var source = HasFunctionsBuiltIns(compilation)
+            ? FormatDirectAdapterSource(outputLiteral, kernelName, parameters, body)
+            : FormatStubbedAdapterSource(compilation, outputLiteral, kernelName, parameters, body);
+        return new CudaAdapterSource(source, kernelName, outputPath);
+    }
+
+    private static string FormatDirectAdapterSource(
+        string outputLiteral,
+        string kernelName,
+        IReadOnlyList<string> parameters,
+        string body)
+    {
+        var parameterText = string.Join(",\n        ", parameters);
+        return $$"""
             using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
             namespace Supprocom.CSharp2CUDA.Generated;
 
@@ -196,7 +244,93 @@ internal static class CudaAdapterGenerator
                 }
             }
             """;
-        return new CudaAdapterSource(source, kernelName, outputPath);
+    }
+
+    private static string FormatStubbedAdapterSource(
+        CSharpCompilation compilation,
+        string outputLiteral,
+        string kernelName,
+        IReadOnlyList<string> parameters,
+        string body)
+    {
+        var stub = BuildFunctionsStub(compilation, out var callsTypeName);
+        var parameterText = string.Join(",\n            ", parameters);
+        return $$"""
+            using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.{{callsTypeName}};
+
+            namespace Supprocom.CSharp2CUDA.Generated
+            {
+                [TranspileToCUDA({{outputLiteral}})]
+                internal static unsafe class CudaAdapter
+                {
+                    [CudaGlobal(Name = "{{kernelName}}")]
+                    private static void Run(
+                        {{parameterText}})
+                    {
+            {{Indent(body, 8)}}
+                    }
+                }
+            }
+
+            {{stub}}
+            """;
+    }
+
+    private static bool HasFunctionsBuiltIns(CSharpCompilation compilation)
+    {
+        var calls = compilation.GetTypeByMetadataName("Supprocom.CSharp2CUDA.Functions.CudaCalls");
+        return calls is not null &&
+            compilation.IsSymbolAccessibleWithin(calls, compilation.Assembly) &&
+            calls.GetMembers("blockIdx").Length > 0 &&
+            calls.GetMembers("blockDim").Length > 0 &&
+            calls.GetMembers("threadIdx").Length > 0;
+    }
+
+    private static bool IsAccessibleType(CSharpCompilation compilation, string metadataName)
+    {
+        var type = compilation.GetTypeByMetadataName(metadataName);
+        return type is not null &&
+            compilation.IsSymbolAccessibleWithin(type, compilation.Assembly);
+    }
+
+    private static string BuildFunctionsStub(
+        CSharpCompilation compilation,
+        out string callsTypeName)
+    {
+        var needsCudaName = !IsAccessibleType(
+            compilation,
+            "Supprocom.CSharp2CUDA.Functions.CudaNameAttribute");
+        var needsUint3 = !IsAccessibleType(
+            compilation,
+            "Supprocom.CSharp2CUDA.Functions.CudaUint3");
+        callsTypeName = !IsAccessibleType(
+            compilation,
+            "Supprocom.CSharp2CUDA.Functions.CudaCalls")
+            ? "CudaCalls"
+            : "CudaAdapterCalls";
+
+        var members = new List<string>();
+        if (needsCudaName)
+            members.Add(CudaNameStub);
+        if (needsUint3)
+            members.Add(CudaUint3Stub);
+        members.Add($$"""
+                internal static class {{callsTypeName}}
+                {
+                    [CudaName("blockIdx")]
+                    public static CudaUint3 blockIdx => default;
+
+                    [CudaName("blockDim")]
+                    public static CudaUint3 blockDim => default;
+
+                    [CudaName("threadIdx")]
+                    public static CudaUint3 threadIdx => default;
+                }
+            """);
+        return "namespace Supprocom.CSharp2CUDA.Functions\n{\n" +
+            string.Join("\n\n", members) +
+            "\n}";
     }
 
     private static string CreateCall(
@@ -211,12 +345,6 @@ internal static class CudaAdapterGenerator
         out ITypeSymbol element,
         out bool readOnly)
     {
-        if (type is IArrayTypeSymbol { Rank: 1 } array)
-        {
-            element = array.ElementType;
-            readOnly = false;
-            return element.IsUnmanagedType;
-        }
         if (type is INamedTypeSymbol { IsGenericType: true } named &&
             (SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, span) ||
              SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, readOnlySpan)))
@@ -263,7 +391,7 @@ internal static class CudaAdapterGenerator
     {
         var prefix = new string(' ', spaces);
         return string.Join(
-            Environment.NewLine,
+            "\n",
             text.Replace("\r\n", "\n", StringComparison.Ordinal)
                 .Split('\n')
                 .Select(line => prefix + line));

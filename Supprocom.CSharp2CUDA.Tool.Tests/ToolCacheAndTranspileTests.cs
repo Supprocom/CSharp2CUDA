@@ -46,7 +46,7 @@ public sealed class ToolCacheAndTranspileTests : OwnTranslationUnitTest
         Assert.Equal(sentinelTime, File.GetLastWriteTimeUtc(outputFile));
 
         var updatedSource = (await File.ReadAllTextAsync(sourceFile).ConfigureAwait(true))
-            .Replace("values[Cuda.ThreadIdx.X] = 1;", "values[Cuda.ThreadIdx.X] = 2;", StringComparison.Ordinal);
+            .Replace("values[(int)threadIdx.x] = 1;", "values[(int)threadIdx.x] = 2;", StringComparison.Ordinal);
         await File.WriteAllTextAsync(sourceFile, updatedSource, new UTF8Encoding(false)).ConfigureAwait(true);
 
         var third = await RunAsync(
