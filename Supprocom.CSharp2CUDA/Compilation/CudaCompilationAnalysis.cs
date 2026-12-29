@@ -14,7 +14,8 @@ namespace Supprocom.CSharp2CUDA.Compilation;
 internal sealed class CudaCompilationAnalysis
 {
     private const int MinSinglePassSyntaxTrees = 8;
-    private const int MinChunkedTreeLength = 12_000;
+    private const int MinChunkedTreeLength = 4_000;
+    private const int TwoChunkLowSpanTreeLength = 12_000;
     private const int MediumChunkTreeLength = 18_000;
     private const int LargeChunkTreeLength = 60_000;
     private const int SubstantiveTreeLength = 10_000;
@@ -297,8 +298,11 @@ internal sealed class CudaCompilationAnalysis
                 if (substantiveTrees > MaxSubstantiveTreesForChunking)
                     return false;
             }
-            if (totalLength >= MinChunkedTreeLength && spans.Count >= 2)
+            if ((totalLength >= TwoChunkLowSpanTreeLength && spans.Count >= 2) ||
+                (totalLength >= MinChunkedTreeLength && spans.Count >= 4))
+            {
                 hasChunkableTree = true;
+            }
 
             if (spans.Count > 0)
                 treeSpans.Add((tree, spans, totalLength));
@@ -607,7 +611,7 @@ internal sealed class CudaCompilationAnalysis
             return Math.Min(Math.Max(4, Environment.ProcessorCount * 2), spanCount);
         if (totalLength >= MediumChunkTreeLength)
             return Math.Min(Math.Max(2, Environment.ProcessorCount), spanCount);
-        if (totalLength >= MinChunkedTreeLength)
+        if (totalLength >= TwoChunkLowSpanTreeLength || (totalLength >= MinChunkedTreeLength && spanCount >= 4))
             return Math.Min(2, spanCount);
         return 1;
     }

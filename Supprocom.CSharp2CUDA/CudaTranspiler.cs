@@ -21,7 +21,7 @@ public static class CudaTranspiler
     private const int MaxCachedReferenceReuseCompilations = 8;
     private const int ParallelParseThreshold = 4;
     private const int ParallelReferenceLoadThreshold = 4;
-    private const int ParallelMetadataPreloadThreshold = 32;
+    private const int ParallelMetadataPreloadThreshold = 8;
     private const int BundleMetadataPreloadThreshold = 8;
     private const int ReferenceReuseMinReferenceCount = 16;
     private const int PrunedReferenceMinCount = 40;
@@ -654,11 +654,11 @@ public static class CudaTranspiler
             if (TryGetRuntimeAssemblyName(pe, out var assemblyName))
             {
                 if (PrunedCoreAssemblyNames.Contains(assemblyName))
-                    kept.Add(pe);
+                    kept.Add(ReuseCachedExecutableReference(pe));
                 continue;
             }
 
-            kept.Add(pe);
+            kept.Add(ReuseCachedExecutableReference(pe));
         }
 
         if (externalReferences.Length - kept.Count < PrunedReferenceMinReduction)
@@ -666,6 +666,38 @@ public static class CudaTranspiler
 
         keptReferences = kept.Count == kept.Capacity ? kept.MoveToImmutable() : kept.ToImmutable();
         return true;
+    }
+
+    private static MetadataReference ReuseCachedExecutableReference(PortableExecutableReference reference)
+    {
+        if (reference.Properties.Kind != MetadataImageKind.Assembly ||
+            string.IsNullOrEmpty(reference.FilePath))
+        {
+            return reference;
+        }
+
+        var fullPath = Path.GetFullPath(reference.FilePath);
+        if (ImmutableReferenceCache.TryGetValue(fullPath, out var immutableCached))
+            return immutableCached;
+
+        if (IsImmutableRuntimeOrProductPath(fullPath))
+        {
+            if (File.Exists(fullPath))
+                return ImmutableReferenceCache.GetOrAdd(fullPath, static (_, existing) => existing, reference);
+            return reference;
+        }
+
+        var info = new FileInfo(fullPath);
+        if (!info.Exists)
+            return reference;
+
+        var fileKey = new ReferenceFileKey(fullPath, info.Length, info.LastWriteTimeUtc.Ticks);
+        if (ReferenceCache.TryGetValue(fileKey, out var cached))
+            return cached;
+
+        if (ReferenceCache.Count >= MaxCachedReferences)
+            ReferenceCache.Clear();
+        return ReferenceCache.GetOrAdd(fileKey, reference);
     }
 
     private static bool TryGetRuntimeAssemblyName(
