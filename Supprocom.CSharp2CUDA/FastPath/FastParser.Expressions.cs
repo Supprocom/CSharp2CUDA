@@ -80,7 +80,14 @@ internal sealed partial class FastParser
         {
             var opToken = Advance();
             var operand = TryParseUnary();
-            return operand is not null ? new FastUnaryExpr(opToken.Kind, operand, false, opToken.Line) : null;
+            if (operand is null)
+            {
+                return null;
+            }
+
+            return opToken.Kind == FastTokenKind.Minus
+                ? TryCreateNegatedExpr(opToken.Line, operand)
+                : new FastUnaryExpr(opToken.Kind, operand, false, opToken.Line);
         }
 
         if (Check(FastTokenKind.LParen) && TryParseCast(out var castExpr))
@@ -89,6 +96,85 @@ internal sealed partial class FastParser
         }
 
         return TryParsePostfix();
+    }
+
+    private static FastExpr? TryCreateNegatedExpr(int line, FastExpr operand)
+    {
+        if (TryUnwrapLiteral(operand) is not { } literal)
+        {
+            return new FastUnaryExpr(FastTokenKind.Minus, operand, false, line);
+        }
+
+        if ((literal.Kind == FastLiteralKind.Int && literal.SignedValue == int.MinValue) ||
+            (literal.Kind == FastLiteralKind.Long && literal.SignedValue == long.MinValue))
+        {
+            return null;
+        }
+
+        var isDirectLiteral = operand is FastLiteralExpr;
+        if (literal.Kind == FastLiteralKind.ULong)
+        {
+            if (isDirectLiteral &&
+                literal.UnsignedValue == 9223372036854775808UL &&
+                IsDecimalIntLiteralWithoutUnsignedSuffix(literal.RawText.AsSpan(), out _))
+            {
+                return new FastLiteralExpr(
+                    FastLiteralKind.Long,
+                    $"-{literal.RawText}",
+                    unchecked((ulong)long.MinValue),
+                    long.MinValue,
+                    0.0,
+                    0.0f,
+                    false,
+                    line);
+            }
+
+            return null;
+        }
+
+        if (literal.Kind is FastLiteralKind.UInt or FastLiteralKind.Long &&
+            literal.UnsignedValue == 2147483648UL)
+        {
+            if (isDirectLiteral &&
+                IsDecimalIntLiteralWithoutUnsignedSuffix(literal.RawText.AsSpan(), out var hasL) &&
+                !hasL)
+            {
+                return new FastLiteralExpr(
+                    FastLiteralKind.Int,
+                    $"-{literal.RawText}",
+                    unchecked((ulong)int.MinValue),
+                    int.MinValue,
+                    0.0,
+                    0.0f,
+                    false,
+                    line);
+            }
+
+            return null;
+        }
+
+        return new FastUnaryExpr(FastTokenKind.Minus, operand, false, line);
+    }
+
+    private static FastLiteralExpr? TryUnwrapLiteral(FastExpr expr)
+    {
+        while (expr is FastParenExpr paren)
+        {
+            expr = paren.Inner;
+        }
+
+        return expr as FastLiteralExpr;
+    }
+
+    private static bool IsDecimalIntLiteralWithoutUnsignedSuffix(ReadOnlySpan<char> raw, out bool hasL)
+    {
+        var body = ExtractIntSuffix(raw, out var hasU, out hasL);
+        if (hasU || body.IsEmpty)
+        {
+            return false;
+        }
+
+        return body.Length < 2 || body[0] != '0' || body[1] is not ('x' or 'X' or 'b' or 'B');
     }
 
     private bool TryParseCast(out FastExpr? result)
@@ -497,7 +583,7 @@ internal sealed partial class FastParser
         value = '\0';
         if (inner.Length == 1)
         {
-            if (inner[0] == '\\')
+            if (inner[0] is '\\' or '\'' or '\r' or '\n' or '\u0085' or '\u2028' or '\u2029')
             {
                 return false;
             }
@@ -519,6 +605,7 @@ internal sealed partial class FastParser
         }
 
         if (inner.Length == 6 && inner[0] == '\\' && inner[1] == 'u' &&
+            IsAsciiHex4(inner[2..]) &&
             ushort.TryParse(inner[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var code))
         {
             value = (char)code;
@@ -527,6 +614,13 @@ internal sealed partial class FastParser
 
         return false;
     }
+
+    private static bool IsAsciiHex4(ReadOnlySpan<char> hex) =>
+        hex.Length == 4 &&
+        char.IsAsciiHexDigit(hex[0]) &&
+        char.IsAsciiHexDigit(hex[1]) &&
+        char.IsAsciiHexDigit(hex[2]) &&
+        char.IsAsciiHexDigit(hex[3]);
 
     private static char? TryDecodeSimpleCharEscape(char escaped) => escaped switch
     {

@@ -108,5 +108,6 @@ internal enum FastTokenKind
     Shl,
     Shr,
     UShr,
-    FatArrow
+    FatArrow,
+    ColonColon
 }

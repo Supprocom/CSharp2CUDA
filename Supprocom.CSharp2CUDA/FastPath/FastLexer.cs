@@ -141,29 +141,99 @@ internal static class FastLexer
             return false;
         pos += 7;
 
-        while (pos < length)
+        SkipDirectiveSpaces(span, ref pos);
+        if (pos + 7 > length || span.Slice(pos, 7) is not ("disable" or "restore"))
+            return false;
+        pos += 7;
+
+        if (TryFinishPragmaLine(span, ref pos, out var lineValid))
+            return lineValid;
+        if (!IsDirectiveSpace(span[pos]))
+            return false;
+
+        SkipDirectiveSpaces(span, ref pos);
+        return TryFinishPragmaLine(span, ref pos, out lineValid)
+            ? lineValid
+            : TrySkipPragmaWarningList(span, ref pos);
+    }
+
+    private static bool TryFinishPragmaLine(ReadOnlySpan<char> span, ref int pos, out bool isValid)
+    {
+        if (pos >= span.Length || span[pos] is '\r' or '\n')
         {
-            var ch = span[pos];
-            if (ch is '\r' or '\n')
-                return true;
-            if (IsUnicodeNewLine(ch))
-                return false;
-            if (ch == '/' && pos + 1 < length)
-            {
-                if (span[pos + 1] == '/')
-                {
-                    pos += 2;
-                    return TrySkipLineCommentBody(span, ref pos);
-                }
-
-                if (span[pos + 1] == '*')
-                    return false;
-            }
-
-            pos++;
+            isValid = true;
+            return true;
         }
 
-        return true;
+        var ch = span[pos];
+        if (IsUnicodeNewLine(ch))
+        {
+            isValid = false;
+            return true;
+        }
+
+        if (ch == '/' && pos + 1 < span.Length && span[pos + 1] == '/')
+        {
+            pos += 2;
+            isValid = TrySkipLineCommentBody(span, ref pos);
+            return true;
+        }
+
+        isValid = false;
+        return false;
+    }
+
+    private static bool TrySkipPragmaWarningList(ReadOnlySpan<char> span, ref int pos)
+    {
+        while (true)
+        {
+            if (!TryConsumePragmaWarningId(span, ref pos))
+                return false;
+
+            SkipDirectiveSpaces(span, ref pos);
+            if (TryFinishPragmaLine(span, ref pos, out var lineValid))
+                return lineValid;
+
+            if (span[pos] != ',')
+                return false;
+            pos++;
+            SkipDirectiveSpaces(span, ref pos);
+        }
+    }
+
+    private static bool TryConsumePragmaWarningId(ReadOnlySpan<char> span, ref int pos)
+    {
+        var length = span.Length;
+        if (pos >= length)
+            return false;
+
+        var start = pos;
+        var first = span[pos];
+        if (char.IsAsciiDigit(first))
+        {
+            var value = 0L;
+            while (pos < length && char.IsAsciiDigit(span[pos]))
+            {
+                value = value * 10 + (span[pos] - '0');
+                if (value > int.MaxValue)
+                    return false;
+                pos++;
+            }
+
+            return value > 0 && (pos >= length || !IsIdentPart(span[pos]));
+        }
+
+        if (!IsIdentStart(first))
+            return false;
+
+        pos++;
+        while (pos < length && IsIdentPart(span[pos]))
+            pos++;
+
+        if (pos < length && (span[pos] == '\\' || !char.IsAscii(span[pos])))
+            return false;
+
+        return ClassifyWord(span.Slice(start, pos - start)) == FastTokenKind.Identifier;
     }
 
     private static void SkipDirectiveSpaces(ReadOnlySpan<char> span, ref int pos)
@@ -258,7 +328,7 @@ internal static class FastLexer
                 pos++;
         }
 
-        if (pos < length && IsIdentPart(span[pos]))
+        if (HasInvalidNumericFollower(span, pos))
             return false;
 
         tokens.Add(new FastToken(FastTokenKind.FloatLiteral, start, pos - start, line, line));
@@ -290,7 +360,7 @@ internal static class FastLexer
             return false;
         if (!TryConsumeNumericSuffix(span, ref pos, ref isFloat))
             return false;
-        if (pos < length && IsIdentPart(span[pos]))
+        if (HasInvalidNumericFollower(span, pos))
             return false;
 
         var kind = isFloat ? FastTokenKind.FloatLiteral : FastTokenKind.IntLiteral;
@@ -357,11 +427,23 @@ internal static class FastLexer
         if (!hasDigit || lastWasUnderscore)
             return false;
         ConsumeIntegerSuffix(span, ref pos);
-        if (pos < length && IsIdentPart(span[pos]))
+        if (HasInvalidNumericFollower(span, pos))
             return false;
 
         tokens.Add(new FastToken(FastTokenKind.IntLiteral, start, pos - start, line, line));
         return true;
+    }
+
+    private static bool HasInvalidNumericFollower(ReadOnlySpan<char> span, int pos)
+    {
+        if (pos >= span.Length)
+            return false;
+
+        var ch = span[pos];
+        if (IsIdentPart(ch) || ch == '\\' || !char.IsAscii(ch))
+            return true;
+
+        return ch == '.' && pos + 1 < span.Length && (char.IsAsciiDigit(span[pos + 1]) || span[pos + 1] == '_');
     }
 
     private static bool TryConsumeDecimalDigits(ReadOnlySpan<char> span, ref int pos)
@@ -468,10 +550,8 @@ internal static class FastLexer
 
             if (ch == '\\')
             {
-                pos++;
-                if (pos >= length || IsAnyNewLine(span[pos]))
+                if (!TryConsumeEscapeSequence(span, ref pos))
                     return false;
-                pos++;
             }
             else if (IsAnyNewLine(ch))
             {
@@ -504,7 +584,7 @@ internal static class FastLexer
 
         if (ch == '\\')
         {
-            if (!TryConsumeCharEscape(span, ref pos))
+            if (!TryConsumeEscapeSequence(span, ref pos))
                 return false;
         }
         else
@@ -520,7 +600,7 @@ internal static class FastLexer
         return true;
     }
 
-    private static bool TryConsumeCharEscape(ReadOnlySpan<char> span, ref int pos)
+    private static bool TryConsumeEscapeSequence(ReadOnlySpan<char> span, ref int pos)
     {
         var length = span.Length;
         pos++;
@@ -528,12 +608,10 @@ internal static class FastLexer
             return false;
 
         var esc = span[pos++];
-        if (IsAnyNewLine(esc))
-            return false;
+        if (esc is '\'' or '"' or '\\' or '0' or 'a' or 'b' or 'f' or 'n' or 'r' or 't' or 'v')
+            return true;
         if (esc == 'u')
             return TryConsumeExactHexDigits(span, ref pos, 4);
-        if (esc == 'U')
-            return TryConsumeExactHexDigits(span, ref pos, 8);
         if (esc == 'x')
         {
             var count = 0;
@@ -546,7 +624,7 @@ internal static class FastLexer
             return count > 0;
         }
 
-        return true;
+        return false;
     }
 
     private static bool TryConsumeExactHexDigits(ReadOnlySpan<char> span, ref int pos, int required)
@@ -629,11 +707,8 @@ internal static class FastLexer
         }
 
         if (c == ':')
-        {
-            if (next == ':')
-                return null;
-            return (FastTokenKind.Colon, 1);
-        }
+            return next == ':' ? (FastTokenKind.ColonColon, 2) : (FastTokenKind.Colon, 1);
+
         return MatchMultiTwoCharOperator(c, next) ?? MatchAssignOnlyOperator(c, next);
     }
 
