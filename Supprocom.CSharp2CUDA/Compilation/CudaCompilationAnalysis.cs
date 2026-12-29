@@ -40,6 +40,8 @@ internal sealed class CudaCompilationAnalysis
         this.semanticModels = semanticModels;
     }
 
+    public CSharpCompilation Compilation => compilation;
+
     public ImmutableArray<Diagnostic> VisibleCompilerDiagnostics { get; }
 
     public bool HasCompilerErrors { get; }
@@ -79,14 +81,29 @@ internal sealed class CudaCompilationAnalysis
             out var hasCompilerErrors,
             out var hasMissingReferenceError);
 
+        var effectiveCompilation = GetAnalyzedCompilation(collectedModels, withAnalyzers, compilation);
+
         return new CudaCompilationAnalysis(
-            compilation,
+            effectiveCompilation,
             visibleDiagnostics,
             hasCompilerErrors,
             hasMissingReferenceError,
             collectedBlocks,
             collectedRootOps,
             collectedModels);
+    }
+
+    private static CSharpCompilation GetAnalyzedCompilation(
+        ConcurrentDictionary<SyntaxTree, SemanticModel> collectedModels,
+        CompilationWithAnalyzers withAnalyzers,
+        CSharpCompilation fallback)
+    {
+        foreach (var model in collectedModels.Values)
+        {
+            if (model.Compilation is CSharpCompilation modelCompilation)
+                return modelCompilation;
+        }
+        return withAnalyzers.Compilation as CSharpCompilation ?? fallback;
     }
 
     public bool TryGetOperationBlocks(ISymbol symbol, out ImmutableArray<IOperation> operationBlocks)

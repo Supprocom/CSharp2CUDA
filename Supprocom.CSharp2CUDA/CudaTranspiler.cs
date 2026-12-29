@@ -382,24 +382,25 @@ public static class CudaTranspiler
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
         }
 
-        var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
+        var analyzedCompilation = analysis.Compilation;
+        var attribute = analyzedCompilation.GetTypeByMetadataName(TranspileAttributeName);
         var markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
-            compilation,
+            analyzedCompilation,
             attribute,
             validateInvalidTargets: true,
             diagnostics,
             compilationAnalysis: analysis);
-        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
+        if (TryHandleMarkedMethods(analyzedCompilation, markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
             return markedResult;
         var selection = FindTranslationUnits(
-            compilation,
+            analyzedCompilation,
             attribute,
             options.TranspileAttributedClassesOnly,
             analysis,
             diagnostics);
         if (selection.Units.Count == 0)
             return EmptyUnitsResult(options, diagnostics);
-        return EmitClassUnits(compilation, selection, options, diagnostics, analysis);
+        return EmitClassUnits(analyzedCompilation, selection, options, diagnostics, analysis);
     }
 
     private static CudaTranspilationResult EmptyUnitsResult(

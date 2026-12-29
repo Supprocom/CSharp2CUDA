@@ -1317,9 +1317,9 @@ internal sealed partial class CudaOperationLowerer(
     {
         var collectionType = GetExpressionType(syntax.Expression);
         var iteration = GetOperation(syntax) is IForEachLoopOperation
-            {
-                LoopControlVariable: IVariableDeclaratorOperation loopVariable
-            }
+        {
+            LoopControlVariable: IVariableDeclaratorOperation loopVariable
+        }
             ? loopVariable.Symbol
             : semanticModel.GetDeclaredSymbol(syntax) as ILocalSymbol;
         if (iteration is null)
