@@ -43,18 +43,96 @@ internal sealed partial class CudaOperationLowerer(
     private readonly Dictionary<ISymbol, (CudaStructLayout Layout, CudaFieldLayout Field)?> fieldLayouts =
         new(SymbolEqualityComparer.Default);
 
-    private bool HasUserGoto => hasUserGoto ??= ComputeHasUserGoto();
+    private bool HasUserGoto => hasUserGoto ??= function.Syntax.GetFeatures(semanticModel).HasUserGoto;
 
-    private bool ComputeHasUserGoto()
+    private IOperation? GetOperation(SyntaxNode syntax) =>
+        function.Syntax.TryGetSyntaxOperation(syntax, out var operation)
+            ? operation
+            : semanticModel.GetOperation(syntax);
+
+    private Optional<object?> GetConstantValue(ExpressionSyntax expression)
     {
-        if (function.Syntax.Body is not { } body)
-            return false;
-        foreach (var node in body.DescendantNodes(static node => node is not LocalFunctionStatementSyntax))
+        if (function.Syntax.TryGetSyntaxOperation(expression, out var operation))
         {
-            if (node is GotoStatementSyntax branch && branch.IsKind(SyntaxKind.GotoStatement))
-                return true;
+            var unwrapped = UnwrapImplicitConversions(operation);
+            if (unwrapped is not null)
+            {
+                if (unwrapped.ConstantValue.HasValue)
+                    return unwrapped.ConstantValue;
+                if (unwrapped is ILiteralOperation or IBinaryOperation or IUnaryOperation or
+                    ILocalReferenceOperation or IParameterReferenceOperation or IFieldReferenceOperation or
+                    IMemberReferenceOperation or IInvocationOperation or IAddressOfOperation or
+                    IIncrementOrDecrementOperation or IObjectCreationOperation or IArrayElementReferenceOperation or
+                    IImplicitIndexerReferenceOperation or IInlineArrayAccessOperation or IDefaultValueOperation)
+                {
+                    return default;
+                }
+            }
         }
-        return false;
+        return semanticModel.GetConstantValue(expression);
+    }
+
+    private ITypeSymbol? GetExpressionType(ExpressionSyntax expression) =>
+        function.Syntax.TryGetSyntaxOperation(expression, out var operation) &&
+        UnwrapImplicitConversions(operation)?.Type is { } operationType
+            ? operationType
+            : semanticModel.GetTypeInfo(expression).Type;
+
+    private ILocalSymbol? GetLocalSymbol(IdentifierNameSyntax name)
+    {
+        if (function.Syntax.TryGetSyntaxOperation(name, out var operation))
+        {
+            var unwrapped = UnwrapImplicitConversions(operation);
+            if (unwrapped is ILocalReferenceOperation localReference)
+                return localReference.Local;
+            if (unwrapped is not null && unwrapped.Kind != OperationKind.None)
+                return null;
+        }
+        return semanticModel.GetSymbolInfo(name).Symbol as ILocalSymbol;
+    }
+
+    private ILocalSymbol? GetDeclaredLocalSymbol(VariableDeclaratorSyntax declarator) =>
+        GetOperation(declarator) is IVariableDeclaratorOperation variableDeclarator
+            ? variableDeclarator.Symbol
+            : semanticModel.GetDeclaredSymbol(declarator) as ILocalSymbol;
+
+    private static IOperation GetFirstChildOperation(IOperation operation)
+    {
+        foreach (var child in operation.ChildOperations)
+            return child;
+        throw new InvalidOperationException("Expected at least one child operation.");
+    }
+
+    private static IOperation GetSingleChildOperation(IOperation operation)
+    {
+        IOperation? single = null;
+        foreach (var child in operation.ChildOperations)
+        {
+            if (single is not null)
+                throw new InvalidOperationException("Expected a single child operation.");
+            single = child;
+        }
+        return single ?? throw new InvalidOperationException("Expected a single child operation.");
+    }
+
+    private static void GetTwoChildOperations(
+        IOperation operation,
+        out IOperation first,
+        out IOperation second)
+    {
+        IOperation? firstChild = null;
+        foreach (var child in operation.ChildOperations)
+        {
+            if (firstChild is null)
+            {
+                firstChild = child;
+                continue;
+            }
+            first = firstChild;
+            second = child;
+            return;
+        }
+        throw new InvalidOperationException("Expected two child operations.");
     }
 
     public CudaFunctionBodyIr? Lower()
@@ -63,6 +141,7 @@ internal sealed partial class CudaOperationLowerer(
             return LowerAsmBody(asm);
         if (function.HasAsmAttribute)
             return null;
+        hasUserGoto ??= function.Syntax.GetFeatures(semanticModel).HasUserGoto;
         var body = LowerFunctionBody();
         return body is null || (rows.Count == 0 && functionsSharedDeclarations.Count == 0)
             ? body
@@ -86,8 +165,8 @@ internal sealed partial class CudaOperationLowerer(
         if (function.Syntax.ExpressionBodyExpression is { } expression)
         {
             var contextualConversion = FindContextualConversionOperation(
-                semanticModel.GetOperation(function.Syntax.Node) ??
-                    (function.Syntax.ExpressionBody is { } arrow ? semanticModel.GetOperation(arrow) : null),
+                function.Syntax.GetRootMemberOperation(semanticModel) ??
+                    (function.Syntax.ExpressionBody is { } arrow ? GetOperation(arrow) : null),
                 expression);
             CudaStatementIr statement = function.Symbol.ReturnsVoid
                 ? new CudaExpressionStatementIr(
@@ -143,7 +222,7 @@ internal sealed partial class CudaOperationLowerer(
 
     private CudaExpressionIr LowerThisConstructor(ConstructorInitializerSyntax syntax)
     {
-        var operation = semanticModel.GetOperation(syntax);
+        var operation = GetOperation(syntax);
         if (operation is IExpressionStatementOperation statement)
             operation = statement.Operation;
         if (operation is not IInvocationOperation { TargetMethod: { } constructor } invocation)
@@ -228,13 +307,27 @@ internal sealed partial class CudaOperationLowerer(
     {
         foreach (var (member, clause) in CudaFunctionSource.GetInstanceInitializers(record))
         {
-            var symbol = semanticModel.GetDeclaredSymbol(member);
-            var value = semanticModel.GetOperation(clause) switch
+            ISymbol? symbol;
+            IOperation? value;
+            switch (GetOperation(clause))
             {
-                IFieldInitializerOperation field => field.Value,
-                IPropertyInitializerOperation property => property.Value,
-                _ => null
-            };
+                case IFieldInitializerOperation field:
+                    symbol = field.InitializedFields.Length == 1
+                        ? field.InitializedFields[0]
+                        : semanticModel.GetDeclaredSymbol(member);
+                    value = field.Value;
+                    break;
+                case IPropertyInitializerOperation property:
+                    symbol = property.InitializedProperties.Length == 1
+                        ? property.InitializedProperties[0]
+                        : semanticModel.GetDeclaredSymbol(member);
+                    value = property.Value;
+                    break;
+                default:
+                    symbol = semanticModel.GetDeclaredSymbol(member);
+                    value = null;
+                    break;
+            }
             if (symbol is null || value is null)
             {
                 ReportUnsupported(member);
@@ -282,17 +375,27 @@ internal sealed partial class CudaOperationLowerer(
     private static bool ContainsDirectLabel(CudaStatementIr statement) => statement switch
     {
         CudaLabelStatementIr => true,
-        CudaStatementGroupIr group => group.Statements.Any(ContainsDirectLabel),
+        CudaStatementGroupIr group => HasDirectLabel(group.Statements),
         _ => false
     };
 
-    private static bool IsUserDeclaration(CudaStatementIr statement) => statement switch
+    private static bool IsUserDeclaration(CudaStatementIr statement)
     {
-        CudaVariableDeclarationStatementIr or CudaFixedArrayDeclarationStatementIr or
-            CudaStorageDeclarationStatementIr => true,
-        CudaStatementGroupIr group => group.Statements.Any(IsUserDeclaration),
-        _ => false
-    };
+        if (statement is CudaVariableDeclarationStatementIr or CudaFixedArrayDeclarationStatementIr or
+            CudaStorageDeclarationStatementIr)
+        {
+            return true;
+        }
+        if (statement is CudaStatementGroupIr group)
+        {
+            foreach (var child in group.Statements)
+            {
+                if (IsUserDeclaration(child))
+                    return true;
+            }
+        }
+        return false;
+    }
 
     private static void AddScopedAroundLabels(
         CudaStatementIr statement,
@@ -361,7 +464,7 @@ internal sealed partial class CudaOperationLowerer(
                     : null,
                 syntax.GetLocation());
         }
-        var returned = semanticModel.GetOperation(syntax) is IReturnOperation operation
+        var returned = GetOperation(syntax) is IReturnOperation operation
             ? operation.ReturnedValue
             : null;
         var expression = function.Symbol.ReturnsByRef || function.Symbol.ReturnsByRefReadonly
@@ -421,7 +524,7 @@ internal sealed partial class CudaOperationLowerer(
                 foreach (var operandNode in address.Operand.DescendantNodesAndSelf())
                 {
                     if (operandNode is IdentifierNameSyntax name &&
-                        semanticModel.GetSymbolInfo(name).Symbol is ILocalSymbol local)
+                        GetLocalSymbol(name) is { } local)
                     {
                         locals.Add(local);
                     }
@@ -458,15 +561,16 @@ internal sealed partial class CudaOperationLowerer(
         SyntaxTokenList modifiers,
         Location location)
     {
-        var statements = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        var statements = ImmutableArray.CreateBuilder<CudaStatementIr>(declaration.Variables.Count);
         foreach (var variable in declaration.Variables)
         {
-            if (semanticModel.GetDeclaredSymbol(variable) is not ILocalSymbol local)
+            var variableOperation = GetOperation(variable) as IVariableDeclaratorOperation;
+            if ((variableOperation?.Symbol ?? semanticModel.GetDeclaredSymbol(variable) as ILocalSymbol) is not { } local)
                 continue;
             if (local.RefKind != RefKind.None)
                 LowerRefLocalDeclaration(local, variable, declaration, statements);
             else
-                LowerValueLocalDeclaration(local, variable, declaration, modifiers, statements);
+                LowerValueLocalDeclaration(local, variable, variableOperation, declaration, modifiers, statements);
         }
         return new CudaStatementGroupIr(statements.ToImmutable(), location);
     }
@@ -508,6 +612,7 @@ internal sealed partial class CudaOperationLowerer(
     private void LowerValueLocalDeclaration(
         ILocalSymbol local,
         VariableDeclaratorSyntax variable,
+        IVariableDeclaratorOperation? variableOperation,
         VariableDeclarationSyntax declaration,
         SyntaxTokenList modifiers,
         ImmutableArray<CudaStatementIr>.Builder statements)
@@ -517,8 +622,7 @@ internal sealed partial class CudaOperationLowerer(
         IOperation? initializerOperation = null;
         if (initializerSyntax is not null)
         {
-            var initializerValueOp = (semanticModel.GetOperation(variable) as IVariableDeclaratorOperation)
-                ?.Initializer?.Value;
+            var initializerValueOp = variableOperation?.Initializer?.Value;
             initializerOperation = UnwrapImplicitConversions(initializerValueOp);
             var contextualConversion = MatchContextualConversion(initializerValueOp, initializerSyntax);
             initializer = contextualConversion is not null
@@ -544,7 +648,7 @@ internal sealed partial class CudaOperationLowerer(
             (viewMutability == CudaViewMutability.ReadOnly ||
              initializer?.Value.PointsToReadOnly == true ||
              initializerSyntax is not null &&
-             (initializerOperation ?? semanticModel.GetOperation(initializerSyntax)) is { } pointerInitOp &&
+             (initializerOperation ?? GetOperation(initializerSyntax)) is { } pointerInitOp &&
              IsReadOnlyPointerExpression(pointerInitOp));
         if (readOnlyPointer)
             readOnlyPointerLocals.Add(local);
@@ -624,7 +728,7 @@ internal sealed partial class CudaOperationLowerer(
             return new CudaStatementGroupIr(statements.ToImmutable(), syntax.GetLocation());
         }
         var initializers = ImmutableArray.CreateBuilder<CudaValueIr>();
-        var declarationOperation = semanticModel.GetOperation(
+        var declarationOperation = GetOperation(
             syntax.Declaration.Variables[0]);
         foreach (var expression in fixedArray.Initializers)
         {
@@ -640,7 +744,7 @@ internal sealed partial class CudaOperationLowerer(
             {
                 for (var index = 0; index < initializers.Count; index++)
                 {
-                    if (!semanticModel.GetConstantValue(fixedArray.Initializers[index]).HasValue)
+                    if (!GetConstantValue(fixedArray.Initializers[index]).HasValue)
                         initializers[index] = PinValue(initializers[index], statements);
                 }
             }
@@ -777,9 +881,18 @@ internal sealed partial class CudaOperationLowerer(
                 initializer.GetLocation()));
         }
 
-        var incrementors = syntax.Incrementors
-            .Select(LowerExpression)
-            .ToImmutableArray();
+        ImmutableArray<CudaExpressionIr> incrementors;
+        if (syntax.Incrementors.Count == 0)
+        {
+            incrementors = [];
+        }
+        else
+        {
+            var incrementorBuilder = ImmutableArray.CreateBuilder<CudaExpressionIr>(syntax.Incrementors.Count);
+            foreach (var incrementor in syntax.Incrementors)
+                incrementorBuilder.Add(LowerExpression(incrementor));
+            incrementors = incrementorBuilder.MoveToImmutable();
+        }
         return new CudaForStatementIr(
             initializers.ToImmutable(),
             syntax.Condition is null ? null : LowerCondition(syntax, syntax.Condition),
@@ -792,20 +905,22 @@ internal sealed partial class CudaOperationLowerer(
     // continue is a goto to a label after the body, which C++ does not allow past a declaration of the same block.
     private static CudaStatementIr ScopeForContinue(CudaStatementIr body, StatementSyntax loop, StatementSyntax statement)
     {
-        var continues = loop.DescendantNodes(node => node == loop || node is not
+        if (body is CudaBlockStatementIr)
+            return body;
+        foreach (var node in loop.DescendantNodes(node => node == loop || node is not
                 (ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax or
-                    LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax))
-            .OfType<ContinueStatementSyntax>()
-            .Any();
-        return continues && body is not CudaBlockStatementIr
-            ? new CudaBlockStatementIr([body], statement.GetLocation())
-            : body;
+                    LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)))
+        {
+            if (node is ContinueStatementSyntax)
+                return new CudaBlockStatementIr([body], statement.GetLocation());
+        }
+        return body;
     }
 
     // A jump over these statements would cross a declaration.
     private static bool DeclaresInItsScope(CudaStatementIr statement) => statement switch
     {
-        CudaStatementGroupIr group => group.Statements.Any(DeclaresInItsScope),
+        CudaStatementGroupIr group => HasScopeDeclaration(group.Statements),
         CudaVariableDeclarationStatementIr or CudaFixedArrayDeclarationStatementIr => true,
         CudaExpressionStatementIr expression => !expression.Expression.Prefix.IsEmpty,
         CudaIfStatementIr conditional => !conditional.Condition.Prefix.IsEmpty,
@@ -816,7 +931,10 @@ internal sealed partial class CudaOperationLowerer(
 
     private CudaStatementGroupIr LowerLabeledStatement(LabeledStatementSyntax syntax)
     {
-        if (semanticModel.GetDeclaredSymbol(syntax) is not ILabelSymbol label)
+        var label = GetOperation(syntax) is ILabeledOperation labeled
+            ? labeled.Label
+            : semanticModel.GetDeclaredSymbol(syntax) as ILabelSymbol;
+        if (label is null)
             return new CudaStatementGroupIr([UnsupportedStatement(syntax)], syntax.GetLocation());
         var target = new CudaLabelStatementIr(
             plan.GetIdentifier(label),
@@ -848,7 +966,9 @@ internal sealed partial class CudaOperationLowerer(
         if (syntax.IsKind(SyntaxKind.GotoStatement))
         {
             if (syntax.Expression is null ||
-                semanticModel.GetSymbolInfo(syntax.Expression).Symbol is not ILabelSymbol label ||
+                (GetOperation(syntax) is IBranchOperation { Target: { } branchTarget }
+                    ? branchTarget
+                    : semanticModel.GetSymbolInfo(syntax.Expression).Symbol as ILabelSymbol) is not { } label ||
                 JumpsBackwardAcrossLocalStorage(label, syntax))
             {
                 return UnsupportedStatement(syntax);
@@ -863,36 +983,21 @@ internal sealed partial class CudaOperationLowerer(
         return UnsupportedStatement(syntax);
     }
 
-    private Dictionary<SwitchSectionSyntax, string> RegisterSwitchGotoTargets(SwitchStatementSyntax syntax)
+    private Dictionary<SwitchSectionSyntax, string>? RegisterSwitchGotoTargets(SwitchStatementSyntax syntax)
     {
-        var sectionLabels = new Dictionary<SwitchSectionSyntax, string>();
-        var gotos = syntax.DescendantNodes(node => node == syntax || node is not
-                (SwitchStatementSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax))
-            .OfType<GotoStatementSyntax>()
-            .Where(static branch => branch.IsKind(SyntaxKind.GotoCaseStatement) || branch.IsKind(SyntaxKind.GotoDefaultStatement));
-        foreach (var branch in gotos)
+        Dictionary<SwitchSectionSyntax, string>? sectionLabels = null;
+        foreach (var node in syntax.DescendantNodes(node => node == syntax || node is not
+                (SwitchStatementSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax)))
         {
-            SwitchSectionSyntax? targetSection = null;
-            if (branch.IsKind(SyntaxKind.GotoDefaultStatement))
+            if (node is not GotoStatementSyntax branch ||
+                !(branch.IsKind(SyntaxKind.GotoCaseStatement) || branch.IsKind(SyntaxKind.GotoDefaultStatement)))
             {
-                targetSection = syntax.Sections.FirstOrDefault(static section =>
-                    section.Labels.Any(static label => label is DefaultSwitchLabelSyntax));
+                continue;
             }
-            else if (branch.Expression is not null)
-            {
-                var targetConstant = semanticModel.GetConstantValue(branch.Expression);
-                if (targetConstant.HasValue)
-                {
-                    targetSection = syntax.Sections.FirstOrDefault(section =>
-                        section.Labels.OfType<CaseSwitchLabelSyntax>().Any(label =>
-                        {
-                            var labelConstant = semanticModel.GetConstantValue(label.Value);
-                            return labelConstant.HasValue && Equals(labelConstant.Value, targetConstant.Value);
-                        }));
-                }
-            }
+            var targetSection = FindSwitchGotoTargetSection(syntax, branch);
             if (targetSection is null)
                 continue;
+            sectionLabels ??= [];
             if (!sectionLabels.TryGetValue(targetSection, out var sectionLabel))
             {
                 sectionLabel = $"csharp2cuda_switch_case_{labelIndex++}";
@@ -903,20 +1008,62 @@ internal sealed partial class CudaOperationLowerer(
         return sectionLabels;
     }
 
+    private SwitchSectionSyntax? FindSwitchGotoTargetSection(
+        SwitchStatementSyntax syntax,
+        GotoStatementSyntax branch)
+    {
+        if (branch.IsKind(SyntaxKind.GotoDefaultStatement))
+        {
+            foreach (var section in syntax.Sections)
+            {
+                foreach (var label in section.Labels)
+                {
+                    if (label is DefaultSwitchLabelSyntax)
+                        return section;
+                }
+            }
+            return null;
+        }
+        if (branch.Expression is null)
+            return null;
+        var targetConstant = GetConstantValue(branch.Expression);
+        if (!targetConstant.HasValue)
+            return null;
+        foreach (var section in syntax.Sections)
+        {
+            foreach (var label in section.Labels)
+            {
+                if (label is CaseSwitchLabelSyntax caseLabel)
+                {
+                    var labelConstant = GetConstantValue(caseLabel.Value);
+                    if (labelConstant.HasValue && Equals(labelConstant.Value, targetConstant.Value))
+                        return section;
+                }
+            }
+        }
+        return null;
+    }
+
     // C# gives all sections of a switch one scope, C++ does not allow a case label after a declaration in it.
     private ImmutableArray<CudaStatementIr> LowerSwitchSection(
         SwitchStatementSyntax selection,
         SwitchSectionSyntax section,
-        Dictionary<SwitchSectionSyntax, string> sectionLabels)
+        Dictionary<SwitchSectionSyntax, string>? sectionLabels,
+        ref bool computedEscapingSections,
+        ref HashSet<SwitchSectionSyntax>? escapingSections)
     {
         var statements = ScopeAroundLabels(LowerStatements(section.Statements));
-        if (section != selection.Sections[^1] &&
-            HasScopeDeclaration(statements) &&
-            !IsSwitchSectionLocalUsedElsewhere(selection, section))
+        if (section != selection.Sections[^1] && HasScopeDeclaration(statements))
         {
-            statements = [new CudaBlockStatementIr(statements, section.GetLocation())];
+            if (!computedEscapingSections)
+            {
+                computedEscapingSections = true;
+                escapingSections = ComputeSwitchSectionsWithEscapingLocals(selection);
+            }
+            if (escapingSections is null || !escapingSections.Contains(section))
+                statements = [new CudaBlockStatementIr(statements, section.GetLocation())];
         }
-        return sectionLabels.TryGetValue(section, out var sectionLabel)
+        return sectionLabels is not null && sectionLabels.TryGetValue(section, out var sectionLabel)
             ? [new CudaLabelStatementIr(sectionLabel, section.GetLocation()), .. statements]
             : statements;
     }
@@ -931,38 +1078,236 @@ internal sealed partial class CudaOperationLowerer(
         return false;
     }
 
-    private bool IsSwitchSectionLocalUsedElsewhere(
-        SwitchStatementSyntax selection,
-        SwitchSectionSyntax section)
+    private HashSet<SwitchSectionSyntax>? ComputeSwitchSectionsWithEscapingLocals(SwitchStatementSyntax selection)
     {
-        HashSet<ISymbol>? locals = null;
-        HashSet<string>? localNames = null;
-        foreach (var node in section.DescendantNodes())
+        if (selection.Sections.Count <= 1)
+            return null;
+        if (GetOperation(selection) is ISwitchOperation switchOperation &&
+            AreSwitchCasesAligned(selection, switchOperation) &&
+            TryComputeEscapingSwitchSectionsFromOperation(selection, switchOperation, out var escaping))
         {
-            if (node is VariableDeclaratorSyntax declarator &&
-                semanticModel.GetDeclaredSymbol(declarator) is ILocalSymbol local)
+            return escaping;
+        }
+        return ComputeEscapingSwitchSectionsFromSyntax(selection);
+    }
+
+    private static bool AreSwitchCasesAligned(
+        SwitchStatementSyntax selection,
+        ISwitchOperation switchOperation)
+    {
+        if (switchOperation.Cases.Length != selection.Sections.Count)
+            return false;
+        for (var index = 0; index < selection.Sections.Count; index++)
+        {
+            if (!ReferenceEquals(switchOperation.Cases[index].Syntax, selection.Sections[index]))
+                return false;
+        }
+        return true;
+    }
+
+    private bool TryComputeEscapingSwitchSectionsFromOperation(
+        SwitchStatementSyntax selection,
+        ISwitchOperation switchOperation,
+        out HashSet<SwitchSectionSyntax>? escapingSections)
+    {
+        escapingSections = null;
+        Dictionary<ILocalSymbol, int>? declaredSection = null;
+        List<(ILocalSymbol Local, int SectionIndex)>? pendingReferences = null;
+        var stack = new Stack<IOperation>();
+        for (var sectionIndex = 0; sectionIndex < switchOperation.Cases.Length; sectionIndex++)
+        {
+            stack.Push(switchOperation.Cases[sectionIndex]);
+            while (stack.Count > 0)
             {
-                locals ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-                localNames ??= new HashSet<string>(StringComparer.Ordinal);
-                locals.Add(local);
-                localNames.Add(local.Name);
+                var current = stack.Pop();
+                if (!InspectSwitchSectionOperation(
+                        selection,
+                        current,
+                        sectionIndex,
+                        ref declaredSection,
+                        ref pendingReferences,
+                        ref escapingSections))
+                {
+                    escapingSections = null;
+                    return false;
+                }
+                foreach (var child in current.ChildOperations)
+                    stack.Push(child);
             }
         }
-        if (locals is null || localNames is null)
-            return false;
-        foreach (var other in selection.Sections)
+        if (declaredSection is not null && pendingReferences is not null)
         {
-            if (other == section)
-                continue;
-            foreach (var node in other.DescendantNodes())
+            foreach (var (local, referenceSection) in pendingReferences)
+            {
+                if (declaredSection.TryGetValue(local, out var declarationSection) &&
+                    declarationSection != referenceSection)
+                {
+                    escapingSections ??= [];
+                    escapingSections.Add(selection.Sections[declarationSection]);
+                }
+            }
+        }
+        return true;
+    }
+
+    private bool InspectSwitchSectionOperation(
+        SwitchStatementSyntax selection,
+        IOperation operation,
+        int sectionIndex,
+        ref Dictionary<ILocalSymbol, int>? declaredSection,
+        ref List<(ILocalSymbol Local, int SectionIndex)>? pendingReferences,
+        ref HashSet<SwitchSectionSyntax>? escapingSections)
+    {
+        if (operation is IVariableDeclaratorOperation { Syntax: VariableDeclaratorSyntax, Symbol: { } declaredLocal })
+        {
+            declaredSection ??= new Dictionary<ILocalSymbol, int>(SymbolEqualityComparer.Default);
+            declaredSection[declaredLocal] = sectionIndex;
+            return true;
+        }
+        if (operation is ILocalReferenceOperation
+            {
+                IsDeclaration: false,
+                Syntax: IdentifierNameSyntax,
+                Local: { } referencedLocal
+            })
+        {
+            RecordSwitchSectionLocalReference(
+                selection,
+                referencedLocal,
+                sectionIndex,
+                declaredSection,
+                ref pendingReferences,
+                ref escapingSections);
+            return true;
+        }
+        if (operation is IBranchOperation { Syntax: GotoStatementSyntax { Expression: { } branchExpression } })
+        {
+            foreach (var node in branchExpression.DescendantNodesAndSelf())
             {
                 if (node is IdentifierNameSyntax name &&
-                    localNames.Contains(name.Identifier.ValueText) &&
-                    semanticModel.GetSymbolInfo(name).Symbol is { } symbol &&
-                    locals.Contains(symbol))
+                    GetLocalSymbol(name) is { } branchLocal)
                 {
-                    return true;
+                    RecordSwitchSectionLocalReference(
+                        selection,
+                        branchLocal,
+                        sectionIndex,
+                        declaredSection,
+                        ref pendingReferences,
+                        ref escapingSections);
                 }
+            }
+            return true;
+        }
+        if (operation.Kind == OperationKind.Invalid)
+            return false;
+        if (operation.Kind == OperationKind.None)
+        {
+            if (operation.Syntax is FixedStatementSyntax ||
+                (operation.Syntax is ElementAccessExpressionSyntax && operation.ChildOperations.Count != 2))
+            {
+                return false;
+            }
+            if (operation.ChildOperations.Count == 0 &&
+                operation.Syntax is IdentifierNameSyntax identifier &&
+                semanticModel.GetSymbolInfo(identifier).Symbol is ILocalSymbol noneLocal)
+            {
+                RecordSwitchSectionLocalReference(
+                    selection,
+                    noneLocal,
+                    sectionIndex,
+                    declaredSection,
+                    ref pendingReferences,
+                    ref escapingSections);
+            }
+        }
+        return true;
+    }
+
+    private static void RecordSwitchSectionLocalReference(
+        SwitchStatementSyntax selection,
+        ILocalSymbol local,
+        int sectionIndex,
+        Dictionary<ILocalSymbol, int>? declaredSection,
+        ref List<(ILocalSymbol Local, int SectionIndex)>? pendingReferences,
+        ref HashSet<SwitchSectionSyntax>? escapingSections)
+    {
+        if (declaredSection is not null && declaredSection.TryGetValue(local, out var declarationSection))
+        {
+            if (declarationSection != sectionIndex)
+            {
+                escapingSections ??= [];
+                escapingSections.Add(selection.Sections[declarationSection]);
+            }
+            return;
+        }
+        if (sectionIndex < selection.Sections.Count - 1)
+        {
+            pendingReferences ??= [];
+            pendingReferences.Add((local, sectionIndex));
+        }
+    }
+
+    private HashSet<SwitchSectionSyntax>? ComputeEscapingSwitchSectionsFromSyntax(SwitchStatementSyntax selection)
+    {
+        Dictionary<string, List<(ILocalSymbol Local, int SectionIndex)>>? localsByName = null;
+        for (var sectionIndex = 0; sectionIndex < selection.Sections.Count; sectionIndex++)
+        {
+            foreach (var node in selection.Sections[sectionIndex].DescendantNodes())
+            {
+                if (node is VariableDeclaratorSyntax declarator &&
+                    GetDeclaredLocalSymbol(declarator) is { } local)
+                {
+                    localsByName ??= new Dictionary<string, List<(ILocalSymbol Local, int SectionIndex)>>(
+                        StringComparer.Ordinal);
+                    if (!localsByName.TryGetValue(local.Name, out var list))
+                    {
+                        list = [];
+                        localsByName[local.Name] = list;
+                    }
+                    list.Add((local, sectionIndex));
+                }
+            }
+        }
+        if (localsByName is null)
+            return null;
+
+        HashSet<SwitchSectionSyntax>? escapingSections = null;
+        for (var sectionIndex = 0; sectionIndex < selection.Sections.Count; sectionIndex++)
+        {
+            foreach (var node in selection.Sections[sectionIndex].DescendantNodes())
+            {
+                if (node is IdentifierNameSyntax name &&
+                    localsByName.TryGetValue(name.Identifier.ValueText, out var candidates) &&
+                    HasUnmarkedOtherSectionCandidate(selection, candidates, sectionIndex, escapingSections) &&
+                    semanticModel.GetSymbolInfo(name).Symbol is ILocalSymbol symbol)
+                {
+                    foreach (var (candidateLocal, candidateSection) in candidates)
+                    {
+                        if (candidateSection != sectionIndex &&
+                            SymbolEqualityComparer.Default.Equals(candidateLocal, symbol))
+                        {
+                            escapingSections ??= [];
+                            escapingSections.Add(selection.Sections[candidateSection]);
+                        }
+                    }
+                }
+            }
+        }
+        return escapingSections;
+    }
+
+    private static bool HasUnmarkedOtherSectionCandidate(
+        SwitchStatementSyntax selection,
+        List<(ILocalSymbol Local, int SectionIndex)> candidates,
+        int currentSectionIndex,
+        HashSet<SwitchSectionSyntax>? escapingSections)
+    {
+        foreach (var (_, candidateSection) in candidates)
+        {
+            if (candidateSection != currentSectionIndex &&
+                (escapingSections is null || !escapingSections.Contains(selection.Sections[candidateSection])))
+            {
+                return true;
             }
         }
         return false;
@@ -970,8 +1315,14 @@ internal sealed partial class CudaOperationLowerer(
 
     private CudaForStatementIr LowerForEach(ForEachStatementSyntax syntax)
     {
-        var collectionType = semanticModel.GetTypeInfo(syntax.Expression).Type;
-        if (semanticModel.GetDeclaredSymbol(syntax) is not ILocalSymbol iteration)
+        var collectionType = GetExpressionType(syntax.Expression);
+        var iteration = GetOperation(syntax) is IForEachLoopOperation
+            {
+                LoopControlVariable: IVariableDeclaratorOperation loopVariable
+            }
+            ? loopVariable.Symbol
+            : semanticModel.GetDeclaredSymbol(syntax) as ILocalSymbol;
+        if (iteration is null)
             return InvalidForEach(syntax);
         if (!plan.IsArrayViewType(collectionType))
         {
@@ -1155,7 +1506,7 @@ internal sealed partial class CudaOperationLowerer(
         bool isReadOnlyReference,
         ImmutableArray<CudaStatementIr>.Builder initializers)
     {
-        var collectionOperation = semanticModel.GetOperation(syntax.Expression);
+        var collectionOperation = GetOperation(syntax.Expression);
         if (collectionOperation is not null && IsVariable(collectionOperation))
         {
             var isReadOnlySource = IsReadOnlyPlace(collectionOperation) ||
@@ -1222,20 +1573,34 @@ internal sealed partial class CudaOperationLowerer(
             : packed with { Container = container with { IsConst = true } };
     }
 
+    private static bool HasPatternSwitchLabel(SwitchStatementSyntax syntax)
+    {
+        foreach (var section in syntax.Sections)
+        {
+            foreach (var label in section.Labels)
+            {
+                if (label is CasePatternSwitchLabelSyntax)
+                    return true;
+            }
+        }
+        return false;
+    }
+
     private CudaStatementIr LowerSwitch(SwitchStatementSyntax syntax)
     {
-        if (syntax.Sections.SelectMany(static section => section.Labels)
-            .Any(static label => label is CasePatternSwitchLabelSyntax) &&
-            semanticModel.GetOperation(syntax) is ISwitchOperation operation)
+        if (HasPatternSwitchLabel(syntax) &&
+            GetOperation(syntax) is ISwitchOperation operation)
         {
             return LowerPatternSwitch(syntax, operation);
         }
 
         var sectionLabels = RegisterSwitchGotoTargets(syntax);
-        var sections = ImmutableArray.CreateBuilder<CudaSwitchSectionIr>();
+        var sections = ImmutableArray.CreateBuilder<CudaSwitchSectionIr>(syntax.Sections.Count);
+        var computedEscapingSections = false;
+        HashSet<SwitchSectionSyntax>? escapingSections = null;
         foreach (var section in syntax.Sections)
         {
-            var labels = ImmutableArray.CreateBuilder<string?>();
+            var labels = ImmutableArray.CreateBuilder<string?>(section.Labels.Count);
             foreach (var label in section.Labels)
             {
                 if (label is DefaultSwitchLabelSyntax)
@@ -1243,31 +1608,37 @@ internal sealed partial class CudaOperationLowerer(
                     labels.Add(null);
                     continue;
                 }
-                var value = ((CaseSwitchLabelSyntax)label).Value;
-                var constant = semanticModel.GetConstantValue(value);
+                var caseLabel = (CaseSwitchLabelSyntax)label;
+                var value = caseLabel.Value;
+                var clause = GetOperation(caseLabel) as ISingleValueCaseClauseOperation;
+                var constant = clause is not null &&
+                    UnwrapImplicitConversions(clause.Value) is { ConstantValue.HasValue: true } unwrappedClauseValue
+                    ? unwrappedClauseValue.ConstantValue
+                    : GetConstantValue(value);
                 if (!constant.HasValue || constant.Value is null)
                 {
                     ReportUnsupported(value);
                     labels.Add("0");
                     continue;
                 }
-                labels.Add(FormatConstant(constant.Value, semanticModel.GetTypeInfo(value).ConvertedType));
+                var convertedType = clause?.Value.Type ?? semanticModel.GetTypeInfo(value).ConvertedType;
+                labels.Add(FormatConstant(constant.Value, convertedType));
             }
             sections.Add(new CudaSwitchSectionIr(
-                labels.ToImmutable(),
-                LowerSwitchSection(syntax, section, sectionLabels),
+                labels.MoveToImmutable(),
+                LowerSwitchSection(syntax, section, sectionLabels, ref computedEscapingSections, ref escapingSections),
                 section.GetLocation()));
         }
         return new CudaSwitchStatementIr(
             LowerCondition(syntax, syntax.Expression),
-            sections.ToImmutable(),
+            sections.MoveToImmutable(),
             syntax.GetLocation());
     }
 
     // GetOperation of the expression alone leaves out a user conversion applied to its value.
     private CudaExpressionIr LowerCondition(StatementSyntax statement, ExpressionSyntax expression)
     {
-        var condition = semanticModel.GetOperation(statement) switch
+        var condition = GetOperation(statement) switch
         {
             IConditionalOperation conditional => conditional.Condition,
             IWhileLoopOperation loop => loop.Condition,
@@ -1316,12 +1687,23 @@ internal sealed partial class CudaOperationLowerer(
 
     private CudaExpressionIr LowerExpression(ExpressionSyntax syntax)
     {
-        if (syntax is ParenthesizedExpressionSyntax parenthesized)
-            return LowerExpression(parenthesized.Expression);
+        while (true)
+        {
+            if (syntax is ParenthesizedExpressionSyntax parenthesized)
+            {
+                syntax = parenthesized.Expression;
+                continue;
+            }
 
-        // unchecked(x) has no operation of its own; its conversions and operators carry the context.
-        if (syntax is CheckedExpressionSyntax { RawKind: (int)SyntaxKind.UncheckedExpression } unchecking)
-            return LowerExpression(unchecking.Expression);
+            // unchecked(x) has no operation of its own; its conversions and operators carry the context.
+            if (syntax is CheckedExpressionSyntax { RawKind: (int)SyntaxKind.UncheckedExpression } unchecking)
+            {
+                syntax = unchecking.Expression;
+                continue;
+            }
+
+            break;
+        }
 
         if (syntax is StackAllocArrayCreationExpressionSyntax)
         {
@@ -1329,29 +1711,38 @@ internal sealed partial class CudaOperationLowerer(
             return InvalidExpression(syntax.GetLocation());
         }
 
-        if (syntax is PrefixUnaryExpressionSyntax)
+        var operation = GetOperation(syntax);
+        if (syntax is PrefixUnaryExpressionSyntax &&
+            syntax.Kind() is SyntaxKind.UnaryPlusExpression or SyntaxKind.UnaryMinusExpression or
+                SyntaxKind.BitwiseNotExpression or SyntaxKind.LogicalNotExpression)
         {
-            var constant = semanticModel.GetConstantValue(syntax);
+            var unwrapped = UnwrapImplicitConversions(operation);
+            var constant = unwrapped is { ConstantValue.HasValue: true }
+                ? unwrapped.ConstantValue
+                : unwrapped is ILiteralOperation or IUnaryOperation
+                    ? default
+                    : semanticModel.GetConstantValue(syntax);
             if (constant.HasValue)
             {
+                var constantType = unwrapped?.Type ?? semanticModel.GetTypeInfo(syntax).Type;
                 return ValueExpression(new CudaValueIr(
-                    FormatConstant(constant.Value, semanticModel.GetTypeInfo(syntax).Type),
-                    semanticModel.GetTypeInfo(syntax).Type,
+                    FormatConstant(constant.Value, constantType),
+                    constantType,
                     CudaEffectIr.None,
                     true,
                     syntax.GetLocation()));
             }
         }
 
-        var operation = semanticModel.GetOperation(syntax);
         if (operation is null)
         {
             var constant = semanticModel.GetConstantValue(syntax);
             if (constant.HasValue)
             {
+                var constantType = semanticModel.GetTypeInfo(syntax).Type;
                 return ValueExpression(new CudaValueIr(
-                    FormatConstant(constant.Value, semanticModel.GetTypeInfo(syntax).Type),
-                    semanticModel.GetTypeInfo(syntax).Type,
+                    FormatConstant(constant.Value, constantType),
+                    constantType,
                     CudaEffectIr.None,
                     true,
                     syntax.GetLocation()));
@@ -1370,7 +1761,7 @@ internal sealed partial class CudaOperationLowerer(
                 ? reference.Expression
                 : ((ParenthesizedExpressionSyntax)syntax).Expression;
         }
-        var operation = semanticModel.GetOperation(syntax);
+        var operation = GetOperation(syntax);
         if (operation is null)
         {
             ReportUnsupported(syntax);
@@ -1532,19 +1923,24 @@ internal sealed partial class CudaOperationLowerer(
         }
 
         if (operation.ChildOperations.Count == 1)
-            return LowerOperation(operation.ChildOperations.First());
+            return LowerOperation(GetFirstChildOperation(operation));
 
         if (operation.Syntax is ParenthesizedExpressionSyntax parenthesized)
             return LowerExpression(parenthesized.Expression);
 
-        if (operation.Syntax is PrefixUnaryExpressionSyntax unary)
+        if (operation.Syntax is PrefixUnaryExpressionSyntax unary &&
+            unary.Kind() is SyntaxKind.UnaryPlusExpression or SyntaxKind.UnaryMinusExpression or
+                SyntaxKind.BitwiseNotExpression or SyntaxKind.LogicalNotExpression)
         {
-            var constant = semanticModel.GetConstantValue(unary);
+            var constant = operation.ConstantValue.HasValue
+                ? operation.ConstantValue
+                : semanticModel.GetConstantValue(unary);
             if (constant.HasValue)
             {
+                var constantType = operation.Type ?? semanticModel.GetTypeInfo(unary).Type;
                 return ValueExpression(new CudaValueIr(
-                    FormatConstant(constant.Value, semanticModel.GetTypeInfo(unary).Type),
-                    semanticModel.GetTypeInfo(unary).Type,
+                    FormatConstant(constant.Value, constantType),
+                    constantType,
                     CudaEffectIr.None,
                     true,
                     unary.GetLocation()));
@@ -2197,8 +2593,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         CudaExpressionIr indexExpression;
         if (element.ChildOperations.Count == 2)
         {
-            targetExpression = LowerOperation(element.ChildOperations.First());
-            indexExpression = LowerOperation(element.ChildOperations.Last());
+            GetTwoChildOperations(element, out var targetOperation, out var indexOperation);
+            targetExpression = LowerOperation(targetOperation);
+            indexExpression = LowerOperation(indexOperation);
         }
         else if (element.Syntax is ElementAccessExpressionSyntax syntax &&
             syntax.ArgumentList.Arguments.Count == 1)
@@ -2210,12 +2607,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ReportUnsupported(element.Syntax);
             return InvalidExpression(element.Syntax.GetLocation());
         }
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var target = Materialize(targetExpression, prefix);
-        var index = Materialize(indexExpression, prefix);
+        ImmutableArray<CudaStatementIr>.Builder? prefix = null;
+        var target = MaterializeLazy(targetExpression, ref prefix);
+        var index = MaterializeLazy(indexExpression, ref prefix);
         var elementType = element.Type ?? semanticModel.GetTypeInfo(element.Syntax).Type;
         return new CudaExpressionIr(
-            prefix.ToImmutable(),
+            prefix is null ? [] : prefix.ToImmutable(),
             new CudaValueIr(
                 $"({target.Code})[{index.Code}]",
                 elementType,
@@ -2235,16 +2632,16 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             return InvalidExpression(syntax.GetLocation());
         }
 
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var target = Materialize(LowerExpression(syntax.Expression), prefix);
-        var index = Materialize(
+        ImmutableArray<CudaStatementIr>.Builder? prefix = null;
+        var target = MaterializeLazy(LowerExpression(syntax.Expression), ref prefix);
+        var index = MaterializeLazy(
             LowerExpression(syntax.ArgumentList.Arguments[0].Expression),
-            prefix);
+            ref prefix);
         return new CudaExpressionIr(
-            prefix.ToImmutable(),
+            prefix is null ? [] : prefix.ToImmutable(),
             new CudaValueIr(
                 $"({target.Code})[{index.Code}]",
-                semanticModel.GetTypeInfo(syntax).Type,
+                GetExpressionType(syntax),
                 CudaEffectIr.Read,
                 false,
                 syntax.GetLocation())
@@ -2255,14 +2652,12 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
 
     private CudaExpressionIr LowerIndirection(IOperation indirection)
     {
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-#pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
-        var pointer = Materialize(
-            LowerOperation(indirection.ChildOperations.Single()),
-            prefix);
-#pragma warning restore HLQ005
+        ImmutableArray<CudaStatementIr>.Builder? prefix = null;
+        var pointer = MaterializeLazy(
+            LowerOperation(GetSingleChildOperation(indirection)),
+            ref prefix);
         return new CudaExpressionIr(
-            prefix.ToImmutable(),
+            prefix is null ? [] : prefix.ToImmutable(),
             new CudaValueIr(
                 $"*({pointer.Code})",
                 indirection.Type,
@@ -2446,8 +2841,8 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             ? targetFunction.HasInstance
             : !targetMethod.IsStatic;
         var captureCount = hasTargetFunction ? targetFunction.Captures.Length : 0;
-        var arguments = new string?[
-            targetMethod.Parameters.Length + (hasInstance ? 1 : 0) + captureCount];
+        var argumentCount = targetMethod.Parameters.Length + (hasInstance ? 1 : 0) + captureCount;
+        string?[] arguments = argumentCount == 0 ? [] : new string?[argumentCount];
         var argumentOffset = hasInstance ? 1 : 0;
         if (hasInstance)
         {
@@ -2561,69 +2956,74 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         ImmutableArray<IArgumentOperation> explicitArguments,
         ImmutableArray<int> templateOrdinals = default)
     {
-        var slots = new List<(OperandSlot Slot, int Index)>();
-        var slotOperands = new List<OperandSlot>();
-        foreach (var argument in explicitArguments)
+        if (!explicitArguments.IsEmpty)
         {
-            // Only a value passed through __arglist has no parameter.
-            if (argument.Parameter is null)
+            var slots = new List<(OperandSlot Slot, int Index)>(explicitArguments.Length);
+            var slotOperands = new List<OperandSlot>(explicitArguments.Length);
+            foreach (var argument in explicitArguments)
             {
-                ReportArgList(argument.Syntax);
-                continue;
-            }
-            var ordinal = argument.Parameter.Ordinal;
-            if (isReducedExtension)
-                ordinal++;
-            if (!templateOrdinals.IsDefaultOrEmpty && templateOrdinals.Contains(ordinal))
-                continue;
-            var targetParameter = targetMethod.Parameters[ordinal];
-            if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
-            {
-                PinEarlierOperands(slotOperands, argument.Value, prefix);
-                var paramsSlot = new OperandSlot(
-                    argument.Value,
-                    LowerExpandedParamsArgument(argument, targetParameter, prefix));
-                slotOperands.Add(paramsSlot);
-                slots.Add((paramsSlot, argumentOffset + ordinal));
-                continue;
-            }
-            if (targetParameter.RefKind == RefKind.None)
-            {
-                if (plan.IsArrayViewType(targetParameter.Type) && IsNullConstant(argument.Value))
+                // Only a value passed through __arglist has no parameter.
+                if (argument.Parameter is null)
                 {
-                    arguments[argumentOffset + ordinal] = CreateNullView(
-                        targetParameter,
-                        argument.Syntax.GetLocation());
+                    ReportArgList(argument.Syntax);
                     continue;
                 }
-                slots.Add((
-                    LowerValueInvocationArgument(argument, targetParameter, slotOperands, prefix),
-                    argumentOffset + ordinal));
+                var ordinal = argument.Parameter.Ordinal;
+                if (isReducedExtension)
+                    ordinal++;
+                if (!templateOrdinals.IsDefaultOrEmpty && templateOrdinals.Contains(ordinal))
+                    continue;
+                var targetParameter = targetMethod.Parameters[ordinal];
+                if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection)
+                {
+                    PinEarlierOperands(slotOperands, argument.Value, prefix);
+                    var paramsSlot = new OperandSlot(
+                        argument.Value,
+                        LowerExpandedParamsArgument(argument, targetParameter, prefix));
+                    slotOperands.Add(paramsSlot);
+                    slots.Add((paramsSlot, argumentOffset + ordinal));
+                    continue;
+                }
+                if (targetParameter.RefKind == RefKind.None)
+                {
+                    if (plan.IsArrayViewType(targetParameter.Type) && IsNullConstant(argument.Value))
+                    {
+                        arguments[argumentOffset + ordinal] = CreateNullView(
+                            targetParameter,
+                            argument.Syntax.GetLocation());
+                        continue;
+                    }
+                    slots.Add((
+                        LowerValueInvocationArgument(argument, targetParameter, slotOperands, prefix),
+                        argumentOffset + ordinal));
+                }
+                else
+                {
+                    slots.Add((
+                        AddArgumentOperand(slotOperands, argument.Value, targetParameter, prefix),
+                        argumentOffset + ordinal));
+                }
             }
-            else
+            foreach (ref readonly var slotEntry in CollectionsMarshal.AsSpan(slots))
             {
-                slots.Add((
-                    AddArgumentOperand(slotOperands, argument.Value, targetParameter, prefix),
-                    argumentOffset + ordinal));
+                var (slot, slotIndex) = slotEntry;
+                arguments[slotIndex] = slot.Code;
             }
         }
-        foreach (ref readonly var slotEntry in CollectionsMarshal.AsSpan(slots))
+        if (explicitArguments.Length < invocation.Arguments.Length)
         {
-            var (slot, slotIndex) = slotEntry;
-            arguments[slotIndex] = slot.Code;
-        }
-        foreach (var argument in invocation.Arguments.Where(
-            static item => item.ArgumentKind == ArgumentKind.DefaultValue))
-        {
-            if (argument.Parameter is null)
-                continue;
-            var ordinal = argument.Parameter.Ordinal + (isReducedExtension ? 1 : 0);
-            if (!templateOrdinals.IsDefaultOrEmpty && templateOrdinals.Contains(ordinal))
-                continue;
-            var targetParameter = targetMethod.Parameters[ordinal];
-            arguments[argumentOffset + ordinal] = targetParameter.RefKind == RefKind.None
-                ? Materialize(LowerOperation(argument.Value), prefix).Code
-                : LowerCallArgument(argument.Value, targetParameter, prefix);
+            foreach (var argument in invocation.Arguments)
+            {
+                if (argument.ArgumentKind != ArgumentKind.DefaultValue || argument.Parameter is null)
+                    continue;
+                var ordinal = argument.Parameter.Ordinal + (isReducedExtension ? 1 : 0);
+                if (!templateOrdinals.IsDefaultOrEmpty && templateOrdinals.Contains(ordinal))
+                    continue;
+                var targetParameter = targetMethod.Parameters[ordinal];
+                arguments[argumentOffset + ordinal] = targetParameter.RefKind == RefKind.None
+                    ? Materialize(LowerOperation(argument.Value), prefix).Code
+                    : LowerCallArgument(argument.Value, targetParameter, prefix);
+            }
         }
     }
 
@@ -5679,9 +6079,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                     continue;
                 }
 
-                var body = sectionSyntax.Statements
-                    .Select(LowerStatement)
-                    .ToImmutableArray();
+                var body = LowerStatementList(sectionSyntax.Statements);
                 var arm = CreatePatternArm(
                     matchedName,
                     condition,
@@ -5697,7 +6095,7 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         statements.AddRange(deferredDefaultArms);
         patternSwitchBreakLabels.Remove(syntax);
-        if (statements.Any(static arm => arm is CudaIfStatementIr { Condition.Prefix.IsEmpty: false }))
+        if (HasArmWithConditionPrefix(statements))
         {
             var arms = new CudaBlockStatementIr(statements.ToImmutable(), syntax.GetLocation());
             statements.Clear();
@@ -5705,6 +6103,26 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         }
         statements.Add(new CudaLabelStatementIr(breakLabel, syntax.GetLocation()));
         return new CudaStatementGroupIr(statements.ToImmutable(), syntax.GetLocation());
+    }
+
+    private ImmutableArray<CudaStatementIr> LowerStatementList(SyntaxList<StatementSyntax> statements)
+    {
+        if (statements.Count == 0)
+            return [];
+        var builder = ImmutableArray.CreateBuilder<CudaStatementIr>(statements.Count);
+        foreach (var statement in statements)
+            builder.Add(LowerStatement(statement));
+        return builder.MoveToImmutable();
+    }
+
+    private static bool HasArmWithConditionPrefix(ImmutableArray<CudaStatementIr>.Builder statements)
+    {
+        for (var index = 0; index < statements.Count; index++)
+        {
+            if (statements[index] is CudaIfStatementIr { Condition.Prefix.IsEmpty: false })
+                return true;
+        }
+        return false;
     }
 
     private CudaStatementIr LowerBreak(BreakStatementSyntax syntax)
@@ -6546,9 +6964,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         if (!IsPointerElement(element))
             return false;
         var target = element.ChildOperations.Count == 2
-            ? element.ChildOperations.First()
+            ? GetFirstChildOperation(element)
             : element.Syntax is ElementAccessExpressionSyntax syntax
-                ? semanticModel.GetOperation(syntax.Expression)
+                ? GetOperation(syntax.Expression)
                 : null;
         if (target is not IFieldReferenceOperation reference || !IsInlineArrayMember(reference))
             return false;
@@ -6560,11 +6978,18 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
     private CudaPlaceIr LowerMisalignedElementPlace(IOperation element, IFieldReferenceOperation array)
     {
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var indexOperation = element.ChildOperations.Count == 2
-            ? element.ChildOperations.Last()
-            : element.Syntax is ElementAccessExpressionSyntax elementSyntax
-                ? semanticModel.GetOperation(elementSyntax.ArgumentList.Arguments[0].Expression)
+        IOperation? indexOperation;
+        if (element.ChildOperations.Count == 2)
+        {
+            GetTwoChildOperations(element, out _, out var secondChild);
+            indexOperation = secondChild;
+        }
+        else
+        {
+            indexOperation = element.Syntax is ElementAccessExpressionSyntax elementSyntax
+                ? GetOperation(elementSyntax.ArgumentList.Arguments[0].Expression)
                 : null;
+        }
         string holderAccess;
         CudaPlaceIr? packedContainer = null;
         if (indexOperation is not null &&
@@ -7001,8 +7426,9 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
         CudaExpressionIr indexExpression;
         if (element.ChildOperations.Count == 2)
         {
-            targetExpression = LowerOperation(element.ChildOperations.First());
-            indexExpression = LowerOperation(element.ChildOperations.Last());
+            GetTwoChildOperations(element, out var targetOperation, out var indexOperation);
+            targetExpression = LowerOperation(targetOperation);
+            indexExpression = LowerOperation(indexOperation);
         }
         else if (element.Syntax is ElementAccessExpressionSyntax syntax &&
             syntax.ArgumentList.Arguments.Count == 1)
@@ -7021,19 +7447,34 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 CudaEffectIr.None,
                 element.Syntax.GetLocation());
         }
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var target = Materialize(targetExpression, prefix);
-        var index = Materialize(indexExpression, prefix);
+        ImmutableArray<CudaStatementIr>.Builder? prefix = null;
+        var target = MaterializeLazy(targetExpression, ref prefix);
+        var index = MaterializeLazy(indexExpression, ref prefix);
         var access = $"({target.Code})[{index.Code}]";
         var elementType = element.Type ?? semanticModel.GetTypeInfo(element.Syntax).Type ??
             semanticModel.Compilation.GetSpecialType(SpecialType.System_Int32);
         return new CudaPlaceIr(
-            prefix.ToImmutable(),
+            prefix is null ? [] : prefix.ToImmutable(),
             access,
             $"&({access})",
             elementType,
             CudaEffectIr.Read,
             element.Syntax.GetLocation());
+    }
+
+    private CudaValueIr MaterializeLazy(
+        CudaExpressionIr expression,
+        ref ImmutableArray<CudaStatementIr>.Builder? prefix)
+    {
+        if (prefix is not null)
+            return Materialize(expression, prefix);
+        var value = ResolveValueType(expression.Value);
+        if (!expression.Prefix.IsEmpty || (value.Type is not null && NeedsMaterialization(value)))
+        {
+            prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
+            return Materialize(expression, prefix);
+        }
+        return value;
     }
 
     private CudaValueIr Materialize(
@@ -7593,30 +8034,27 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             place.AccessCode));
     }
 
-    private static IEnumerable<IOperation> EnumerateOperationTree(IOperation operation)
-    {
-        yield return operation;
-        foreach (var child in operation.ChildOperations)
-        {
-            foreach (var descendant in EnumerateOperationTree(child))
-                yield return descendant;
-        }
-    }
-
     private static IConversionOperation? FindContextualConversionOperation(
         IOperation? root,
         ExpressionSyntax expression)
     {
-        if (root is null)
+        if (root is null || expression is StackAllocArrayCreationExpressionSyntax)
             return null;
-        return EnumerateOperationTree(root).OfType<IConversionOperation>()
-            .FirstOrDefault(operation =>
+        if (root is IConversionOperation operation &&
             !operation.Conversion.IsIdentity &&
             operation.Operand is not (IObjectCreationOperation or IDefaultValueOperation) &&
-            expression is not StackAllocArrayCreationExpressionSyntax &&
             operation.Syntax.RawKind == expression.RawKind &&
             operation.Syntax.SyntaxTree == expression.SyntaxTree &&
-            operation.Syntax.Span == expression.Span);
+            operation.Syntax.Span == expression.Span)
+        {
+            return operation;
+        }
+        foreach (var child in root.ChildOperations)
+        {
+            if (FindContextualConversionOperation(child, expression) is { } found)
+                return found;
+        }
+        return null;
     }
 
     private CudaEmptyStatementIr UnsupportedStatement(StatementSyntax syntax)
@@ -8221,28 +8659,33 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
             case IAssignmentOperation assignment:
                 return IsReadOnlyPointerExpression(assignment.Target, throughCasts);
             case ISwitchExpressionOperation selection:
-                return selection.Arms.Any(arm => IsReadOnlyPointerExpression(arm.Value, throughCasts));
+                foreach (var arm in selection.Arms)
+                {
+                    if (IsReadOnlyPointerExpression(arm.Value, throughCasts))
+                        return true;
+                }
+                return false;
             case IConditionalOperation { WhenFalse: { } whenFalse } conditional:
                 return IsReadOnlyPointerExpression(conditional.WhenTrue, throughCasts) ||
                     IsReadOnlyPointerExpression(whenFalse, throughCasts);
         }
         if (IsPointerIndirection(operation))
-            return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
+            return IsReadOnlyPointerExpression(GetFirstChildOperation(operation), throughCasts);
         if (IsPointerElement(operation))
-            return IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts);
+            return IsReadOnlyPointerExpression(GetFirstChildOperation(operation), throughCasts);
         return false;
     }
 
     // True for an element, a target or a member of a target of a pointer to const.
     private bool IsReadOnlyPlace(IOperation operation, bool throughCasts = false) =>
         IsPointerIndirection(operation) || IsPointerElement(operation)
-            ? IsReadOnlyPointerExpression(operation.ChildOperations.First(), throughCasts)
+            ? IsReadOnlyPointerExpression(GetFirstChildOperation(operation), throughCasts)
             : operation switch
             {
                 IInlineArrayAccessOperation inlineArray => IsReadOnlyPlace(inlineArray.Instance, throughCasts),
                 IFieldReferenceOperation { Instance: { } instance } field when IsPointerMemberAccess(field) =>
                     IsReadOnlyPointerExpression(
-                        instance.Type is IPointerTypeSymbol ? instance : instance.ChildOperations.First(),
+                        instance.Type is IPointerTypeSymbol ? instance : GetFirstChildOperation(instance),
                         throughCasts),
                 IFieldReferenceOperation { Instance: { } instance } => IsReadOnlyPlace(instance, throughCasts),
                 _ => false
