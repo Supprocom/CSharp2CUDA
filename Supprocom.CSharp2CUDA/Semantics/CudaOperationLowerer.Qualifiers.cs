@@ -18,6 +18,8 @@ internal sealed partial class CudaOperationLowerer
 
     private readonly record struct PendingUnroll(CudaUnrollPragma? Pragma, Location Location);
 
+    private bool? hasConstantMemoryVariables;
+
     private CudaFunctionBodyIr LowerAsmBody(CudaAsmPlan asm)
     {
         var location = function.Syntax.Identifier.GetLocation();
@@ -92,6 +94,8 @@ internal sealed partial class CudaOperationLowerer
 
     private static string QuoteCppString(string value)
     {
+        if (value.Length == 0)
+            return "\"\"";
         var builder = new StringBuilder(value.Length + 2);
         builder.Append('"');
         foreach (var character in value)
@@ -207,7 +211,7 @@ internal sealed partial class CudaOperationLowerer
             DoStatementSyntax loop => new CudaDoWhileStatementIr(
                 ScopeForContinue(LowerStatement(loop.Statement), loop, loop.Statement),
                 LowerCondition(loop, loop.Condition),
-                $"csharp2cuda_do_continue_{labelIndex++}",
+                NewDoContinueLabel(),
                 loop.GetLocation(),
                 unroll),
             _ => LowerStatement(statement)
@@ -275,8 +279,27 @@ internal sealed partial class CudaOperationLowerer
     private void ReportInvalidUnroll(Location location, string message) =>
         diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidUnroll, location, message));
 
+    private bool HasConstantMemoryVariables()
+    {
+        if (hasConstantMemoryVariables is { } cached)
+            return cached;
+        var found = false;
+        foreach (var variable in plan.DeviceVariables)
+        {
+            if (variable.Kind == CudaDeviceVariableKind.ConstantMemory)
+            {
+                found = true;
+                break;
+            }
+        }
+        hasConstantMemoryVariables = found;
+        return found;
+    }
+
     private IFieldSymbol? FindConstantMemoryField(IOperation target)
     {
+        if (plan.DeviceVariables.IsEmpty || !HasConstantMemoryVariables())
+            return null;
         while (true)
         {
             switch (target.Kind)

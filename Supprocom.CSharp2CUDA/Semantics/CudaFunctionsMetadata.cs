@@ -40,53 +40,51 @@ internal static partial class CudaFunctionsMetadata
         public int BuiltInConversionState; // 0 = unknown, 1 = false, 2 = true
         public int GenericTypeArgMentionedState; // 0 = unknown, 1 = computed
         public ulong GenericTypeArgMentionedMask;
+        public int MethodParameterFlagsEncoded; // 0 = unknown, 1 + flags = computed
         public Dictionary<object, string>? EnumValueMap;
-    }
-
-    private sealed class ParameterFlags(bool isCallerInfo, bool isTemplateArgument)
-    {
-        public bool IsCallerInfo { get; } = isCallerInfo;
-        public bool IsTemplateArgument { get; } = isTemplateArgument;
     }
 
     private sealed class AssemblyFunctionsCache
     {
         public ConcurrentDictionary<ISymbol, CachedSymbolInfo> SymbolInfos { get; } =
             new(SymbolEqualityComparer.Default);
-        public ConcurrentDictionary<IMethodSymbol, byte> MethodParameterFlags { get; } =
-            new(SymbolEqualityComparer.Default);
     }
 
-    private static readonly Dictionary<object, string> EmptyEnumValueMap = [];
-    private static readonly ParameterFlags ParameterFlagsNone = new(false, false);
-    private static readonly ParameterFlags ParameterFlagsCallerInfo = new(true, false);
-    private static readonly ParameterFlags ParameterFlagsTemplateArg = new(false, true);
-    private static readonly ParameterFlags ParameterFlagsBoth = new(true, true);
-
-    private static readonly ConditionalWeakTable<IAssemblySymbol, AssemblyFunctionsCache> AssemblyCaches = new();
-
-    private static readonly HashSet<string> HostOnlyRuntimeApis = new(StringComparer.Ordinal)
+    private static class EnumValueMapDefaults
     {
-        "cudaMallocPitch", "cudaMalloc3D", "cudaMallocArray", "cudaMalloc3DArray",
-        "cudaMallocMipmappedArray", "cudaFreeArray", "cudaFreeMipmappedArray", "cudaGetMipmappedArrayLevel",
-        "cudaCreateChannelDesc", "cudaCreateChannelDescHalf", "cudaCreateChannelDescHalf1",
-        "cudaCreateChannelDescHalf2", "cudaCreateChannelDescHalf4", "cudaCreateChannelDescNV12",
-        "cudaGetChannelDesc", "cudaArrayGetInfo", "cudaArrayGetPlane",
-        "cudaArrayGetSparseProperties", "cudaMipmappedArrayGetSparseProperties",
-        "cudaCreateTextureObject", "cudaDestroyTextureObject",
-        "cudaGetTextureObjectResourceDesc", "cudaGetTextureObjectTextureDesc", "cudaGetTextureObjectResourceViewDesc",
-        "cudaCreateSurfaceObject", "cudaDestroySurfaceObject", "cudaGetSurfaceObjectResourceDesc",
-        "cudaMemcpy", "cudaMemcpy2D", "cudaMemcpy3D",
-        "cudaMemcpy2DToArray", "cudaMemcpy2DToArrayAsync",
-        "cudaMemcpy2DFromArray", "cudaMemcpy2DFromArrayAsync",
-        "cudaMemcpy2DArrayToArray", "cudaMemcpyToArray", "cudaMemcpyFromArray",
-        "cudaMemset", "cudaMemset2D", "cudaMemset3D",
-        "cudaDeviceSetLimit", "cudaDeviceSetCacheConfig",
-        "cudaDeviceSynchronize", "cudaStreamSynchronize", "cudaEventSynchronize", "cudaRuntimeGetVersion",
-        "cudaFuncSetAttribute", "cudaLaunchCooperativeKernel",
-        "cuMemMapArrayAsync", "cuTensorMapEncodeTiled", "cuTensorMapEncodeIm2col",
-        "cuMemAddressReserve", "cuMemCreate", "cuMemMap", "cuMemUnmap", "cuMemRelease", "cuMemAddressFree"
-    };
+        public static readonly Dictionary<object, string> Empty = [];
+    }
+
+    private static class AssemblyCacheStore
+    {
+        public static readonly ConditionalWeakTable<IAssemblySymbol, AssemblyFunctionsCache> Caches = new();
+    }
+
+    private static class HostOnlyRuntimeApisTable
+    {
+        public static readonly HashSet<string> Names = new(64, StringComparer.Ordinal)
+        {
+            "cudaMallocPitch", "cudaMalloc3D", "cudaMallocArray", "cudaMalloc3DArray",
+            "cudaMallocMipmappedArray", "cudaFreeArray", "cudaFreeMipmappedArray", "cudaGetMipmappedArrayLevel",
+            "cudaCreateChannelDesc", "cudaCreateChannelDescHalf", "cudaCreateChannelDescHalf1",
+            "cudaCreateChannelDescHalf2", "cudaCreateChannelDescHalf4", "cudaCreateChannelDescNV12",
+            "cudaGetChannelDesc", "cudaArrayGetInfo", "cudaArrayGetPlane",
+            "cudaArrayGetSparseProperties", "cudaMipmappedArrayGetSparseProperties",
+            "cudaCreateTextureObject", "cudaDestroyTextureObject",
+            "cudaGetTextureObjectResourceDesc", "cudaGetTextureObjectTextureDesc", "cudaGetTextureObjectResourceViewDesc",
+            "cudaCreateSurfaceObject", "cudaDestroySurfaceObject", "cudaGetSurfaceObjectResourceDesc",
+            "cudaMemcpy", "cudaMemcpy2D", "cudaMemcpy3D",
+            "cudaMemcpy2DToArray", "cudaMemcpy2DToArrayAsync",
+            "cudaMemcpy2DFromArray", "cudaMemcpy2DFromArrayAsync",
+            "cudaMemcpy2DArrayToArray", "cudaMemcpyToArray", "cudaMemcpyFromArray",
+            "cudaMemset", "cudaMemset2D", "cudaMemset3D",
+            "cudaDeviceSetLimit", "cudaDeviceSetCacheConfig",
+            "cudaDeviceSynchronize", "cudaStreamSynchronize", "cudaEventSynchronize", "cudaRuntimeGetVersion",
+            "cudaFuncSetAttribute", "cudaLaunchCooperativeKernel",
+            "cuMemMapArrayAsync", "cuTensorMapEncodeTiled", "cuTensorMapEncodeIm2col",
+            "cuMemAddressReserve", "cuMemCreate", "cuMemMap", "cuMemUnmap", "cuMemRelease", "cuMemAddressFree"
+        };
+    }
 
     private static bool TryGetAssemblyCache(
         ISymbol symbol,
@@ -94,7 +92,7 @@ internal static partial class CudaFunctionsMetadata
     {
         if (symbol.ContainingAssembly is { } assembly)
         {
-            cache = AssemblyCaches.GetValue(assembly, static _ => new AssemblyFunctionsCache());
+            cache = AssemblyCacheStore.Caches.GetValue(assembly, static _ => new AssemblyFunctionsCache());
             return true;
         }
         cache = null;
@@ -110,14 +108,15 @@ internal static partial class CudaFunctionsMetadata
     private static IMethodSymbol NormalizeMethodSymbol(IMethodSymbol method) =>
         (method.ReducedFrom ?? method).OriginalDefinition;
 
-    private static CachedSymbolInfo GetCachedSymbolInfo(ISymbol definition)
-    {
-        if (!TryGetAssemblyCache(definition, out var cache))
-            return new CachedSymbolInfo();
-        return cache.SymbolInfos.TryGetValue(definition, out var existing)
+    private static CachedSymbolInfo GetCachedSymbolInfo(ISymbol definition) =>
+        TryGetAssemblyCache(definition, out var cache)
+            ? GetCachedSymbolInfo(cache, definition)
+            : new CachedSymbolInfo();
+
+    private static CachedSymbolInfo GetCachedSymbolInfo(AssemblyFunctionsCache cache, ISymbol definition) =>
+        cache.SymbolInfos.TryGetValue(definition, out var existing)
             ? existing
             : cache.SymbolInfos.GetOrAdd(definition, static _ => new CachedSymbolInfo());
-    }
 
     public static bool TryGetCudaName(ISymbol? symbol, out string name)
     {
@@ -161,9 +160,9 @@ internal static partial class CudaFunctionsMetadata
             if (TryReadCudaNameAttribute(symbol, out var found))
             {
                 cached.CudaName = found;
-                var isValid = IsValidCudaName(found);
+                var isValid = ClassifyCudaName(found, out var isPlainIdentifier);
                 cached.HasValidCudaName = isValid;
-                cached.HasPlainIdentifierCudaName = isValid && IsPlainIdentifier(found);
+                cached.HasPlainIdentifierCudaName = isPlainIdentifier;
                 Volatile.Write(ref cached.CudaNameState, 2);
                 state = 2;
             }
@@ -604,7 +603,7 @@ internal static partial class CudaFunctionsMetadata
         cudaName.Length >= 8 &&
         cudaName[0] == 'c' &&
         cudaName[1] == 'u' &&
-        HostOnlyRuntimeApis.Contains(cudaName);
+        HostOnlyRuntimeApisTable.Names.Contains(cudaName);
 
     public static bool IsRefusedFunctionsCall(IMethodSymbol method)
     {

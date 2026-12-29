@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using Supprocom.CSharp2CUDA.Emission;
 using Supprocom.CSharp2CUDA.Semantics;
 
@@ -13,6 +14,15 @@ internal sealed class CudaModuleEmitter(
     CudaEmissionPlan plan,
     CudaTranspilationOptions options)
 {
+    private const int ParallelFunctionThreshold = 8;
+    private static class ParallelConfig
+    {
+        public static readonly ParallelOptions FunctionEmit = new()
+        {
+            MaxDegreeOfParallelism = Environment.ProcessorCount
+        };
+    }
+
     private static string? normalizedFloatingPointConfigurationGuard;
     private static string? normalizedIntegerSemantics;
     private static string? normalizedTupleTypes;
@@ -32,6 +42,8 @@ internal sealed class CudaModuleEmitter(
     private readonly CudaSourcePathMapper? sourceMapper = options.EmitLineDirectives
         ? new CudaSourcePathMapper(options.SourceRoot)
         : null;
+    private SyntaxTree? lastParameterTree;
+    private SourceText? lastParameterText;
     private char[]? parameterScanScratch;
 
     internal static string GetFloatingPointConfigurationGuard() =>
@@ -63,8 +75,9 @@ internal sealed class CudaModuleEmitter(
         var sectionCount = CalculateSectionCapacity(structures.Length, prototypes.Length, functions.Length);
         EmittedSection[] sections = sectionCount == 0 ? [] : new EmittedSection[sectionCount];
         var sectionIndex = 0;
-        var writer = new PooledSectionWriter();
-        List<CudaCppBodyEmitter>? bodyEmitters = null;
+        var writer = new PooledSectionWriter(EstimateHeaderCapacity(structures.Length, prototypes.Length));
+        CudaCppBodyEmitter? singleBodyEmitter = null;
+        List<CudaCppBodyEmitter>? parallelBodyEmitters = null;
         try
         {
             EmitModuleDeclarations(writer, sections, ref sectionIndex, structures);
@@ -75,7 +88,14 @@ internal sealed class CudaModuleEmitter(
                 prototypes,
                 functions.Length);
             var usesArrayViews = plan.UsesArrayViews;
-            EmitFunctions(sections, sectionIndex, functions, functionHeaders, ref usesArrayViews, out bodyEmitters);
+            EmitFunctions(
+                sections,
+                sectionIndex,
+                functions,
+                functionHeaders,
+                ref usesArrayViews,
+                out singleBodyEmitter,
+                out parallelBodyEmitters);
 
             // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
             var preamble = BuildPreamble(functions, structures, usesArrayViews);
@@ -85,9 +105,10 @@ internal sealed class CudaModuleEmitter(
         finally
         {
             writer.Release();
-            if (bodyEmitters is not null)
+            singleBodyEmitter?.Release();
+            if (parallelBodyEmitters is not null)
             {
-                foreach (ref readonly var bodyEmitter in CollectionsMarshal.AsSpan(bodyEmitters))
+                foreach (ref readonly var bodyEmitter in CollectionsMarshal.AsSpan(parallelBodyEmitters))
                     bodyEmitter.Release();
             }
         }
@@ -197,6 +218,21 @@ internal sealed class CudaModuleEmitter(
             functionCount;
     }
 
+    private int EstimateHeaderCapacity(int structureCount, int prototypeCount)
+    {
+        var estimate = (long)structureCount * 256L +
+            (long)plan.DeviceVariables.Length * 96L +
+            (long)prototypeCount * (options.EmitLineDirectives ? 192L : 128L);
+        foreach (var constant in plan.ConstantArrays)
+            estimate += 64L + (long)constant.Values.Length * 8L;
+        foreach (var parameter in plan.Parameters)
+        {
+            if (parameter.IsArray && parameter.BakedLiteral is { } bakedLiteral)
+                estimate += 64L + bakedLiteral.Length;
+        }
+        return (int)Math.Clamp(estimate, PooledSectionWriter.MinChunkSize, PooledSectionWriter.MaxChunkSize);
+    }
+
     private List<string> BuildPreamble(
         CudaFunctionPlan[] functions,
         CudaStructPlan[] structures,
@@ -282,7 +318,7 @@ internal sealed class CudaModuleEmitter(
         ref int sectionIndex)
     {
         writer.BeginSection();
-        AppendLineDirectivePrefix(writer, constant.Declaration.GetLocation());
+        AppendLineDirectivePrefix(writer, constant.Declaration);
         WriteConstantArrayText(
             writer,
             constant.ElementCType,
@@ -303,7 +339,7 @@ internal sealed class CudaModuleEmitter(
             if (!parameter.IsArray)
                 continue;
             writer.BeginSection();
-            AppendLineDirectivePrefix(writer, parameter.Declaration.GetLocation());
+            AppendLineDirectivePrefix(writer, parameter.Declaration);
             WriteConstantArrayText(
                 writer,
                 parameter.ElementCType!,
@@ -368,7 +404,7 @@ internal sealed class CudaModuleEmitter(
         CudaStructPlan structure)
     {
         output.BeginSection();
-        AppendLineDirectivePrefix(output, structure.Syntax.GetLocation());
+        AppendLineDirectivePrefix(output, structure.Syntax);
         if (structure.Layout is { Pack: not 8 } packedLayout)
         {
             output.Append("#pragma pack(push, ");
@@ -475,7 +511,7 @@ internal sealed class CudaModuleEmitter(
         foreach (var function in prototypes)
         {
             writer.BeginSection();
-            AppendLineDirectivePrefix(writer, function.Syntax.GetLocation());
+            AppendLineDirectivePrefix(writer, function.Syntax.Node);
             EmitFunctionHeader(writer, function);
             var headerSlice = writer.EndSection();
             AddSection(sections, ref sectionIndex, headerSlice, ';');
@@ -491,28 +527,64 @@ internal sealed class CudaModuleEmitter(
         CudaFunctionPlan[] functions,
         ReadOnlyMemory<char>[] headers,
         ref bool usesArrayViews,
-        out List<CudaCppBodyEmitter>? bodyEmitters)
+        out CudaCppBodyEmitter? singleBodyEmitter,
+        out List<CudaCppBodyEmitter>? parallelBodyEmitters)
     {
         if (functions.Length == 0)
         {
-            bodyEmitters = null;
+            singleBodyEmitter = null;
+            parallelBodyEmitters = null;
             return;
         }
-        if (functions.Length < 4)
+        if (functions.Length < ParallelFunctionThreshold || Environment.ProcessorCount <= 1)
         {
-            EmitFunctionsSequential(sections, baseSectionIndex, functions, headers, ref usesArrayViews, out bodyEmitters);
+            EmitFunctionsSequential(
+                sections,
+                baseSectionIndex,
+                functions,
+                headers,
+                ref usesArrayViews,
+                out singleBodyEmitter);
+            parallelBodyEmitters = null;
             return;
         }
 
+        singleBodyEmitter = null;
+        EmitFunctionsParallel(
+            sections,
+            baseSectionIndex,
+            functions,
+            headers,
+            ref usesArrayViews,
+            out parallelBodyEmitters);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void EmitFunctionsParallel(
+        EmittedSection[] sections,
+        int baseSectionIndex,
+        CudaFunctionPlan[] functions,
+        ReadOnlyMemory<char>[] headers,
+        ref bool usesArrayViews,
+        out List<CudaCppBodyEmitter> bodyEmitters)
+    {
         var needArrayViewScan = !usesArrayViews && !plan.UsesArrayViews;
         var foundArrayViews = false;
-        var emitters = new List<CudaCppBodyEmitter>();
+        var workerCount = Math.Min(Environment.ProcessorCount, functions.Length);
+        var functionsPerWorker = (functions.Length + workerCount - 1) / workerCount;
+        var initialChunkCapacity = Math.Clamp(
+            functionsPerWorker * (options.EmitLineDirectives ? 1024 : 768),
+            8192,
+            524288);
+        var emitters = new List<CudaCppBodyEmitter>(workerCount);
         bodyEmitters = emitters;
         var emittersLock = new Lock();
+        var emitLineDirectives = options.EmitLineDirectives;
         Parallel.For(
             0,
             functions.Length,
-            () => new CudaCppBodyEmitter(sourceMapper, options.EmitLineDirectives),
+            ParallelConfig.FunctionEmit,
+            () => new CudaCppBodyEmitter(sourceMapper, emitLineDirectives, initialChunkCapacity),
             (index, _, bodyEmitter) =>
             {
                 var body = functions[index].Body;
@@ -549,10 +621,16 @@ internal sealed class CudaModuleEmitter(
         CudaFunctionPlan[] functions,
         ReadOnlyMemory<char>[] headers,
         ref bool usesArrayViews,
-        out List<CudaCppBodyEmitter>? bodyEmitters)
+        out CudaCppBodyEmitter bodyEmitter)
     {
-        var bodyEmitter = new CudaCppBodyEmitter(sourceMapper, options.EmitLineDirectives);
-        bodyEmitters = [bodyEmitter];
+        var initialChunkCapacity = Math.Clamp(
+            functions.Length * (options.EmitLineDirectives ? 1024 : 768),
+            4096,
+            65536);
+        bodyEmitter = new CudaCppBodyEmitter(
+            sourceMapper,
+            options.EmitLineDirectives,
+            initialChunkCapacity);
         for (var index = 0; index < functions.Length; index++)
         {
             var body = functions[index].Body;
@@ -638,7 +716,7 @@ internal sealed class CudaModuleEmitter(
         CudaDeviceVariablePlan variable)
     {
         output.BeginSection();
-        AppendLineDirectivePrefix(output, variable.Declaration.GetLocation());
+        AppendLineDirectivePrefix(output, variable.Declaration);
         var qualifier = variable.Kind switch
         {
             CudaDeviceVariableKind.Device => "__device__",
@@ -948,7 +1026,17 @@ internal sealed class CudaModuleEmitter(
             return false;
         if (syntaxParameters.SyntaxTree is { } tree)
         {
-            var text = tree.GetText();
+            SourceText text;
+            if (ReferenceEquals(tree, lastParameterTree) && lastParameterText is not null)
+            {
+                text = lastParameterText;
+            }
+            else
+            {
+                text = tree.GetText();
+                lastParameterTree = tree;
+                lastParameterText = text;
+            }
             var scratch = parameterScanScratch ??= new char[256];
             var position = span.Start;
             var remaining = span.Length;
@@ -979,11 +1067,11 @@ internal sealed class CudaModuleEmitter(
             output.Append(' ');
     }
 
-    private void AppendLineDirectivePrefix(PooledSectionWriter output, Location location)
+    private void AppendLineDirectivePrefix(PooledSectionWriter output, SyntaxNode syntax)
     {
         if (sourceMapper is null)
             return;
-        if (!sourceMapper.TryMapDirective(location, out var sourceLine, out var directiveSuffix))
+        if (!sourceMapper.TryMapDirective(syntax, out var sourceLine, out var directiveSuffix))
             return;
         output.AppendLineDirective(sourceLine, directiveSuffix);
     }
@@ -1029,10 +1117,11 @@ internal sealed class CudaModuleEmitter(
         char FirstSuffix,
         ReadOnlyMemory<char> Second);
 
-    private sealed class PooledSectionWriter
+    private sealed class PooledSectionWriter(int initialChunkSize)
     {
-        private const int InitialChunkSize = 16384;
-        private const int MaxChunkSize = 524288;
+        public const int MinChunkSize = 4096;
+        public const int MaxChunkSize = 524288;
+        private readonly int chunkInitialSize = Math.Clamp(initialChunkSize, MinChunkSize, MaxChunkSize);
         private char[] buffer = [];
         private int offset;
         private int sectionStart;
@@ -1041,7 +1130,7 @@ internal sealed class CudaModuleEmitter(
         public void BeginSection()
         {
             if (buffer.Length == 0)
-                buffer = ArrayPool<char>.Shared.Rent(InitialChunkSize);
+                buffer = ArrayPool<char>.Shared.Rent(chunkInitialSize);
             sectionStart = offset;
         }
 
@@ -1128,13 +1217,13 @@ internal sealed class CudaModuleEmitter(
             if (sectionStart == 0)
             {
                 targetSize = buffer.Length <= int.MaxValue / 2
-                    ? Math.Max(needed, Math.Max(InitialChunkSize, buffer.Length * 2))
+                    ? Math.Max(needed, Math.Max(chunkInitialSize, buffer.Length * 2))
                     : needed;
             }
             else
             {
                 var nextChunk = buffer.Length <= MaxChunkSize / 2
-                    ? Math.Max(InitialChunkSize, buffer.Length * 2)
+                    ? Math.Max(chunkInitialSize, buffer.Length * 2)
                     : MaxChunkSize;
                 targetSize = Math.Max(needed, nextChunk);
             }

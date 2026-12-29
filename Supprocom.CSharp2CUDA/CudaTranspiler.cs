@@ -540,6 +540,7 @@ public static class CudaTranspiler
         Parallel.Invoke(
             () => visibleCompilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
                 compilation,
+                modelAnalysis,
                 out hasCompilerErrors,
                 out compilerMissingReference),
             () =>
@@ -1256,7 +1257,7 @@ public static class CudaTranspiler
     }
 
     private static MetadataReference GetCachedImmutableReference(string fullPath) =>
-        ImmutableReferenceCache.GetOrAdd(fullPath, CreateMetadataReferenceFromFile);
+        ImmutableReferenceCache.GetOrAdd(fullPath, CreateTrustedMetadataReferenceFromFile);
 
     private static MetadataReference GetCachedReference(string fullPath, out ReferenceFileKey fileKey)
     {
@@ -1303,6 +1304,9 @@ public static class CudaTranspiler
         return !string.IsNullOrEmpty(directory) &&
             string.Equals(directory, RuntimeDirectory, PathComparison);
     }
+
+    private static MetadataReference CreateTrustedMetadataReferenceFromFile(string fullPath) =>
+        MetadataReference.CreateFromFile(fullPath);
 
     private static MetadataReference CreateMetadataReferenceFromFile(string fullPath)
     {

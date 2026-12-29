@@ -21,63 +21,6 @@ internal sealed class CudaSymbolCatalog
 
     private static readonly object MissingMarker = new();
 
-    private static readonly string[] CoreTypeMetadataNames =
-    [
-        "System.Span`1",
-        "System.ReadOnlySpan`1",
-        "System.Index",
-        "System.MemoryExtensions",
-        "System.Runtime.InteropServices.StructLayoutAttribute",
-        "System.Runtime.InteropServices.FieldOffsetAttribute",
-        CudaEmissionPlan.InlineArrayStructAttributeName,
-        CudaEmissionPlan.MethodImplAttributeName,
-        "System.Math",
-        "System.MathF",
-        "System.Double",
-        "System.Single",
-        "System.BitConverter",
-        "System.Numerics.BitOperations",
-        "System.SByte",
-        "System.Byte",
-        "System.Int16",
-        "System.UInt16",
-        "System.Char",
-        "System.Int32",
-        "System.UInt32",
-        "System.Int64",
-        "System.UInt64"
-    ];
-
-    private static readonly string[] PackageTypeMetadataNames =
-    [
-        "Supprocom.CSharp2CUDA.Cuda",
-        CudaEmissionPlan.ExternalAttributeName,
-        CudaEmissionPlan.ExternalDeviceAttributeName,
-        CudaEmissionPlan.ConstantAttributeName,
-        CudaEmissionPlan.ParameterAttributeName,
-        CudaEmissionPlan.InlineHintAttributeName,
-        CudaEmissionPlan.DeviceAttributeName,
-        CudaEmissionPlan.GlobalAttributeName,
-        CudaEmissionPlan.ReadOnlyAttributeName,
-        CudaEmissionPlan.RestrictAttributeName,
-        CudaEmissionPlan.LaunchBoundsAttributeName,
-        CudaEmissionPlan.MaxRegistersAttributeName,
-        CudaEmissionPlan.DeviceMemoryAttributeName,
-        CudaEmissionPlan.ManagedAttributeName,
-        CudaEmissionPlan.TileMemoryAttributeName,
-        CudaEmissionPlan.NvPureAttributeName,
-        CudaEmissionPlan.NvAbiAttributeName,
-        CudaEmissionPlan.MmaThroughputAttributeName,
-        CudaEmissionPlan.AsmAttributeName,
-        CudaEmissionPlan.AsmOperandAttributeName
-    ];
-
-    private static readonly string[] FloatConstantNames =
-    [
-        "Epsilon", "MaxValue", "MinValue", "NaN", "NegativeInfinity",
-        "NegativeZero", "PositiveInfinity"
-    ];
-
     private static readonly ConditionalWeakTable<IAssemblySymbol, CoreSymbolStore> CoreLibCache = new();
     private static readonly ConditionalWeakTable<IAssemblySymbol, PackageSymbolStore> PackageCache = new();
 
@@ -356,15 +299,17 @@ internal sealed class CudaSymbolCatalog
             return existing;
 
         var sourceAssembly = compilation.Assembly;
-        var packageAssembly = FindReferencedAssembly(compilation, PackageAssemblyName)
-            ?? compilation.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName)?.ContainingAssembly;
         var sourceHasPackageTypes = HasDirectTypeMembers(sourceAssembly.GlobalNamespace, "Supprocom", "CSharp2CUDA");
+        var packageAssembly = FindReferencedAssembly(compilation, PackageAssemblyName);
+        if (packageAssembly is null && sourceHasPackageTypes)
+            packageAssembly = sourceAssembly.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName)?.ContainingAssembly;
+        packageAssembly ??= compilation.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName)?.ContainingAssembly;
         var sharedPackage = packageAssembly is not null &&
             !sourceHasPackageTypes &&
             !SymbolEqualityComparer.Default.Equals(packageAssembly, sourceAssembly)
             ? PackageCache.GetValue(packageAssembly, static assembly => new PackageSymbolStore(assembly))
             : null;
-        var created = new PackageContext(packageAssembly, sharedPackage);
+        var created = new PackageContext(packageAssembly, sourceHasPackageTypes, sharedPackage);
         return Interlocked.CompareExchange(ref packageContext, created, null) ?? created;
     }
 
@@ -405,6 +350,16 @@ internal sealed class CudaSymbolCatalog
     private INamedTypeSymbol? ResolveCoreType(CoreTypeSlot slot)
     {
         var context = EnsureCoreContext();
+        if (!context.SourceHasSystem)
+        {
+            var specialType = GetSpecialTypeForCoreSlot(slot);
+            if (specialType != SpecialType.None)
+            {
+                var special = compilation.GetSpecialType(specialType);
+                if (special.TypeKind != TypeKind.Error)
+                    return special;
+            }
+        }
         if (context.SharedCore is { } shared)
         {
             var sharedType = shared.GetType(slot);
@@ -412,6 +367,18 @@ internal sealed class CudaSymbolCatalog
                 return sharedType;
         }
         return EnsureLocalCoreStore().GetType(slot, this, context);
+    }
+
+    private bool IsRuntimeBucketType(INamedTypeSymbol containingType, CoreTypeSlot slot)
+    {
+        var specialType = GetSpecialTypeForCoreSlot(slot);
+        if (specialType != SpecialType.None && containingType.SpecialType == specialType)
+        {
+            var context = EnsureCoreContext();
+            if (!context.SourceHasSystem)
+                return true;
+        }
+        return IsNamedType(containingType, ResolveCoreType(slot));
     }
 
     private INamedTypeSymbol? ResolvePackageType(PackageTypeSlot slot)
@@ -428,7 +395,7 @@ internal sealed class CudaSymbolCatalog
 
     private INamedTypeSymbol? ResolveLocalCoreType(CoreTypeSlot slot, CoreContext context)
     {
-        var metadataName = CoreTypeMetadataNames[(int)slot];
+        var metadataName = GetCoreTypeMetadataName(slot);
         INamedTypeSymbol? type = null;
         if (context.SourceHasSystem)
             type = compilation.Assembly.GetTypeByMetadataName(metadataName);
@@ -442,7 +409,13 @@ internal sealed class CudaSymbolCatalog
 
     private INamedTypeSymbol? ResolveLocalPackageType(PackageTypeSlot slot, PackageContext context)
     {
-        var metadataName = PackageTypeMetadataNames[(int)slot];
+        var metadataName = GetPackageTypeMetadataName(slot);
+        if (context.SourceHasPackageTypes)
+        {
+            var fromSource = compilation.Assembly.GetTypeByMetadataName(metadataName);
+            if (fromSource is not null)
+                return fromSource;
+        }
         if (context.SharedPackage is null)
         {
             var fromPackage = context.PackageAssembly?.GetTypeByMetadataName(metadataName);
@@ -452,51 +425,16 @@ internal sealed class CudaSymbolCatalog
         return compilation.GetTypeByMetadataName(metadataName);
     }
 
-    private Dictionary<IMethodSymbol, string>? GetRuntimeMethodBucket(RuntimeMethodBucket bucket)
-    {
-        var context = EnsureCoreContext();
-        if (context.SharedCore is { } shared)
-        {
-            var sharedBucket = shared.GetRuntimeMethodBucket(bucket);
-            if (sharedBucket is not null)
-                return sharedBucket;
-        }
-        return EnsureLocalCoreStore().GetRuntimeMethodBucket(bucket, this, context);
-    }
-
-    private Dictionary<IMethodSymbol, CudaRefusedMethod>? GetRefusedMethodBucket(RefusedMethodBucket bucket)
-    {
-        var context = EnsureCoreContext();
-        if (context.SharedCore is { } shared)
-        {
-            var sharedBucket = shared.GetRefusedMethodBucket(bucket);
-            if (sharedBucket is not null)
-                return sharedBucket;
-        }
-        return EnsureLocalCoreStore().GetRefusedMethodBucket(bucket, this, context);
-    }
-
-    private Dictionary<IFieldSymbol, string?>? GetRuntimeFieldBucket(RuntimeFieldBucket bucket)
-    {
-        var context = EnsureCoreContext();
-        if (context.SharedCore is { } shared)
-        {
-            var sharedBucket = shared.GetRuntimeFieldBucket(bucket);
-            if (sharedBucket is not null)
-                return sharedBucket;
-        }
-        return EnsureLocalCoreStore().GetRuntimeFieldBucket(bucket, this, context);
-    }
-
     private Dictionary<IMethodSymbol, string> MaterializeAllRuntimeMethods()
     {
         var result = new Dictionary<IMethodSymbol, string>(112, SymbolEqualityComparer.Default);
         for (var i = 0; i < RuntimeMethodBucketCount; i++)
         {
-            var bucket = GetRuntimeMethodBucket((RuntimeMethodBucket)i);
-            if (bucket is null)
+            var bucket = (RuntimeMethodBucket)i;
+            var type = ResolveCoreType(GetCoreSlotForRuntimeMethodBucket(bucket));
+            if (type is null)
                 continue;
-            foreach (var pair in bucket)
+            foreach (var pair in BuildRuntimeMethodBucket(type, bucket))
                 result[pair.Key] = pair.Value;
         }
         return result;
@@ -507,10 +445,11 @@ internal sealed class CudaSymbolCatalog
         var result = new Dictionary<IMethodSymbol, CudaRefusedMethod>(96, SymbolEqualityComparer.Default);
         for (var i = 0; i < RefusedMethodBucketCount; i++)
         {
-            var bucket = GetRefusedMethodBucket((RefusedMethodBucket)i);
-            if (bucket is null)
+            var bucket = (RefusedMethodBucket)i;
+            var type = ResolveCoreType(GetCoreSlotForRefusedMethodBucket(bucket));
+            if (type is null)
                 continue;
-            foreach (var pair in bucket)
+            foreach (var pair in BuildRefusedMethodBucket(type, bucket))
                 result[pair.Key] = pair.Value;
         }
         return result;
@@ -521,10 +460,11 @@ internal sealed class CudaSymbolCatalog
         var result = new Dictionary<IFieldSymbol, string?>(48, SymbolEqualityComparer.Default);
         for (var i = 0; i < RuntimeFieldBucketCount; i++)
         {
-            var bucket = GetRuntimeFieldBucket((RuntimeFieldBucket)i);
-            if (bucket is null)
+            var bucket = (RuntimeFieldBucket)i;
+            var type = ResolveCoreType(GetCoreSlotForRuntimeFieldBucket(bucket));
+            if (type is null)
                 continue;
-            foreach (var pair in bucket)
+            foreach (var pair in BuildRuntimeFieldBucket(type, bucket))
                 result[pair.Key] = pair.Value;
         }
         return result;
@@ -605,28 +545,269 @@ internal sealed class CudaSymbolCatalog
             _ => null
         };
 
-    private static bool IsPotentialRuntimeMethodName(RuntimeMethodBucket bucket, string methodName) =>
-        bucket switch
+    private static string GetCoreTypeMetadataName(CoreTypeSlot slot) => slot switch
+    {
+        CoreTypeSlot.Span => "System.Span`1",
+        CoreTypeSlot.ReadOnlySpan => "System.ReadOnlySpan`1",
+        CoreTypeSlot.Index => "System.Index",
+        CoreTypeSlot.MemoryExtensions => "System.MemoryExtensions",
+        CoreTypeSlot.StructLayoutAttribute => "System.Runtime.InteropServices.StructLayoutAttribute",
+        CoreTypeSlot.FieldOffsetAttribute => "System.Runtime.InteropServices.FieldOffsetAttribute",
+        CoreTypeSlot.InlineArrayAttribute => CudaEmissionPlan.InlineArrayStructAttributeName,
+        CoreTypeSlot.MethodImplAttribute => CudaEmissionPlan.MethodImplAttributeName,
+        CoreTypeSlot.Math => "System.Math",
+        CoreTypeSlot.MathF => "System.MathF",
+        CoreTypeSlot.Double => "System.Double",
+        CoreTypeSlot.Single => "System.Single",
+        CoreTypeSlot.BitConverter => "System.BitConverter",
+        CoreTypeSlot.BitOperations => "System.Numerics.BitOperations",
+        CoreTypeSlot.SByte => "System.SByte",
+        CoreTypeSlot.Byte => "System.Byte",
+        CoreTypeSlot.Int16 => "System.Int16",
+        CoreTypeSlot.UInt16 => "System.UInt16",
+        CoreTypeSlot.Char => "System.Char",
+        CoreTypeSlot.Int32 => "System.Int32",
+        CoreTypeSlot.UInt32 => "System.UInt32",
+        CoreTypeSlot.Int64 => "System.Int64",
+        _ => "System.UInt64"
+    };
+
+    private static SpecialType GetSpecialTypeForCoreSlot(CoreTypeSlot slot) => slot switch
+    {
+        CoreTypeSlot.Double => SpecialType.System_Double,
+        CoreTypeSlot.Single => SpecialType.System_Single,
+        CoreTypeSlot.SByte => SpecialType.System_SByte,
+        CoreTypeSlot.Byte => SpecialType.System_Byte,
+        CoreTypeSlot.Int16 => SpecialType.System_Int16,
+        CoreTypeSlot.UInt16 => SpecialType.System_UInt16,
+        CoreTypeSlot.Char => SpecialType.System_Char,
+        CoreTypeSlot.Int32 => SpecialType.System_Int32,
+        CoreTypeSlot.UInt32 => SpecialType.System_UInt32,
+        CoreTypeSlot.Int64 => SpecialType.System_Int64,
+        CoreTypeSlot.UInt64 => SpecialType.System_UInt64,
+        _ => SpecialType.None
+    };
+
+    private static string GetPackageTypeMetadataName(PackageTypeSlot slot) => slot switch
+    {
+        PackageTypeSlot.Cuda => "Supprocom.CSharp2CUDA.Cuda",
+        PackageTypeSlot.ExternalAttribute => CudaEmissionPlan.ExternalAttributeName,
+        PackageTypeSlot.ExternalDeviceAttribute => CudaEmissionPlan.ExternalDeviceAttributeName,
+        PackageTypeSlot.ConstantAttribute => CudaEmissionPlan.ConstantAttributeName,
+        PackageTypeSlot.ParameterAttribute => CudaEmissionPlan.ParameterAttributeName,
+        PackageTypeSlot.InlineHintAttribute => CudaEmissionPlan.InlineHintAttributeName,
+        PackageTypeSlot.DeviceAttribute => CudaEmissionPlan.DeviceAttributeName,
+        PackageTypeSlot.GlobalAttribute => CudaEmissionPlan.GlobalAttributeName,
+        PackageTypeSlot.ReadOnlyAttribute => CudaEmissionPlan.ReadOnlyAttributeName,
+        PackageTypeSlot.RestrictAttribute => CudaEmissionPlan.RestrictAttributeName,
+        PackageTypeSlot.LaunchBoundsAttribute => CudaEmissionPlan.LaunchBoundsAttributeName,
+        PackageTypeSlot.MaxRegistersAttribute => CudaEmissionPlan.MaxRegistersAttributeName,
+        PackageTypeSlot.DeviceMemoryAttribute => CudaEmissionPlan.DeviceMemoryAttributeName,
+        PackageTypeSlot.ManagedAttribute => CudaEmissionPlan.ManagedAttributeName,
+        PackageTypeSlot.TileMemoryAttribute => CudaEmissionPlan.TileMemoryAttributeName,
+        PackageTypeSlot.NvPureAttribute => CudaEmissionPlan.NvPureAttributeName,
+        PackageTypeSlot.NvAbiAttribute => CudaEmissionPlan.NvAbiAttributeName,
+        PackageTypeSlot.MmaThroughputAttribute => CudaEmissionPlan.MmaThroughputAttributeName,
+        PackageTypeSlot.AsmAttribute => CudaEmissionPlan.AsmAttributeName,
+        _ => CudaEmissionPlan.AsmOperandAttributeName
+    };
+
+    private static bool TryMapRuntimeMethod(RuntimeMethodBucket bucket, IMethodSymbol method, out string name)
+    {
+        var parameters = method.Parameters;
+        var mapped = bucket switch
         {
-            RuntimeMethodBucket.Math => methodName is
-                "Abs" or "Sign" or "Min" or "Max" or "Clamp" or
-                "Ceiling" or "CopySign" or "Floor" or "FusedMultiplyAdd" or
-                "IEEERemainder" or "ILogB" or "Round" or "ScaleB" or "Sqrt" or "Truncate",
-            RuntimeMethodBucket.MathF => methodName is
-                "Abs" or "Ceiling" or "CopySign" or "Floor" or "FusedMultiplyAdd" or
-                "IEEERemainder" or "ILogB" or "Max" or "Min" or "Round" or
-                "ScaleB" or "Sign" or "Sqrt" or "Truncate",
-            RuntimeMethodBucket.Double or RuntimeMethodBucket.Single => methodName is
-                "IsFinite" or "IsInfinity" or "IsNaN",
-            RuntimeMethodBucket.BitConverter => methodName is
-                "DoubleToInt64Bits" or "Int64BitsToDouble" or
-                "SingleToInt32Bits" or "Int32BitsToSingle" or
-                "SingleToUInt32Bits" or "UInt32BitsToSingle",
-            RuntimeMethodBucket.BitOperations => methodName is
-                "LeadingZeroCount" or "PopCount" or "TrailingZeroCount" or
-                "RotateLeft" or "RotateRight" or "Log2" or "IsPow2" or "RoundUpToPowerOf2",
-            _ => false
+            RuntimeMethodBucket.Math => MapMathRuntimeMethod(method.Name, parameters),
+            RuntimeMethodBucket.MathF => MapMathFRuntimeMethod(method.Name, parameters),
+            RuntimeMethodBucket.Double => MapFloatPredicateMethod(method.Name, parameters, SpecialType.System_Double),
+            RuntimeMethodBucket.Single => MapFloatPredicateMethod(method.Name, parameters, SpecialType.System_Single),
+            RuntimeMethodBucket.BitConverter => MapBitConverterRuntimeMethod(method.Name, parameters),
+            _ => MapBitOperationsRuntimeMethod(method.Name, parameters)
         };
+        if (mapped is not null)
+        {
+            name = mapped;
+            return true;
+        }
+        name = null!;
+        return false;
+    }
+
+    private static string? MapMathRuntimeMethod(string methodName, ImmutableArray<IParameterSymbol> parameters)
+    {
+        if (parameters.Length == 1)
+        {
+            var p0 = parameters[0].Type.SpecialType;
+            return methodName switch
+            {
+                "Abs" => MapMathAbs(p0),
+                "Sign" => MapMathSign(p0),
+                "Ceiling" when p0 == SpecialType.System_Double => "ceil",
+                "Floor" when p0 == SpecialType.System_Double => "floor",
+                "ILogB" when p0 == SpecialType.System_Double => "csharp2cuda_net_f64_ilogb",
+                "Round" when p0 == SpecialType.System_Double => "nearbyint",
+                "Sqrt" when p0 == SpecialType.System_Double => "sqrt",
+                "Truncate" when p0 == SpecialType.System_Double => "trunc",
+                _ => null
+            };
+        }
+        if (parameters.Length == 2)
+        {
+            var p0 = parameters[0].Type.SpecialType;
+            var p1 = parameters[1].Type.SpecialType;
+            return methodName switch
+            {
+                "Min" when p0 == p1 => MapMathMin(p0),
+                "Max" when p0 == p1 => MapMathMax(p0),
+                "CopySign" when p0 == SpecialType.System_Double && p1 == SpecialType.System_Double => "copysign",
+                "IEEERemainder" when p0 == SpecialType.System_Double && p1 == SpecialType.System_Double =>
+                    "csharp2cuda_net_f64_ieee_remainder",
+                "ScaleB" when p0 == SpecialType.System_Double && p1 == SpecialType.System_Int32 =>
+                    "csharp2cuda_net_f64_scale_b",
+                _ => null
+            };
+        }
+        if (parameters.Length == 3)
+        {
+            var p0 = parameters[0].Type.SpecialType;
+            var p1 = parameters[1].Type.SpecialType;
+            var p2 = parameters[2].Type.SpecialType;
+            if (p0 != p1 || p0 != p2)
+                return null;
+            return methodName switch
+            {
+                "Clamp" => MapMathClamp(p0),
+                "FusedMultiplyAdd" when p0 == SpecialType.System_Double => "fma",
+                _ => null
+            };
+        }
+        return null;
+    }
+
+    private static string? MapMathFRuntimeMethod(string methodName, ImmutableArray<IParameterSymbol> parameters)
+    {
+        if (parameters.Length == 1)
+        {
+            if (parameters[0].Type.SpecialType != SpecialType.System_Single)
+                return null;
+            return methodName switch
+            {
+                "Abs" => "fabsf",
+                "Ceiling" => "ceilf",
+                "Floor" => "floorf",
+                "ILogB" => "csharp2cuda_net_f32_ilogb",
+                "Round" => "nearbyintf",
+                "Sign" => "csharp2cuda_f32_sign",
+                "Sqrt" => "sqrtf",
+                "Truncate" => "truncf",
+                _ => null
+            };
+        }
+        if (parameters.Length == 2)
+        {
+            if (parameters[0].Type.SpecialType != SpecialType.System_Single)
+                return null;
+            var p1 = parameters[1].Type.SpecialType;
+            return methodName switch
+            {
+                "CopySign" when p1 == SpecialType.System_Single => "copysignf",
+                "IEEERemainder" when p1 == SpecialType.System_Single => "csharp2cuda_net_f32_ieee_remainder",
+                "Max" when p1 == SpecialType.System_Single => "csharp2cuda_f32_maximum",
+                "Min" when p1 == SpecialType.System_Single => "csharp2cuda_f32_minimum",
+                "ScaleB" when p1 == SpecialType.System_Int32 => "csharp2cuda_net_f32_scale_b",
+                _ => null
+            };
+        }
+        if (parameters.Length == 3 &&
+            string.Equals(methodName, "FusedMultiplyAdd", StringComparison.Ordinal) &&
+            parameters[0].Type.SpecialType == SpecialType.System_Single &&
+            parameters[1].Type.SpecialType == SpecialType.System_Single &&
+            parameters[2].Type.SpecialType == SpecialType.System_Single)
+        {
+            return "fmaf";
+        }
+        return null;
+    }
+
+    private static string? MapFloatPredicateMethod(
+        string methodName,
+        ImmutableArray<IParameterSymbol> parameters,
+        SpecialType specialType) =>
+        parameters.Length == 1 && parameters[0].Type.SpecialType == specialType
+            ? methodName switch
+            {
+                "IsFinite" => "isfinite",
+                "IsInfinity" => "isinf",
+                "IsNaN" => "isnan",
+                _ => null
+            }
+            : null;
+
+    private static string? MapBitConverterRuntimeMethod(string methodName, ImmutableArray<IParameterSymbol> parameters)
+    {
+        if (parameters.Length != 1)
+            return null;
+        var p0 = parameters[0].Type.SpecialType;
+        return methodName switch
+        {
+            "DoubleToInt64Bits" when p0 == SpecialType.System_Double => "__double_as_longlong",
+            "Int64BitsToDouble" when p0 == SpecialType.System_Int64 => "__longlong_as_double",
+            "SingleToInt32Bits" when p0 == SpecialType.System_Single => "__float_as_int",
+            "Int32BitsToSingle" when p0 == SpecialType.System_Int32 => "__int_as_float",
+            "SingleToUInt32Bits" when p0 == SpecialType.System_Single => "__float_as_uint",
+            "UInt32BitsToSingle" when p0 == SpecialType.System_UInt32 => "__uint_as_float",
+            _ => null
+        };
+    }
+
+    private static string? MapBitOperationsRuntimeMethod(string methodName, ImmutableArray<IParameterSymbol> parameters)
+    {
+        if (parameters.Length == 1)
+        {
+            var p0 = parameters[0].Type.SpecialType;
+            return methodName switch
+            {
+                "LeadingZeroCount" => MapLeadingZeroCount(p0),
+                "PopCount" => MapPopCount(p0),
+                "TrailingZeroCount" => MapTrailingZeroCount(p0),
+                "Log2" => MapLog2(p0),
+                "IsPow2" => MapIsPow2(p0),
+                "RoundUpToPowerOf2" => MapRoundUpToPowerOf2(p0),
+                _ => null
+            };
+        }
+        if (parameters.Length == 2 && parameters[1].Type.SpecialType == SpecialType.System_Int32)
+        {
+            var p0 = parameters[0].Type.SpecialType;
+            return methodName switch
+            {
+                "RotateLeft" when p0 == SpecialType.System_UInt32 => "csharp2cuda_u32_rotate_left",
+                "RotateLeft" when p0 == SpecialType.System_UInt64 => "csharp2cuda_u64_rotate_left",
+                "RotateRight" when p0 == SpecialType.System_UInt32 => "csharp2cuda_u32_rotate_right",
+                "RotateRight" when p0 == SpecialType.System_UInt64 => "csharp2cuda_u64_rotate_right",
+                _ => null
+            };
+        }
+        return null;
+    }
+
+    private static int GetExpectedRefusedMathParameterCount(string methodName) => methodName switch
+    {
+        "Atan2" or "Pow" => 2,
+        "Acos" or "Acosh" or "Asin" or "Asinh" or "Atan" or "Atanh" or "Cbrt" or
+        "Cos" or "Cosh" or "Exp" or "Log" or "Log10" or "Log2" or
+        "Sin" or "Sinh" or "Tan" or "Tanh" => 1,
+        _ => 0
+    };
+
+    private static bool IsRuntimeFieldNameForBucket(RuntimeFieldBucket bucket, string fieldName) => bucket switch
+    {
+        RuntimeFieldBucket.Math or RuntimeFieldBucket.MathF => fieldName is "E" or "PI" or "Tau",
+        RuntimeFieldBucket.Double or RuntimeFieldBucket.Single => fieldName is
+            "Epsilon" or "MaxValue" or "MinValue" or "NaN" or
+            "NegativeInfinity" or "NegativeZero" or "PositiveInfinity",
+        _ => fieldName is "MinValue" or "MaxValue"
+    };
 
     private static RefusedMethodBucket? GetRefusedMethodBucketId(INamedTypeSymbol containingType) =>
         containingType.SpecialType switch
@@ -682,18 +863,6 @@ internal sealed class CudaSymbolCatalog
                 _ => null
             }
             : null;
-
-    private static bool IsRefusedMathMethodName(string methodName) =>
-        methodName is
-            "Acos" or "Acosh" or "Asin" or "Asinh" or "Atan" or "Atan2" or "Atanh" or
-            "Cbrt" or "Cos" or "Cosh" or "Exp" or "Log" or "Log10" or "Log2" or
-            "Pow" or "Sin" or "Sinh" or "Tan" or "Tanh";
-
-    private static bool IsRuntimeFieldName(string fieldName) =>
-        fieldName is
-            "E" or "PI" or "Tau" or
-            "Epsilon" or "MaxValue" or "MinValue" or "NaN" or
-            "NegativeInfinity" or "NegativeZero" or "PositiveInfinity";
 
     private static CoreTypeSlot GetCoreSlotForRuntimeMethodBucket(RuntimeMethodBucket bucket) => bucket switch
     {
@@ -797,8 +966,13 @@ internal sealed class CudaSymbolCatalog
                 break;
             case RuntimeFieldBucket.Double:
             case RuntimeFieldBucket.Single:
-                foreach (var name in FloatConstantNames)
-                    AddRuntimeField(fieldMap, type, name);
+                AddRuntimeField(fieldMap, type, "Epsilon");
+                AddRuntimeField(fieldMap, type, "MaxValue");
+                AddRuntimeField(fieldMap, type, "MinValue");
+                AddRuntimeField(fieldMap, type, "NaN");
+                AddRuntimeField(fieldMap, type, "NegativeInfinity");
+                AddRuntimeField(fieldMap, type, "NegativeZero");
+                AddRuntimeField(fieldMap, type, "PositiveInfinity");
                 break;
             default:
                 AddRuntimeField(fieldMap, type, "MinValue");
@@ -1434,6 +1608,32 @@ internal sealed class CudaSymbolCatalog
     private static class RefusedMathTable
     {
         public static readonly RefusedMathEntry[] Entries = CreateRefusedMathEntries();
+        private static readonly Dictionary<string, RefusedMathEntry> ByName = CreateByNameMap(Entries);
+
+        public static bool TryGet(string name, RefusedMethodBucket bucket, out CudaRefusedMethod refused)
+        {
+            if (ByName.TryGetValue(name, out var entry))
+            {
+                refused = bucket switch
+                {
+                    RefusedMethodBucket.Math => entry.MathRefused,
+                    RefusedMethodBucket.Double => entry.DoubleRefused,
+                    RefusedMethodBucket.MathF => entry.MathFRefused,
+                    _ => entry.SingleRefused
+                };
+                return true;
+            }
+            refused = null!;
+            return false;
+        }
+
+        private static Dictionary<string, RefusedMathEntry> CreateByNameMap(RefusedMathEntry[] entries)
+        {
+            var map = new Dictionary<string, RefusedMathEntry>(entries.Length, StringComparer.Ordinal);
+            foreach (var entry in entries)
+                map[entry.Name] = entry;
+            return map;
+        }
     }
 
     private sealed class CoreContext(
@@ -1450,9 +1650,12 @@ internal sealed class CudaSymbolCatalog
 
     private sealed class PackageContext(
         IAssemblySymbol? packageAssembly,
+        bool sourceHasPackageTypes,
         PackageSymbolStore? sharedPackage)
     {
         public IAssemblySymbol? PackageAssembly { get; } = packageAssembly;
+
+        public bool SourceHasPackageTypes { get; } = sourceHasPackageTypes;
 
         public PackageSymbolStore? SharedPackage { get; } = sharedPackage;
     }
@@ -1460,12 +1663,6 @@ internal sealed class CudaSymbolCatalog
     private sealed class CoreSymbolStore(IAssemblySymbol? assembly)
     {
         private readonly object?[] types = new object?[CoreTypeSlotCount];
-        private readonly Dictionary<IMethodSymbol, string>?[] runtimeMethodBuckets =
-            new Dictionary<IMethodSymbol, string>?[RuntimeMethodBucketCount];
-        private readonly Dictionary<IMethodSymbol, CudaRefusedMethod>?[] refusedMethodBuckets =
-            new Dictionary<IMethodSymbol, CudaRefusedMethod>?[RefusedMethodBucketCount];
-        private readonly Dictionary<IFieldSymbol, string?>?[] runtimeFieldBuckets =
-            new Dictionary<IFieldSymbol, string?>?[RuntimeFieldBucketCount];
 
         public INamedTypeSymbol? GetType(CoreTypeSlot slot)
         {
@@ -1474,7 +1671,7 @@ internal sealed class CudaSymbolCatalog
             if (cached is not null)
                 return ReferenceEquals(cached, MissingMarker) ? null : (INamedTypeSymbol)cached;
 
-            var resolved = assembly?.GetTypeByMetadataName(CoreTypeMetadataNames[index]);
+            var resolved = assembly?.GetTypeByMetadataName(GetCoreTypeMetadataName(slot));
             return PublishType(index, resolved);
         }
 
@@ -1487,105 +1684,6 @@ internal sealed class CudaSymbolCatalog
 
             var resolved = catalog.ResolveLocalCoreType(slot, context);
             return PublishType(index, resolved);
-        }
-
-        public Dictionary<IMethodSymbol, string>? GetRuntimeMethodBucket(RuntimeMethodBucket bucket)
-        {
-            var index = (int)bucket;
-            var existing = Volatile.Read(ref runtimeMethodBuckets[index]);
-            if (existing is not null)
-                return existing;
-
-            var type = GetType(GetCoreSlotForRuntimeMethodBucket(bucket));
-            if (type is null)
-                return null;
-
-            var built = BuildRuntimeMethodBucket(type, bucket);
-            return Interlocked.CompareExchange(ref runtimeMethodBuckets[index], built, null) ?? built;
-        }
-
-        public Dictionary<IMethodSymbol, string>? GetRuntimeMethodBucket(
-            RuntimeMethodBucket bucket,
-            CudaSymbolCatalog catalog,
-            CoreContext context)
-        {
-            var index = (int)bucket;
-            var existing = Volatile.Read(ref runtimeMethodBuckets[index]);
-            if (existing is not null)
-                return existing;
-
-            var type = GetType(GetCoreSlotForRuntimeMethodBucket(bucket), catalog, context);
-            if (type is null)
-                return null;
-
-            var built = BuildRuntimeMethodBucket(type, bucket);
-            return Interlocked.CompareExchange(ref runtimeMethodBuckets[index], built, null) ?? built;
-        }
-
-        public Dictionary<IMethodSymbol, CudaRefusedMethod>? GetRefusedMethodBucket(RefusedMethodBucket bucket)
-        {
-            var index = (int)bucket;
-            var existing = Volatile.Read(ref refusedMethodBuckets[index]);
-            if (existing is not null)
-                return existing;
-
-            var type = GetType(GetCoreSlotForRefusedMethodBucket(bucket));
-            if (type is null)
-                return null;
-
-            var built = BuildRefusedMethodBucket(type, bucket);
-            return Interlocked.CompareExchange(ref refusedMethodBuckets[index], built, null) ?? built;
-        }
-
-        public Dictionary<IMethodSymbol, CudaRefusedMethod>? GetRefusedMethodBucket(
-            RefusedMethodBucket bucket,
-            CudaSymbolCatalog catalog,
-            CoreContext context)
-        {
-            var index = (int)bucket;
-            var existing = Volatile.Read(ref refusedMethodBuckets[index]);
-            if (existing is not null)
-                return existing;
-
-            var type = GetType(GetCoreSlotForRefusedMethodBucket(bucket), catalog, context);
-            if (type is null)
-                return null;
-
-            var built = BuildRefusedMethodBucket(type, bucket);
-            return Interlocked.CompareExchange(ref refusedMethodBuckets[index], built, null) ?? built;
-        }
-
-        public Dictionary<IFieldSymbol, string?>? GetRuntimeFieldBucket(RuntimeFieldBucket bucket)
-        {
-            var index = (int)bucket;
-            var existing = Volatile.Read(ref runtimeFieldBuckets[index]);
-            if (existing is not null)
-                return existing;
-
-            var type = GetType(GetCoreSlotForRuntimeFieldBucket(bucket));
-            if (type is null)
-                return null;
-
-            var built = BuildRuntimeFieldBucket(type, bucket);
-            return Interlocked.CompareExchange(ref runtimeFieldBuckets[index], built, null) ?? built;
-        }
-
-        public Dictionary<IFieldSymbol, string?>? GetRuntimeFieldBucket(
-            RuntimeFieldBucket bucket,
-            CudaSymbolCatalog catalog,
-            CoreContext context)
-        {
-            var index = (int)bucket;
-            var existing = Volatile.Read(ref runtimeFieldBuckets[index]);
-            if (existing is not null)
-                return existing;
-
-            var type = GetType(GetCoreSlotForRuntimeFieldBucket(bucket), catalog, context);
-            if (type is null)
-                return null;
-
-            var built = BuildRuntimeFieldBucket(type, bucket);
-            return Interlocked.CompareExchange(ref runtimeFieldBuckets[index], built, null) ?? built;
         }
 
         private INamedTypeSymbol? PublishType(int index, INamedTypeSymbol? resolved)
@@ -1611,7 +1709,7 @@ internal sealed class CudaSymbolCatalog
             if (cached is not null)
                 return ReferenceEquals(cached, MissingMarker) ? null : (INamedTypeSymbol)cached;
 
-            var resolved = assembly?.GetTypeByMetadataName(PackageTypeMetadataNames[index]);
+            var resolved = assembly?.GetTypeByMetadataName(GetPackageTypeMetadataName(slot));
             return PublishType(index, resolved);
         }
 
@@ -1686,17 +1784,13 @@ internal sealed class CudaSymbolCatalog
             if (method.IsStatic &&
                 method.Arity == 0 &&
                 method.MethodKind == MethodKind.Ordinary &&
-                method.Parameters.Length is >= 1 and <= 3 &&
                 method.ContainingType is { Arity: 0, ContainingType: null } containingType &&
                 GetRuntimeMethodBucketId(containingType) is { } bucketId &&
-                IsPotentialRuntimeMethodName(bucketId, method.Name))
+                TryMapRuntimeMethod(bucketId, method, out var mapped) &&
+                owner.IsRuntimeBucketType(containingType, GetCoreSlotForRuntimeMethodBucket(bucketId)))
             {
-                var bucket = owner.GetRuntimeMethodBucket(bucketId);
-                if (bucket is not null && bucket.TryGetValue(method.OriginalDefinition, out var mapped))
-                {
-                    name = mapped;
-                    return true;
-                }
+                name = mapped;
+                return true;
             }
             name = null!;
             return false;
@@ -1714,16 +1808,23 @@ internal sealed class CudaSymbolCatalog
             if (method.IsStatic &&
                 method.Arity == 0 &&
                 method.MethodKind == MethodKind.Ordinary &&
-                method.Parameters.Length is 1 or 2 &&
                 method.ContainingType is { Arity: 0, ContainingType: null } containingType &&
-                GetRefusedMethodBucketId(containingType) is { } bucketId &&
-                IsRefusedMathMethodName(method.Name))
+                GetRefusedMethodBucketId(containingType) is { } bucketId)
             {
-                var bucket = owner.GetRefusedMethodBucket(bucketId);
-                if (bucket is not null && bucket.TryGetValue(method.OriginalDefinition, out var found))
+                var expectedParamCount = GetExpectedRefusedMathParameterCount(method.Name);
+                var parameters = method.Parameters;
+                if (expectedParamCount > 0 && parameters.Length == expectedParamCount)
                 {
-                    refused = found;
-                    return true;
+                    var expectedType = bucketId is RefusedMethodBucket.Math or RefusedMethodBucket.Double
+                        ? SpecialType.System_Double
+                        : SpecialType.System_Single;
+                    if (parameters[0].Type.SpecialType == expectedType &&
+                        (expectedParamCount == 1 || parameters[1].Type.SpecialType == expectedType) &&
+                        owner.IsRuntimeBucketType(containingType, GetCoreSlotForRefusedMethodBucket(bucketId)) &&
+                        RefusedMathTable.TryGet(method.Name, bucketId, out refused))
+                    {
+                        return true;
+                    }
                 }
             }
             refused = null!;
@@ -1743,11 +1844,11 @@ internal sealed class CudaSymbolCatalog
                 field.HasConstantValue &&
                 field.ContainingType is { Arity: 0, ContainingType: null } containingType &&
                 GetRuntimeFieldBucketId(containingType) is { } bucketId &&
-                IsRuntimeFieldName(field.Name))
+                IsRuntimeFieldNameForBucket(bucketId, field.Name) &&
+                owner.IsRuntimeBucketType(containingType, GetCoreSlotForRuntimeFieldBucket(bucketId)))
             {
-                var bucket = owner.GetRuntimeFieldBucket(bucketId);
-                if (bucket is not null && bucket.TryGetValue(field.OriginalDefinition, out code))
-                    return true;
+                code = null;
+                return true;
             }
             code = null;
             return false;

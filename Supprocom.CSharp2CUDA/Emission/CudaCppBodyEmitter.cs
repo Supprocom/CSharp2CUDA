@@ -10,17 +10,22 @@ namespace Supprocom.CSharp2CUDA.Emission;
 
 internal sealed class CudaCppBodyEmitter(
     CudaSourcePathMapper? sourceMapper,
-    bool emitLineDirectives)
+    bool emitLineDirectives,
+    int initialChunkCapacity)
 {
     private const int CachedIndentLevels = 32;
-    private const int InitialChunkCapacity = 4096;
+    private const int MinChunkCapacity = 4096;
     private const int MaxChunkCapacity = 524288;
     private static readonly string IndentSpaces = new(' ', CachedIndentLevels * 4);
+    private readonly int chunkInitialCapacity = Math.Clamp(
+        initialChunkCapacity,
+        MinChunkCapacity,
+        MaxChunkCapacity);
     private char[] buffer = [];
     private int offset;
     private int bodyStart;
     private List<char[]>? retiredChunks;
-    private LoopEmissionContext[] loops = new LoopEmissionContext[8];
+    private LoopEmissionContext[]? loops;
     private int loopDepth;
     private int indentation;
     private bool emittedArrayView;
@@ -32,6 +37,8 @@ internal sealed class CudaCppBodyEmitter(
     private Location? lastLocation;
     private int lastMappedLine;
     private string? lastMappedDirectiveSuffix;
+    private TextSpan lastMappedSpan;
+    private bool hasLastMappedSpan;
     private SyntaxTree? lastTree;
     private bool lastTreeIsSimple;
     private TextLineCollection? lastTreeLines;
@@ -63,9 +70,9 @@ internal sealed class CudaCppBodyEmitter(
         if (bodyLength == 0)
             return new CudaBodyEmission(ReadOnlyMemory<char>.Empty, false);
 
-        ReadOnlySpan<char> span = buffer.AsSpan(bodyStart, bodyLength);
         var usesArrayViews = checkArrayViews &&
-            (emittedArrayView || span.Contains("array_view<".AsSpan(), StringComparison.Ordinal));
+            (emittedArrayView ||
+                buffer.AsSpan(bodyStart, bodyLength).Contains("array_view<".AsSpan(), StringComparison.Ordinal));
         return new CudaBodyEmission(buffer.AsMemory(bodyStart, bodyLength), usesArrayViews);
     }
 
@@ -93,7 +100,7 @@ internal sealed class CudaCppBodyEmitter(
             Math.Min(body.Body.Statements.Length, 16384) * (emitLineDirectives ? 128 : 80));
         if (buffer.Length == 0)
         {
-            buffer = ArrayPool<char>.Shared.Rent(Math.Max(InitialChunkCapacity, estimatedCapacity));
+            buffer = ArrayPool<char>.Shared.Rent(Math.Max(chunkInitialCapacity, estimatedCapacity));
             offset = 0;
             bodyStart = 0;
             return;
@@ -109,7 +116,7 @@ internal sealed class CudaCppBodyEmitter(
             else
             {
                 var nextChunk = buffer.Length <= MaxChunkCapacity / 2
-                    ? Math.Max(InitialChunkCapacity, buffer.Length * 2)
+                    ? Math.Max(chunkInitialCapacity, buffer.Length * 2)
                     : MaxChunkCapacity;
                 var next = ArrayPool<char>.Shared.Rent(Math.Max(estimatedCapacity, nextChunk));
                 retiredChunks ??= [];
@@ -534,7 +541,7 @@ internal sealed class CudaCppBodyEmitter(
 
     private void EmitContinue()
     {
-        ref var context = ref loops[loopDepth - 1];
+        ref var context = ref loops![loopDepth - 1];
         if (context.Label is null)
         {
             WriteIndentedLine("continue;");
@@ -699,6 +706,7 @@ internal sealed class CudaCppBodyEmitter(
         {
             lastMappedLine = 0;
             lastMappedDirectiveSuffix = null;
+            hasLastMappedSpan = false;
             return;
         }
         if (!ReferenceEquals(tree, lastTree))
@@ -718,6 +726,24 @@ internal sealed class CudaCppBodyEmitter(
             currentDirectiveSuffix = directiveSuffix;
             return;
         }
+        ResolveLineMappedLocation(location);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ResolveLineMappedLocation(Location location)
+    {
+        var span = location.SourceSpan;
+        if (hasLastMappedSpan && span == lastMappedSpan)
+        {
+            if (lastMappedDirectiveSuffix is not null)
+            {
+                currentLine = lastMappedLine;
+                currentDirectiveSuffix = lastMappedDirectiveSuffix;
+            }
+            return;
+        }
+        lastMappedSpan = span;
+        hasLastMappedSpan = true;
         if (sourceMapper!.TryMapLineMappedLocation(location, out var mappedLine, out var mappedSuffix))
         {
             lastMappedLine = mappedLine;
@@ -745,6 +771,7 @@ internal sealed class CudaCppBodyEmitter(
         lastLineStart = 0;
         lastLineEnd = 0;
         nextLineEnd = 0;
+        hasLastMappedSpan = false;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -899,17 +926,18 @@ internal sealed class CudaCppBodyEmitter(
 
     private void PushLoop(string? label)
     {
+        loops ??= new LoopEmissionContext[8];
         if (loopDepth == loops.Length)
             Array.Resize(ref loops, loops.Length * 2);
         loops[loopDepth++] = new LoopEmissionContext(label);
     }
 
     private void PopLoop() =>
-        loops[--loopDepth] = default;
+        loops![--loopDepth] = default;
 
     private bool PopLoopUsed()
     {
-        var used = loops[--loopDepth].Used;
+        var used = loops![--loopDepth].Used;
         loops[loopDepth] = default;
         return used;
     }
@@ -923,13 +951,13 @@ internal sealed class CudaCppBodyEmitter(
         if (bodyStart == 0)
         {
             targetSize = buffer.Length <= int.MaxValue / 2
-                ? Math.Max(needed, Math.Max(InitialChunkCapacity, buffer.Length * 2))
+                ? Math.Max(needed, Math.Max(chunkInitialCapacity, buffer.Length * 2))
                 : needed;
         }
         else
         {
             var nextChunk = buffer.Length <= MaxChunkCapacity / 2
-                ? Math.Max(InitialChunkCapacity, buffer.Length * 2)
+                ? Math.Max(chunkInitialCapacity, buffer.Length * 2)
                 : MaxChunkCapacity;
             targetSize = Math.Max(needed, nextChunk);
         }

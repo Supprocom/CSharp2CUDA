@@ -24,21 +24,26 @@ internal sealed partial class CudaEmissionPlan
     internal const string AsmAttributeName = "Supprocom.CSharp2CUDA.CudaAsmAttribute";
     internal const string AsmOperandAttributeName = "Supprocom.CSharp2CUDA.CudaAsmOperandAttribute";
 
-    private readonly Dictionary<IFieldSymbol, CudaDeviceVariablePlan> deviceVariablePlans =
-        new(SymbolEqualityComparer.Default);
-    private readonly List<CudaDeviceVariablePlan> pendingDeviceVariables = [];
+    private Dictionary<IFieldSymbol, CudaDeviceVariablePlan>? deviceVariablePlans;
+    private List<CudaDeviceVariablePlan>? pendingDeviceVariables;
     private bool hasManagedVariables;
 
     public ImmutableArray<CudaDeviceVariablePlan> DeviceVariables { get; private set; } = [];
 
     public bool TryGetDeviceVariable(IFieldSymbol field, out CudaDeviceVariablePlan variable)
     {
-        if (deviceVariablePlans.Count == 0)
+        if (deviceVariablePlans is null)
         {
             variable = null!;
             return false;
         }
         return deviceVariablePlans.TryGetValue(field, out variable!);
+    }
+
+    private void RecordDeviceVariable(CudaDeviceVariablePlan entry)
+    {
+        (pendingDeviceVariables ??= []).Add(entry);
+        (deviceVariablePlans ??= new Dictionary<IFieldSymbol, CudaDeviceVariablePlan>(SymbolEqualityComparer.Default))[entry.Symbol] = entry;
     }
 
     public bool IsGridConstantParameter(CudaFunctionPlan function, IParameterSymbol parameter) =>
@@ -70,7 +75,6 @@ internal sealed partial class CudaEmissionPlan
         var attributes = symbol.GetAttributes();
         if (!attributes.IsEmpty)
         {
-            AttributeData? device = null;
             AttributeData? managed = null;
             AttributeData? constant = null;
             AttributeData? tile = null;
@@ -80,9 +84,10 @@ internal sealed partial class CudaEmissionPlan
                     continue;
                 switch (attrClass.Name)
                 {
-                    case "CudaDeviceMemoryAttribute" when device is null && symbols.IsAttributeType(attrClass, DeviceMemoryAttributeName):
-                        device = candidate;
-                        break;
+                    case "CudaDeviceMemoryAttribute" when symbols.IsAttributeType(attrClass, DeviceMemoryAttributeName):
+                        kind = CudaDeviceVariableKind.Device;
+                        attribute = candidate;
+                        return true;
                     case "CudaManagedAttribute" when managed is null && symbols.IsAttributeType(attrClass, ManagedAttributeName):
                         managed = candidate;
                         break;
@@ -94,7 +99,7 @@ internal sealed partial class CudaEmissionPlan
                         break;
                 }
             }
-            if (TrySelectDeviceVariable(device, managed, constant, tile, out kind, out attribute))
+            if (TrySelectDeviceVariable(managed, constant, tile, out kind, out attribute))
                 return true;
         }
         kind = default;
@@ -103,19 +108,12 @@ internal sealed partial class CudaEmissionPlan
     }
 
     private static bool TrySelectDeviceVariable(
-        AttributeData? device,
         AttributeData? managed,
         AttributeData? constant,
         AttributeData? tile,
         out CudaDeviceVariableKind kind,
         out AttributeData attribute)
     {
-        if (device is not null)
-        {
-            kind = CudaDeviceVariableKind.Device;
-            attribute = device;
-            return true;
-        }
         if (managed is not null)
         {
             kind = CudaDeviceVariableKind.Managed;
@@ -183,15 +181,11 @@ internal sealed partial class CudaEmissionPlan
 
     private bool TryRegisterPlainStaticReadOnlyScalar(SemanticModel model, FieldDeclarationSyntax syntax)
     {
-        if (syntax.AttributeLists.Count != 0 ||
-            syntax.Declaration.Variables.Count != 1 ||
-            !syntax.Modifiers.Any(SyntaxKind.StaticKeyword) ||
-            !syntax.Modifiers.Any(SyntaxKind.ReadOnlyKeyword))
-        {
+        if (syntax.AttributeLists.Count != 0 || syntax.Declaration.Variables.Count != 1)
             return false;
-        }
         var variable = syntax.Declaration.Variables[0];
         if (variable.Initializer?.Value is not { } initializer ||
+            !HasStaticAndReadOnlyModifiers(syntax.Modifiers) ||
             model.GetDeclaredSymbol(variable) is not IFieldSymbol
             {
                 IsStatic: true,
@@ -216,9 +210,37 @@ internal sealed partial class CudaEmissionPlan
             CudaDeviceVariableKind.ConstantMemory,
             string.Empty,
             literal);
-        pendingDeviceVariables.Add(entry);
-        deviceVariablePlans[symbol] = entry;
+        RecordDeviceVariable(entry);
         return true;
+    }
+
+    private static bool HasStaticAndReadOnlyModifiers(SyntaxTokenList modifiers)
+    {
+        var hasStatic = false;
+        var hasReadOnly = false;
+        for (var i = 0; i < modifiers.Count; i++)
+        {
+            switch (modifiers[i].RawKind)
+            {
+                case (int)SyntaxKind.StaticKeyword:
+                    hasStatic = true;
+                    break;
+                case (int)SyntaxKind.ReadOnlyKeyword:
+                    hasReadOnly = true;
+                    break;
+            }
+        }
+        return hasStatic && hasReadOnly;
+    }
+
+    private static bool HasPartialModifier(SyntaxTokenList modifiers)
+    {
+        for (var i = 0; i < modifiers.Count; i++)
+        {
+            if (modifiers[i].RawKind == (int)SyntaxKind.PartialKeyword)
+                return true;
+        }
+        return false;
     }
 
     private static bool IsFileScopeConstantValue(Optional<object?> constant) =>
@@ -231,11 +253,19 @@ internal sealed partial class CudaEmissionPlan
 
     private string BuildQualifiedStaticReadOnlyName(IFieldSymbol symbol, string fieldName)
     {
-        var parts = new Stack<string>();
-        parts.Push(NormalizeIdentifierPart(fieldName));
-        for (var owner = symbol.ContainingType; owner is not null; owner = owner.ContainingType)
-            parts.Push(NormalizeIdentifierPart(owner.Name));
-        var baseName = string.Join("_", parts);
+        string baseName;
+        if (symbol.ContainingType is { ContainingType: null } singleOwner)
+        {
+            baseName = $"{NormalizeIdentifierPart(singleOwner.Name)}_{NormalizeIdentifierPart(fieldName)}";
+        }
+        else
+        {
+            var parts = new Stack<string>();
+            parts.Push(NormalizeIdentifierPart(fieldName));
+            for (var owner = symbol.ContainingType; owner is not null; owner = owner.ContainingType)
+                parts.Push(NormalizeIdentifierPart(owner.Name));
+            baseName = string.Join("_", parts);
+        }
         var candidate = baseName;
         for (var suffix = 2; usedIdentifierNames.Contains(candidate); suffix++)
             candidate = $"{baseName}_{suffix.ToString(CultureInfo.InvariantCulture)}";
@@ -277,8 +307,7 @@ internal sealed partial class CudaEmissionPlan
 
         var name = RegisterIdentifier(symbol, variable.Identifier.ValueText, variable.Identifier.GetLocation());
         var plan = new CudaDeviceVariablePlan(syntax, variable, symbol, name, kind, string.Empty, literal);
-        pendingDeviceVariables.Add(plan);
-        deviceVariablePlans[symbol] = plan;
+        RecordDeviceVariable(plan);
         if (kind == CudaDeviceVariableKind.Managed)
             hasManagedVariables = true;
     }
@@ -342,8 +371,7 @@ internal sealed partial class CudaEmissionPlan
 
         var name = RegisterIdentifier(symbol, variable.Identifier.ValueText, variable.Identifier.GetLocation());
         var plan = new CudaDeviceVariablePlan(syntax, variable, symbol, name, kind, string.Empty, literal, arrayType.ElementType, length.Value);
-        pendingDeviceVariables.Add(plan);
-        deviceVariablePlans[symbol] = plan;
+        RecordDeviceVariable(plan);
         if (kind == CudaDeviceVariableKind.Managed)
             hasManagedVariables = true;
     }
@@ -544,7 +572,8 @@ internal sealed partial class CudaEmissionPlan
                 continue;
             }
             var operand = WithoutParentheses(address.Operand);
-            if (model.GetSymbolInfo(operand).Symbol is IFieldSymbol target &&
+            if (deviceVariablePlans is not null &&
+                model.GetSymbolInfo(operand).Symbol is IFieldSymbol target &&
                 deviceVariablePlans.TryGetValue(target, out var plan) &&
                 plan.Kind == CudaDeviceVariableKind.Managed)
             {
@@ -558,6 +587,8 @@ internal sealed partial class CudaEmissionPlan
 
     private void FinalizeDeviceVariables()
     {
+        if (pendingDeviceVariables is null)
+            return;
         var builder = ImmutableArray.CreateBuilder<CudaDeviceVariablePlan>(pendingDeviceVariables.Count);
         foreach (ref readonly var variable in CollectionsMarshal.AsSpan(pendingDeviceVariables))
         {
@@ -565,9 +596,9 @@ internal sealed partial class CudaEmissionPlan
             var cudaType = FormatType(targetType, false, variable.Declaration.Declaration.Type.GetLocation());
             var finalized = variable with { CudaType = cudaType };
             builder.Add(finalized);
-            deviceVariablePlans[finalized.Symbol] = finalized;
+            deviceVariablePlans![finalized.Symbol] = finalized;
         }
-        DeviceVariables = builder.ToImmutable();
+        DeviceVariables = builder.MoveToImmutable();
     }
 
     private void ValidateTileCrossKindCalls(List<CudaFunctionPlan> allFunctions)
@@ -648,18 +679,59 @@ internal sealed partial class CudaEmissionPlan
         return true;
     }
 
+    private static bool CanSkipFunctionQualifierAttributes(CudaFunctionPlan function)
+    {
+        if (function.HasAsmAttribute || function.Symbol.IsImplicitlyDeclared)
+            return false;
+        return function.Syntax.Node switch
+        {
+            MethodDeclarationSyntax method =>
+                method.AttributeLists.Count == 0 && !HasPartialModifier(method.Modifiers),
+            LocalFunctionStatementSyntax local =>
+                local.AttributeLists.Count == 0,
+            ConstructorDeclarationSyntax ctor =>
+                ctor.AttributeLists.Count == 0,
+            OperatorDeclarationSyntax op =>
+                op.AttributeLists.Count == 0,
+            ConversionOperatorDeclarationSyntax conv =>
+                conv.AttributeLists.Count == 0,
+            LambdaExpressionSyntax lambda =>
+                lambda.AttributeLists.Count == 0,
+            AnonymousMethodExpressionSyntax =>
+                true,
+            _ => false
+        };
+    }
+
     private void ValidateFunctionQualifiersAndAsm(CudaFunctionPlan function)
     {
+        if (CanSkipFunctionQualifierAttributes(function))
+            return;
         var attributes = function.Symbol.GetAttributes();
         if (attributes.IsEmpty)
             return;
+        if (attributes.Length == 1 &&
+            !function.HasAsmAttribute &&
+            attributes[0].AttributeClass is
+            {
+                Arity: 0,
+                ContainingType: null,
+                Name: "CudaDeviceAttribute" or "CudaGlobalAttribute" or "CudaExternalAttribute" or "CudaExternalDeviceAttribute"
+            })
+        {
+            return;
+        }
         var collector = new FunctionQualifierCollector();
+        var hasAny = false;
         foreach (var attribute in attributes)
         {
-            if (attribute.AttributeClass is { Arity: 0, ContainingType: null } attrClass)
-                RecordFunctionQualifier(ref collector, attribute, attrClass);
+            if (attribute.AttributeClass is { Arity: 0, ContainingType: null } attrClass &&
+                RecordFunctionQualifier(ref collector, attribute, attrClass))
+            {
+                hasAny = true;
+            }
         }
-        if (!collector.HasAny && !function.HasAsmAttribute)
+        if (!hasAny && !function.HasAsmAttribute)
             return;
         var qualifiers = collector.ToReadOnly();
         ValidateLaunchQualifiers(function, in qualifiers);
@@ -667,7 +739,7 @@ internal sealed partial class CudaEmissionPlan
         ValidateAsmFunction(function, qualifiers.Asm);
     }
 
-    private void RecordFunctionQualifier(
+    private bool RecordFunctionQualifier(
         ref FunctionQualifierCollector collector,
         AttributeData attribute,
         INamedTypeSymbol attrClass)
@@ -676,34 +748,36 @@ internal sealed partial class CudaEmissionPlan
         {
             case "CudaLaunchBoundsAttribute" when collector.LaunchBounds is null && symbols.IsAttributeType(attrClass, LaunchBoundsAttributeName):
                 collector.LaunchBounds = attribute;
-                break;
+                return true;
             case "CudaMaxRegistersAttribute" when collector.MaxRegisters is null && symbols.IsAttributeType(attrClass, MaxRegistersAttributeName):
                 collector.MaxRegisters = attribute;
-                break;
+                return true;
             case "ClusterDimsAttribute" when collector.ClusterDims is null && CudaFunctionsMetadata.IsFunctionsNamespace(attrClass.ContainingNamespace):
                 collector.ClusterDims = attribute;
-                break;
+                return true;
             case "CudaInlineHintAttribute" when collector.InlineHint is null && symbols.IsAttributeType(attrClass, InlineHintAttributeName):
                 collector.InlineHint = attribute;
-                break;
+                return true;
             case "MethodImplAttribute" when collector.MethodImpl is null && symbols.IsAttributeType(attrClass, MethodImplAttributeName):
                 collector.MethodImpl = attribute;
-                break;
+                return true;
             case "CudaNvPureAttribute" when collector.NvPure is null && symbols.IsAttributeType(attrClass, NvPureAttributeName):
                 collector.NvPure = attribute;
-                break;
+                return true;
             case "CudaNvAbiAttribute" when collector.NvAbi is null && symbols.IsAttributeType(attrClass, NvAbiAttributeName):
                 collector.NvAbi = attribute;
-                break;
+                return true;
             case "CudaMmaThroughputAttribute" when collector.MmaThroughput is null && symbols.IsAttributeType(attrClass, MmaThroughputAttributeName):
                 collector.MmaThroughput = attribute;
-                break;
+                return true;
             case "CutileHintAttribute" when CudaFunctionsMetadata.IsFunctionsNamespace(attrClass.ContainingNamespace):
                 (collector.CutileHints ??= ImmutableArray.CreateBuilder<AttributeData>()).Add(attribute);
-                break;
+                return true;
             case "CudaAsmAttribute" when collector.Asm is null && symbols.IsAttributeType(attrClass, AsmAttributeName):
                 collector.Asm = attribute;
-                break;
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -1173,17 +1247,6 @@ internal sealed partial class CudaEmissionPlan
         public AttributeData? Asm { get; set; }
         public ImmutableArray<AttributeData>.Builder? CutileHints { get; set; }
 
-        public readonly bool HasAny =>
-            LaunchBounds is not null ||
-            MaxRegisters is not null ||
-            ClusterDims is not null ||
-            InlineHint is not null ||
-            MethodImpl is not null ||
-            NvPure is not null ||
-            NvAbi is not null ||
-            MmaThroughput is not null ||
-            Asm is not null ||
-            CutileHints is not null;
         public readonly FunctionQualifierAttributes ToReadOnly() => new(
             LaunchBounds,
             MaxRegisters,

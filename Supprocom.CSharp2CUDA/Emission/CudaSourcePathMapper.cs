@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
@@ -11,10 +12,10 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
     private readonly string? normalizedSourceRoot = sourceRoot is null
         ? null
         : Path.GetFullPath(sourceRoot);
-    private readonly ConcurrentDictionary<SyntaxTree, TreeEntry> treeCache =
-        new(ReferenceEqualityComparer.Instance);
-    private readonly ConcurrentDictionary<string, CachedPath> pathCache =
-        new(StringComparer.Ordinal);
+    private TreeEntry? firstTree;
+    private ConcurrentDictionary<SyntaxTree, TreeEntry>? treeCache;
+    private CachedPath? firstPath;
+    private ConcurrentDictionary<string, CachedPath>? pathCache;
 
     public CudaMappedLocation? Map(Location location)
     {
@@ -67,6 +68,36 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         return TryMapLineMappedLocation(location, out sourceLine, out directiveSuffix);
     }
 
+    public bool TryMapDirective(
+        SyntaxNode syntax,
+        out int sourceLine,
+        [NotNullWhen(true)] out string? directiveSuffix)
+    {
+        if (syntax.SyntaxTree is not { } tree)
+        {
+            sourceLine = 0;
+            directiveSuffix = null;
+            return false;
+        }
+
+        var entry = GetTreeEntry(tree);
+        if (!entry.HasLineMappings)
+        {
+            if (entry.DirectiveSuffix is not { } suffix || entry.Lines is not { } lines)
+            {
+                sourceLine = 0;
+                directiveSuffix = null;
+                return false;
+            }
+
+            sourceLine = lines.IndexOf(syntax.SpanStart) + 1;
+            directiveSuffix = suffix;
+            return true;
+        }
+
+        return TryMapLineMappedLocation(syntax.GetLocation(), out sourceLine, out directiveSuffix);
+    }
+
     public bool TryMapLineMappedLocation(
         Location location,
         out int sourceLine,
@@ -103,9 +134,39 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
 
     private TreeEntry GetTreeEntry(SyntaxTree tree)
     {
-        if (treeCache.TryGetValue(tree, out var entry))
+        var first = Volatile.Read(ref firstTree);
+        if (first is not null && ReferenceEquals(first.Tree, tree))
+            return first;
+        if (first is null)
+        {
+            var created = CreateTreeEntry(tree);
+            var existing = Interlocked.CompareExchange(ref firstTree, created, null);
+            if (existing is null)
+                return created;
+            if (ReferenceEquals(existing.Tree, tree))
+                return existing;
+            return GetOrAddTreeCacheSlow(tree, created);
+        }
+        return GetOrAddTreeCacheSlow(tree, precomputed: null);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private TreeEntry GetOrAddTreeCacheSlow(SyntaxTree tree, TreeEntry? precomputed)
+    {
+        var cache = Volatile.Read(ref treeCache);
+        if (cache is null)
+        {
+            var created = new ConcurrentDictionary<SyntaxTree, TreeEntry>(
+                Math.Min(Environment.ProcessorCount, 4),
+                8,
+                ReferenceEqualityComparer.Instance);
+            cache = Interlocked.CompareExchange(ref treeCache, created, null) ?? created;
+        }
+        if (cache.TryGetValue(tree, out var entry))
             return entry;
-        return treeCache.GetOrAdd(
+        if (precomputed is not null)
+            return cache.GetOrAdd(tree, precomputed);
+        return cache.GetOrAdd(
             tree,
             static (syntaxTree, mapper) => mapper.CreateTreeEntry(syntaxTree),
             this);
@@ -153,7 +214,7 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
     private bool TryMapMappedPath(
         Location location,
         out int sourceLine,
-        out CachedPath cachedPath)
+        [NotNullWhen(true)] out CachedPath? cachedPath)
     {
         var span = location.GetMappedLineSpan();
         if (!span.IsValid || string.IsNullOrWhiteSpace(span.Path))
@@ -161,17 +222,19 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         if (!span.IsValid || string.IsNullOrWhiteSpace(span.Path))
         {
             sourceLine = 0;
-            cachedPath = default;
+            cachedPath = null;
             return false;
         }
 
-        cachedPath = GetOrAddPath(span.Path);
-        if (cachedPath.DirectiveSuffix is null)
+        var path = GetOrAddPath(span.Path);
+        if (path.DirectiveSuffix is null)
         {
             sourceLine = 0;
+            cachedPath = null;
             return false;
         }
 
+        cachedPath = path;
         sourceLine = span.StartLinePosition.Line + 1;
         return true;
     }
@@ -179,17 +242,18 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
     private TreeEntry CreateTreeEntry(SyntaxTree tree)
     {
         if (HasAnyLineMappings(tree))
-            return new TreeEntry(HasLineMappings: true, Lines: null, EscapedPath: null, DirectiveSuffix: null);
+            return new TreeEntry(tree, hasLineMappings: true, lines: null, escapedPath: null, directiveSuffix: null);
 
         var cachedPath = string.IsNullOrWhiteSpace(tree.FilePath)
-            ? default
+            ? null
             : GetOrAddPath(tree.FilePath);
-        var lines = cachedPath.DirectiveSuffix is null ? null : tree.GetText().Lines;
+        var lines = cachedPath?.DirectiveSuffix is null ? null : tree.GetText().Lines;
         return new TreeEntry(
-            HasLineMappings: false,
-            Lines: lines,
-            EscapedPath: cachedPath.EscapedPath,
-            DirectiveSuffix: cachedPath.DirectiveSuffix);
+            tree,
+            hasLineMappings: false,
+            lines,
+            cachedPath?.EscapedPath,
+            cachedPath?.DirectiveSuffix);
     }
 
     private static bool HasAnyLineMappings(SyntaxTree tree)
@@ -203,9 +267,39 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
 
     private CachedPath GetOrAddPath(string rawPath)
     {
-        if (pathCache.TryGetValue(rawPath, out var cached))
+        var first = Volatile.Read(ref firstPath);
+        if (first is not null && string.Equals(first.RawPath, rawPath, StringComparison.Ordinal))
+            return first;
+        if (first is null)
+        {
+            var created = CreateCachedPath(rawPath);
+            var existing = Interlocked.CompareExchange(ref firstPath, created, null);
+            if (existing is null)
+                return created;
+            if (string.Equals(existing.RawPath, rawPath, StringComparison.Ordinal))
+                return existing;
+            return GetOrAddPathCacheSlow(rawPath, created);
+        }
+        return GetOrAddPathCacheSlow(rawPath, precomputed: null);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private CachedPath GetOrAddPathCacheSlow(string rawPath, CachedPath? precomputed)
+    {
+        var cache = Volatile.Read(ref pathCache);
+        if (cache is null)
+        {
+            var created = new ConcurrentDictionary<string, CachedPath>(
+                Math.Min(Environment.ProcessorCount, 4),
+                8,
+                StringComparer.Ordinal);
+            cache = Interlocked.CompareExchange(ref pathCache, created, null) ?? created;
+        }
+        if (cache.TryGetValue(rawPath, out var cached))
             return cached;
-        return pathCache.GetOrAdd(
+        if (precomputed is not null)
+            return cache.GetOrAdd(rawPath, precomputed);
+        return cache.GetOrAdd(
             rawPath,
             static (path, mapper) => mapper.CreateCachedPath(path),
             this);
@@ -215,10 +309,10 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
     {
         var normalized = NormalizePath(rawPath);
         if (normalized.Length == 0)
-            return default;
+            return new CachedPath(rawPath, escapedPath: null, directiveSuffix: null);
         var escaped = EscapeDirectivePath(normalized);
         var directiveSuffix = string.Concat(" \"", escaped, "\"\n");
-        return new CachedPath(escaped, directiveSuffix);
+        return new CachedPath(rawPath, escaped, directiveSuffix);
     }
 
     private string NormalizePath(string path)
@@ -263,13 +357,33 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         });
     }
 
-    private readonly record struct CachedPath(
-        string? EscapedPath,
-        string? DirectiveSuffix);
+    private sealed class CachedPath(
+        string rawPath,
+        string? escapedPath,
+        string? directiveSuffix)
+    {
+        public string RawPath { get; } = rawPath;
 
-    private readonly record struct TreeEntry(
-        bool HasLineMappings,
-        TextLineCollection? Lines,
-        string? EscapedPath,
-        string? DirectiveSuffix);
+        public string? EscapedPath { get; } = escapedPath;
+
+        public string? DirectiveSuffix { get; } = directiveSuffix;
+    }
+
+    private sealed class TreeEntry(
+        SyntaxTree tree,
+        bool hasLineMappings,
+        TextLineCollection? lines,
+        string? escapedPath,
+        string? directiveSuffix)
+    {
+        public SyntaxTree Tree { get; } = tree;
+
+        public bool HasLineMappings { get; } = hasLineMappings;
+
+        public TextLineCollection? Lines { get; } = lines;
+
+        public string? EscapedPath { get; } = escapedPath;
+
+        public string? DirectiveSuffix { get; } = directiveSuffix;
+    }
 }

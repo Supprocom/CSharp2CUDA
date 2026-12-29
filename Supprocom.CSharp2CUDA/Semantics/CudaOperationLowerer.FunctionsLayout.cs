@@ -51,17 +51,16 @@ internal sealed partial class CudaOperationLowerer
 
     private CudaExpressionIr LowerFunctionsSizeOf(IInvocationOperation invocation, IMethodSymbol targetMethod)
     {
-        var location = invocation.Syntax.GetLocation();
         var type = ResolveType(targetMethod.TypeArguments[0]);
         if (type is null || type.IsReferenceType || plan.IsArrayViewType(type) || !type.IsUnmanagedType)
             return UnsupportedExpression(invocation);
-        plan.RecordFunctionsTypeHeaders(type);
+        RecordFunctionsTypeHeaders(type);
         return ValueExpression(new CudaValueIr(
-            $"((int)sizeof({FormatType(type, false, location)}))",
+            $"((int)sizeof({FormatType(type, false, invocation.Syntax)}))",
             invocation.Type,
             CudaEffectIr.None,
             true,
-            location));
+            invocation.Syntax));
     }
 
     private CudaExpressionIr LowerFunctionsStaticAssert(IInvocationOperation invocation)
@@ -107,7 +106,6 @@ internal sealed partial class CudaOperationLowerer
 
     private CudaExpressionIr LowerFunctionsFuncName(IInvocationOperation invocation)
     {
-        var location = invocation.Syntax.GetLocation();
         plan.RequireArrayViews();
         var resultType = ResolveType(invocation.Type);
         return ValueExpression(new CudaValueIr(
@@ -115,7 +113,7 @@ internal sealed partial class CudaOperationLowerer
             resultType,
             CudaEffectIr.None,
             false,
-            location)
+            invocation.Syntax)
         {
             ViewMutability = CudaViewMutability.ReadOnly
         });
@@ -126,19 +124,18 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         string traitName)
     {
-        var location = invocation.Syntax.GetLocation();
         var typeArgs = targetMethod.TypeArguments;
         string formattedArgs;
         if (typeArgs.Length == 1)
         {
-            if (!TryFormatLayoutTraitType(typeArgs[0], location, out var arg0))
+            if (!TryFormatLayoutTraitType(typeArgs[0], invocation.Syntax, out var arg0))
                 return UnsupportedExpression(invocation);
             formattedArgs = arg0;
         }
         else if (typeArgs.Length == 2)
         {
-            if (!TryFormatLayoutTraitType(typeArgs[0], location, out var arg0) ||
-                !TryFormatLayoutTraitType(typeArgs[1], location, out var arg1))
+            if (!TryFormatLayoutTraitType(typeArgs[0], invocation.Syntax, out var arg0) ||
+                !TryFormatLayoutTraitType(typeArgs[1], invocation.Syntax, out var arg1))
             {
                 return UnsupportedExpression(invocation);
             }
@@ -149,7 +146,7 @@ internal sealed partial class CudaOperationLowerer
             var argsList = new List<string>(typeArgs.Length);
             foreach (var rawType in typeArgs)
             {
-                if (!TryFormatLayoutTraitType(rawType, location, out var formatted))
+                if (!TryFormatLayoutTraitType(rawType, invocation.Syntax, out var formatted))
                     return UnsupportedExpression(invocation);
                 argsList.Add(formatted);
             }
@@ -162,10 +159,10 @@ internal sealed partial class CudaOperationLowerer
             invocation.Type,
             CudaEffectIr.None,
             true,
-            location));
+            invocation.Syntax));
     }
 
-    private bool TryFormatLayoutTraitType(ITypeSymbol rawType, Location location, out string formatted)
+    private bool TryFormatLayoutTraitType(ITypeSymbol rawType, SyntaxNode locationSyntax, out string formatted)
     {
         var type = ResolveType(rawType);
         if (type is null || type.IsReferenceType || plan.IsArrayViewType(type) || !type.IsUnmanagedType)
@@ -173,8 +170,8 @@ internal sealed partial class CudaOperationLowerer
             formatted = string.Empty;
             return false;
         }
-        plan.RecordFunctionsTypeHeaders(type);
-        formatted = FormatType(type, false, location);
+        RecordFunctionsTypeHeaders(type);
+        formatted = FormatType(type, false, locationSyntax);
         return true;
     }
 
@@ -184,12 +181,25 @@ internal sealed partial class CudaOperationLowerer
         bool isReducedExtension,
         ImmutableArray<int> templateOrdinals)
     {
-        var location = invocation.Syntax.GetLocation();
+        var syntax = invocation.Syntax;
         if (templateOrdinals.Length == 1)
-            return $"<{FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, templateOrdinals[0], location)}>";
+            return $"<{FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, templateOrdinals[0], syntax)}>";
+        if (templateOrdinals.Length == 2)
+        {
+            var a0 = FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, templateOrdinals[0], syntax);
+            var a1 = FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, templateOrdinals[1], syntax);
+            return $"<{a0}, {a1}>";
+        }
+        if (templateOrdinals.Length == 3)
+        {
+            var a0 = FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, templateOrdinals[0], syntax);
+            var a1 = FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, templateOrdinals[1], syntax);
+            var a2 = FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, templateOrdinals[2], syntax);
+            return $"<{a0}, {a1}, {a2}>";
+        }
         var formattedArgs = new List<string>(templateOrdinals.Length);
         foreach (var ordinal in templateOrdinals)
-            formattedArgs.Add(FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, ordinal, location));
+            formattedArgs.Add(FormatSingleUserTemplateArg(invocation, targetMethod, isReducedExtension, ordinal, syntax));
         return $"<{JoinArguments(formattedArgs)}>";
     }
 
@@ -198,28 +208,28 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         bool isReducedExtension,
         int ordinal,
-        Location location)
+        SyntaxNode locationSyntax)
     {
         var parameter = targetMethod.Parameters[ordinal];
         var callOrdinal = isReducedExtension ? ordinal - 1 : ordinal;
         var argument = FindArgumentByOrdinal(invocation.Arguments, callOrdinal)?.Value;
         if (argument is not null &&
-            TryFormatTemplateArgumentConstant(argument, parameter.Type, location, out var formatted))
+            TryFormatTemplateArgumentConstant(argument, parameter.Type, locationSyntax, out var formatted))
         {
             return formatted;
         }
 
         diagnostics.Add(Diagnostic.Create(
             CudaDiagnostics.InvalidTemplateArgument,
-            argument?.Syntax.GetLocation() ?? location,
+            argument?.Syntax.GetLocation() ?? locationSyntax.GetLocation(),
             targetMethod.Name));
-        return FormatDefaultTemplateValue(parameter.Type, location);
+        return FormatDefaultTemplateValue(parameter.Type, locationSyntax);
     }
 
     private bool TryFormatTemplateArgumentConstant(
         IOperation operation,
         ITypeSymbol expectedType,
-        Location location,
+        SyntaxNode locationSyntax,
         out string formatted)
     {
         while (operation.Kind == OperationKind.Parenthesized)
@@ -231,7 +241,8 @@ internal sealed partial class CudaOperationLowerer
         {
             var parameterRef = (IParameterReferenceOperation)operation;
             if (plan.IsTemplateArgumentParameter(function, parameterRef.Parameter) &&
-                SymbolEqualityComparer.Default.Equals(parameterRef.Type, expectedType))
+                (ReferenceEquals(parameterRef.Type, expectedType) ||
+                 SymbolEqualityComparer.Default.Equals(parameterRef.Type, expectedType)))
             {
                 formatted = plan.GetIdentifier(parameterRef.Parameter);
                 return true;
@@ -242,7 +253,7 @@ internal sealed partial class CudaOperationLowerer
             (operation.Kind == OperationKind.Conversion &&
              (IConversionOperation)operation is { IsImplicit: true, Operand.Kind: OperationKind.DefaultValue }))
         {
-            formatted = FormatDefaultTemplateValue(expectedType, location);
+            formatted = FormatDefaultTemplateValue(expectedType, locationSyntax);
             return true;
         }
 
@@ -267,7 +278,7 @@ internal sealed partial class CudaOperationLowerer
         }
 
         if (expectedType is INamedTypeSymbol { TypeKind: TypeKind.Struct } structType)
-            return TryFormatConstantStructTemplateArgument(operation, structType, location, out formatted);
+            return TryFormatConstantStructTemplateArgument(operation, structType, locationSyntax, out formatted);
 
         formatted = string.Empty;
         return false;
@@ -283,7 +294,7 @@ internal sealed partial class CudaOperationLowerer
     private bool TryFormatConstantStructTemplateArgument(
         IOperation operation,
         INamedTypeSymbol structType,
-        Location location,
+        SyntaxNode locationSyntax,
         out string formatted)
     {
         formatted = string.Empty;
@@ -309,18 +320,18 @@ internal sealed partial class CudaOperationLowerer
 
         var members = structPlan.StorageMembers;
         var values = new string?[members.Length];
-        if (isRecordCtor && !TryPopulateRecordTemplateMembers(creation, structType, members, location, values))
+        if (isRecordCtor && !TryPopulateRecordTemplateMembers(creation, structType, members, locationSyntax, values))
             return false;
         if (creation.Initializer is { } initializer &&
-            !TryPopulateInitializerTemplateMembers(initializer, members, location, values))
+            !TryPopulateInitializerTemplateMembers(initializer, members, locationSyntax, values))
         {
             return false;
         }
 
         for (var index = 0; index < members.Length; index++)
-            values[index] ??= FormatDefaultTemplateValue(members[index].ElementType, location);
+            values[index] ??= FormatDefaultTemplateValue(members[index].ElementType, locationSyntax);
 
-        formatted = $"{FormatType(structType, false, location)}{{{JoinNullableArray(values)}}}";
+        formatted = $"{FormatType(structType, false, locationSyntax)}{{{JoinNullableArray(values)}}}";
         return true;
     }
 
@@ -328,7 +339,7 @@ internal sealed partial class CudaOperationLowerer
         IObjectCreationOperation creation,
         INamedTypeSymbol structType,
         ImmutableArray<CudaStorageMember> members,
-        Location location,
+        SyntaxNode locationSyntax,
         string?[] values)
     {
         var components = CudaEmissionPlan.GetRecordComponents(structType);
@@ -349,7 +360,7 @@ internal sealed partial class CudaOperationLowerer
             if (!TryFormatTemplateArgumentConstant(
                     argument.Value,
                     members[memberIndex].ElementType,
-                    location,
+                    locationSyntax,
                     out var formatted))
             {
                 return false;
@@ -362,7 +373,7 @@ internal sealed partial class CudaOperationLowerer
     private bool TryPopulateInitializerTemplateMembers(
         IObjectOrCollectionInitializerOperation initializer,
         ImmutableArray<CudaStorageMember> members,
-        Location location,
+        SyntaxNode locationSyntax,
         string?[] values)
     {
         foreach (var entry in initializer.Initializers)
@@ -383,7 +394,7 @@ internal sealed partial class CudaOperationLowerer
             if (!TryFormatTemplateArgumentConstant(
                     assignment.Value,
                     members[memberIndex].ElementType,
-                    location,
+                    locationSyntax,
                     out var formatted))
             {
                 return false;
@@ -407,7 +418,7 @@ internal sealed partial class CudaOperationLowerer
         return -1;
     }
 
-    private string FormatDefaultTemplateValue(ITypeSymbol type, Location location) => type.SpecialType switch
+    private string FormatDefaultTemplateValue(ITypeSymbol type, SyntaxNode locationSyntax) => type.SpecialType switch
     {
         SpecialType.System_Boolean => "false",
         SpecialType.System_Single => "0.0f",
@@ -422,7 +433,7 @@ internal sealed partial class CudaOperationLowerer
             SpecialType.System_Char or
             SpecialType.System_Int32 => "0",
         _ when type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying } =>
-            FormatDefaultTemplateValue(underlying, location),
-        _ => $"{FormatType(type, false, location)}{{}}"
+            FormatDefaultTemplateValue(underlying, locationSyntax),
+        _ => $"{FormatType(type, false, locationSyntax)}{{}}"
     };
 }

@@ -95,6 +95,14 @@ internal sealed partial class CudaEmissionPlan
 
     private static readonly CachedCallPlan NullCallPlan = new(null, CallPlanFlags.None, null, null);
 
+    private static class ParallelConfig
+    {
+        public static readonly ParallelOptions Default = new()
+        {
+            MaxDegreeOfParallelism = Environment.ProcessorCount
+        };
+    }
+
     private static readonly string[] StructAllowedAttributes =
     [
         ExternalAttributeName,
@@ -111,12 +119,12 @@ internal sealed partial class CudaEmissionPlan
 
     private static readonly string[] MethodAllowedAttributes =
     [
-        ExternalAttributeName,
-        ExternalDeviceAttributeName,
-        DeviceAttributeName,
         GlobalAttributeName,
+        DeviceAttributeName,
         InlineHintAttributeName,
         MethodImplAttributeName,
+        ExternalAttributeName,
+        ExternalDeviceAttributeName,
         LaunchBoundsAttributeName,
         MaxRegistersAttributeName,
         CudaFunctionQualifiers.ClusterDimsAttributeName,
@@ -740,7 +748,6 @@ internal sealed partial class CudaEmissionPlan
     {
         structPlans[symbol] = canonical;
         structPlansByDefinitionDirty = true;
-        formattedTypes.Clear();
     }
 
     // True when the field is an inline array buffer in the struct that is emitted for its type. An
@@ -826,7 +833,7 @@ internal sealed partial class CudaEmissionPlan
                 type.SpecialType is >= SpecialType.System_Boolean and <= SpecialType.System_UInt64 or
                     SpecialType.System_Single or SpecialType.System_Double;
             casts.Add(parameter.RefKind == RefKind.None && scalar
-                ? FormatType(type, false, function.Syntax.Identifier.GetLocation())
+                ? FormatType(type, false, function.Syntax.Identifier)
                 : null);
         }
         return casts.ToImmutable();
@@ -1145,6 +1152,24 @@ internal sealed partial class CudaEmissionPlan
         return FormatTypeInternal(type, deepReadOnly, location, ref errorOccurred, depth: 0);
     }
 
+    private string FormatType(ITypeSymbol type, bool deepReadOnly, SyntaxNode locationNode)
+    {
+        if (TryFastFormatType(type, deepReadOnly) is { } fast)
+            return fast;
+        if (formattedTypes.TryGetValue((type, deepReadOnly), out var cached))
+            return cached;
+        return FormatType(type, deepReadOnly, locationNode.GetLocation());
+    }
+
+    private string FormatType(ITypeSymbol type, bool deepReadOnly, SyntaxToken locationToken)
+    {
+        if (TryFastFormatType(type, deepReadOnly) is { } fast)
+            return fast;
+        if (formattedTypes.TryGetValue((type, deepReadOnly), out var cached))
+            return cached;
+        return FormatType(type, deepReadOnly, locationToken.GetLocation());
+    }
+
     private string FormatTypeInternal(
         ITypeSymbol type,
         bool deepReadOnly,
@@ -1358,10 +1383,13 @@ internal sealed partial class CudaEmissionPlan
             prefix = string.Empty;
             suffix = string.Empty;
         }
-        return prefix + FormatType(
+        var formatted = FormatType(
             parameter.Type,
             readOnly,
-            syntax.Type?.GetLocation() ?? syntax.GetLocation()) + suffix;
+            (SyntaxNode?)syntax.Type ?? syntax);
+        if (prefix.Length == 0 && suffix.Length == 0)
+            return formatted;
+        return prefix + formatted + suffix;
     }
 
     public bool IsViewParameterWritable(IParameterSymbol parameter) =>
@@ -1500,11 +1528,19 @@ internal sealed partial class CudaEmissionPlan
         var structures = new List<CudaStructPlan>();
         var functions = new List<CudaFunctionPlan>();
         var constants = new List<CudaConstantArrayPlan>();
-        PreWarmUnitSymbols();
+        var unitLocalKernels = PreWarmUnitSymbols(out var preScannedLocalKernels);
         RegisterParameters();
 
-        foreach (var unit in Units)
-            RegisterUnitMembers(unit, structures, functions, constants);
+        for (var unitIndex = 0; unitIndex < Units.Length; unitIndex++)
+        {
+            RegisterUnitMembers(
+                Units[unitIndex],
+                preScannedLocalKernels,
+                unitLocalKernels?[unitIndex],
+                structures,
+                functions,
+                constants);
+        }
 
         foreach (var structure in topLevelStructs)
             RegisterStruct(GetSemanticModel(structure), structure, structures);
@@ -1557,33 +1593,159 @@ internal sealed partial class CudaEmissionPlan
         LowerBodies();
     }
 
-    private void PreWarmUnitSymbols()
+    private List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[]? PreWarmUnitSymbols(
+        out bool preScannedLocalKernels)
     {
-        if (Units.Length < 2)
-            return;
-
-        _ = Parallel.For(0, Units.Length, index =>
+        var unitCount = Units.Length;
+        if (unitCount >= 2)
         {
-            var unit = Units[index];
-            var model = unit.Model;
-            foreach (var member in unit.Syntax.Members)
+            preScannedLocalKernels = true;
+            var unitLocalKernels = new List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[unitCount];
+            var totalWork = unitCount + topLevelStructs.Count;
+            _ = Parallel.For(0, totalWork, ParallelConfig.Default, index =>
             {
-                switch (member)
-                {
-                    case MethodDeclarationSyntax method
-                        when method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword):
-                        _ = model.GetDeclaredSymbol(method);
-                        break;
-                    case StructDeclarationSyntax or RecordDeclarationSyntax { ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword }:
-                        _ = model.GetDeclaredSymbol(member);
-                        break;
-                    case FieldDeclarationSyntax { AttributeLists.Count: > 0 } field:
-                        foreach (var variable in field.Declaration.Variables)
-                            _ = model.GetDeclaredSymbol(variable);
-                        break;
-                }
-            }
+                if (index < unitCount)
+                    unitLocalKernels[index] = PreWarmSingleUnit(Units[index]);
+                else
+                    PreWarmTopLevelStruct(topLevelStructs[index - unitCount]);
+            });
+            return unitLocalKernels;
+        }
+
+        if (unitCount == 1 && Units[0].Syntax.Members.Count >= 16)
+        {
+            preScannedLocalKernels = true;
+            var singleUnitLocalKernels = PreWarmLargeSingleUnit(Units[0]);
+            PreWarmTopLevelStructs();
+            return singleUnitLocalKernels is null ? null : [singleUnitLocalKernels];
+        }
+
+        PreWarmTopLevelStructs();
+        preScannedLocalKernels = false;
+        return null;
+    }
+
+    private void PreWarmTopLevelStructs()
+    {
+        if (topLevelStructs.Count < 4)
+            return;
+        _ = Parallel.For(0, topLevelStructs.Count, ParallelConfig.Default, index =>
+            PreWarmTopLevelStruct(topLevelStructs[index]));
+    }
+
+    private void PreWarmTopLevelStruct(TypeDeclarationSyntax structure) =>
+        _ = GetSemanticModel(structure).GetDeclaredSymbol(structure);
+
+    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmSingleUnit(CudaUnitPlan unit)
+    {
+        var model = unit.Model;
+        _ = model.GetDeclaredSymbol(unit.Syntax);
+        var members = unit.Syntax.Members;
+        return PreWarmUnitMemberRange(model, members, 0, members.Count);
+    }
+
+    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmLargeSingleUnit(
+        CudaUnitPlan unit)
+    {
+        var model = unit.Model;
+        _ = model.GetDeclaredSymbol(unit.Syntax);
+        var members = unit.Syntax.Members;
+        var memberCount = members.Count;
+        var chunkCount = Math.Min(Environment.ProcessorCount, (memberCount + 7) / 8);
+        if (chunkCount <= 1)
+            return PreWarmUnitMemberRange(model, members, 0, memberCount);
+
+        var chunkResults = new List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[chunkCount];
+        var chunkSize = (memberCount + chunkCount - 1) / chunkCount;
+        _ = Parallel.For(0, chunkCount, ParallelConfig.Default, chunkIndex =>
+        {
+            var start = chunkIndex * chunkSize;
+            var end = Math.Min(start + chunkSize, memberCount);
+            if (start < end)
+                chunkResults[chunkIndex] = PreWarmUnitMemberRange(model, members, start, end);
         });
+        return MergeLocalKernelChunks(chunkResults);
+    }
+
+    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? MergeLocalKernelChunks(
+        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[] chunks)
+    {
+        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? merged = null;
+        foreach (var chunk in chunks)
+        {
+            if (chunk is null)
+                continue;
+            if (merged is null)
+                merged = chunk;
+            else
+                merged.AddRange(chunk);
+        }
+        return merged;
+    }
+
+    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmUnitMemberRange(
+        SemanticModel model,
+        SyntaxList<MemberDeclarationSyntax> members,
+        int start,
+        int end)
+    {
+        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates = null;
+        for (var memberIndex = start; memberIndex < end; memberIndex++)
+        {
+            var member = members[memberIndex];
+            if (member is not (EnumDeclarationSyntax or DelegateDeclarationSyntax))
+                CollectMemberLocalKernelCandidates(member, memberIndex, ref candidates);
+            WarmUnitMemberSymbol(model, member);
+        }
+        return candidates;
+    }
+
+    private static void WarmUnitMemberSymbol(SemanticModel model, MemberDeclarationSyntax member)
+    {
+        switch (member)
+        {
+            case MethodDeclarationSyntax method:
+                if (model.GetDeclaredSymbol(method) is { } methodSymbol &&
+                    (method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)))
+                {
+                    _ = methodSymbol.GetAttributes();
+                }
+                break;
+            case TypeDeclarationSyntax type:
+                if (type is StructDeclarationSyntax or
+                    RecordDeclarationSyntax { ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword })
+                {
+                    _ = model.GetDeclaredSymbol(type);
+                }
+                WarmNestedTypeKernelSymbols(model, type);
+                break;
+            case FieldDeclarationSyntax field:
+                if (field.AttributeLists.Count > 0 ||
+                    field.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+                    field.Modifiers.Any(SyntaxKind.ReadOnlyKeyword))
+                {
+                    foreach (var variable in field.Declaration.Variables)
+                        _ = model.GetDeclaredSymbol(variable);
+                }
+                break;
+        }
+    }
+
+    private static void WarmNestedTypeKernelSymbols(SemanticModel model, TypeDeclarationSyntax type)
+    {
+        foreach (var nested in type.Members)
+        {
+            if (nested is MethodDeclarationSyntax method &&
+                (method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)))
+            {
+                if (model.GetDeclaredSymbol(method) is { } nestedSymbol)
+                    _ = nestedSymbol.GetAttributes();
+            }
+            else if (nested is TypeDeclarationSyntax nestedType)
+            {
+                WarmNestedTypeKernelSymbols(model, nestedType);
+            }
+        }
     }
 
     private void PreWarmFunctionOperations(List<CudaFunctionPlan> functions)
@@ -1607,7 +1769,7 @@ internal sealed partial class CudaEmissionPlan
             return;
         }
 
-        _ = Parallel.For(0, functions.Count, index => WarmFunctionOperations(functions[index]));
+        _ = Parallel.For(0, functions.Count, ParallelConfig.Default, index => WarmFunctionOperations(functions[index]));
     }
 
     private void WarmFunctionOperations(CudaFunctionPlan function)
@@ -1643,6 +1805,7 @@ internal sealed partial class CudaEmissionPlan
         _ = Parallel.For<ImmutableArray<Diagnostic>.Builder?>(
             0,
             Functions.Length,
+            ParallelConfig.Default,
             static () => null,
             (index, _, localDiagnostics) =>
             {
@@ -1714,14 +1877,12 @@ internal sealed partial class CudaEmissionPlan
             return;
 
         var hasInlineArrays = HasAnyInlineArrayStruct();
-        var memoryWarnings = ImmutableArray.CreateBuilder<Diagnostic>();
         ExecuteLoweringAndAnalyses(
             lowerable,
             hasInlineArrays,
             allStandardBodies,
             ref analysis,
-            ref addresses,
-            memoryWarnings);
+            ref addresses);
 
         // An atomic, a write, or a comparison of inline arrays is judged only in a module that the lowering accepts and that asks for it.
         // Missing CFGs affect the address analysis itself, including loop-array planning.
@@ -1740,7 +1901,7 @@ internal sealed partial class CudaEmissionPlan
             }
         }
         if (!HasErrors())
-            diagnostics.AddRange(memoryWarnings);
+            new CudaMemoryWarningAnalysis(this, diagnostics).Analyze();
     }
 
     private void ExecuteLoweringAndAnalyses(
@@ -1748,8 +1909,7 @@ internal sealed partial class CudaEmissionPlan
         bool hasInlineArrays,
         bool allStandardBodies,
         ref CudaAddressAnalysis? analysis,
-        ref ImmutableArray<Diagnostic>.Builder? addresses,
-        ImmutableArray<Diagnostic>.Builder memoryWarnings)
+        ref ImmutableArray<Diagnostic>.Builder? addresses)
     {
         var runAddressConcurrently = analysis is null &&
             (usesAtomics || usesReadOnly || usesPointerComparison || hasInlineArrays || !allStandardBodies);
@@ -1760,7 +1920,6 @@ internal sealed partial class CudaEmissionPlan
                 addresses = ImmutableArray.CreateBuilder<Diagnostic>();
                 analysis = RunAddressAnalysis(addresses);
             }
-            new CudaMemoryWarningAnalysis(this, memoryWarnings).Analyze();
             return;
         }
         if (runAddressConcurrently)
@@ -1769,15 +1928,13 @@ internal sealed partial class CudaEmissionPlan
             addresses = concurrentAddresses;
             CudaAddressAnalysis? concurrentAnalysis = null;
             Parallel.Invoke(
+                ParallelConfig.Default,
                 () => LowerFunctionBodies(lowerable),
-                () => concurrentAnalysis = RunAddressAnalysis(concurrentAddresses),
-                () => new CudaMemoryWarningAnalysis(this, memoryWarnings).Analyze());
+                () => concurrentAnalysis = RunAddressAnalysis(concurrentAddresses));
             analysis = concurrentAnalysis;
             return;
         }
-        Parallel.Invoke(
-            () => LowerFunctionBodies(lowerable),
-            () => new CudaMemoryWarningAnalysis(this, memoryWarnings).Analyze());
+        LowerFunctionBodies(lowerable);
     }
 
     private static ImmutableArray<CudaFunctionPlan> SortFunctions(List<CudaFunctionPlan> functions)
@@ -1851,9 +2008,27 @@ internal sealed partial class CudaEmissionPlan
         return operation is IMethodBodyOperation or IConstructorBodyOperation;
     }
 
-    private void LowerFunctionBodies(List<CudaFunctionPlan> lowerable)
+    private static bool ShouldLowerInParallel(List<CudaFunctionPlan> lowerable)
     {
         if (lowerable.Count < 2)
+            return false;
+        if (lowerable.Count >= 4)
+            return true;
+        var totalOps = 0;
+        foreach (ref readonly var function in CollectionsMarshal.AsSpan(lowerable))
+        {
+            if (function.HasAsmAttribute)
+                continue;
+            totalOps += function.Syntax.GetFlatOperations(function.Model).Length;
+            if (totalOps >= 128)
+                return true;
+        }
+        return false;
+    }
+
+    private void LowerFunctionBodies(List<CudaFunctionPlan> lowerable)
+    {
+        if (!ShouldLowerInParallel(lowerable))
         {
             foreach (ref readonly var function in CollectionsMarshal.AsSpan(lowerable))
                 function.Body = new CudaOperationLowerer(this, function, diagnostics).Lower();
@@ -1866,6 +2041,7 @@ internal sealed partial class CudaEmissionPlan
         _ = Parallel.For<ImmutableArray<Diagnostic>.Builder?>(
             0,
             lowerable.Count,
+            ParallelConfig.Default,
             static () => null,
             (index, _, localDiagnostics) =>
             {
@@ -1927,57 +2103,88 @@ internal sealed partial class CudaEmissionPlan
 
     private void RegisterUnitMembers(
         CudaUnitPlan unit,
+        bool preScannedLocalKernels,
+        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? unitLocalKernels,
         List<CudaStructPlan> structures,
         List<CudaFunctionPlan> functions,
         List<CudaConstantArrayPlan> constants)
     {
         ValidateUnit(unit);
-        foreach (var member in unit.Syntax.Members)
+        var localKernelCursor = 0;
+        var members = unit.Syntax.Members;
+        for (var memberIndex = 0; memberIndex < members.Count; memberIndex++)
         {
-            if (member is not (EnumDeclarationSyntax or DelegateDeclarationSyntax))
-                RegisterUncalledKernels(unit.Model, member, functions);
-            switch (member)
+            var member = members[memberIndex];
+            if (member is TypeDeclarationSyntax type)
+                RegisterNestedTypeKernels(unit.Model, type, functions);
+            if (preScannedLocalKernels)
             {
-                case StructDeclarationSyntax structure:
-                    RegisterStruct(unit.Model, structure, structures);
-                    break;
-                case RecordDeclarationSyntax
+                if (unitLocalKernels is not null)
                 {
-                    ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
-                } record:
-                    RegisterStruct(unit.Model, record, structures);
-                    break;
-                case MethodDeclarationSyntax method:
-                    if ((method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)) &&
-                        unit.Model.GetDeclaredSymbol(method) is { } methodSymbol &&
-                        (method.TypeParameterList is null || HasAttribute(methodSymbol, GlobalAttributeName)) &&
-                        HasCudaFunctionContract(methodSymbol))
+                    while (localKernelCursor < unitLocalKernels.Count &&
+                        unitLocalKernels[localKernelCursor].MemberIndex == memberIndex)
                     {
-                        RegisterFunction(
-                            unit.Model,
-                            CudaFunctionSource.Create(method),
-                            functions,
-                            isInferred: false);
+                        ReportLocalKernelIfGlobal(unit.Model, unitLocalKernels[localKernelCursor].Local);
+                        localKernelCursor++;
                     }
-                    break;
-                case FieldDeclarationSyntax field:
-                    if (field.AttributeLists.Count == 0)
-                    {
-                        TryRegisterPlainStaticReadOnlyScalar(unit.Model, field);
-                    }
-                    else if (HasCudaConstantContract(unit.Model, field))
-                    {
-                        if (ShouldRegisterConstantArray(unit.Model, field))
-                            RegisterConstantArray(unit, field, constants);
-                        else
-                            RegisterDeviceVariable(unit.Model, field);
-                    }
-                    else if (HasDeviceVariableAttribute(unit.Model, field))
-                    {
-                        RegisterDeviceVariable(unit.Model, field);
-                    }
-                    break;
+                }
             }
+            else if (member is not (EnumDeclarationSyntax or DelegateDeclarationSyntax))
+            {
+                ScanMemberForLocalKernels(unit.Model, member);
+            }
+            RegisterUnitMember(unit, member, structures, functions, constants);
+        }
+    }
+
+    private void RegisterUnitMember(
+        CudaUnitPlan unit,
+        MemberDeclarationSyntax member,
+        List<CudaStructPlan> structures,
+        List<CudaFunctionPlan> functions,
+        List<CudaConstantArrayPlan> constants)
+    {
+        switch (member)
+        {
+            case StructDeclarationSyntax structure:
+                RegisterStruct(unit.Model, structure, structures);
+                break;
+            case RecordDeclarationSyntax
+            {
+                ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
+            } record:
+                RegisterStruct(unit.Model, record, structures);
+                break;
+            case MethodDeclarationSyntax method:
+                if ((method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)) &&
+                    unit.Model.GetDeclaredSymbol(method) is { } methodSymbol &&
+                    (method.TypeParameterList is null || HasAttribute(methodSymbol, GlobalAttributeName)) &&
+                    HasCudaFunctionContract(methodSymbol))
+                {
+                    RegisterFunction(
+                        unit.Model,
+                        CudaFunctionSource.Create(method),
+                        functions,
+                        isInferred: false);
+                }
+                break;
+            case FieldDeclarationSyntax field:
+                if (field.AttributeLists.Count == 0)
+                {
+                    TryRegisterPlainStaticReadOnlyScalar(unit.Model, field);
+                }
+                else if (HasCudaConstantContract(unit.Model, field))
+                {
+                    if (ShouldRegisterConstantArray(unit.Model, field))
+                        RegisterConstantArray(unit, field, constants);
+                    else
+                        RegisterDeviceVariable(unit.Model, field);
+                }
+                else if (HasDeviceVariableAttribute(unit.Model, field))
+                {
+                    RegisterDeviceVariable(unit.Model, field);
+                }
+                break;
         }
     }
 
@@ -2688,18 +2895,6 @@ internal sealed partial class CudaEmissionPlan
     }
 
     // Device code finds the other methods of a nested type by their calls. Nothing calls a kernel.
-    private void RegisterUncalledKernels(
-        SemanticModel model,
-        MemberDeclarationSyntax member,
-        List<CudaFunctionPlan> functions)
-    {
-        if (member is TypeDeclarationSyntax type)
-            RegisterNestedTypeKernels(model, type, functions);
-
-        // A local function is no kernel of its own: CUDA has no kernel inside a function.
-        ScanMemberForLocalKernels(model, member);
-    }
-
     private void RegisterNestedTypeKernels(
         SemanticModel model,
         TypeDeclarationSyntax type,
@@ -2723,12 +2918,32 @@ internal sealed partial class CudaEmissionPlan
         }
     }
 
+    // A local function is no kernel of its own: CUDA has no kernel inside a function.
     private void ScanMemberForLocalKernels(SemanticModel model, MemberDeclarationSyntax member)
+    {
+        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates = null;
+        CollectMemberLocalKernelCandidates(member, memberIndex: 0, ref candidates);
+        if (candidates is null)
+            return;
+        foreach (ref readonly var candidate in CollectionsMarshal.AsSpan(candidates))
+            ReportLocalKernelIfGlobal(model, candidate.Local);
+    }
+
+    private static void CollectMemberLocalKernelCandidates(
+        MemberDeclarationSyntax member,
+        int memberIndex,
+        ref List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates)
     {
         switch (member)
         {
+            case MethodDeclarationSyntax method:
+                if (method.Body is { } methodBody)
+                    CollectStatementLocalKernelCandidates(methodBody, memberIndex, ref candidates);
+                else if (method.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax methodAnon)
+                    CollectAnonymousFunctionLocalKernelCandidates(methodAnon, memberIndex, ref candidates);
+                break;
             case BaseFieldDeclarationSyntax field:
-                ScanVariableDeclarationForLocalKernels(model, field.Declaration);
+                CollectVariableDeclarationLocalKernelCandidates(field.Declaration, memberIndex, ref candidates);
                 break;
             case ConstructorDeclarationSyntax constructor:
                 if (constructor.Initializer is { } constructorInitializer)
@@ -2736,190 +2951,233 @@ internal sealed partial class CudaEmissionPlan
                     foreach (var argument in constructorInitializer.ArgumentList.Arguments)
                     {
                         if (argument.Expression is AnonymousFunctionExpressionSyntax initAnon)
-                            ScanAnonymousFunctionForLocalKernels(model, initAnon);
+                            CollectAnonymousFunctionLocalKernelCandidates(initAnon, memberIndex, ref candidates);
                     }
                 }
                 if (constructor.Body is { } constructorBody)
-                    ScanStatementForLocalKernels(model, constructorBody);
+                    CollectStatementLocalKernelCandidates(constructorBody, memberIndex, ref candidates);
                 else if (constructor.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax constructorAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, constructorAnon);
+                    CollectAnonymousFunctionLocalKernelCandidates(constructorAnon, memberIndex, ref candidates);
                 break;
-            case BaseMethodDeclarationSyntax method:
-                if (method.Body is { } methodBody)
-                    ScanStatementForLocalKernels(model, methodBody);
-                else if (method.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax methodAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, methodAnon);
+            case BaseMethodDeclarationSyntax baseMethod:
+                if (baseMethod.Body is { } baseMethodBody)
+                    CollectStatementLocalKernelCandidates(baseMethodBody, memberIndex, ref candidates);
+                else if (baseMethod.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax baseMethodAnon)
+                    CollectAnonymousFunctionLocalKernelCandidates(baseMethodAnon, memberIndex, ref candidates);
                 break;
             case TypeDeclarationSyntax nestedType:
                 foreach (var nestedMember in nestedType.Members)
-                    ScanMemberForLocalKernels(model, nestedMember);
+                    CollectMemberLocalKernelCandidates(nestedMember, memberIndex, ref candidates);
                 break;
             case BasePropertyDeclarationSyntax property:
-                ScanPropertyForLocalKernels(model, property);
+                CollectPropertyLocalKernelCandidates(property, memberIndex, ref candidates);
                 break;
             case EnumDeclarationSyntax or DelegateDeclarationSyntax:
                 break;
             default:
-                ScanFallbackLocalKernels(model, member);
+                CollectFallbackLocalKernelCandidates(member, memberIndex, ref candidates);
                 break;
         }
     }
 
-    private void ScanPropertyForLocalKernels(SemanticModel model, BasePropertyDeclarationSyntax property)
+    private static void CollectPropertyLocalKernelCandidates(
+        BasePropertyDeclarationSyntax property,
+        int memberIndex,
+        ref List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates)
     {
         if (property.AccessorList is { } accessorList)
         {
             foreach (var accessor in accessorList.Accessors)
             {
                 if (accessor.Body is { } accessorBody)
-                    ScanStatementForLocalKernels(model, accessorBody);
+                    CollectStatementLocalKernelCandidates(accessorBody, memberIndex, ref candidates);
                 else if (accessor.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax accessorAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, accessorAnon);
+                    CollectAnonymousFunctionLocalKernelCandidates(accessorAnon, memberIndex, ref candidates);
             }
         }
         if (property is PropertyDeclarationSyntax prop)
         {
             if (prop.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax propAnon)
-                ScanAnonymousFunctionForLocalKernels(model, propAnon);
+                CollectAnonymousFunctionLocalKernelCandidates(propAnon, memberIndex, ref candidates);
             if (prop.Initializer?.Value is AnonymousFunctionExpressionSyntax initAnon)
-                ScanAnonymousFunctionForLocalKernels(model, initAnon);
+                CollectAnonymousFunctionLocalKernelCandidates(initAnon, memberIndex, ref candidates);
         }
         else if (property is IndexerDeclarationSyntax indexer &&
             indexer.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax indexerAnon)
         {
-            ScanAnonymousFunctionForLocalKernels(model, indexerAnon);
+            CollectAnonymousFunctionLocalKernelCandidates(indexerAnon, memberIndex, ref candidates);
         }
     }
 
-    private void ScanVariableDeclarationForLocalKernels(
-        SemanticModel model,
-        VariableDeclarationSyntax? declaration)
+    private static void CollectVariableDeclarationLocalKernelCandidates(
+        VariableDeclarationSyntax? declaration,
+        int memberIndex,
+        ref List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates)
     {
         if (declaration is null)
             return;
         foreach (var variable in declaration.Variables)
         {
             if (variable.Initializer?.Value is AnonymousFunctionExpressionSyntax anon)
-                ScanAnonymousFunctionForLocalKernels(model, anon);
+                CollectAnonymousFunctionLocalKernelCandidates(anon, memberIndex, ref candidates);
         }
     }
 
-    private void ScanAnonymousFunctionForLocalKernels(
-        SemanticModel model,
-        AnonymousFunctionExpressionSyntax anonymous)
+    private static void CollectAnonymousFunctionLocalKernelCandidates(
+        AnonymousFunctionExpressionSyntax anonymous,
+        int memberIndex,
+        ref List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates)
     {
         if (anonymous.Body is BlockSyntax block)
-            ScanStatementForLocalKernels(model, block);
+            CollectStatementLocalKernelCandidates(block, memberIndex, ref candidates);
         else if (anonymous.Body is AnonymousFunctionExpressionSyntax nested)
-            ScanAnonymousFunctionForLocalKernels(model, nested);
+            CollectAnonymousFunctionLocalKernelCandidates(nested, memberIndex, ref candidates);
     }
 
-    private void ScanStatementForLocalKernels(SemanticModel model, StatementSyntax statement)
+    private static void CollectStatementLocalKernelCandidates(
+        StatementSyntax statement,
+        int memberIndex,
+        ref List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates)
     {
-        switch (statement)
+        switch (statement.Kind())
         {
-            case BlockSyntax block:
-                foreach (var child in block.Statements)
-                    ScanStatementForLocalKernels(model, child);
+            case SyntaxKind.Block:
+                foreach (var child in ((BlockSyntax)statement).Statements)
+                    CollectStatementLocalKernelCandidates(child, memberIndex, ref candidates);
                 break;
-            case LocalFunctionStatementSyntax local:
-                ReportLocalKernelIfGlobal(model, local);
-                if (local.Body is { } localBody)
-                    ScanStatementForLocalKernels(model, localBody);
-                else if (local.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax localAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, localAnon);
+            case SyntaxKind.LocalDeclarationStatement:
+                CollectVariableDeclarationLocalKernelCandidates(
+                    ((LocalDeclarationStatementSyntax)statement).Declaration,
+                    memberIndex,
+                    ref candidates);
                 break;
-            case LocalDeclarationStatementSyntax localDecl:
-                ScanVariableDeclarationForLocalKernels(model, localDecl.Declaration);
+            case SyntaxKind.ExpressionStatement:
+                if (((ExpressionStatementSyntax)statement).Expression is AnonymousFunctionExpressionSyntax exprAnon)
+                    CollectAnonymousFunctionLocalKernelCandidates(exprAnon, memberIndex, ref candidates);
                 break;
-            case ExpressionStatementSyntax exprStmt:
-                if (exprStmt.Expression is AnonymousFunctionExpressionSyntax exprAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, exprAnon);
+            case SyntaxKind.ReturnStatement:
+                if (((ReturnStatementSyntax)statement).Expression is AnonymousFunctionExpressionSyntax returnAnon)
+                    CollectAnonymousFunctionLocalKernelCandidates(returnAnon, memberIndex, ref candidates);
                 break;
-            case ReturnStatementSyntax returnStmt:
-                if (returnStmt.Expression is AnonymousFunctionExpressionSyntax returnAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, returnAnon);
-                break;
-            case IfStatementSyntax ifStmt:
-                ScanStatementForLocalKernels(model, ifStmt.Statement);
+            case SyntaxKind.IfStatement:
+                var ifStmt = (IfStatementSyntax)statement;
+                CollectStatementLocalKernelCandidates(ifStmt.Statement, memberIndex, ref candidates);
                 if (ifStmt.Else is { } elseClause)
-                    ScanStatementForLocalKernels(model, elseClause.Statement);
+                    CollectStatementLocalKernelCandidates(elseClause.Statement, memberIndex, ref candidates);
                 break;
-            case ForStatementSyntax forStmt:
-                ScanVariableDeclarationForLocalKernels(model, forStmt.Declaration);
-                ScanStatementForLocalKernels(model, forStmt.Statement);
+            case SyntaxKind.ForStatement:
+                var forStmt = (ForStatementSyntax)statement;
+                CollectVariableDeclarationLocalKernelCandidates(forStmt.Declaration, memberIndex, ref candidates);
+                CollectStatementLocalKernelCandidates(forStmt.Statement, memberIndex, ref candidates);
                 break;
-            case CommonForEachStatementSyntax forEachStmt:
-                ScanStatementForLocalKernels(model, forEachStmt.Statement);
+            case SyntaxKind.ForEachStatement:
+            case SyntaxKind.ForEachVariableStatement:
+                CollectStatementLocalKernelCandidates(
+                    ((CommonForEachStatementSyntax)statement).Statement,
+                    memberIndex,
+                    ref candidates);
                 break;
-            case WhileStatementSyntax whileStmt:
-                ScanStatementForLocalKernels(model, whileStmt.Statement);
+            case SyntaxKind.WhileStatement:
+                CollectStatementLocalKernelCandidates(
+                    ((WhileStatementSyntax)statement).Statement,
+                    memberIndex,
+                    ref candidates);
                 break;
-            case DoStatementSyntax doStmt:
-                ScanStatementForLocalKernels(model, doStmt.Statement);
+            case SyntaxKind.DoStatement:
+                CollectStatementLocalKernelCandidates(
+                    ((DoStatementSyntax)statement).Statement,
+                    memberIndex,
+                    ref candidates);
+                break;
+            case SyntaxKind.LocalFunctionStatement:
+                var local = (LocalFunctionStatementSyntax)statement;
+                if (local.AttributeLists.Count > 0)
+                    (candidates ??= []).Add((memberIndex, local));
+                if (local.Body is { } localBody)
+                    CollectStatementLocalKernelCandidates(localBody, memberIndex, ref candidates);
+                else if (local.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax localAnon)
+                    CollectAnonymousFunctionLocalKernelCandidates(localAnon, memberIndex, ref candidates);
+                break;
+            case SyntaxKind.BreakStatement:
+            case SyntaxKind.ContinueStatement:
+            case SyntaxKind.EmptyStatement:
+            case SyntaxKind.GotoStatement:
+            case SyntaxKind.GotoCaseStatement:
+            case SyntaxKind.GotoDefaultStatement:
                 break;
             default:
-                ScanSecondaryStatementForLocalKernels(model, statement);
+                CollectSecondaryStatementLocalKernelCandidates(statement, memberIndex, ref candidates);
                 break;
         }
     }
 
-    private void ScanSecondaryStatementForLocalKernels(SemanticModel model, StatementSyntax statement)
+    private static void CollectSecondaryStatementLocalKernelCandidates(
+        StatementSyntax statement,
+        int memberIndex,
+        ref List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates)
     {
-        switch (statement)
+        switch (statement.Kind())
         {
-            case SwitchStatementSyntax switchStmt:
-                foreach (var section in switchStmt.Sections)
+            case SyntaxKind.SwitchStatement:
+                foreach (var section in ((SwitchStatementSyntax)statement).Sections)
                 {
                     foreach (var sectionStatement in section.Statements)
-                        ScanStatementForLocalKernels(model, sectionStatement);
+                        CollectStatementLocalKernelCandidates(sectionStatement, memberIndex, ref candidates);
                 }
                 break;
-            case TryStatementSyntax tryStmt:
-                ScanStatementForLocalKernels(model, tryStmt.Block);
+            case SyntaxKind.TryStatement:
+                var tryStmt = (TryStatementSyntax)statement;
+                CollectStatementLocalKernelCandidates(tryStmt.Block, memberIndex, ref candidates);
                 foreach (var catchClause in tryStmt.Catches)
-                    ScanStatementForLocalKernels(model, catchClause.Block);
+                    CollectStatementLocalKernelCandidates(catchClause.Block, memberIndex, ref candidates);
                 if (tryStmt.Finally is { } finallyClause)
-                    ScanStatementForLocalKernels(model, finallyClause.Block);
+                    CollectStatementLocalKernelCandidates(finallyClause.Block, memberIndex, ref candidates);
                 break;
-            case UsingStatementSyntax usingStmt:
-                ScanVariableDeclarationForLocalKernels(model, usingStmt.Declaration);
-                ScanStatementForLocalKernels(model, usingStmt.Statement);
+            case SyntaxKind.UsingStatement:
+                var usingStmt = (UsingStatementSyntax)statement;
+                CollectVariableDeclarationLocalKernelCandidates(usingStmt.Declaration, memberIndex, ref candidates);
+                CollectStatementLocalKernelCandidates(usingStmt.Statement, memberIndex, ref candidates);
                 break;
-            case FixedStatementSyntax fixedStmt:
-                ScanVariableDeclarationForLocalKernels(model, fixedStmt.Declaration);
-                ScanStatementForLocalKernels(model, fixedStmt.Statement);
+            case SyntaxKind.FixedStatement:
+                var fixedStmt = (FixedStatementSyntax)statement;
+                CollectVariableDeclarationLocalKernelCandidates(fixedStmt.Declaration, memberIndex, ref candidates);
+                CollectStatementLocalKernelCandidates(fixedStmt.Statement, memberIndex, ref candidates);
                 break;
-            case LockStatementSyntax lockStmt:
-                ScanStatementForLocalKernels(model, lockStmt.Statement);
+            case SyntaxKind.LockStatement:
+                CollectStatementLocalKernelCandidates(((LockStatementSyntax)statement).Statement, memberIndex, ref candidates);
                 break;
-            case CheckedStatementSyntax checkedStmt:
-                ScanStatementForLocalKernels(model, checkedStmt.Block);
+            case SyntaxKind.CheckedStatement:
+            case SyntaxKind.UncheckedStatement:
+                CollectStatementLocalKernelCandidates(((CheckedStatementSyntax)statement).Block, memberIndex, ref candidates);
                 break;
-            case UnsafeStatementSyntax unsafeStmt:
-                ScanStatementForLocalKernels(model, unsafeStmt.Block);
+            case SyntaxKind.UnsafeStatement:
+                CollectStatementLocalKernelCandidates(((UnsafeStatementSyntax)statement).Block, memberIndex, ref candidates);
                 break;
-            case LabeledStatementSyntax labeledStmt:
-                ScanStatementForLocalKernels(model, labeledStmt.Statement);
+            case SyntaxKind.LabeledStatement:
+                CollectStatementLocalKernelCandidates(((LabeledStatementSyntax)statement).Statement, memberIndex, ref candidates);
                 break;
-            case YieldStatementSyntax yieldStmt:
-                if (yieldStmt.Expression is AnonymousFunctionExpressionSyntax yieldAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, yieldAnon);
+            case SyntaxKind.YieldReturnStatement:
+                if (((YieldStatementSyntax)statement).Expression is AnonymousFunctionExpressionSyntax yieldAnon)
+                    CollectAnonymousFunctionLocalKernelCandidates(yieldAnon, memberIndex, ref candidates);
                 break;
-            case ThrowStatementSyntax throwStmt:
-                if (throwStmt.Expression is AnonymousFunctionExpressionSyntax throwAnon)
-                    ScanAnonymousFunctionForLocalKernels(model, throwAnon);
+            case SyntaxKind.ThrowStatement:
+                if (((ThrowStatementSyntax)statement).Expression is AnonymousFunctionExpressionSyntax throwAnon)
+                    CollectAnonymousFunctionLocalKernelCandidates(throwAnon, memberIndex, ref candidates);
                 break;
         }
     }
 
-    private void ScanFallbackLocalKernels(SemanticModel model, MemberDeclarationSyntax member)
+    private static void CollectFallbackLocalKernelCandidates(
+        MemberDeclarationSyntax member,
+        int memberIndex,
+        ref List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates)
     {
         foreach (var local in member
                      .DescendantNodes(static node => node is not ExpressionSyntax || node is AnonymousFunctionExpressionSyntax)
                      .OfType<LocalFunctionStatementSyntax>())
         {
-            ReportLocalKernelIfGlobal(model, local);
+            if (local.AttributeLists.Count > 0)
+                (candidates ??= []).Add((memberIndex, local));
         }
     }
 
@@ -2960,7 +3218,7 @@ internal sealed partial class CudaEmissionPlan
         var sourceName = symbol.IsGenericType
             ? CreateInferredTypeName(symbol)
             : syntax.Identifier.ValueText;
-        var name = RegisterIdentifier(symbol, sourceName, syntax.Identifier.GetLocation());
+        var name = RegisterIdentifier(symbol, sourceName, syntax.Identifier);
         var structure = new CudaStructPlan(
             syntax,
             symbol,
@@ -3137,8 +3395,7 @@ internal sealed partial class CudaEmissionPlan
         CudaFunctionSource syntax,
         List<CudaFunctionPlan> functions,
         bool isInferred,
-        IMethodSymbol? constructedSymbol = null,
-        bool registerBodyNow = false)
+        IMethodSymbol? constructedSymbol = null)
     {
         var definitionSymbol = model.GetDeclaredSymbol(syntax.Node) as IMethodSymbol ??
             constructedSymbol?.OriginalDefinition;
@@ -3163,10 +3420,9 @@ internal sealed partial class CudaEmissionPlan
         var name = isInferred || (symbol.IsGenericMethod && !external)
             ? CreateInferredFunctionName(symbol)
             : DeclaredFunctionName(symbol, namingAttribute, external);
-        var location = namingAttribute is null
-            ? syntax.Identifier.GetLocation()
-            : GetNameLocation(symbol, namingAttribute);
-        name = RegisterIdentifier(symbol, name, location);
+        name = namingAttribute is null
+            ? RegisterIdentifier(symbol, name, syntax.Identifier)
+            : RegisterIdentifier(symbol, name, GetNameLocation(symbol, namingAttribute));
         var externC = global is not null &&
             GetNamedBoolean(global, nameof(CudaGlobalAttribute.ExternC), true);
         var function = new CudaFunctionPlan(
@@ -3202,11 +3458,6 @@ internal sealed partial class CudaEmissionPlan
             hasClosureFunctions = true;
 
         RegisterFunctionParameterIdentifiers(syntax, symbol, definitionSymbol);
-        if (registerBodyNow)
-        {
-            WarmFunctionOperations(function);
-            RegisterFunctionBodyDeclarations(function);
-        }
     }
 
     private void RegisterFunctionParameterIdentifiers(
@@ -3225,11 +3476,11 @@ internal sealed partial class CudaEmissionPlan
         foreach (var parameter in symbol.Parameters)
         {
             var parameterSyntax = syntax.ParameterList.Parameters[parameter.Ordinal];
-            var rawName = parameterSyntax.Identifier.ValueText;
-            var parameterLocation = parameterSyntax.Identifier.GetLocation();
-            var parameterName = RegisterIdentifier(parameter, rawName, parameterLocation);
+            var identifier = parameterSyntax.Identifier;
+            var rawName = identifier.ValueText;
+            var parameterName = RegisterIdentifier(parameter, rawName, identifier);
             if (valueNames is not null)
-                RecordFunctionIdentifier(valueNames, parameter, rawName, parameterName, parameterLocation);
+                RecordFunctionIdentifier(valueNames, parameter, rawName, parameterName, identifier.GetLocation());
             identifierNames[definitionSymbol.Parameters[parameter.Ordinal]] = parameterName;
         }
     }
@@ -3318,14 +3569,17 @@ internal sealed partial class CudaEmissionPlan
             }
         }
 
-        RegisterDeferredBodyDeclarations(
-            function,
-            localDeclarations,
-            loops,
-            labels,
-            fixedArrayCandidates,
-            designations,
-            valueNames);
+        if (loops is not null || labels is not null || fixedArrayCandidates is not null || designations is not null)
+        {
+            RegisterDeferredBodyDeclarations(
+                function,
+                localDeclarations,
+                loops,
+                labels,
+                fixedArrayCandidates,
+                designations,
+                valueNames);
+        }
     }
 
     private Dictionary<string, (ISymbol Symbol, Location Location, bool Mangled)> CreateParameterValueNames(
@@ -3348,6 +3602,7 @@ internal sealed partial class CudaEmissionPlan
     }
 
     private static bool IsMangledIdentifier(string rawName, string emittedName) =>
+        !ReferenceEquals(rawName, emittedName) &&
         !string.Equals(rawName, emittedName, StringComparison.Ordinal) &&
         !string.Equals(emittedName, "csharp2cuda_invalid_identifier", StringComparison.Ordinal);
 
@@ -3414,15 +3669,16 @@ internal sealed partial class CudaEmissionPlan
 
         if (declarator.Syntax is VariableDeclaratorSyntax variable)
         {
-            var rawName = variable.Identifier.ValueText;
-            var variableLocation = variable.Identifier.GetLocation();
-            var emitted = RegisterIdentifier(local, rawName, variableLocation);
+            var identifier = variable.Identifier;
+            var rawName = identifier.ValueText;
+            var emitted = RegisterIdentifier(local, rawName, identifier);
             if (valueNames is null && IsMangledIdentifier(rawName, emitted))
                 valueNames = EnsureValueNames(function, localDeclarations, declarationIndex, null, 0, null, 0);
             if (valueNames is not null)
-                RecordFunctionIdentifier(valueNames, local, rawName, emitted, variableLocation);
+                RecordFunctionIdentifier(valueNames, local, rawName, emitted, identifier.GetLocation());
 
-            if (variable.Initializer?.Value is StackAllocArrayCreationExpressionSyntax or
+            if (local.Type.SpecialType == SpecialType.None &&
+                variable.Initializer?.Value is StackAllocArrayCreationExpressionSyntax or
                     ArrayCreationExpressionSyntax or
                     ImplicitArrayCreationExpressionSyntax or
                     CollectionExpressionSyntax &&
@@ -3684,7 +3940,7 @@ internal sealed partial class CudaEmissionPlan
         foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
         {
             if (property.Declaration is ParameterSyntax)
-                FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation());
+                FormatType(property.Symbol.Type, false, property.TypeSyntax);
         }
         foreach (var member in syntax.Members)
             ValidateStructMember(structure, member);
@@ -3819,7 +4075,7 @@ internal sealed partial class CudaEmissionPlan
             {
                 if (ValidateInlineArrayLength(symbol.Name, symbol.FixedSize, field.GetLocation()))
                 {
-                    FormatType(fixedPointer.PointedAtType, false, field.Declaration.Type.GetLocation());
+                    FormatType(fixedPointer.PointedAtType, false, field.Declaration.Type);
                     return symbol.FixedSize;
                 }
                 return 0;
@@ -3833,10 +4089,10 @@ internal sealed partial class CudaEmissionPlan
         if (structure.IsInlineArray && !symbol.IsStatic)
         {
             if (structure.InlineArrayLength > 0)
-                FormatType(symbol.Type, false, field.Declaration.Type.GetLocation());
+                FormatType(symbol.Type, false, field.Declaration.Type);
             return structure.InlineArrayLength;
         }
-        FormatType(symbol.Type, false, field.Declaration.Type.GetLocation());
+        FormatType(symbol.Type, false, field.Declaration.Type);
         return 0;
     }
 
@@ -3878,7 +4134,7 @@ internal sealed partial class CudaEmissionPlan
         }
         else
         {
-            RegisterIdentifier(symbol, variable.Identifier.ValueText, variable.Identifier.GetLocation());
+            RegisterIdentifier(symbol, variable.Identifier.ValueText, variable.Identifier);
         }
         identifierNames[definitionField] = GetIdentifier(symbol);
         var inlineArrayLength = ResolveStructFieldInlineArray(structure, field, symbol);
@@ -3933,9 +4189,9 @@ internal sealed partial class CudaEmissionPlan
         var name = RegisterIdentifier(
             symbol,
             property.Identifier.ValueText,
-            property.Identifier.GetLocation());
+            property.Identifier);
         identifierNames[definitionProperty] = name;
-        FormatType(symbol.Type, false, property.Type.GetLocation());
+        FormatType(symbol.Type, false, property.Type);
         var propertyPlan = new CudaPropertyPlan(property, property.Type, symbol);
         structure.Properties.Add(propertyPlan);
         propertyPlans[symbol] = propertyPlan;
@@ -4213,18 +4469,19 @@ internal sealed partial class CudaEmissionPlan
                 continue;
             if (structure.IsInlineArray && structure.InlineArrayLength == 0)
                 continue;
-            // A structure with auto-properties that stays on the device needs its packing too. Where its layout cannot be
-            // computed, that matters only if something depends on it: the kernel ABI, or a declared layout, Pack or Size.
-            var optional = HasStoredProperties(structure) &&
-                !IsKernelAbiType(structure.Symbol) &&
-                !DeclaresLayout(structure);
             if (engine.TryGetLayout(structure, out var layout, out var reason))
             {
                 structure.Layout = layout;
                 continue;
             }
-            if (optional)
+            // A structure with auto-properties that stays on the device needs its packing too. Where its layout cannot be
+            // computed, that matters only if something depends on it: the kernel ABI, or a declared layout, Pack or Size.
+            if (HasStoredProperties(structure) &&
+                !IsKernelAbiType(structure.Symbol) &&
+                !DeclaresLayout(structure))
+            {
                 continue;
+            }
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidStructureLayout,
                 structure.Syntax.Identifier.GetLocation(),
@@ -4376,10 +4633,11 @@ internal sealed partial class CudaEmissionPlan
             ReportUnsupportedSyntax(syntax.Node);
         }
 
-        FormatType(
-            function.IsConstructor ? function.Symbol.ContainingType : function.Symbol.ReturnType,
-            false,
-            syntax.ReturnType?.GetLocation() ?? syntax.Identifier.GetLocation());
+        var returnType = function.IsConstructor ? function.Symbol.ContainingType : function.Symbol.ReturnType;
+        if (syntax.ReturnType is { } returnTypeSyntax)
+            FormatType(returnType, false, returnTypeSyntax);
+        else
+            FormatType(returnType, false, syntax.Identifier);
         if ((function.Kind == CudaFunctionKind.Global || function.IsExternal) &&
             (ContainsDeviceInternalAbiType(function.Symbol.ReturnType) ||
              function.IsExternal && IsArrayViewType(function.Symbol.ReturnType)))
@@ -4415,8 +4673,11 @@ internal sealed partial class CudaEmissionPlan
                     ReferenceEquals(variable, declaration.Declaration.Variables[0]))
                 {
                     ValidateLocalDeclaration(declaration, declarator.Symbol.Type, function);
-                    if (fixedLocalArrays.TryGetValue(declaration, out var fixedArray))
+                    if (fixedLocalArrays.Count > 0 &&
+                        fixedLocalArrays.TryGetValue(declaration, out var fixedArray))
+                    {
                         ValidateFixedLocalArrayEscape(function, fixedArray);
+                    }
                 }
             }
         }
@@ -5585,14 +5846,58 @@ internal sealed partial class CudaEmissionPlan
         return false;
     }
 
+    private void InspectParameterAttributes(
+        ImmutableArray<AttributeData> attributes,
+        out bool readOnly,
+        out bool restrict,
+        out bool asmOperand,
+        out bool hasTemplateArgument)
+    {
+        readOnly = false;
+        restrict = false;
+        asmOperand = false;
+        hasTemplateArgument = false;
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeClass is not { Arity: 0, ContainingType: null } attrClass)
+                continue;
+            switch (attrClass.Name)
+            {
+                case "CudaReadOnlyAttribute" when !readOnly && symbols.IsAttributeType(attrClass, ReadOnlyAttributeName):
+                    readOnly = true;
+                    break;
+                case "CudaRestrictAttribute" when !restrict && symbols.IsAttributeType(attrClass, RestrictAttributeName):
+                    restrict = true;
+                    break;
+                case "CudaAsmOperandAttribute" when !asmOperand && symbols.IsAttributeType(attrClass, AsmOperandAttributeName):
+                    asmOperand = true;
+                    break;
+                case "CudaTemplateArgumentAttribute" when !hasTemplateArgument &&
+                    symbols.IsAttributeType(attrClass, FunctionsTemplateArgumentAttributeName):
+                    hasTemplateArgument = true;
+                    break;
+            }
+        }
+    }
+
     private void ValidateParameter(CudaFunctionPlan function, IParameterSymbol parameter)
     {
         var syntax = function.Syntax.ParameterList.Parameters[parameter.Ordinal];
-        var hasAttributes = !parameter.GetAttributes().IsEmpty;
-        var readOnly = hasAttributes && HasAttribute(parameter, ReadOnlyAttributeName);
-        var restrict = hasAttributes && HasAttribute(parameter, RestrictAttributeName);
+        var attributes = parameter.GetAttributes();
+        var readOnly = false;
+        var restrict = false;
+        var asmOperand = false;
+        var hasTemplateArgument = false;
+        if (!attributes.IsEmpty)
+        {
+            InspectParameterAttributes(
+                attributes,
+                out readOnly,
+                out restrict,
+                out asmOperand,
+                out hasTemplateArgument);
+        }
         var gridConstant = IsGridConstantParameter(function, parameter);
-        var asmOperand = hasAttributes && HasAttribute(parameter, AsmOperandAttributeName);
         if (readOnly)
             usesReadOnly = true;
         if (!HasOnlyAttributes(syntax.AttributeLists, parameter, ParameterAllowedAttributes) ||
@@ -5656,10 +5961,10 @@ internal sealed partial class CudaEmissionPlan
             ReportUnsupportedSyntax(syntax);
         }
 
-        if (hasAttributes && HasAttribute(parameter, FunctionsTemplateArgumentAttributeName))
+        if (hasTemplateArgument)
             ValidateTemplateArgumentParameter(function, parameter, syntax);
 
-        FormatType(parameter.Type, readOnly, syntax.Type?.GetLocation() ?? syntax.GetLocation());
+        FormatType(parameter.Type, readOnly, (SyntaxNode?)syntax.Type ?? syntax);
     }
 
     private bool ContainsDeviceInternalAbiType(
@@ -5715,7 +6020,7 @@ internal sealed partial class CudaEmissionPlan
             ReportUnsupportedSyntax(declaration);
         }
 
-        if (fixedLocalArrays.ContainsKey(declaration))
+        if (fixedLocalArrays.Count > 0 && fixedLocalArrays.ContainsKey(declaration))
             return;
 
         if (type.IsReferenceType && !IsArrayViewType(type) && !CudaFunctionsMetadata.IsFunctionsClassType(type))
@@ -5758,7 +6063,7 @@ internal sealed partial class CudaEmissionPlan
                 name));
             return;
         }
-        FormatType(type, false, declaration.Declaration.Type.GetLocation());
+        FormatType(type, false, declaration.Declaration.Type);
     }
 
     private static bool IsDirectTemplateConstructorLocal(
@@ -5778,8 +6083,11 @@ internal sealed partial class CudaEmissionPlan
 
     private void AddParameterNames(Dictionary<string, Location> names)
     {
-        foreach (var parameter in Parameters.Where(static parameter => parameter.IsArray))
-            AddGlobalName(names, parameter.CudaName, parameter.Variable.Identifier.GetLocation());
+        foreach (var parameter in Parameters)
+        {
+            if (parameter.IsArray)
+                AddGlobalName(names, parameter.CudaName, parameter.Variable.Identifier.GetLocation());
+        }
     }
 
     private void AddGlobalName(Dictionary<string, Location> names, string name, Location location)
@@ -5788,6 +6096,22 @@ internal sealed partial class CudaEmissionPlan
             names.Add(name, location);
         else
             ReportCollision(name, location, first);
+    }
+
+    private static void SortCollidingIndices(List<int> collidingList, List<CudaFunctionPlan> functions)
+    {
+        collidingList.Sort((left, right) =>
+        {
+            var leftLocation = functions[left].Symbol.Locations[0];
+            var rightLocation = functions[right].Symbol.Locations[0];
+            var cmp = string.CompareOrdinal(
+                leftLocation.SourceTree?.FilePath,
+                rightLocation.SourceTree?.FilePath);
+            if (cmp != 0)
+                return cmp;
+            cmp = leftLocation.SourceSpan.Start.CompareTo(rightLocation.SourceSpan.Start);
+            return cmp != 0 ? cmp : left.CompareTo(right);
+        });
     }
 
     // C# keeps local functions of different methods apart, and overloads that C++ sees as one signature; CUDA C++ does
@@ -5804,7 +6128,7 @@ internal sealed partial class CudaEmissionPlan
         {
             var signature = GetSignatureKey(functions[index]);
             signatures[index] = signature;
-            signatureCounts[signature] = signatureCounts.GetValueOrDefault(signature) + 1;
+            CollectionsMarshal.GetValueRefOrAddDefault(signatureCounts, signature, out _)++;
         }
 
         var declared = new HashSet<string>(structures.Count + constants.Count, StringComparer.Ordinal);
@@ -5827,15 +6151,13 @@ internal sealed partial class CudaEmissionPlan
         if (collidingList is null)
             return;
 
-        var colliding = collidingList
-            .OrderBy(index => functions[index].Symbol.Locations[0].SourceTree?.FilePath, StringComparer.Ordinal)
-            .ThenBy(index => functions[index].Symbol.Locations[0].SourceSpan.Start)
-            .ToArray();
+        if (collidingList.Count > 1)
+            SortCollidingIndices(collidingList, functions);
 
         var taken = new HashSet<string>(declared, StringComparer.Ordinal);
         foreach (ref readonly var function in CollectionsMarshal.AsSpan(functions))
             taken.Add(function.EmittedName);
-        foreach (var index in colliding)
+        foreach (ref readonly var index in CollectionsMarshal.AsSpan(collidingList))
         {
             var function = functions[index];
             var qualified = function.EmittedName;
@@ -5846,7 +6168,7 @@ internal sealed partial class CudaEmissionPlan
                 name = $"{qualified}_{number.ToString(CultureInfo.InvariantCulture)}";
             var renamed = function with
             {
-                EmittedName = RegisterIdentifier(function.Symbol, name, function.Syntax.Identifier.GetLocation())
+                EmittedName = RegisterIdentifier(function.Symbol, name, function.Syntax.Identifier)
             };
             functions[index] = renamed;
             functionPlans[function.Symbol] = renamed;
@@ -5860,50 +6182,28 @@ internal sealed partial class CudaEmissionPlan
     private void ValidateGlobalCollisions()
     {
         ValidateSpecializationOptions();
-        var names = new Dictionary<string, Location>(StringComparer.Ordinal);
+        var names = new Dictionary<string, Location>(
+            ConstantArrays.Length + Structs.Length,
+            StringComparer.Ordinal);
         foreach (var constant in ConstantArrays)
-        {
-            if (!names.TryGetValue(constant.EmittedName, out var first))
-                names.Add(constant.EmittedName, constant.Variable.Identifier.GetLocation());
-            else
-                ReportCollision(constant.EmittedName, constant.Variable.Identifier.GetLocation(), first);
-        }
+            AddGlobalName(names, constant.EmittedName, constant.Variable.Identifier.GetLocation());
         AddParameterNames(names);
         foreach (var structure in Structs)
-        {
-            if (!names.TryGetValue(structure.EmittedName, out var first))
-                names.Add(structure.EmittedName, structure.Syntax.Identifier.GetLocation());
-            else
-                ReportCollision(structure.EmittedName, structure.Syntax.Identifier.GetLocation(), first);
-        }
+            AddGlobalName(names, structure.EmittedName, structure.Syntax.Identifier.GetLocation());
 
-        var signatures = new Dictionary<string, CudaFunctionPlan>(StringComparer.Ordinal);
+        var byName = new Dictionary<string, CudaFunctionPlan>(Functions.Length, StringComparer.Ordinal);
+        HashSet<string>? expandedNames = null;
+        Dictionary<string, CudaFunctionPlan>? signatures = null;
         var externCNames = new Dictionary<string, Location>(StringComparer.Ordinal);
-        var boundExternals = new HashSet<CudaFunctionPlan>(ReferenceEqualityComparer.Instance);
+        HashSet<CudaFunctionPlan>? boundExternals = null;
         foreach (var function in Functions)
         {
-            var signature = GetSignatureKey(function);
-            if (!signatures.TryGetValue(signature, out var prior))
-            {
-                signatures.Add(signature, function);
-            }
-            else if (IsPlainExternal(function) || IsPlainExternal(prior))
-            {
-                // A stub binds to an identical definition (or to an identical earlier stub).
-                var stub = IsPlainExternal(function) ? function : prior;
-                var other = ReferenceEquals(stub, function) ? prior : function;
-                if (string.Equals(FormatReturnType(stub), FormatReturnType(other), StringComparison.Ordinal))
-                    boundExternals.Add(stub);
-                else
-                    ReportExternalMismatch(stub, other);
-            }
-            else
-            {
-                ReportCollision(
-                    signature,
-                    function.Syntax.Identifier.GetLocation(),
-                    prior.Syntax.Identifier.GetLocation());
-            }
+            ValidateGlobalFunctionCollision(
+                function,
+                byName,
+                ref expandedNames,
+                ref signatures,
+                ref boundExternals);
 
             if (function.Kind == CudaFunctionKind.Global && function.ExternC &&
                 !externCNames.TryAdd(function.EmittedName, function.Syntax.Identifier.GetLocation()))
@@ -5917,38 +6217,112 @@ internal sealed partial class CudaEmissionPlan
 
         ValidateExternalDeclarationGroups();
 
-        if (boundExternals.Count > 0)
+        if (boundExternals is { Count: > 0 })
             boundStubs = boundExternals;
+    }
+
+    private void ValidateGlobalFunctionCollision(
+        CudaFunctionPlan function,
+        Dictionary<string, CudaFunctionPlan> byName,
+        ref HashSet<string>? expandedNames,
+        ref Dictionary<string, CudaFunctionPlan>? signatures,
+        ref HashSet<CudaFunctionPlan>? boundExternals)
+    {
+        if (!byName.TryGetValue(function.EmittedName, out var firstWithName))
+        {
+            byName.Add(function.EmittedName, function);
+            return;
+        }
+
+        expandedNames ??= new HashSet<string>(StringComparer.Ordinal);
+        signatures ??= new Dictionary<string, CudaFunctionPlan>(StringComparer.Ordinal);
+        if (expandedNames.Add(function.EmittedName))
+            signatures.Add(GetSignatureKey(firstWithName), firstWithName);
+
+        var signature = GetSignatureKey(function);
+        if (!signatures.TryGetValue(signature, out var prior))
+        {
+            signatures.Add(signature, function);
+            return;
+        }
+
+        if (IsPlainExternal(function) || IsPlainExternal(prior))
+        {
+            // A stub binds to an identical definition (or to an identical earlier stub).
+            var stub = IsPlainExternal(function) ? function : prior;
+            var other = ReferenceEquals(stub, function) ? prior : function;
+            if (string.Equals(FormatReturnType(stub), FormatReturnType(other), StringComparison.Ordinal))
+                (boundExternals ??= new HashSet<CudaFunctionPlan>(ReferenceEqualityComparer.Instance)).Add(stub);
+            else
+                ReportExternalMismatch(stub, other);
+            return;
+        }
+
+        ReportCollision(
+            signature,
+            function.Syntax.Identifier.GetLocation(),
+            prior.Syntax.Identifier.GetLocation());
     }
 
     private void ValidateExternalDeclarationGroups()
     {
         if (!hasPlainExternalFunctions)
             return;
-        var groups = Functions.GroupBy(static function => function.EmittedName, StringComparer.Ordinal).ToArray();
-        // The same name with different parameters is never a legitimate stub of a definition.
-        foreach (var group in groups)
+        var groups = new Dictionary<string, List<CudaFunctionPlan>>(StringComparer.Ordinal);
+        foreach (var function in Functions)
         {
-            var definition = group.FirstOrDefault(static function => !function.IsExternal);
+            if (!groups.TryGetValue(function.EmittedName, out var list))
+            {
+                list = [];
+                groups.Add(function.EmittedName, list);
+            }
+            list.Add(function);
+        }
+
+        // The same name with different parameters is never a legitimate stub of a definition.
+        foreach (var group in groups.Values)
+        {
+            CudaFunctionPlan? definition = null;
+            foreach (ref readonly var item in CollectionsMarshal.AsSpan(group))
+            {
+                if (!item.IsExternal)
+                {
+                    definition = item;
+                    break;
+                }
+            }
             if (definition is null)
                 continue;
-            foreach (var stub in group.Where(IsPlainExternal))
+            foreach (ref readonly var stub in CollectionsMarshal.AsSpan(group))
             {
-                if (!HasParameterKey(stub, definition))
+                if (IsPlainExternal(stub) && !HasParameterKey(stub, definition))
                     ReportExternalMismatch(stub, definition);
             }
         }
 
-        foreach (var group in groups)
+        foreach (var group in groups.Values)
         {
             // Plain externals of one name with no definition must still agree with each other.
-            if (group.Any(static function => !function.IsExternal))
-                continue;
-            var stubs = group.Where(IsPlainExternal).ToArray();
-            foreach (var stub in stubs.Skip(1))
+            var hasDefinition = false;
+            CudaFunctionPlan? firstStub = null;
+            foreach (ref readonly var item in CollectionsMarshal.AsSpan(group))
             {
-                if (!HasParameterKey(stub, stubs[0]))
-                    ReportExternalMismatch(stub, stubs[0]);
+                if (!item.IsExternal)
+                {
+                    hasDefinition = true;
+                    break;
+                }
+            }
+            if (hasDefinition)
+                continue;
+            foreach (ref readonly var item in CollectionsMarshal.AsSpan(group))
+            {
+                if (!IsPlainExternal(item))
+                    continue;
+                if (firstStub is null)
+                    firstStub = item;
+                else if (!HasParameterKey(item, firstStub))
+                    ReportExternalMismatch(item, firstStub);
             }
         }
     }
@@ -5964,10 +6338,16 @@ internal sealed partial class CudaEmissionPlan
             return $"{function.EmittedName}({FormatParameterType(function, 0)})";
         if (parameterCount == 2)
             return $"{function.EmittedName}({FormatParameterType(function, 0)},{FormatParameterType(function, 1)})";
-        var types = new string[parameterCount];
+        var builder = new StringBuilder(function.EmittedName.Length + parameterCount * 8 + 2);
+        builder.Append(function.EmittedName).Append('(');
         for (var index = 0; index < parameterCount; index++)
-            types[index] = FormatParameterType(function, index);
-        return $"{function.EmittedName}({string.Join(",", types)})";
+        {
+            if (index > 0)
+                builder.Append(',');
+            builder.Append(FormatParameterType(function, index));
+        }
+        builder.Append(')');
+        return builder.ToString();
     }
 
     private static bool IsPlainExternal(CudaFunctionPlan function) =>
@@ -5991,11 +6371,13 @@ internal sealed partial class CudaEmissionPlan
         return true;
     }
 
-    private string FormatReturnType(CudaFunctionPlan function) =>
-        FormatType(
-            function.IsConstructor ? function.Symbol.ContainingType : function.Symbol.ReturnType,
-            false,
-            function.Syntax.ReturnType?.GetLocation() ?? function.Syntax.Identifier.GetLocation());
+    private string FormatReturnType(CudaFunctionPlan function)
+    {
+        var returnType = function.IsConstructor ? function.Symbol.ContainingType : function.Symbol.ReturnType;
+        return function.Syntax.ReturnType is { } returnTypeSyntax
+            ? FormatType(returnType, false, returnTypeSyntax)
+            : FormatType(returnType, false, function.Syntax.Identifier);
+    }
 
     private void ReportExternalMismatch(CudaFunctionPlan stub, CudaFunctionPlan other) =>
         diagnostics.Add(Diagnostic.Create(
@@ -6021,111 +6403,231 @@ internal sealed partial class CudaEmissionPlan
         if (!hasDuplicate)
             return;
 
-        var remapped = false;
-        foreach (var group in structures
-                     .GroupBy(static item => item.EmittedName, StringComparer.Ordinal)
-                     .Where(static group => group.Count() > 1)
-                     .ToArray())
+        var groups = new Dictionary<string, List<(CudaStructPlan Plan, int Index)>>(
+            seenNames.Count,
+            StringComparer.Ordinal);
+        for (var index = 0; index < structures.Count; index++)
         {
-            var members = group
-                .OrderBy(static item => item.Syntax.SyntaxTree.FilePath, StringComparer.Ordinal)
-                .ThenBy(static item => item.Syntax.SpanStart)
-                .ToArray();
-            var definitions = members.Where(static item => !item.IsExternal).ToArray();
-            var externals = members.Where(static item => item.IsExternal).ToArray();
-
-            if (definitions.Length == 0)
+            var structure = structures[index];
+            if (!groups.TryGetValue(structure.EmittedName, out var list))
             {
-                MergeExternalViews(structures, externals);
-                remapped = true;
-                continue;
+                list = [];
+                groups.Add(structure.EmittedName, list);
             }
-
-            // Definitions must be identical, layout included. Otherwise the group stays and collides.
-            var sameShape = definitions.Select(CreateStructShapeKey).Distinct(StringComparer.Ordinal).Count() == 1;
-            var sameLayout = definitions.Select(CreateStructLayoutKey).Distinct(StringComparer.Ordinal).Count() == 1;
-            if (!sameShape || !sameLayout)
-                continue;
-
-            var canonical = definitions[0];
-            foreach (var duplicate in definitions.Skip(1))
-            {
-                structures.Remove(duplicate);
-                RemapStructPlan(duplicate.Symbol, canonical);
-                remapped = true;
-            }
-
-            // An external declaration is a partial view: each of its members must exist in the definition.
-            var defined = GetStructMemberKeys(canonical).ToHashSet(StringComparer.Ordinal);
-            // A view may spell an inline array field "T* name": element access works on both.
-            foreach (var field in canonical.Fields.Where(static field =>
-                         !field.Symbol.IsStatic && field.InlineArrayLength > 0))
-            {
-                defined.Add(GetIdentifier(field.Symbol) + "=" +
-                    FormatType(field.ElementType, false, field.Declaration.GetLocation()) + "*/0");
-            }
-            foreach (var view in externals)
-            {
-                if (!GetStructMemberKeys(view).All(defined.Contains))
-                {
-                    ReportCollision(
-                        canonical.EmittedName,
-                        canonical.Syntax.Identifier.GetLocation(),
-                        view.Syntax.Identifier.GetLocation());
-                }
-                structures.Remove(view);
-                RemapStructPlan(view.Symbol, canonical);
-                remapped = true;
-            }
+            list.Add((structure, index));
         }
+
+        var remapped = false;
+        HashSet<CudaStructPlan>? removed = null;
+        foreach (var group in groups.Values)
+        {
+            if (group.Count <= 1)
+                continue;
+            remapped |= MergeDuplicateStructGroup(group, ref removed);
+        }
+        if (removed is not null)
+            RemoveMergedStructs(structures, removed);
         if (remapped)
+        {
+            formattedTypes.Clear();
             BuildKernelAbiTypes();
+        }
     }
 
-    private void MergeExternalViews(List<CudaStructPlan> structures, CudaStructPlan[] views)
+    private bool MergeDuplicateStructGroup(
+        List<(CudaStructPlan Plan, int Index)> members,
+        ref HashSet<CudaStructPlan>? removed)
+    {
+        members.Sort(static (left, right) =>
+        {
+            var cmp = string.CompareOrdinal(
+                left.Plan.Syntax.SyntaxTree.FilePath,
+                right.Plan.Syntax.SyntaxTree.FilePath);
+            if (cmp != 0)
+                return cmp;
+            cmp = left.Plan.Syntax.SpanStart.CompareTo(right.Plan.Syntax.SpanStart);
+            return cmp != 0 ? cmp : left.Index.CompareTo(right.Index);
+        });
+
+        List<CudaStructPlan>? definitions = null;
+        List<CudaStructPlan>? externals = null;
+        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(members))
+        {
+            if (entry.Plan.IsExternal)
+                (externals ??= []).Add(entry.Plan);
+            else
+                (definitions ??= []).Add(entry.Plan);
+        }
+
+        if (definitions is null)
+        {
+            MergeExternalViews(externals!, ref removed);
+            return true;
+        }
+
+        // Definitions must be identical, layout included. Otherwise the group stays and collides.
+        if (!HaveMatchingStructDefinitions(definitions))
+            return false;
+
+        var remapped = false;
+        var canonical = definitions[0];
+        for (var index = 1; index < definitions.Count; index++)
+        {
+            var duplicate = definitions[index];
+            (removed ??= new HashSet<CudaStructPlan>(ReferenceEqualityComparer.Instance)).Add(duplicate);
+            RemapStructPlan(duplicate.Symbol, canonical);
+            remapped = true;
+        }
+
+        if (externals is null)
+            return remapped;
+
+        // An external declaration is a partial view: each of its members must exist in the definition.
+        var defined = BuildCanonicalMemberKeys(canonical);
+        foreach (ref readonly var view in CollectionsMarshal.AsSpan(externals))
+        {
+            if (!AreAllStructMemberKeysDefined(view, defined))
+            {
+                ReportCollision(
+                    canonical.EmittedName,
+                    canonical.Syntax.Identifier.GetLocation(),
+                    view.Syntax.Identifier.GetLocation());
+            }
+            (removed ??= new HashSet<CudaStructPlan>(ReferenceEqualityComparer.Instance)).Add(view);
+            RemapStructPlan(view.Symbol, canonical);
+            remapped = true;
+        }
+        return remapped;
+    }
+
+    private bool HaveMatchingStructDefinitions(List<CudaStructPlan> definitions)
+    {
+        if (definitions.Count <= 1)
+            return true;
+        var expectedShape = CreateStructShapeKey(definitions[0]);
+        for (var index = 1; index < definitions.Count; index++)
+        {
+            if (!string.Equals(CreateStructShapeKey(definitions[index]), expectedShape, StringComparison.Ordinal))
+                return false;
+        }
+        var expectedLayout = CreateStructLayoutKey(definitions[0]);
+        for (var index = 1; index < definitions.Count; index++)
+        {
+            if (!string.Equals(CreateStructLayoutKey(definitions[index]), expectedLayout, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
+    private HashSet<string> BuildCanonicalMemberKeys(CudaStructPlan canonical)
+    {
+        var defined = new HashSet<string>(
+            canonical.Fields.Count + canonical.Properties.Count,
+            StringComparer.Ordinal);
+        foreach (ref readonly var field in CollectionsMarshal.AsSpan(canonical.Fields))
+        {
+            if (field.Symbol.IsStatic)
+                continue;
+            var fieldIdentifier = GetIdentifier(field.Symbol);
+            var formattedElement = FormatType(field.ElementType, false, field.Declaration);
+            defined.Add($"{fieldIdentifier}={formattedElement}/{field.InlineArrayLength.ToString(CultureInfo.InvariantCulture)}");
+            // A view may spell an inline array field "T* name": element access works on both.
+            if (field.InlineArrayLength > 0)
+                defined.Add($"{fieldIdentifier}={formattedElement}*/0");
+        }
+        foreach (ref readonly var property in CollectionsMarshal.AsSpan(canonical.Properties))
+        {
+            defined.Add($"{GetIdentifier(property.Symbol)}=p:{FormatType(property.Symbol.Type, false, property.TypeSyntax)}");
+        }
+        return defined;
+    }
+
+    private bool AreAllStructMemberKeysDefined(CudaStructPlan view, HashSet<string> defined)
+    {
+        foreach (ref readonly var field in CollectionsMarshal.AsSpan(view.Fields))
+        {
+            if (field.Symbol.IsStatic)
+                continue;
+            var key = $"{GetIdentifier(field.Symbol)}={FormatType(field.ElementType, false, field.Declaration)}/{field.InlineArrayLength.ToString(CultureInfo.InvariantCulture)}";
+            if (!defined.Contains(key))
+                return false;
+        }
+        foreach (ref readonly var property in CollectionsMarshal.AsSpan(view.Properties))
+        {
+            var key = $"{GetIdentifier(property.Symbol)}=p:{FormatType(property.Symbol.Type, false, property.TypeSyntax)}";
+            if (!defined.Contains(key))
+                return false;
+        }
+        return true;
+    }
+
+    private static void RemoveMergedStructs(List<CudaStructPlan> structures, HashSet<CudaStructPlan> removed)
+    {
+        var writeIndex = 0;
+        for (var readIndex = 0; readIndex < structures.Count; readIndex++)
+        {
+            var item = structures[readIndex];
+            if (!removed.Contains(item))
+                structures[writeIndex++] = item;
+        }
+        if (writeIndex < structures.Count)
+            structures.RemoveRange(writeIndex, structures.Count - writeIndex);
+    }
+
+    private void MergeExternalViews(
+        List<CudaStructPlan> views,
+        ref HashSet<CudaStructPlan>? removed)
     {
         // Views of a struct with no definition emit nothing; they only have to agree with each other.
         var seen = new Dictionary<string, (string Key, Location Location)>(StringComparer.Ordinal);
         var canonical = views[0];
-        foreach (var view in views)
+        foreach (ref readonly var view in CollectionsMarshal.AsSpan(views))
         {
-            foreach (var key in GetStructMemberKeys(view))
-            {
-                var name = key[..key.IndexOf('=', StringComparison.Ordinal)];
-                if (!seen.TryGetValue(name, out var prior))
-                {
-                    seen.Add(name, (key, view.Syntax.Identifier.GetLocation()));
-                }
-                else if (!string.Equals(prior.Key, key, StringComparison.Ordinal))
-                {
-                    ReportCollision(
-                        view.EmittedName,
-                        view.Syntax.Identifier.GetLocation(),
-                        prior.Location);
-                }
-            }
+            CheckExternalViewMemberConsistency(view, seen);
             if (!ReferenceEquals(view, canonical))
             {
-                structures.Remove(view);
+                (removed ??= new HashSet<CudaStructPlan>(ReferenceEqualityComparer.Instance)).Add(view);
                 RemapStructPlan(view.Symbol, canonical);
             }
         }
     }
 
-    // One entry per emitted member: "name=type/inlineLength" (fields) or "name=p:type" (properties).
-    private IEnumerable<string> GetStructMemberKeys(CudaStructPlan structure)
+    private void CheckExternalViewMemberConsistency(
+        CudaStructPlan view,
+        Dictionary<string, (string Key, Location Location)> seen)
     {
-        foreach (var field in structure.Fields.Where(static field => !field.Symbol.IsStatic))
+        foreach (ref readonly var field in CollectionsMarshal.AsSpan(view.Fields))
         {
-            yield return GetIdentifier(field.Symbol) + "=" +
-                FormatType(field.ElementType, false, field.Declaration.GetLocation()) + "/" +
-                field.InlineArrayLength.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (field.Symbol.IsStatic)
+                continue;
+            var name = GetIdentifier(field.Symbol);
+            var key = $"{name}={FormatType(field.ElementType, false, field.Declaration)}/{field.InlineArrayLength.ToString(CultureInfo.InvariantCulture)}";
+            RecordExternalViewMember(view, name, key, seen);
         }
-        for (var index = 0; index < structure.Properties.Count; index++)
+        foreach (ref readonly var property in CollectionsMarshal.AsSpan(view.Properties))
         {
-            var property = structure.Properties[index];
-            yield return GetIdentifier(property.Symbol) + "=p:" +
-                FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation());
+            var name = GetIdentifier(property.Symbol);
+            var key = $"{name}=p:{FormatType(property.Symbol.Type, false, property.TypeSyntax)}";
+            RecordExternalViewMember(view, name, key, seen);
+        }
+    }
+
+    private void RecordExternalViewMember(
+        CudaStructPlan view,
+        string name,
+        string key,
+        Dictionary<string, (string Key, Location Location)> seen)
+    {
+        if (!seen.TryGetValue(name, out var prior))
+        {
+            seen.Add(name, (key, view.Syntax.Identifier.GetLocation()));
+        }
+        else if (!string.Equals(prior.Key, key, StringComparison.Ordinal))
+        {
+            ReportCollision(
+                view.EmittedName,
+                view.Syntax.Identifier.GetLocation(),
+                prior.Location);
         }
     }
 
@@ -6133,16 +6635,18 @@ internal sealed partial class CudaEmissionPlan
     {
         var builder = new StringBuilder();
         builder.Append(structure.IsInlineArray).Append('/').Append(structure.InlineArrayLength);
-        foreach (var field in structure.Fields.Where(static field => !field.Symbol.IsStatic))
+        foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
         {
+            if (field.Symbol.IsStatic)
+                continue;
             builder.Append('|').Append(GetIdentifier(field.Symbol)).Append(':')
-                .Append(FormatType(field.ElementType, false, field.Declaration.GetLocation()))
+                .Append(FormatType(field.ElementType, false, field.Declaration))
                 .Append(':').Append(field.InlineArrayLength);
         }
         foreach (ref readonly var property in CollectionsMarshal.AsSpan(structure.Properties))
         {
             builder.Append("|p ").Append(GetIdentifier(property.Symbol)).Append(':')
-                .Append(FormatType(property.Symbol.Type, false, property.TypeSyntax.GetLocation()));
+                .Append(FormatType(property.Symbol.Type, false, property.TypeSyntax));
         }
         return builder.ToString();
     }
@@ -6226,23 +6730,30 @@ internal sealed partial class CudaEmissionPlan
 
     private void AnalyzeViewParameters(List<CudaFunctionPlan> functions)
     {
-        var viewCandidates = new List<ViewCandidate>();
         Dictionary<IMethodSymbol, HashSet<ISymbol>>? writableViewCaptures = null;
         List<CudaFunctionPlan>? closureFunctions = null;
+        List<CudaFunctionPlan>? functionsWithViews = null;
 
         foreach (ref readonly var function in CollectionsMarshal.AsSpan(functions))
         {
             if (function.IsExternal)
                 continue;
-            if (function.IsClosureFunction && !function.Captures.IsEmpty)
+            if (hasClosureFunctions && function.IsClosureFunction && !function.Captures.IsEmpty)
             {
                 (closureFunctions ??= []).Add(function);
                 (writableViewCaptures ??= new Dictionary<IMethodSymbol, HashSet<ISymbol>>(SymbolEqualityComparer.Default))
                     .Add(function.Symbol, new HashSet<ISymbol>(SymbolEqualityComparer.Default));
             }
-            CollectFunctionViewCandidates(function, viewCandidates);
+            if (HasWritableViewInput(function))
+                (functionsWithViews ??= []).Add(function);
         }
 
+        if (functionsWithViews is null)
+            return;
+
+        var viewCandidates = CollectAllViewCandidates(
+            functionsWithViews,
+            parallelize: functions.Count >= 16 && functionsWithViews.Count >= 4);
         if (viewCandidates.Count == 0)
             return;
 
@@ -6277,6 +6788,52 @@ internal sealed partial class CudaEmissionPlan
             ApplyWritableViewCaptures(closureFunctions, writableViewCaptures);
     }
 
+    private List<ViewCandidate> CollectAllViewCandidates(
+        List<CudaFunctionPlan> functionsWithViews,
+        bool parallelize)
+    {
+        var viewCandidates = new List<ViewCandidate>(functionsWithViews.Count);
+        if (!parallelize)
+        {
+            foreach (ref readonly var function in CollectionsMarshal.AsSpan(functionsWithViews))
+                CollectFunctionViewCandidates(function, viewCandidates);
+            return viewCandidates;
+        }
+
+        var perFunction = new List<ViewCandidate>?[functionsWithViews.Count];
+        _ = Parallel.For(0, functionsWithViews.Count, ParallelConfig.Default, index =>
+        {
+            var local = new List<ViewCandidate>();
+            CollectFunctionViewCandidates(functionsWithViews[index], local);
+            if (local.Count > 0)
+                perFunction[index] = local;
+        });
+        foreach (var bucket in perFunction)
+        {
+            if (bucket is not null)
+                viewCandidates.AddRange(bucket);
+        }
+        return viewCandidates;
+    }
+
+    private bool HasWritableViewInput(CudaFunctionPlan function)
+    {
+        foreach (var parameter in function.Symbol.Parameters)
+        {
+            if (IsWritableViewType(parameter.Type))
+                return true;
+        }
+        if (function.IsClosureFunction)
+        {
+            foreach (var capture in function.Captures)
+            {
+                if (IsWritableViewType(capture.Type))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     private static void ApplyWritableViewCaptures(
         List<CudaFunctionPlan> closureFunctions,
         Dictionary<IMethodSymbol, HashSet<ISymbol>> writableViewCaptures)
@@ -6300,45 +6857,18 @@ internal sealed partial class CudaEmissionPlan
 
     private void CollectFunctionViewCandidates(CudaFunctionPlan function, List<ViewCandidate> viewCandidates)
     {
-        var hasWritableParam = false;
-        foreach (var parameter in function.Symbol.Parameters)
-        {
-            if (IsWritableViewType(parameter.Type) && !writableViewParameters.Contains(parameter))
-            {
-                hasWritableParam = true;
-                break;
-            }
-        }
-        var hasWritableCapture = false;
-        if (function.IsClosureFunction)
-        {
-            foreach (var capture in function.Captures)
-            {
-                if (IsWritableViewType(capture.Type))
-                {
-                    hasWritableCapture = true;
-                    break;
-                }
-            }
-        }
-        if (!hasWritableParam && !hasWritableCapture)
-            return;
-
         var root = function.Syntax.GetBodyRoot(function.Model);
         if (root is null)
             return;
         var operations = function.Syntax.GetBodyOperations(function.Model);
-        if (hasWritableParam)
+        foreach (var parameter in function.Symbol.Parameters)
         {
-            foreach (var parameter in function.Symbol.Parameters)
-            {
-                if (!IsWritableViewType(parameter.Type) || writableViewParameters.Contains(parameter))
-                    continue;
-                DiscoverViewAliases(function, operations, parameter, out var aliases, out var referenceAliases);
-                viewCandidates.Add(new ViewCandidate(function, root, operations, parameter, parameter, aliases, referenceAliases));
-            }
+            if (!IsWritableViewType(parameter.Type))
+                continue;
+            DiscoverViewAliases(function, operations, parameter, out var aliases, out var referenceAliases);
+            viewCandidates.Add(new ViewCandidate(function, root, operations, parameter, parameter, aliases, referenceAliases));
         }
-        if (hasWritableCapture)
+        if (function.IsClosureFunction)
         {
             foreach (var capture in function.Captures)
             {
@@ -6768,6 +7298,8 @@ internal sealed partial class CudaEmissionPlan
         {
             if (MayWriteThroughHiddenCall(operation))
                 return false;
+            if (!MayHaveImplicitCalls(operation))
+                continue;
             foreach (var implicitMethod in GetCalledImplicitly(operation))
             {
                 if (functionPlans.ContainsKey(implicitMethod))
@@ -6922,6 +7454,19 @@ internal sealed partial class CudaEmissionPlan
             yield return method;
         }
     }
+
+    private static bool MayHaveImplicitCalls(IOperation operation) => operation switch
+    {
+        ITupleBinaryOperation => true,
+        IBinaryOperation { OperatorMethod: not null } => true,
+        IUnaryOperation { OperatorMethod: not null } => true,
+        IConversionOperation { OperatorMethod: not null } => true,
+        IConversionOperation { Operand.Type: { } source, Type: not null } when IsTupleType(source) => true,
+        ICompoundAssignmentOperation { OperatorMethod: not null } => true,
+        IIncrementOrDecrementOperation { OperatorMethod: not null } => true,
+        IDeconstructionAssignmentOperation => true,
+        _ => false
+    };
 
     public IEnumerable<IMethodSymbol> GetCalledImplicitly(IOperation operation, SemanticModel? known = null) => operation switch
     {
@@ -7088,6 +7633,8 @@ internal sealed partial class CudaEmissionPlan
             return OnlyReads(invocation.TargetMethod.ReducedFrom ?? invocation.TargetMethod, seen, ref hitCycle);
         if (MayWriteThroughHiddenCall(operation, seen, ref hitCycle))
             return false;
+        if (!MayHaveImplicitCalls(operation))
+            return true;
         foreach (var method in GetCalledImplicitly(operation))
         {
             if (!OnlyReads(method, seen, ref hitCycle))
@@ -7657,19 +8204,26 @@ internal sealed partial class CudaEmissionPlan
             ? $"{NormalizeIdentifierPart(symbol.ContainingType.Name)}_{symbol.Name}"
             : symbol.Name;
     }
+    private string RegisterIdentifier(ISymbol symbol, string name, SyntaxToken identifierToken)
+    {
+        name = NormalizeIdentifierName(symbol, name, out var invalid);
+        if (invalid)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.InvalidIdentifier,
+                identifierToken.GetLocation(),
+                name));
+            name = "csharp2cuda_invalid_identifier";
+        }
+        identifierNames[symbol] = name;
+        usedIdentifierNames.Add(name);
+        return name;
+    }
+
     private string RegisterIdentifier(ISymbol symbol, string name, Location location)
     {
-        if (!IsExternalDeclaration(symbol) &&
-            !(symbol is IMethodSymbol method && GetAttribute(method, GlobalAttributeName) is not null) &&
-            CudaIdentifier.ContainsNonAscii(name) &&
-            SyntaxFacts.IsValidIdentifier(name))
-        {
-            name = CudaIdentifier.MangleUnicode(name);
-        }
-        if (!CudaIdentifier.IsValid(name) ||
-            ((CudaIdentifier.IsForExternalDeclarationsOnly(name) ||
-              (symbol is IMethodSymbol && CudaIdentifier.IsCudaMathName(name))) &&
-             !IsExternalDeclaration(symbol)))
+        name = NormalizeIdentifierName(symbol, name, out var invalid);
+        if (invalid)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidIdentifier,
@@ -7679,6 +8233,22 @@ internal sealed partial class CudaEmissionPlan
         }
         identifierNames[symbol] = name;
         usedIdentifierNames.Add(name);
+        return name;
+    }
+
+    private string NormalizeIdentifierName(ISymbol symbol, string name, out bool invalid)
+    {
+        if (CudaIdentifier.ContainsNonAscii(name) &&
+            SyntaxFacts.IsValidIdentifier(name) &&
+            !IsExternalDeclaration(symbol) &&
+            !(symbol is IMethodSymbol method && GetAttribute(method, GlobalAttributeName) is not null))
+        {
+            name = CudaIdentifier.MangleUnicode(name);
+        }
+        invalid = !CudaIdentifier.IsValid(name) ||
+            (CudaIdentifier.IsForExternalDeclarationsOnly(name) ||
+             symbol is IMethodSymbol && CudaIdentifier.IsCudaMathName(name)) &&
+            !IsExternalDeclaration(symbol);
         return name;
     }
 
@@ -7911,20 +8481,40 @@ internal sealed partial class CudaEmissionPlan
         model.GetDeclaredSymbol(syntax) is IMethodSymbol symbol &&
         HasCudaFunctionContract(symbol);
 
-    private bool HasCudaFunctionContract(IMethodSymbol symbol) =>
-        !symbol.GetAttributes().IsEmpty &&
-        (GetAttribute(symbol, DeviceAttributeName) is not null ||
-         GetAttribute(symbol, GlobalAttributeName) is not null ||
-         GetAttribute(symbol, ExternalAttributeName) is not null ||
-         GetAttribute(symbol, ExternalDeviceAttributeName) is not null ||
-         GetAttribute(symbol, LaunchBoundsAttributeName) is not null ||
-         GetAttribute(symbol, MaxRegistersAttributeName) is not null ||
-         GetAttribute(symbol, NvPureAttributeName) is not null ||
-         GetAttribute(symbol, NvAbiAttributeName) is not null ||
-         GetAttribute(symbol, MmaThroughputAttributeName) is not null ||
-         GetAttribute(symbol, AsmAttributeName) is not null ||
-         CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, CudaFunctionQualifiers.ClusterDimsAttributeName) is not null ||
-         CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, CudaFunctionQualifiers.CutileHintAttributeName) is not null);
+    private bool HasCudaFunctionContract(IMethodSymbol symbol)
+    {
+        var attributes = symbol.GetAttributes();
+        if (attributes.IsEmpty)
+            return false;
+        foreach (var attribute in attributes)
+        {
+            if (IsCudaFunctionContractAttribute(attribute.AttributeClass))
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsCudaFunctionContractAttribute(INamedTypeSymbol? attributeClass)
+    {
+        if (attributeClass is not { Arity: 0, ContainingType: null })
+            return false;
+        return attributeClass.Name switch
+        {
+            "CudaDeviceAttribute" => symbols.IsAttributeType(attributeClass, DeviceAttributeName),
+            "CudaGlobalAttribute" => symbols.IsAttributeType(attributeClass, GlobalAttributeName),
+            "CudaExternalAttribute" => symbols.IsAttributeType(attributeClass, ExternalAttributeName),
+            "CudaExternalDeviceAttribute" => symbols.IsAttributeType(attributeClass, ExternalDeviceAttributeName),
+            "CudaLaunchBoundsAttribute" => symbols.IsAttributeType(attributeClass, LaunchBoundsAttributeName),
+            "CudaMaxRegistersAttribute" => symbols.IsAttributeType(attributeClass, MaxRegistersAttributeName),
+            "CudaNvPureAttribute" => symbols.IsAttributeType(attributeClass, NvPureAttributeName),
+            "CudaNvAbiAttribute" => symbols.IsAttributeType(attributeClass, NvAbiAttributeName),
+            "CudaMmaThroughputAttribute" => symbols.IsAttributeType(attributeClass, MmaThroughputAttributeName),
+            "CudaAsmAttribute" => symbols.IsAttributeType(attributeClass, AsmAttributeName),
+            "ClusterDimsAttribute" => symbols.IsAttributeType(attributeClass, CudaFunctionQualifiers.ClusterDimsAttributeName),
+            "CutileHintAttribute" => symbols.IsAttributeType(attributeClass, CudaFunctionQualifiers.CutileHintAttributeName),
+            _ => false
+        };
+    }
 
     private bool HasCudaConstantContract(
         SemanticModel model,
@@ -7945,7 +8535,8 @@ internal sealed partial class CudaEmissionPlan
 
     private readonly record struct ReachabilityWalk(
         List<CudaFunctionPlan> Functions,
-        Queue<CudaFunctionPlan> Queue,
+        List<CudaFunctionPlan> NextWave,
+        List<CudaFunctionPlan> NewlyRegistered,
         Dictionary<IMethodSymbol, CudaCallParent?> Parents,
         Dictionary<IMethodSymbol, List<CudaCallEdge>> Edges,
         HashSet<IMethodSymbol> SkippedTargets,
@@ -7981,7 +8572,9 @@ internal sealed partial class CudaEmissionPlan
     private void DiscoverReachableFunctions(List<CudaFunctionPlan> functions)
     {
         var roots = new List<CudaFunctionPlan>(functions.Count);
-        var queue = new Queue<CudaFunctionPlan>();
+        var currentWave = new List<CudaFunctionPlan>(functions.Count);
+        var nextWave = new List<CudaFunctionPlan>();
+        var newlyRegistered = new List<CudaFunctionPlan>();
         var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var parents = new Dictionary<IMethodSymbol, CudaCallParent?>(
             functions.Count,
@@ -7990,7 +8583,8 @@ internal sealed partial class CudaEmissionPlan
             SymbolEqualityComparer.Default);
         var walk = new ReachabilityWalk(
             functions,
-            queue,
+            nextWave,
+            newlyRegistered,
             parents,
             edges,
             new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default),
@@ -8002,20 +8596,33 @@ internal sealed partial class CudaEmissionPlan
                 (candidate.HasDeviceAttribute || candidate.HasGlobalAttribute))
             {
                 roots.Add(candidate);
-                queue.Enqueue(candidate);
+                currentWave.Add(candidate);
                 parents.TryAdd(candidate.Symbol, null);
             }
         }
 
-        while (queue.Count > 0)
+        while (currentWave.Count > 0)
         {
-            var function = queue.Dequeue();
-            if (!visited.Add(function.Symbol) || function.IsExternal || function.HasAsmAttribute)
-                continue;
+            foreach (ref readonly var function in CollectionsMarshal.AsSpan(currentWave))
+            {
+                if (!visited.Add(function.Symbol) || function.IsExternal || function.HasAsmAttribute)
+                    continue;
 
-            List<CudaCallEdge>? functionEdges = null;
-            foreach (var invocation in EnumerateCallSites(function))
-                ProcessReachableCallSite(function, invocation, in walk, ref functionEdges);
+                List<CudaCallEdge>? functionEdges = null;
+                foreach (var invocation in EnumerateCallSites(function))
+                    ProcessReachableCallSite(function, invocation, in walk, ref functionEdges);
+            }
+
+            if (newlyRegistered.Count > 0)
+            {
+                PreWarmFunctionOperations(newlyRegistered);
+                RegisterFunctionBodyDeclarations(newlyRegistered);
+                newlyRegistered.Clear();
+            }
+
+            currentWave.Clear();
+            (currentWave, nextWave) = (nextWave, currentWave);
+            walk = walk with { NextWave = nextWave };
         }
 
         if (edges.Count > 0)
@@ -8077,7 +8684,7 @@ internal sealed partial class CudaEmissionPlan
         if (!hasParent)
         {
             parentSlot = new CudaCallParent(function.Symbol, location);
-            walk.Queue.Enqueue(targetFunction);
+            walk.NextWave.Add(targetFunction);
         }
     }
 
@@ -8126,6 +8733,7 @@ internal sealed partial class CudaEmissionPlan
                 invocation,
                 caller,
                 walk.Functions,
+                walk.NewlyRegistered,
                 walk.Parents,
                 out targetFunction))
         {
@@ -8141,6 +8749,7 @@ internal sealed partial class CudaEmissionPlan
         CudaCallSite invocation,
         CudaFunctionPlan caller,
         List<CudaFunctionPlan> functions,
+        List<CudaFunctionPlan> newlyRegistered,
         Dictionary<IMethodSymbol, CudaCallParent?> parents,
         out CudaFunctionPlan targetFunction)
     {
@@ -8232,9 +8841,11 @@ internal sealed partial class CudaEmissionPlan
             syntax,
             functions,
             isInferred: !hasContract,
-            constructedSymbol: target,
-            registerBodyNow: true);
-        return functionPlans.TryGetValue(target, out targetFunction!);
+            constructedSymbol: target);
+        if (!functionPlans.TryGetValue(target, out targetFunction!))
+            return false;
+        newlyRegistered.Add(targetFunction);
+        return true;
     }
 
     private ImmutableArray<CudaCallSite> EnumerateCallSites(

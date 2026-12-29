@@ -8,12 +8,127 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed partial class CudaOperationLowerer
 {
-    private static readonly List<string> EmptyArguments = [];
+    private readonly record struct FunctionsCallMethodInfo(
+        CudaFloatFtzPlan? FtzPlan,
+        bool HasTemplateArgParams,
+        bool HasCallerInfoParams,
+        bool HasUnmentionedGenericTypeArgs,
+        bool IsBarrierInitWithDelegate,
+        bool IsBraceCall,
+        bool IsTileCall,
+        bool IsAddressOf,
+        string StaticCallee);
+
+    private struct OrdinalSet
+    {
+        private ulong mask;
+        private HashSet<int>? overflow;
+
+        public readonly bool IsEmpty => mask == 0 && overflow is null;
+
+        public void Add(int ordinal)
+        {
+            if ((uint)ordinal < 64u)
+                mask |= 1UL << ordinal;
+            else
+                (overflow ??= []).Add(ordinal);
+        }
+
+        public readonly bool Contains(int ordinal) =>
+            (uint)ordinal < 64u
+                ? (mask & (1UL << ordinal)) != 0
+                : overflow is not null && overflow.Contains(ordinal);
+    }
+
     private readonly List<CudaStatementIr> functionsSharedDeclarations = [];
+    private Dictionary<IMethodSymbol, FunctionsCallMethodInfo>? functionsCallMethodCache;
     private Dictionary<string, (string TypeName, int Length)>? functionsSharedNames;
     private Dictionary<string, string>? functionsDynamicSharedNames;
     private Dictionary<ILocalSymbol, string>? functionsAtomicRefTypes;
     private HashSet<string>? functionsReservedSharedNames;
+
+    private FunctionsCallMethodInfo GetFunctionsCallMethodInfo(
+        IMethodSymbol targetMethod,
+        string callName,
+        bool isFloatFtz)
+    {
+        var cache = functionsCallMethodCache ??=
+            new Dictionary<IMethodSymbol, FunctionsCallMethodInfo>(ReferenceEqualityComparer.Instance);
+        if (cache.TryGetValue(targetMethod, out var cached))
+            return cached;
+        var computed = ComputeFunctionsCallMethodInfo(targetMethod, callName, isFloatFtz);
+        cache[targetMethod] = computed;
+        return computed;
+    }
+
+    private FunctionsCallMethodInfo ComputeFunctionsCallMethodInfo(
+        IMethodSymbol targetMethod,
+        string callName,
+        bool isFloatFtz)
+    {
+        if (isFloatFtz)
+            return ComputeFloatFtzCallMethodInfo(targetMethod, callName);
+        CudaFunctionsMetadata.CollectHeadersForCallName(callName, targetMethod, plan);
+        var isBarrierInit = IsBarrierInitWithDelegate(targetMethod, callName);
+        var isAddressOf = !isBarrierInit && string.Equals(callName, "&", StringComparison.Ordinal);
+        var isTileCall = !isBarrierInit && !isAddressOf && callName.StartsWith("cuda::tiles::", StringComparison.Ordinal);
+        var hasTemplateArgParams = !isBarrierInit && !isAddressOf &&
+            !targetMethod.Parameters.IsEmpty &&
+            CudaFunctionsMetadata.HasTemplateArgumentParameters(targetMethod);
+        var hasCallerInfoParams = !isBarrierInit && !isAddressOf &&
+            !targetMethod.Parameters.IsEmpty &&
+            CudaFunctionsMetadata.HasCallerInfoParameters(targetMethod);
+        var hasUnmentionedGenericTypeArgs = !isBarrierInit && !isAddressOf &&
+            !isTileCall &&
+            targetMethod.IsGenericMethod &&
+            HasUnmentionedGenericTypeArguments(targetMethod);
+        var isBraceCall = isTileCall &&
+            callName is "cuda::tiles::extents" or "cuda::tiles::tensor_span" or "cuda::tiles::partition_view";
+        var staticCallee = !isBarrierInit && !isAddressOf && targetMethod.IsStatic
+            ? FormatFunctionsStaticCallee(targetMethod, callName)
+            : callName;
+        return new FunctionsCallMethodInfo(
+            FtzPlan: null,
+            hasTemplateArgParams,
+            hasCallerInfoParams,
+            hasUnmentionedGenericTypeArgs,
+            isBarrierInit,
+            isBraceCall,
+            isTileCall,
+            isAddressOf,
+            staticCallee);
+    }
+
+    private FunctionsCallMethodInfo ComputeFloatFtzCallMethodInfo(IMethodSymbol targetMethod, string callName)
+    {
+        if (!CudaFloatFtzMetadata.TryGetPlan(callName, out var ftzPlan))
+            return default;
+        CudaFunctionsMetadata.CollectHeadersForCallName(callName, targetMethod, plan);
+        plan.RecordFloatFtzHelpers(ftzPlan);
+        var hasCallerInfo = !targetMethod.Parameters.IsEmpty &&
+            CudaFunctionsMetadata.HasCallerInfoParameters(targetMethod);
+        return new FunctionsCallMethodInfo(
+            ftzPlan,
+            HasTemplateArgParams: false,
+            HasCallerInfoParams: hasCallerInfo,
+            HasUnmentionedGenericTypeArgs: false,
+            IsBarrierInitWithDelegate: false,
+            IsBraceCall: false,
+            IsTileCall: false,
+            IsAddressOf: false,
+            StaticCallee: callName);
+    }
+
+    private static bool HasUnmentionedGenericTypeArguments(IMethodSymbol targetMethod)
+    {
+        var original = targetMethod.OriginalDefinition;
+        for (var index = 0; index < original.TypeParameters.Length; index++)
+        {
+            if (!CudaFunctionsMetadata.IsGenericTypeArgMentioned(original.TypeParameters[index], original))
+                return true;
+        }
+        return false;
+    }
 
     private CudaExpressionIr LowerFunctionsInvocation(
         IInvocationOperation invocation,
@@ -45,11 +160,9 @@ internal sealed partial class CudaOperationLowerer
         CudaCallPlan call,
         bool preserveReference)
     {
-        if (!CudaFloatFtzMetadata.TryGetPlan(call.Name, out var ftzPlan))
+        var methodInfo = GetFunctionsCallMethodInfo(targetMethod, call.Name, isFloatFtz: true);
+        if (methodInfo.FtzPlan is not { } ftzPlan)
             return UnsupportedExpression(invocation);
-        var location = invocation.Syntax.GetLocation();
-        CudaFunctionsMetadata.CollectHeadersForCallName(call.Name, targetMethod, plan);
-        plan.RecordFloatFtzHelpers(ftzPlan);
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
         string? callCode;
         string? spanViewCode;
@@ -57,17 +170,17 @@ internal sealed partial class CudaOperationLowerer
         if (ftzPlan.Strategy == CudaFloatFtzStrategy.HelperCall)
         {
             var (argsCode, svCode, svMutability) = LowerFunctionsCallArgsCode(
-                invocation, targetMethod, call.Name, null, ref prefix, location);
+                invocation, targetMethod, call.Name, default, methodInfo.HasCallerInfoParams, ref prefix, invocation.Syntax);
             callCode = $"{ftzPlan.TargetName}({argsCode})";
             spanViewCode = svCode;
             spanViewMutability = svMutability;
         }
         else if (!TryLowerStandardFloatFtzCall(
-                     invocation, targetMethod, call.Name, ftzPlan, ref prefix,
+                     invocation, targetMethod, call.Name, ftzPlan, methodInfo.HasCallerInfoParams, ref prefix,
                      out callCode, out spanViewCode, out spanViewMutability))
         {
             var (argList, svCode, svMutability) = LowerFunctionsCallArguments(
-                invocation, targetMethod, call.Name, null, ref prefix, location);
+                invocation, targetMethod, call.Name, default, methodInfo.HasCallerInfoParams, ref prefix, invocation.Syntax);
             callCode = FormatFunctionsFloatFtzCall(ftzPlan, targetMethod, argList);
             spanViewCode = svCode;
             spanViewMutability = svMutability;
@@ -77,9 +190,10 @@ internal sealed partial class CudaOperationLowerer
         var resultType = invocation.Type is { SpecialType: not SpecialType.None }
             ? invocation.Type
             : ResolveType(invocation.Type);
-        RecordFunctionsTypeHeaders(resultType);
+        if (resultType is { SpecialType: SpecialType.None })
+            RecordFunctionsTypeHeaders(resultType);
         return FinalizeFunctionsCallResult(
-            targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, location);
+            targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, invocation.Syntax);
     }
 
     private bool TryLowerStandardFloatFtzCall(
@@ -87,6 +201,7 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         string callName,
         CudaFloatFtzPlan ftzPlan,
+        bool hasCallerInfo,
         ref ImmutableArray<CudaStatementIr>.Builder? prefix,
         out string? callCode,
         out string? spanViewCode,
@@ -98,7 +213,7 @@ internal sealed partial class CudaOperationLowerer
         var paramCount = targetMethod.Parameters.Length;
         if (paramCount is < 1 or > 3 ||
             invocation.Arguments.Length != paramCount ||
-            CudaFunctionsMetadata.HasCallerInfoParameters(targetMethod) ||
+            hasCallerInfo ||
             !AreStandardPositionalArguments(invocation.Arguments, targetMethod.Parameters))
         {
             return false;
@@ -252,33 +367,43 @@ internal sealed partial class CudaOperationLowerer
         CudaCallPlan call,
         bool preserveReference)
     {
-        var location = invocation.Syntax.GetLocation();
-        CudaFunctionsMetadata.CollectHeadersForCallName(call.Name, targetMethod, plan);
-        if (CheckBarrierInitCompletion(invocation, targetMethod, call.Name))
-            return InvalidExpression(location);
-        if (string.Equals(call.Name, "&", StringComparison.Ordinal))
+        var methodInfo = GetFunctionsCallMethodInfo(targetMethod, call.Name, isFloatFtz: false);
+        if (methodInfo.IsBarrierInitWithDelegate)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedBarrierCompletion,
+                invocation.Syntax.GetLocation(),
+                call.Name));
+            return InvalidExpression(invocation.Syntax);
+        }
+        if (methodInfo.IsAddressOf)
         {
             var (ptrPrefix, ptrCode) = LowerFunctionsMakePtr(invocation);
             return new CudaExpressionIr(
                 ptrPrefix,
-                new CudaValueIr(ptrCode, ResolveType(invocation.Type), CudaEffectIr.None, false, location));
+                new CudaValueIr(ptrCode, ResolveType(invocation.Type), CudaEffectIr.None, false, invocation.Syntax));
         }
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
         var receiver = LowerFunctionsInstanceReceiver(invocation, targetMethod, ref prefix);
-        HashSet<int>? templateParamOrdinals = null;
+        OrdinalSet templateParamOrdinals = default;
         var templateSuffix = string.Empty;
-        if (targetMethod.IsGenericMethod ||
-            call.Name.StartsWith("cuda::tiles::", StringComparison.Ordinal) ||
-            (!targetMethod.Parameters.IsEmpty && CudaFunctionsMetadata.HasTemplateArgumentParameters(targetMethod)))
+        if (methodInfo.HasUnmentionedGenericTypeArgs || methodInfo.IsTileCall || methodInfo.HasTemplateArgParams)
         {
-            templateSuffix = BuildFunctionsTemplateSuffix(invocation, targetMethod, call.Name, location, ref templateParamOrdinals);
+            templateSuffix = BuildFunctionsTemplateSuffix(
+                invocation,
+                targetMethod,
+                call.Name,
+                methodInfo.HasTemplateArgParams,
+                methodInfo.IsTileCall,
+                invocation.Syntax,
+                ref templateParamOrdinals);
         }
         var (argsCode, spanViewCode, spanViewMutability) = LowerFunctionsCallArgsCode(
-            invocation, targetMethod, call.Name, templateParamOrdinals, ref prefix, location);
+            invocation, targetMethod, call.Name, templateParamOrdinals, methodInfo.HasCallerInfoParams, ref prefix, invocation.Syntax);
         var callee = receiver is null
-            ? FormatFunctionsStaticCallee(targetMethod, call.Name)
+            ? methodInfo.StaticCallee
             : $"{receiver}.{call.Name}";
-        var callCode = call.Name is "cuda::tiles::extents" or "cuda::tiles::tensor_span" or "cuda::tiles::partition_view"
+        var callCode = methodInfo.IsBraceCall
             ? $"{callee}{{{argsCode}}}"
             : templateSuffix.Length == 0
                 ? $"{callee}({argsCode})"
@@ -286,32 +411,34 @@ internal sealed partial class CudaOperationLowerer
         var resultType = invocation.Type is { SpecialType: not SpecialType.None }
             ? invocation.Type
             : ResolveType(invocation.Type);
-        RecordFunctionsTypeHeaders(resultType);
+        if (resultType is { SpecialType: SpecialType.None })
+            RecordFunctionsTypeHeaders(resultType);
         return FinalizeFunctionsCallResult(
-            targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, location);
+            targetMethod, resultType, callCode, spanViewCode, spanViewMutability, preserveReference, prefix, invocation.Syntax);
     }
 
     private (string ArgsCode, string? SpanViewCode, CudaViewMutability SpanViewMutability) LowerFunctionsCallArgsCode(
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         string callName,
-        HashSet<int>? templateParamOrdinals,
+        OrdinalSet templateParamOrdinals,
+        bool hasCallerInfo,
         ref ImmutableArray<CudaStatementIr>.Builder? prefix,
-        Location location)
+        SyntaxNode locationSyntax)
     {
         var paramCount = targetMethod.Parameters.Length;
         if (paramCount == 0 && invocation.Arguments.IsEmpty)
             return (string.Empty, null, CudaViewMutability.None);
-        if (templateParamOrdinals is null &&
+        if (templateParamOrdinals.IsEmpty &&
             paramCount <= 4 &&
             invocation.Arguments.Length == paramCount &&
-            !CudaFunctionsMetadata.HasCallerInfoParameters(targetMethod) &&
+            !hasCallerInfo &&
             AreStandardPositionalArguments(invocation.Arguments, targetMethod.Parameters))
         {
             return LowerStandardFunctionsCallArgs(invocation.Arguments, targetMethod.Parameters, callName, ref prefix);
         }
         var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(
-            invocation, targetMethod, callName, templateParamOrdinals, ref prefix, location);
+            invocation, targetMethod, callName, templateParamOrdinals, hasCallerInfo, ref prefix, locationSyntax);
         return (JoinArguments(argList), spanViewCode, spanViewMutability);
     }
 
@@ -319,6 +446,13 @@ internal sealed partial class CudaOperationLowerer
         ImmutableArray<IArgumentOperation> arguments,
         ImmutableArray<IParameterSymbol> parameters)
     {
+        if (arguments.Length == 1)
+        {
+            var arg0 = arguments[0];
+            return arg0.ArgumentKind is not (ArgumentKind.DefaultValue or ArgumentKind.ParamArray or ArgumentKind.ParamCollection) &&
+                arg0.Parameter?.Ordinal == 0 &&
+                !parameters[0].IsParams;
+        }
         var previousSpan = int.MinValue;
         for (var index = 0; index < arguments.Length; index++)
         {
@@ -397,15 +531,15 @@ internal sealed partial class CudaOperationLowerer
         IInvocationOperation invocation,
         IMethodSymbol targetMethod,
         string callName,
-        HashSet<int>? templateParamOrdinals,
+        OrdinalSet templateParamOrdinals,
+        bool hasCallerInfo,
         ref ImmutableArray<CudaStatementIr>.Builder? prefix,
-        Location location)
+        SyntaxNode locationSyntax)
     {
         var paramCount = targetMethod.Parameters.Length;
         if (paramCount == 0 && invocation.Arguments.IsEmpty)
-            return (EmptyArguments, null, CudaViewMutability.None);
+            return ([], null, CudaViewMutability.None);
         var arguments = new string?[paramCount];
-        var hasCallerInfo = CudaFunctionsMetadata.HasCallerInfoParameters(targetMethod);
         List<string>? paramsExpanded = null;
         string? spanViewCode = null;
         var spanViewMutability = CudaViewMutability.None;
@@ -417,9 +551,11 @@ internal sealed partial class CudaOperationLowerer
                 continue;
             }
             var parameter = targetMethod.Parameters[argument.Parameter.Ordinal];
-            if ((templateParamOrdinals is not null && templateParamOrdinals.Contains(parameter.Ordinal)) ||
+            if ((!templateParamOrdinals.IsEmpty && templateParamOrdinals.Contains(parameter.Ordinal)) ||
                 (hasCallerInfo && CudaFunctionsMetadata.IsCallerInfoParameter(parameter)))
+            {
                 continue;
+            }
             if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || parameter.IsParams)
             {
                 paramsExpanded = [];
@@ -434,7 +570,7 @@ internal sealed partial class CudaOperationLowerer
             }
             arguments[parameter.Ordinal] = code;
         }
-        var result = AssembleFunctionsCallArguments(targetMethod, arguments, paramsExpanded, templateParamOrdinals, hasCallerInfo, location);
+        var result = AssembleFunctionsCallArguments(targetMethod, arguments, paramsExpanded, templateParamOrdinals, hasCallerInfo, locationSyntax);
         return (result, spanViewCode, spanViewMutability);
     }
 
@@ -442,14 +578,14 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         string?[] arguments,
         List<string>? paramsExpanded,
-        HashSet<int>? templateParamOrdinals,
+        OrdinalSet templateParamOrdinals,
         bool hasCallerInfo,
-        Location location)
+        SyntaxNode locationSyntax)
     {
         var result = new List<string>(arguments.Length + (paramsExpanded?.Count ?? 0));
         for (var index = 0; index < targetMethod.Parameters.Length; index++)
         {
-            if (templateParamOrdinals is not null && templateParamOrdinals.Contains(index))
+            if (!templateParamOrdinals.IsEmpty && templateParamOrdinals.Contains(index))
                 continue;
             var parameter = targetMethod.Parameters[index];
             if (hasCallerInfo && CudaFunctionsMetadata.IsCallerInfoParameter(parameter))
@@ -466,7 +602,7 @@ internal sealed partial class CudaOperationLowerer
             }
             if (parameter.IsParams)
                 continue;
-            if (TryFormatFunctionsDefaultArgument(parameter, location) is { } defaulted)
+            if (TryFormatFunctionsDefaultArgument(parameter, locationSyntax) is { } defaulted)
                 result.Add(defaulted);
         }
         return result;
@@ -512,11 +648,10 @@ internal sealed partial class CudaOperationLowerer
         }
         if (CudaFunctionsMetadata.IsTemplateConstructorType(parameterType))
             return LowerFunctionsTemplateConstructorArgument(operation, parameter, ref prefix);
-        var location = operation.Syntax.GetLocation();
-        var cudaType = FormatType(parameterType, false, location);
+        var cudaType = FormatType(parameterType, false, operation.Syntax);
         if (parameter.RefKind == RefKind.None)
             return LowerFunctionsValueArgument(operation, parameter, parameterType, cudaType, callName, ref prefix, out usedSpanView, out usedSpanMutability);
-        return LowerFunctionsRefArgument(operation, parameter, parameterType, cudaType, callName, location, ref prefix);
+        return LowerFunctionsRefArgument(operation, parameter, parameterType, cudaType, callName, operation.Syntax, ref prefix);
     }
 
     private string LowerFunctionsValueArgument(
@@ -565,15 +700,15 @@ internal sealed partial class CudaOperationLowerer
         ITypeSymbol parameterType,
         string cudaType,
         string callName,
-        Location location,
+        SyntaxNode locationSyntax,
         ref ImmutableArray<CudaStatementIr>.Builder? prefix)
     {
         if (operation is IDeclarationExpressionOperation { Expression: ILocalReferenceOperation declared })
         {
             var localType = ResolveType(declared.Type) ?? declared.Type!;
-            var localCudaType = FormatType(localType, false, location);
+            var localCudaType = FormatType(localType, false, locationSyntax);
             var localName = plan.GetIdentifier(declared.Local);
-            AddFunctionsPrefix(ref prefix, new CudaVariableDeclarationStatementIr(localCudaType, localName, null, false, location));
+            AddFunctionsPrefix(ref prefix, new CudaVariableDeclarationStatementIr(localCudaType, localName, null, false, locationSyntax.GetLocation()));
             operation = declared;
         }
         if (CudaFunctionsMetadata.IsFunctionsRefObjectType(parameterType) ||
@@ -592,7 +727,7 @@ internal sealed partial class CudaOperationLowerer
             {
                 var value = MaterializeFunctionsLazy(LowerOperation(operation), ref prefix);
                 var builder = prefix ??= ImmutableArray.CreateBuilder<CudaStatementIr>();
-                return $"(({cudaType} const*)({AddressOfCopy(value, parameterType, builder, location)}))";
+                return $"(({cudaType} const*)({AddressOfCopy(value, parameterType, builder, locationSyntax.GetLocation())}))";
             }
             ReportUnsupported(operation.Syntax);
             return "nullptr";
@@ -603,7 +738,7 @@ internal sealed partial class CudaOperationLowerer
             RejectWrite(place, operation);
         var address = PinFunctionsAddress(isReadOnlyRef ? place with { IsConst = true } : place, ref prefix);
         var refCudaType = isReadOnlyRef && place.HoldsReadOnlyPointer
-            ? FormatType(parameterType, true, location)
+            ? FormatType(parameterType, true, locationSyntax)
             : cudaType;
         return isReadOnlyRef ? $"(({refCudaType} const*)({address}))" : $"(({cudaType}*)({address}))";
     }
@@ -613,13 +748,12 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         bool preserveReference)
     {
-        var location = invocation.Syntax.GetLocation();
         var ordered = OrderArgumentsBySpan(invocation.Arguments);
         var addressArg = FindArgumentByOrdinal(ordered, 0)?.Value;
         if (addressArg is null || !IsVariable(addressArg))
         {
             ReportUnsupported(addressArg?.Syntax ?? invocation.Syntax);
-            return InvalidExpression(location);
+            return InvalidExpression(invocation.Syntax);
         }
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
         var place = LowerPlace(addressArg);
@@ -644,16 +778,16 @@ internal sealed partial class CudaOperationLowerer
         foreach (ref var argument in arguments.AsSpan())
             argument ??= "0";
         var elementType = ResolveType(targetMethod.ReturnType) ?? targetMethod.ReturnType;
-        var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, location);
+        var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, invocation.Syntax);
         var pointerType = isConstSlot ? $"{cudaType} const*" : $"{cudaType}*";
         var castCall = $"static_cast<{pointerType}>(__builtin_assume_aligned({JoinNullableArray(arguments)}))";
         var resultCode = preserveReference ? castCall : $"(*{castCall})";
         var resultType = preserveReference
-            ? semanticModel.Compilation.CreatePointerTypeSymbol(elementType)
+            ? GetPointerType(elementType)
             : elementType;
         return new CudaExpressionIr(
             FinishFunctionsPrefix(prefix),
-            new CudaValueIr(resultCode, resultType, CudaEffectIr.Call, false, location)
+            new CudaValueIr(resultCode, resultType, CudaEffectIr.Call, false, invocation.Syntax)
             {
                 PointsToReadOnly = preserveReference ? (isConstSlot || place.HoldsReadOnlyPointer) : place.HoldsReadOnlyPointer,
                 PointsToReadOnlySlot = preserveReference && isConstSlot,
@@ -666,11 +800,10 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         CudaCallPlan call)
     {
-        var location = invocation.Syntax.GetLocation();
         plan.RequireAtomics();
         plan.RequireCudaAtomicHeader();
         if (invocation.Instance is null)
-            return InvalidExpression(location);
+            return InvalidExpression(invocation.Syntax);
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
         var receiverOperation = invocation.Instance;
         while (receiverOperation is IParenthesizedOperation parenthesized)
@@ -686,13 +819,40 @@ internal sealed partial class CudaOperationLowerer
         {
             wrappedReceiver = MaterializeFunctionsLazy(LowerOperation(invocation.Instance), ref prefix).Code;
         }
-        var arguments = LowerFunctionsAtomicRefArguments(invocation, targetMethod, ref prefix);
-        var code = $"{wrappedReceiver}.{call.Name}({JoinArray(arguments)})";
-        var resultType = ResolveType(invocation.Type);
-        RecordFunctionsTypeHeaders(resultType);
+        var argsCode = LowerFunctionsAtomicRefArgsCode(invocation, targetMethod, ref prefix);
+        var code = $"{wrappedReceiver}.{call.Name}({argsCode})";
+        var resultType = invocation.Type is { SpecialType: not SpecialType.None }
+            ? invocation.Type
+            : ResolveType(invocation.Type);
+        if (resultType is { SpecialType: SpecialType.None })
+            RecordFunctionsTypeHeaders(resultType);
         return new CudaExpressionIr(
             FinishFunctionsPrefix(prefix),
-            new CudaValueIr(code, resultType, CudaEffectIr.Call, false, location));
+            new CudaValueIr(code, resultType, CudaEffectIr.Call, false, invocation.Syntax));
+    }
+
+    private string LowerFunctionsAtomicRefArgsCode(
+        IInvocationOperation invocation,
+        IMethodSymbol targetMethod,
+        ref ImmutableArray<CudaStatementIr>.Builder? prefix)
+    {
+        var paramCount = targetMethod.Parameters.Length;
+        if (paramCount == 0 && invocation.Arguments.IsEmpty)
+            return string.Empty;
+        if (paramCount <= 3 &&
+            invocation.Arguments.Length == paramCount &&
+            AreStandardPositionalArguments(invocation.Arguments, targetMethod.Parameters))
+        {
+            var a0 = LowerFunctionsAtomicRefArgument(invocation.Arguments[0].Value, targetMethod.Parameters[0], ref prefix);
+            if (paramCount == 1)
+                return a0;
+            var a1 = LowerFunctionsAtomicRefArgument(invocation.Arguments[1].Value, targetMethod.Parameters[1], ref prefix);
+            if (paramCount == 2)
+                return $"{a0}, {a1}";
+            var a2 = LowerFunctionsAtomicRefArgument(invocation.Arguments[2].Value, targetMethod.Parameters[2], ref prefix);
+            return $"{a0}, {a1}, {a2}";
+        }
+        return JoinArray(LowerFunctionsAtomicRefArguments(invocation, targetMethod, ref prefix));
     }
 
     private string[] LowerFunctionsAtomicRefArguments(
@@ -742,7 +902,7 @@ internal sealed partial class CudaOperationLowerer
         var value = MaterializeFunctionsLazy(LowerOperation(operation), ref prefix).Code;
         if (TryFormatPrimitiveSpecialType(parameterType.SpecialType) is { } primitiveCudaType)
             return $"(({primitiveCudaType})({value}))";
-        var cudaType = FormatType(parameterType, false, operation.Syntax.GetLocation());
+        var cudaType = FormatType(parameterType, false, operation.Syntax);
         return CudaFunctionsMetadata.IsScalarOrCLongCastType(parameterType)
             ? $"(({cudaType})({value}))"
             : value;
@@ -763,11 +923,13 @@ internal sealed partial class CudaOperationLowerer
         return MaterializeFunctionsTarget(place, ref prefix);
     }
 
-    private string? TryFormatFunctionsDefaultArgument(IParameterSymbol parameter, Location location)
+    private string? TryFormatFunctionsDefaultArgument(IParameterSymbol parameter, SyntaxNode locationSyntax)
     {
         if (!parameter.HasExplicitDefaultValue)
             return "csharp2cuda_invalid";
-        var parameterType = ResolveType(parameter.Type) ?? parameter.Type;
+        var parameterType = parameter.Type.SpecialType != SpecialType.None
+            ? parameter.Type
+            : ResolveType(parameter.Type) ?? parameter.Type;
         if (parameterType.TypeKind == TypeKind.Enum &&
             parameter.ExplicitDefaultValue is not null &&
             CudaFunctionsMetadata.TryGetEnumValueCudaName(parameterType, parameter.ExplicitDefaultValue, out var enumName))
@@ -775,7 +937,7 @@ internal sealed partial class CudaOperationLowerer
             RecordFunctionsTypeHeaders(parameterType);
             return enumName;
         }
-        var cudaType = FormatType(parameterType, false, location);
+        var cudaType = FormatType(parameterType, false, locationSyntax);
         if (parameter.ExplicitDefaultValue is null && parameterType.IsValueType)
         {
             RecordFunctionsTypeHeaders(parameterType);
@@ -821,8 +983,17 @@ internal sealed partial class CudaOperationLowerer
 
     private bool RejectScopedAtomicRefArgument(IOperation argumentValue, IParameterSymbol parameter)
     {
-        if (parameter.Type.SpecialType != SpecialType.None || !CudaFunctionsMetadata.IsAtomicRefType(parameter.Type))
+        if (argumentValue.Kind is not (OperationKind.ObjectCreation or OperationKind.Parenthesized) &&
+            (functionsAtomicRefTypes is null || argumentValue.Kind != OperationKind.LocalReference))
+        {
             return false;
+        }
+        if (parameter.Type is not INamedTypeSymbol { SpecialType: SpecialType.None, TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } named ||
+            !CudaFunctionsMetadata.IsFunctionsNamespace(named.ContainingNamespace) ||
+            !CudaFunctionsMetadata.IsAtomicRefType(named))
+        {
+            return false;
+        }
         while (argumentValue is IParenthesizedOperation parenthesized)
             argumentValue = parenthesized.Operand;
         var hasNonDefaultScope = argumentValue switch
@@ -875,7 +1046,7 @@ internal sealed partial class CudaOperationLowerer
             return InvalidExpression(location);
         var code = preserveReference ? $"&({name})" : name;
         var resultType = preserveReference
-            ? semanticModel.Compilation.CreatePointerTypeSymbol(elementType)
+            ? GetPointerType(elementType)
             : elementType;
         return ValueExpression(new CudaValueIr(code, resultType, CudaEffectIr.None, false, location));
     }
@@ -962,12 +1133,11 @@ internal sealed partial class CudaOperationLowerer
 
     private CudaExpressionIr LowerFunctionsVolatileLoad(IInvocationOperation invocation)
     {
-        var location = invocation.Syntax.GetLocation();
         var target = FindArgumentByOrdinal(invocation.Arguments, 0)?.Value;
         if (target is null || !IsVariable(target))
         {
             ReportUnsupported(target?.Syntax ?? invocation.Syntax);
-            return InvalidExpression(location);
+            return InvalidExpression(invocation.Syntax);
         }
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
         var place = LowerPlace(target);
@@ -975,13 +1145,16 @@ internal sealed partial class CudaOperationLowerer
             IsReadOnlyPlace(target, throughCasts: true) ||
             CudaStorageAnalysis.IsConstInCuda(target, function);
         var address = PinFunctionsAddress(readOnly ? place with { IsConst = true } : place, ref prefix);
-        var elementType = ResolveType(invocation.Type) ?? invocation.Type!;
-        RecordFunctionsTypeHeaders(elementType);
-        var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, location);
+        var elementType = invocation.Type is { SpecialType: not SpecialType.None }
+            ? invocation.Type
+            : ResolveType(invocation.Type) ?? invocation.Type!;
+        if (elementType.SpecialType == SpecialType.None)
+            RecordFunctionsTypeHeaders(elementType);
+        var cudaType = FormatType(elementType, place.HoldsReadOnlyPointer, invocation.Syntax);
         var pointerCast = readOnly ? $"{cudaType} const volatile*" : $"{cudaType} volatile*";
         return new CudaExpressionIr(
             FinishFunctionsPrefix(prefix),
-            new CudaValueIr($"(*(({pointerCast})({address})))", elementType, CudaEffectIr.Call, false, location)
+            new CudaValueIr($"(*(({pointerCast})({address})))", elementType, CudaEffectIr.Call, false, invocation.Syntax)
             {
                 PointsToReadOnly = place.HoldsReadOnlyPointer
             });
@@ -989,14 +1162,13 @@ internal sealed partial class CudaOperationLowerer
 
     private CudaExpressionIr LowerFunctionsVolatileStore(IInvocationOperation invocation)
     {
-        var location = invocation.Syntax.GetLocation();
         var ordered = OrderArgumentsBySpan(invocation.Arguments);
         var targetArg = FindArgumentByOrdinal(ordered, 0)?.Value;
         var valueArg = FindArgumentByOrdinal(ordered, 1)?.Value;
         if (targetArg is null || valueArg is null || !IsVariable(targetArg))
         {
             ReportUnsupported(targetArg?.Syntax ?? invocation.Syntax);
-            return InvalidExpression(location);
+            return InvalidExpression(invocation.Syntax);
         }
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
         var place = LowerPlace(targetArg);
@@ -1013,9 +1185,12 @@ internal sealed partial class CudaOperationLowerer
             else if (argument.Parameter?.Ordinal == 1)
                 value = code;
         }
-        var elementType = ResolveType(targetArg.Type) ?? targetArg.Type!;
-        RecordFunctionsTypeHeaders(elementType);
-        var cudaType = FormatType(elementType, false, location);
+        var elementType = targetArg.Type is { SpecialType: not SpecialType.None }
+            ? targetArg.Type
+            : ResolveType(targetArg.Type) ?? targetArg.Type!;
+        if (elementType.SpecialType == SpecialType.None)
+            RecordFunctionsTypeHeaders(elementType);
+        var cudaType = FormatType(elementType, false, invocation.Syntax);
         return new CudaExpressionIr(
             FinishFunctionsPrefix(prefix),
             new CudaValueIr(
@@ -1023,7 +1198,7 @@ internal sealed partial class CudaOperationLowerer
                 invocation.Type,
                 CudaEffectIr.Call,
                 false,
-                location));
+                invocation.Syntax));
     }
 
     private bool TryGetValidSharedName(IOperation? nameArg, out string name)
@@ -1128,58 +1303,87 @@ internal sealed partial class CudaOperationLowerer
         INamedTypeSymbol structure,
         out CudaExpressionIr result)
     {
-        if (CudaFunctionsMetadata.IsCLongOrCULong(structure))
+        if (!CudaFunctionsMetadata.IsFunctionsNamespace(structure.ContainingNamespace))
         {
-            result = LowerCLongCreation(creation, structure, creation.Syntax.GetLocation());
-            return true;
-        }
-        if (CudaFunctionsMetadata.IsAtomicRefType(structure))
-        {
-            result = LowerFunctionsAtomicRefCreation(creation, structure, creation.Syntax.GetLocation());
-            return true;
-        }
-        if (CudaFunctionsMetadata.IsPipelineSharedStateType(structure))
-        {
-            var location = creation.Syntax.GetLocation();
-            var stateType = FormatPipelineSharedStateTypeName(creation, location, out _);
-            result = ValueExpression(new CudaValueIr($"{stateType}()", structure, CudaEffectIr.None, false, location));
-            return true;
-        }
-        if (CudaFunctionsMetadata.IsTileBraceType(structure) &&
-            CudaFunctionsMetadata.TryGetBuiltInTypeName(structure, out var braceName))
-        {
-            var location = creation.Syntax.GetLocation();
-            ImmutableArray<CudaStatementIr>.Builder? bracePrefix = null;
-            var braceArgs = new List<string>();
-            foreach (var argument in OrderArgumentsBySpan(creation.Arguments))
+            if (structure.ContainingType is null)
             {
-                if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || argument.Parameter?.IsParams == true)
-                    ExpandFunctionsParamsArgument(argument, braceName, braceArgs, ref bracePrefix);
-                else
-                    braceArgs.Add(MaterializeFunctionsLazy(LowerOperation(argument.Value), ref bracePrefix).Code);
+                if (structure.Arity == 0 && CudaFunctionsMetadata.IsCLongOrCULong(structure))
+                {
+                    result = LowerCLongCreation(creation, structure, creation.Syntax);
+                    return true;
+                }
+                if (structure.IsGenericType &&
+                    creation.Initializer is null &&
+                    CudaFunctionsMetadata.IsSystemMemoryType(structure))
+                {
+                    result = LowerFunctionsGenericCreation(creation, structure);
+                    return true;
+                }
             }
-            result = new CudaExpressionIr(
-                FinishFunctionsPrefix(bracePrefix),
-                new CudaValueIr($"{braceName}{{{JoinArguments(braceArgs)}}}", structure, CudaEffectIr.None, false, location));
-            return true;
+            result = null!;
+            return false;
         }
-        if (CudaFunctionsMetadata.TryGetBuiltInTypeName(structure, out var cudaName) &&
-            string.Equals(cudaName, "dim3", StringComparison.Ordinal))
+        if (structure.TypeKind == TypeKind.Struct)
         {
-            result = LowerDim3Creation(creation, structure, creation.Syntax.GetLocation());
-            return true;
+            if (structure.IsGenericType &&
+                structure.TypeArguments.Length == 1 &&
+                CudaFunctionsMetadata.IsAtomicRefType(structure))
+            {
+                result = LowerFunctionsAtomicRefCreation(creation, structure, creation.Syntax.GetLocation());
+                return true;
+            }
+            if (CudaFunctionsMetadata.IsPipelineSharedStateType(structure))
+            {
+                var location = creation.Syntax.GetLocation();
+                var stateType = FormatPipelineSharedStateTypeName(creation, location, out _);
+                result = ValueExpression(new CudaValueIr($"{stateType}()", structure, CudaEffectIr.None, false, location));
+                return true;
+            }
+            if (CudaFunctionsMetadata.IsTileBraceType(structure) &&
+                CudaFunctionsMetadata.TryGetBuiltInTypeName(structure, out var braceName))
+            {
+                result = LowerTileBraceCreation(creation, structure, braceName);
+                return true;
+            }
+            if (CudaFunctionsMetadata.TryGetBuiltInTypeName(structure, out var cudaName) &&
+                string.Equals(cudaName, "dim3", StringComparison.Ordinal))
+            {
+                result = LowerDim3Creation(creation, structure, creation.Syntax);
+                return true;
+            }
         }
         return TryLowerFunctionsAdditionalCreation(creation, structure, out result);
+    }
+
+    private CudaExpressionIr LowerTileBraceCreation(
+        IObjectCreationOperation creation,
+        INamedTypeSymbol structure,
+        string braceName)
+    {
+        if (creation.Arguments.IsEmpty)
+            return ValueExpression(new CudaValueIr($"{braceName}{{}}", structure, CudaEffectIr.None, false, creation.Syntax));
+        ImmutableArray<CudaStatementIr>.Builder? bracePrefix = null;
+        var braceArgs = new List<string>(creation.Arguments.Length);
+        foreach (var argument in OrderArgumentsBySpan(creation.Arguments))
+        {
+            if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || argument.Parameter?.IsParams == true)
+                ExpandFunctionsParamsArgument(argument, braceName, braceArgs, ref bracePrefix);
+            else
+                braceArgs.Add(MaterializeFunctionsLazy(LowerOperation(argument.Value), ref bracePrefix).Code);
+        }
+        return new CudaExpressionIr(
+            FinishFunctionsPrefix(bracePrefix),
+            new CudaValueIr($"{braceName}{{{JoinArguments(braceArgs)}}}", structure, CudaEffectIr.None, false, creation.Syntax));
     }
 
     private CudaExpressionIr LowerCLongCreation(
         IObjectCreationOperation creation,
         INamedTypeSymbol structure,
-        Location location)
+        SyntaxNode locationSyntax)
     {
         var cudaType = CudaFunctionsMetadata.IsCLong(structure) ? "long" : "unsigned long";
         if (creation.Arguments.IsEmpty)
-            return ValueExpression(new CudaValueIr($"(({cudaType})0)", structure, CudaEffectIr.None, false, location));
+            return ValueExpression(new CudaValueIr($"(({cudaType})0)", structure, CudaEffectIr.None, false, locationSyntax));
         var operand = creation.Arguments[0].Value;
         while (operand is IConversionOperation { Conversion.IsImplicit: true } conversion &&
                conversion.Type?.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
@@ -1189,7 +1393,7 @@ internal sealed partial class CudaOperationLowerer
         var (prefix, value) = MaterializeFunctionsSingle(LowerOperation(operand));
         return new CudaExpressionIr(
             prefix,
-            new CudaValueIr($"(({cudaType})({value}))", structure, CudaEffectIr.None, false, location));
+            new CudaValueIr($"(({cudaType})({value}))", structure, CudaEffectIr.None, false, locationSyntax));
     }
 
     private CudaExpressionIr LowerFunctionsAtomicRefCreation(
@@ -1224,28 +1428,59 @@ internal sealed partial class CudaOperationLowerer
     private CudaExpressionIr LowerDim3Creation(
         IObjectCreationOperation creation,
         INamedTypeSymbol structure,
-        Location location)
+        SyntaxNode locationSyntax)
     {
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
-        var ordered = OrderArgumentsBySpan(creation.Arguments);
-        var args = new string?[ordered.Length];
-        foreach (var argument in ordered)
+        string argsCode;
+        if (creation.Arguments.IsEmpty)
         {
-            var ordinal = argument.Parameter?.Ordinal ?? 0;
-            var value = MaterializeFunctionsLazy(LowerOperation(argument.Value), ref prefix).Code;
-            args[ordinal] = argument.Value.Type?.SpecialType == SpecialType.System_UInt32
-                ? $"((unsigned int)({value}))"
-                : value;
+            argsCode = string.Empty;
+        }
+        else if (creation.Arguments.Length <= 3 && ArePositionalValueCtorArguments(creation))
+        {
+            var a0 = LowerDim3Argument(creation.Arguments[0], ref prefix);
+            if (creation.Arguments.Length == 1)
+            {
+                argsCode = a0;
+            }
+            else
+            {
+                var a1 = LowerDim3Argument(creation.Arguments[1], ref prefix);
+                argsCode = creation.Arguments.Length == 2
+                    ? $"{a0}, {a1}"
+                    : $"{a0}, {a1}, {LowerDim3Argument(creation.Arguments[2], ref prefix)}";
+            }
+        }
+        else
+        {
+            var ordered = OrderArgumentsBySpan(creation.Arguments);
+            var args = new string?[ordered.Length];
+            foreach (var argument in ordered)
+            {
+                var ordinal = argument.Parameter?.Ordinal ?? 0;
+                args[ordinal] = LowerDim3Argument(argument, ref prefix);
+            }
+            argsCode = JoinNullableArray(args);
         }
         var constructed = new CudaExpressionIr(
             FinishFunctionsPrefix(prefix),
             new CudaValueIr(
-                $"dim3({JoinNullableArray(args)})",
+                $"dim3({argsCode})",
                 structure,
                 CudaEffectIr.None,
                 false,
-                location));
+                locationSyntax));
         return LowerInitializedCreation(creation, structure, constructed);
+    }
+
+    private string LowerDim3Argument(
+        IArgumentOperation argument,
+        ref ImmutableArray<CudaStatementIr>.Builder? prefix)
+    {
+        var value = MaterializeFunctionsLazy(LowerOperation(argument.Value), ref prefix).Code;
+        return argument.Value.Type?.SpecialType == SpecialType.System_UInt32
+            ? $"((unsigned int)({value}))"
+            : value;
     }
 
     private bool TryLowerFunctionsConversion(IConversionOperation conversion, out CudaExpressionIr result)
@@ -1254,12 +1489,11 @@ internal sealed partial class CudaOperationLowerer
             (IPropertyReferenceOperation)conversion.Operand is { Instance: { } instance } prop &&
             CudaFunctionsMetadata.IsCLongValueProperty(prop.Property))
         {
-            var location = conversion.Syntax.GetLocation();
             var (prefix, value) = MaterializeFunctionsSingle(LowerOperation(instance));
-            var targetType = FormatType(conversion.Type!, false, location);
+            var targetType = FormatType(conversion.Type!, false, conversion.Syntax);
             result = new CudaExpressionIr(
                 prefix,
-                new CudaValueIr($"(({targetType})({value}))", conversion.Type, CudaEffectIr.None, false, location));
+                new CudaValueIr($"(({targetType})({value}))", conversion.Type, CudaEffectIr.None, false, conversion.Syntax));
             return true;
         }
         if (conversion.OperatorMethod is { } method &&
@@ -1269,12 +1503,11 @@ internal sealed partial class CudaOperationLowerer
         }
         if (IsNativeIntegerCast(conversion))
         {
-            var location = conversion.Syntax.GetLocation();
             var (prefix, value) = MaterializeFunctionsSingle(LowerOperation(conversion.Operand));
-            var targetType = FormatType(conversion.Type!, false, location);
+            var targetType = FormatType(conversion.Type!, false, conversion.Syntax);
             result = new CudaExpressionIr(
                 prefix,
-                new CudaValueIr($"(({targetType})({value}))", conversion.Type, CudaEffectIr.None, false, location));
+                new CudaValueIr($"(({targetType})({value}))", conversion.Type, CudaEffectIr.None, false, conversion.Syntax));
             return true;
         }
         result = null!;
@@ -1286,40 +1519,53 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol method,
         out CudaExpressionIr result)
     {
-        if (CudaFunctionsMetadata.IsCLongOrCULong(method.ContainingType))
+        var containingType = method.ContainingType;
+        if (!CudaFunctionsMetadata.IsInFunctionsNamespace(containingType))
         {
-            var location = conversion.Syntax.GetLocation();
-            var (prefix, value) = MaterializeFunctionsSingle(LowerOperation(conversion.Operand));
-            var targetType = FormatType(conversion.Type!, false, location);
-            result = new CudaExpressionIr(
-                prefix,
-                new CudaValueIr($"(({targetType})({value}))", conversion.Type, CudaEffectIr.None, false, location));
-            return true;
+            if (CudaFunctionsMetadata.IsCLongOrCULong(containingType))
+            {
+                var (prefix, value) = MaterializeFunctionsSingle(LowerOperation(conversion.Operand));
+                var targetType = FormatType(conversion.Type!, false, conversion.Syntax);
+                result = new CudaExpressionIr(
+                    prefix,
+                    new CudaValueIr($"(({targetType})({value}))", conversion.Type, CudaEffectIr.None, false, conversion.Syntax));
+                return true;
+            }
+            result = null!;
+            return false;
         }
-        if (CudaFunctionsMetadata.IsInFunctionsNamespace(method.ContainingType) &&
-            CudaFunctionsMetadata.TryGetCudaName(method, out var cudaName) &&
-            string.Equals(cudaName, "dim3", StringComparison.Ordinal))
+        var hasCudaName = CudaFunctionsMetadata.TryGetCudaName(method, out var cudaName);
+        if (hasCudaName && string.Equals(cudaName, "dim3", StringComparison.Ordinal))
         {
-            var location = conversion.Syntax.GetLocation();
             var (prefix, value) = MaterializeFunctionsSingle(LowerOperation(conversion.Operand));
             var code = conversion.Operand.Type?.SpecialType == SpecialType.System_UInt32
                 ? $"dim3(((unsigned int)({value})))"
                 : $"dim3({value})";
             result = new CudaExpressionIr(
                 prefix,
-                new CudaValueIr(code, conversion.Type, CudaEffectIr.None, false, location));
+                new CudaValueIr(code, conversion.Type, CudaEffectIr.None, false, conversion.Syntax));
             return true;
         }
-        return TryLowerFunctionsExtendedConversion(conversion, method, out result);
+        return TryLowerFunctionsExtendedConversion(conversion, method, hasCudaName, cudaName, out result);
     }
 
-    private bool IsNativeIntegerCast(IConversionOperation conversion) =>
-        conversion.OperatorMethod is null &&
-        conversion.Type is { } target &&
-        conversion.Operand.Type is { } source &&
-        (target.IsNativeIntegerType || source.IsNativeIntegerType) &&
-        (IsIntegral(EffectiveType(source)) || source.IsNativeIntegerType || source is IPointerTypeSymbol) &&
-        (IsIntegral(EffectiveType(target)) || target.IsNativeIntegerType || target is IPointerTypeSymbol);
+    private bool IsNativeIntegerCast(IConversionOperation conversion)
+    {
+        if (conversion.OperatorMethod is not null ||
+            conversion.Type is not { } target ||
+            conversion.Operand.Type is not { } source)
+        {
+            return false;
+        }
+        var targetNative = target.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr &&
+            target.IsNativeIntegerType;
+        var sourceNative = source.SpecialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr &&
+            source.IsNativeIntegerType;
+        if (!targetNative && !sourceNative)
+            return false;
+        return (sourceNative || IsIntegral(EffectiveType(source)) || source is IPointerTypeSymbol) &&
+            (targetNative || IsIntegral(EffectiveType(target)) || target is IPointerTypeSymbol);
+    }
 
     private static ImmutableArray<CudaStatementIr> FinishFunctionsPrefix(
         ImmutableArray<CudaStatementIr>.Builder? prefix) =>

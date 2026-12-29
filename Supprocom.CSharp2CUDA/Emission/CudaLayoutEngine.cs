@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.Semantics;
 
@@ -12,33 +13,45 @@ internal sealed class CudaLayoutEngine(
     CudaSymbolCatalog symbols,
     IReadOnlyDictionary<INamedTypeSymbol, CudaStructPlan> structures)
 {
-    private readonly ConcurrentDictionary<INamedTypeSymbol, CudaStructLayout> layouts =
-        new(SymbolEqualityComparer.Default);
-    private readonly ConcurrentDictionary<INamedTypeSymbol, (int Size, int Alignment)> typeLayouts =
-        new(SymbolEqualityComparer.Default);
-    private readonly ConcurrentDictionary<ITypeSymbol, bool> emptyStructs =
-        new(SymbolEqualityComparer.Default);
-    private readonly ConcurrentDictionary<INamedTypeSymbol, bool> hasEmptySubobjects =
-        new(SymbolEqualityComparer.Default);
+    private ConcurrentDictionary<INamedTypeSymbol, CudaStructLayout>? layouts;
+    private ConcurrentDictionary<INamedTypeSymbol, (int Size, int Alignment)>? typeLayouts;
+    private ConcurrentDictionary<INamedTypeSymbol, bool>? emptyStructs;
+    private ConcurrentDictionary<INamedTypeSymbol, bool>? hasEmptySubobjects;
+
+    private static ConcurrentDictionary<INamedTypeSymbol, TValue> EnsureCache<TValue>(
+        ref ConcurrentDictionary<INamedTypeSymbol, TValue>? field)
+    {
+        var created = new ConcurrentDictionary<INamedTypeSymbol, TValue>(SymbolEqualityComparer.Default);
+        return Interlocked.CompareExchange(ref field, created, null) ?? created;
+    }
 
     public bool TryGetLayout(
         CudaStructPlan structure,
         out CudaStructLayout layout,
-        out string reason) =>
-        TryGetLayoutCore(structure, null, out layout, out reason);
+        out string reason)
+    {
+        var active = new ActiveStructSet();
+        return TryGetLayoutCore(structure, ref active, out layout, out reason);
+    }
 
     private bool TryGetLayoutCore(
         CudaStructPlan structure,
-        HashSet<INamedTypeSymbol>? active,
+        ref ActiveStructSet active,
         out CudaStructLayout layout,
         out string reason)
     {
-        if (layouts.TryGetValue(structure.Symbol, out layout!))
+        if (structure.Layout is { } precomputed)
+        {
+            layout = precomputed;
+            reason = string.Empty;
+            return true;
+        }
+        if (Volatile.Read(ref layouts) is { } layoutCache &&
+            layoutCache.TryGetValue(structure.Symbol, out layout!))
         {
             reason = string.Empty;
             return true;
         }
-        active ??= new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
         if (!active.Add(structure.Symbol))
         {
             layout = null!;
@@ -48,7 +61,7 @@ internal sealed class CudaLayoutEngine(
 
         try
         {
-            return TryComputeLayout(structure, active, out layout, out reason);
+            return TryComputeLayout(structure, ref active, out layout, out reason);
         }
         catch (OverflowException)
         {
@@ -64,20 +77,19 @@ internal sealed class CudaLayoutEngine(
 
     private bool TryComputeLayout(
         CudaStructPlan structure,
-        HashSet<INamedTypeSymbol> active,
+        ref ActiveStructSet active,
         out CudaStructLayout layout,
         out string reason)
     {
-        var attribute = symbols.GetStructLayoutAttribute(structure.Symbol);
+        ReadStructLayoutAttributes(structure, out var attribute, out var cudaAlign);
         if (!TryReadLayoutOptions(attribute, out var pack, out var explicitLayout, out reason) ||
-            !TryBuildFieldLayouts(structure, pack, explicitLayout, active,
+            !TryBuildFieldLayouts(structure, pack, explicitLayout, ref active,
                 out var fields, out var maximumEnd, out var structureAlignment, out reason))
         {
             layout = null!;
             return false;
         }
 
-        var cudaAlign = GetFunctionsAlignBytes(structure.Symbol);
         if (cudaAlign > structureAlignment)
             structureAlignment = cudaAlign;
         var declaredSize = GetNamedInt(attribute, "Size");
@@ -95,9 +107,52 @@ internal sealed class CudaLayoutEngine(
 
         layout = new CudaStructLayout(
             computedSize, structureAlignment, pack, explicitLayout, fields);
-        layouts.TryAdd(structure.Symbol, layout);
+        (Volatile.Read(ref layouts) ?? EnsureCache(ref layouts)).TryAdd(structure.Symbol, layout);
         reason = string.Empty;
         return true;
+    }
+
+    private void ReadStructLayoutAttributes(
+        CudaStructPlan structure,
+        out AttributeData? structLayoutAttribute,
+        out int cudaAlign)
+    {
+        structLayoutAttribute = null;
+        cudaAlign = 0;
+        if (structure.Syntax.AttributeLists.Count == 0 && !HasPartialModifier(structure.Syntax.Modifiers))
+            return;
+        var attributes = structure.Symbol.GetAttributes();
+        if (attributes.IsEmpty)
+            return;
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeClass is not { Arity: 0, ContainingType: null } attrClass)
+                continue;
+            if (structLayoutAttribute is null &&
+                string.Equals(attrClass.Name, "StructLayoutAttribute", StringComparison.Ordinal) &&
+                symbols.IsAttributeType(attrClass, CudaEmissionPlan.StructLayoutAttributeName))
+            {
+                structLayoutAttribute = attribute;
+            }
+            else if (cudaAlign == 0 &&
+                IsFunctionsAttribute(attrClass, "CudaAlignAttribute") &&
+                attribute.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int bytes }] &&
+                bytes > 0 &&
+                (bytes & (bytes - 1)) == 0)
+            {
+                cudaAlign = bytes;
+            }
+        }
+    }
+
+    private static bool HasPartialModifier(SyntaxTokenList modifiers)
+    {
+        for (var i = 0; i < modifiers.Count; i++)
+        {
+            if (modifiers[i].RawKind == (int)SyntaxKind.PartialKeyword)
+                return true;
+        }
+        return false;
     }
 
     private static bool TryReadLayoutOptions(
@@ -135,43 +190,61 @@ internal sealed class CudaLayoutEngine(
     // Without the attribute C# gives a structure sequential layout.
     public static LayoutKind GetLayoutKind(AttributeData? attribute) =>
         attribute is { ConstructorArguments: [{ Value: { } value }] }
-            ? (LayoutKind)Convert.ToInt32(value, CultureInfo.InvariantCulture)
+            ? value switch
+            {
+                int intValue => (LayoutKind)intValue,
+                short shortValue => (LayoutKind)shortValue,
+                _ => (LayoutKind)Convert.ToInt32(value, CultureInfo.InvariantCulture)
+            }
             : LayoutKind.Sequential;
 
     private bool TryBuildFieldLayouts(
         CudaStructPlan structure,
         int pack,
         bool explicitLayout,
-        HashSet<INamedTypeSymbol> active,
+        ref ActiveStructSet active,
         out ImmutableArray<CudaFieldLayout> fields,
         out int maximumEnd,
         out int structureAlignment,
         out string reason)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaFieldLayout>(structure.StorageMembers.Length);
-        var offset = 0;
+        var storageMembers = structure.StorageMembers;
         maximumEnd = 0;
         structureAlignment = 1;
         fields = [];
-        Dictionary<ITypeSymbol, HashSet<int>>? emptyOffsets = null;
-        foreach (var member in structure.StorageMembers)
+        if (storageMembers.IsEmpty)
         {
-            if (!TryGetFieldLayout(member, pack, explicitLayout, offset, active, out var fieldLayout, out reason))
+            reason = string.Empty;
+            return true;
+        }
+        var builder = ImmutableArray.CreateBuilder<CudaFieldLayout>(storageMembers.Length);
+        var offset = 0;
+        Dictionary<ITypeSymbol, HashSet<int>>? emptyOffsets = null;
+        foreach (var member in storageMembers)
+        {
+            if (!TryGetFieldLayout(member, pack, explicitLayout, offset, ref active,
+                    out var fieldLayout, out var hasNoUniqueAddress, out reason))
+            {
                 return false;
+            }
             structureAlignment = Math.Max(structureAlignment, fieldLayout.Alignment);
-            if (IsNoUniqueEmpty(member))
+            if (IsNoUniqueEmpty(member, hasNoUniqueAddress))
             {
                 if (!explicitLayout)
                 {
-                    var place = PlaceFieldSubobjects(fieldLayout, offset, active, ref emptyOffsets);
+                    var place = PlaceFieldSubobjects(fieldLayout, ref active, ref emptyOffsets);
                     fieldLayout = fieldLayout with { Offset = place, Size = 0 };
                     maximumEnd = Math.Max(maximumEnd, checked(place + 1));
                 }
                 builder.Add(fieldLayout);
                 continue;
             }
-            if (!explicitLayout)
-                fieldLayout = fieldLayout with { Offset = PlaceFieldSubobjects(fieldLayout, offset, active, ref emptyOffsets) };
+            if (!explicitLayout && HasEmptySubobjectMember(member, ref active))
+            {
+                var place = PlaceFieldSubobjects(fieldLayout, ref active, ref emptyOffsets);
+                if (place != fieldLayout.Offset)
+                    fieldLayout = fieldLayout with { Offset = place };
+            }
             builder.Add(fieldLayout);
             var fieldEnd = checked(fieldLayout.Offset + fieldLayout.Size);
             maximumEnd = Math.Max(maximumEnd, fieldEnd);
@@ -183,16 +256,21 @@ internal sealed class CudaLayoutEngine(
         return true;
     }
 
+    private bool HasEmptySubobjectMember(CudaStorageMember member, ref ActiveStructSet active) =>
+        member.ElementType is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } named &&
+        HasAnyEmptySubobject(named, ref active);
+
     private bool TryGetFieldLayout(
         CudaStorageMember field,
         int pack,
         bool explicitLayout,
         int offset,
-        HashSet<INamedTypeSymbol> active,
+        ref ActiveStructSet active,
         out CudaFieldLayout layout,
+        out bool hasNoUniqueAddress,
         out string reason)
     {
-        var offsetAttribute = field.Symbol is IFieldSymbol symbol ? symbols.GetFieldOffsetAttribute(symbol) : null;
+        ReadFieldAttributes(field, out var offsetAttribute, out hasNoUniqueAddress);
         if (!explicitLayout && offsetAttribute is not null)
         {
             layout = null!;
@@ -206,7 +284,7 @@ internal sealed class CudaLayoutEngine(
             return false;
         }
 
-        if (!TryGetTypeLayoutCore(field.ElementType, active, out var size, out var alignment, out reason))
+        if (!TryGetTypeLayoutCore(field.ElementType, ref active, out var size, out var alignment, out reason))
         {
             layout = null!;
             reason = $"field '{field.Symbol.Name}' {reason}";
@@ -236,16 +314,54 @@ internal sealed class CudaLayoutEngine(
         return true;
     }
 
+    private void ReadFieldAttributes(
+        CudaStorageMember field,
+        out AttributeData? offsetAttribute,
+        out bool hasNoUniqueAddress)
+    {
+        offsetAttribute = null;
+        hasNoUniqueAddress = false;
+        var isField = field.Symbol is IFieldSymbol;
+        if (!isField &&
+            (field.InlineArrayLength != 0 ||
+             field.ElementType is not INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None }))
+        {
+            return;
+        }
+        var attributes = field.Symbol.GetAttributes();
+        if (attributes.IsEmpty)
+            return;
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeClass is not { Arity: 0, ContainingType: null } attrClass)
+                continue;
+            if (isField &&
+                offsetAttribute is null &&
+                string.Equals(attrClass.Name, "FieldOffsetAttribute", StringComparison.Ordinal) &&
+                symbols.IsAttributeType(attrClass, CudaEmissionPlan.FieldOffsetAttributeName))
+            {
+                offsetAttribute = attribute;
+            }
+            else if (!hasNoUniqueAddress && IsFunctionsAttribute(attrClass, "CudaNoUniqueAddressAttribute"))
+            {
+                hasNoUniqueAddress = true;
+            }
+        }
+    }
+
     internal bool TryGetTypeLayout(
         ITypeSymbol type,
         out int size,
         out int alignment,
-        out string reason) =>
-        TryGetTypeLayoutCore(type, null, out size, out alignment, out reason);
+        out string reason)
+    {
+        var active = new ActiveStructSet();
+        return TryGetTypeLayoutCore(type, ref active, out size, out alignment, out reason);
+    }
 
     private bool TryGetTypeLayoutCore(
         ITypeSymbol type,
-        HashSet<INamedTypeSymbol>? active,
+        ref ActiveStructSet active,
         out int size,
         out int alignment,
         out string reason)
@@ -294,43 +410,44 @@ internal sealed class CudaLayoutEngine(
             reason = "uses an unsupported field type";
             return false;
         }
-        return TryGetNamedStructLayout(named, active, out size, out alignment, out reason);
+        return TryGetNamedStructLayout(named, ref active, out size, out alignment, out reason);
     }
 
     private bool TryGetNamedStructLayout(
         INamedTypeSymbol named,
-        HashSet<INamedTypeSymbol>? active,
+        ref ActiveStructSet active,
         out int size,
         out int alignment,
         out string reason)
     {
-        if (typeLayouts.TryGetValue(named, out var cached))
+        if (Volatile.Read(ref typeLayouts) is { } cache && cache.TryGetValue(named, out var cached))
         {
             size = cached.Size;
             alignment = cached.Alignment;
             reason = string.Empty;
             return true;
         }
-        if (!TryComputeNamedStructLayout(named, active, out size, out alignment, out reason))
+        if (!TryComputeNamedStructLayout(named, ref active, out size, out alignment, out reason))
             return false;
-        typeLayouts.TryAdd(named, (size, alignment));
+        (Volatile.Read(ref typeLayouts) ?? EnsureCache(ref typeLayouts)).TryAdd(named, (size, alignment));
         return true;
     }
 
     private bool TryComputeNamedStructLayout(
         INamedTypeSymbol named,
-        HashSet<INamedTypeSymbol>? active,
+        ref ActiveStructSet active,
         out int size,
         out int alignment,
         out string reason)
     {
-        if (TryGetFunctionsStructScalarLayout(named, out size, out alignment))
+        if ((named.Name is "CLong" or "CULong" or "Half" || IsFunctionsNamespace(named.ContainingNamespace)) &&
+            TryGetFunctionsStructScalarLayout(named, out size, out alignment))
         {
             reason = string.Empty;
             return true;
         }
         if (structures.TryGetValue(named, out var nested) &&
-            TryGetLayoutCore(nested, active, out var nestedLayout, out reason))
+            TryGetLayoutCore(nested, ref active, out var nestedLayout, out reason))
         {
             size = nestedLayout.Size;
             alignment = nestedLayout.Alignment;
@@ -389,102 +506,80 @@ internal sealed class CudaLayoutEngine(
         return false;
     }
 
-    private static int GetFunctionsAlignBytes(INamedTypeSymbol symbol)
-    {
-        foreach (var attribute in symbol.GetAttributes())
-        {
-            if (IsFunctionsAttribute(attribute.AttributeClass, "CudaAlignAttribute") &&
-                attribute.ConstructorArguments is [{ Kind: TypedConstantKind.Primitive, Value: int bytes }] &&
-                bytes > 0 &&
-                (bytes & (bytes - 1)) == 0)
-            {
-                return bytes;
-            }
-        }
-        return 0;
-    }
-
-    private bool IsNoUniqueEmpty(CudaStorageMember field) =>
+    private bool IsNoUniqueEmpty(CudaStorageMember field, bool hasNoUniqueAddress) =>
+        hasNoUniqueAddress &&
         field.InlineArrayLength == 0 &&
-        field.ElementType is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } &&
-        HasNoUniqueAddressAttribute(field.Symbol) &&
-        IsEmptyStruct(field.ElementType);
+        field.ElementType is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } named &&
+        IsEmptyStruct(named);
 
-    private static bool HasNoUniqueAddressAttribute(ISymbol symbol)
-    {
-        foreach (var attribute in symbol.GetAttributes())
+    private static bool IsFunctionsNamespace(INamespaceSymbol? ns) =>
+        ns is
         {
-            if (IsFunctionsAttribute(attribute.AttributeClass, "CudaNoUniqueAddressAttribute"))
-                return true;
-        }
-        return false;
-    }
-
-    private static bool IsFunctionsAttribute(INamedTypeSymbol? attributeClass, string simpleName) =>
-        attributeClass is
-        {
-            Arity: 0,
-            ContainingType: null,
+            Name: "Functions",
             ContainingNamespace:
             {
-                Name: "Functions",
+                Name: "CSharp2CUDA",
                 ContainingNamespace:
                 {
-                    Name: "CSharp2CUDA",
-                    ContainingNamespace:
-                    {
-                        Name: "Supprocom",
-                        ContainingNamespace.IsGlobalNamespace: true
-                    }
+                    Name: "Supprocom",
+                    ContainingNamespace.IsGlobalNamespace: true
                 }
             }
-        } && string.Equals(attributeClass.Name, simpleName, StringComparison.Ordinal);
+        };
 
-    private bool IsEmptyStruct(ITypeSymbol type)
+    private static bool IsFunctionsAttribute(INamedTypeSymbol? attributeClass, string simpleName) =>
+        attributeClass is { Arity: 0, ContainingType: null } &&
+        string.Equals(attributeClass.Name, simpleName, StringComparison.Ordinal) &&
+        IsFunctionsNamespace(attributeClass.ContainingNamespace);
+
+    private bool IsEmptyStruct(INamedTypeSymbol named)
     {
-        if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct } || type.SpecialType != SpecialType.None)
+        if (named.TypeKind != TypeKind.Struct || named.SpecialType != SpecialType.None)
             return false;
-        if (emptyStructs.TryGetValue(type, out var cached))
+        if (Volatile.Read(ref emptyStructs) is { } cache && cache.TryGetValue(named, out var cached))
             return cached;
-        var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-        var result = IsEmptyStruct(type, visited);
-        emptyStructs.TryAdd(type, result);
+        var visited = new ActiveStructSet();
+        var result = IsEmptyStruct(named, ref visited);
+        (Volatile.Read(ref emptyStructs) ?? EnsureCache(ref emptyStructs)).TryAdd(named, result);
         return result;
     }
 
-    private static bool IsEmptyStruct(ITypeSymbol type, HashSet<INamedTypeSymbol> visited)
+    private static bool IsEmptyStruct(ITypeSymbol type, ref ActiveStructSet visited)
     {
         if (type is not INamedTypeSymbol { TypeKind: TypeKind.Struct } named ||
             type.SpecialType != SpecialType.None ||
-            CudaFunctionsMetadata.IsFunctionsNamedType(type) ||
             !visited.Add(named))
         {
             return false;
         }
         foreach (var member in named.GetMembers())
         {
-            if (member is IFieldSymbol { IsStatic: false } field && !IsEmptyStruct(field.Type, visited))
+            if (member is IFieldSymbol { IsStatic: false } field && !IsEmptyStruct(field.Type, ref visited))
                 return false;
         }
-        return true;
+        return !CudaFunctionsMetadata.IsFunctionsNamedType(named);
     }
 
-    private bool HasAnyEmptySubobject(INamedTypeSymbol named, HashSet<INamedTypeSymbol>? active)
+    private bool HasAnyEmptySubobject(INamedTypeSymbol named, ref ActiveStructSet active)
     {
         if (structures.TryGetValue(named, out var plan) && plan.HasEmptySubobject is { } planCached)
             return planCached;
-        if (hasEmptySubobjects.TryGetValue(named, out var cached))
+        if (plan is null &&
+            Volatile.Read(ref hasEmptySubobjects) is { } cache &&
+            cache.TryGetValue(named, out var cached))
+        {
             return cached;
+        }
         var result = IsEmptyStruct(named);
         if (!result &&
             plan is not null &&
-            TryGetLayoutCore(plan, active, out var layout, out _))
+            TryGetLayoutCore(plan, ref active, out var layout, out _))
         {
             foreach (var field in layout.Fields)
             {
                 if (field.Member.ElementType is INamedTypeSymbol { TypeKind: TypeKind.Struct } fieldNamed &&
                     fieldNamed.SpecialType == SpecialType.None &&
-                    HasAnyEmptySubobject(fieldNamed, active))
+                    HasAnyEmptySubobject(fieldNamed, ref active))
                 {
                     result = true;
                     break;
@@ -493,25 +588,19 @@ internal sealed class CudaLayoutEngine(
         }
         if (plan is not null)
             plan.HasEmptySubobject = result;
-        hasEmptySubobjects.TryAdd(named, result);
+        else
+            (Volatile.Read(ref hasEmptySubobjects) ?? EnsureCache(ref hasEmptySubobjects)).TryAdd(named, result);
         return result;
     }
 
     private int PlaceFieldSubobjects(
         CudaFieldLayout fieldLayout,
-        int offset,
-        HashSet<INamedTypeSymbol> active,
+        ref ActiveStructSet active,
         ref Dictionary<ITypeSymbol, HashSet<int>>? emptyOffsets)
     {
-        var place = Align(offset, fieldLayout.Alignment);
-        if (fieldLayout.Member.ElementType is not INamedTypeSymbol { TypeKind: TypeKind.Struct } named ||
-            named.SpecialType != SpecialType.None ||
-            !HasAnyEmptySubobject(named, active))
-        {
-            return place;
-        }
+        var place = fieldLayout.Offset;
         List<(ITypeSymbol Type, int RelativeOffset)>? candidateSubobjects = null;
-        CollectFieldEmptySubobjects(fieldLayout.Member, fieldLayout.Size, 0, active, ref candidateSubobjects);
+        CollectFieldEmptySubobjects(fieldLayout.Member, fieldLayout.Size, 0, ref active, ref candidateSubobjects);
         if (candidateSubobjects is null)
             return place;
         if (emptyOffsets is not null)
@@ -529,43 +618,43 @@ internal sealed class CudaLayoutEngine(
         CudaStorageMember member,
         int size,
         int baseOffset,
-        HashSet<INamedTypeSymbol> active,
+        ref ActiveStructSet active,
         ref List<(ITypeSymbol Type, int RelativeOffset)>? items)
     {
         if (member.InlineArrayLength > 0)
         {
             var stride = size / member.InlineArrayLength;
             for (var index = 0; index < member.InlineArrayLength; index++)
-                CollectEmptySubobjectList(member.ElementType, checked(baseOffset + (index * stride)), active, ref items);
+                CollectEmptySubobjectList(member.ElementType, checked(baseOffset + (index * stride)), ref active, ref items);
             return;
         }
-        CollectEmptySubobjectList(member.ElementType, baseOffset, active, ref items);
+        CollectEmptySubobjectList(member.ElementType, baseOffset, ref active, ref items);
     }
 
     private void CollectEmptySubobjectList(
         ITypeSymbol type,
         int baseOffset,
-        HashSet<INamedTypeSymbol> active,
+        ref ActiveStructSet active,
         ref List<(ITypeSymbol Type, int RelativeOffset)>? items)
     {
         if (type is not INamedTypeSymbol named ||
             type.SpecialType != SpecialType.None ||
-            !HasAnyEmptySubobject(named, active))
+            !HasAnyEmptySubobject(named, ref active))
         {
             return;
         }
-        if (IsEmptyStruct(type))
+        if (IsEmptyStruct(named))
         {
             items ??= [];
-            items.Add((type, baseOffset));
+            items.Add((named, baseOffset));
         }
         if (!structures.TryGetValue(named, out var nested) ||
-            !TryGetLayoutCore(nested, active, out var nestedLayout, out _))
+            !TryGetLayoutCore(nested, ref active, out var nestedLayout, out _))
         {
             return;
         }
         foreach (var field in nestedLayout.Fields)
-            CollectFieldEmptySubobjects(field.Member, field.Size, checked(baseOffset + field.Offset), active, ref items);
+            CollectFieldEmptySubobjects(field.Member, field.Size, checked(baseOffset + field.Offset), ref active, ref items);
     }
 
     private static bool HasEmptyOffsetConflict(
@@ -608,4 +697,33 @@ internal sealed class CudaLayoutEngine(
 
     private static int Align(int value, int alignment) =>
         checked((value + alignment - 1) / alignment * alignment);
+
+    private struct ActiveStructSet
+    {
+        private INamedTypeSymbol? first;
+        private HashSet<INamedTypeSymbol>? set;
+
+        public bool Add(INamedTypeSymbol symbol)
+        {
+            if (set is not null)
+                return set.Add(symbol);
+            if (first is null)
+            {
+                first = symbol;
+                return true;
+            }
+            if (SymbolEqualityComparer.Default.Equals(first, symbol))
+                return false;
+            set = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default) { first, symbol };
+            return true;
+        }
+
+        public void Remove(INamedTypeSymbol symbol)
+        {
+            if (set is not null)
+                set.Remove(symbol);
+            else if (first is not null && SymbolEqualityComparer.Default.Equals(first, symbol))
+                first = null;
+        }
+    }
 }

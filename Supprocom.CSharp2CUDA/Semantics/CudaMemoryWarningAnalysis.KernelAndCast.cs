@@ -10,31 +10,44 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 internal sealed partial class CudaMemoryWarningAnalysis
 {
     private readonly record struct ThreadVaryingCandidate(ILocalSymbol Target, IOperation Value);
+    private readonly record struct DependencyEdge(ILocalSymbol Target, int Next);
 
     private static void RecordThreadVaryingCandidate(IOperation node, ref List<ThreadVaryingCandidate>? candidates)
     {
         switch (node.Kind)
         {
             case OperationKind.VariableDeclarator:
-                var declarator = (IVariableDeclaratorOperation)node;
-                if (declarator.Initializer is { Value: { } init } && !IsTrivialNonVaryingValue(init))
-                {
-                    candidates ??= [];
-                    candidates.Add(new ThreadVaryingCandidate(declarator.Symbol, init));
-                }
+                RecordDeclaratorThreadVaryingCandidate((IVariableDeclaratorOperation)node, ref candidates);
                 break;
             case OperationKind.SimpleAssignment:
             case OperationKind.CompoundAssignment:
             case OperationKind.CoalesceAssignment:
             case OperationKind.DeconstructionAssignment:
-                var assignment = (IAssignmentOperation)node;
-                if (!IsTrivialNonVaryingValue(assignment.Value) &&
-                    UnwrapExpression(assignment.Target) is ILocalReferenceOperation target)
-                {
-                    candidates ??= [];
-                    candidates.Add(new ThreadVaryingCandidate(target.Local, assignment.Value));
-                }
+                RecordAssignmentThreadVaryingCandidate((IAssignmentOperation)node, ref candidates);
                 break;
+        }
+    }
+
+    private static void RecordDeclaratorThreadVaryingCandidate(
+        IVariableDeclaratorOperation declarator,
+        ref List<ThreadVaryingCandidate>? candidates)
+    {
+        if (declarator.Initializer is { Value: { } init } && !IsTrivialNonVaryingValue(init))
+        {
+            candidates ??= new List<ThreadVaryingCandidate>(16);
+            candidates.Add(new ThreadVaryingCandidate(declarator.Symbol, init));
+        }
+    }
+
+    private static void RecordAssignmentThreadVaryingCandidate(
+        IAssignmentOperation assignment,
+        ref List<ThreadVaryingCandidate>? candidates)
+    {
+        if (UnwrapExpression(assignment.Target) is ILocalReferenceOperation target &&
+            !IsTrivialNonVaryingValue(assignment.Value))
+        {
+            candidates ??= new List<ThreadVaryingCandidate>(16);
+            candidates.Add(new ThreadVaryingCandidate(target.Local, assignment.Value));
         }
     }
 
@@ -48,7 +61,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
         var span = CollectionsMarshal.AsSpan(candidates);
         HashSet<ILocalSymbol>? varying = null;
         Queue<ILocalSymbol>? worklist = null;
-        Dictionary<ILocalSymbol, List<ILocalSymbol>>? dependents = null;
+        Dictionary<ILocalSymbol, int>? dependentHeads = null;
+        List<DependencyEdge>? dependentEdges = null;
         Stack<IOperation>? traversalStack = null;
         List<ILocalSymbol>? candidateRefs = null;
 
@@ -59,8 +73,15 @@ internal sealed partial class CudaMemoryWarningAnalysis
             var unwrapped = UnwrapExpression(candidate.Value);
             if (unwrapped.Kind == OperationKind.LocalReference)
             {
-                if (ResolveSimpleLocalCandidate(((ILocalReferenceOperation)unwrapped).Local, candidate.Target, varying, ref dependents))
+                if (ResolveSimpleLocalCandidate(
+                        ((ILocalReferenceOperation)unwrapped).Local,
+                        candidate.Target,
+                        varying,
+                        ref dependentHeads,
+                        ref dependentEdges))
+                {
                     MarkVaryingLocal(candidate.Target, ref varying, ref worklist);
+                }
                 continue;
             }
 
@@ -71,15 +92,14 @@ internal sealed partial class CudaMemoryWarningAnalysis
             }
             else if (candidateRefs is { Count: > 0 })
             {
-                dependents ??= new Dictionary<ILocalSymbol, List<ILocalSymbol>>(SymbolEqualityComparer.Default);
-                RecordDependencyEdges(dependents, candidateRefs, candidate.Target);
+                RecordDependencyEdges(ref dependentHeads, ref dependentEdges, candidateRefs, candidate.Target);
             }
         }
 
         if (varying is null)
             return;
-        if (worklist is not null && dependents is not null)
-            PropagateThreadVaryingLocals(varying, worklist, dependents);
+        if (worklist is not null && dependentHeads is not null && dependentEdges is not null)
+            PropagateThreadVaryingLocals(varying, worklist, dependentHeads, dependentEdges);
         shared.SetThreadVaryingLocals(varying);
     }
 
@@ -100,20 +120,13 @@ internal sealed partial class CudaMemoryWarningAnalysis
         ILocalSymbol sourceLocal,
         ILocalSymbol target,
         HashSet<ILocalSymbol>? varying,
-        ref Dictionary<ILocalSymbol, List<ILocalSymbol>>? dependents)
+        ref Dictionary<ILocalSymbol, int>? dependentHeads,
+        ref List<DependencyEdge>? dependentEdges)
     {
         if (varying is not null && varying.Contains(sourceLocal))
             return true;
         if (!SymbolEqualityComparer.Default.Equals(sourceLocal, target))
-        {
-            dependents ??= new Dictionary<ILocalSymbol, List<ILocalSymbol>>(SymbolEqualityComparer.Default);
-            if (!dependents.TryGetValue(sourceLocal, out var list))
-            {
-                list = [];
-                dependents[sourceLocal] = list;
-            }
-            list.Add(target);
-        }
+            AddDependencyEdge(sourceLocal, target, ref dependentHeads, ref dependentEdges);
         return false;
     }
 
@@ -226,35 +239,54 @@ internal sealed partial class CudaMemoryWarningAnalysis
     }
 
     private static void RecordDependencyEdges(
-        Dictionary<ILocalSymbol, List<ILocalSymbol>> dependents,
+        ref Dictionary<ILocalSymbol, int>? dependentHeads,
+        ref List<DependencyEdge>? dependentEdges,
         List<ILocalSymbol> referencedLocals,
         ILocalSymbol target)
     {
         foreach (ref readonly var source in CollectionsMarshal.AsSpan(referencedLocals))
+            AddDependencyEdge(source, target, ref dependentHeads, ref dependentEdges);
+    }
+
+    private static void AddDependencyEdge(
+        ILocalSymbol source,
+        ILocalSymbol target,
+        ref Dictionary<ILocalSymbol, int>? dependentHeads,
+        ref List<DependencyEdge>? dependentEdges)
+    {
+        dependentHeads ??= new Dictionary<ILocalSymbol, int>(SymbolEqualityComparer.Default);
+        dependentEdges ??= new List<DependencyEdge>(16);
+        if (dependentHeads.TryGetValue(source, out var head))
         {
-            if (!dependents.TryGetValue(source, out var list))
-            {
-                list = [];
-                dependents[source] = list;
-            }
-            list.Add(target);
+            if (ReferenceEquals(dependentEdges[head].Target, target))
+                return;
         }
+        else
+        {
+            head = -1;
+        }
+        dependentHeads[source] = dependentEdges.Count;
+        dependentEdges.Add(new DependencyEdge(target, head));
     }
 
     private static void PropagateThreadVaryingLocals(
         HashSet<ILocalSymbol> varying,
         Queue<ILocalSymbol> worklist,
-        Dictionary<ILocalSymbol, List<ILocalSymbol>> dependents)
+        Dictionary<ILocalSymbol, int> dependentHeads,
+        List<DependencyEdge> dependentEdges)
     {
+        var edges = CollectionsMarshal.AsSpan(dependentEdges);
         while (worklist.Count > 0)
         {
             var current = worklist.Dequeue();
-            if (!dependents.TryGetValue(current, out var targets))
+            if (!dependentHeads.TryGetValue(current, out var index))
                 continue;
-            foreach (ref readonly var dependent in CollectionsMarshal.AsSpan(targets))
+            while (index >= 0)
             {
-                if (varying.Add(dependent))
-                    worklist.Enqueue(dependent);
+                ref readonly var edge = ref edges[index];
+                if (varying.Add(edge.Target))
+                    worklist.Enqueue(edge.Target);
+                index = edge.Next;
             }
         }
     }
@@ -320,10 +352,22 @@ internal sealed partial class CudaMemoryWarningAnalysis
     {
         if (state.Function.Kind != CudaFunctionKind.Global || state.IsThreadGuarded)
             return;
-        if (!IsGlobalOrSharedWriteTarget(target, state))
+        var unwrapped = UnwrapExpression(target);
+        if (unwrapped.Kind == OperationKind.None &&
+            CudaStorageAnalysis.IsPointerElement(unwrapped) &&
+            TryGetPointerElementParts(unwrapped, state, out var baseOp, out var idxOp))
+        {
+            if ((!IsGlobalPointerSource(baseOp, state) && !IsSharedSource(baseOp, state)) ||
+                IsThreadVarying(idxOp, state) ||
+                IsThreadVarying(baseOp, state))
+            {
+                return;
+            }
+        }
+        else if (!IsGlobalOrSharedWriteTarget(unwrapped, state) || IsAddressThreadVarying(unwrapped, state))
+        {
             return;
-        if (IsAddressThreadVarying(target, state))
-            return;
+        }
         if (!state.Shared.TryAddReportedRace(target.Syntax.Span))
             return;
         state.Shared.AddDiagnostic(Diagnostic.Create(
@@ -618,6 +662,11 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private bool IsLocalIntraBlockVarying(ILocalSymbol local, FunctionState state)
     {
+        if ((state.Shared.Capabilities & FunctionCapabilities.KernelRace) != FunctionCapabilities.None &&
+            !state.Shared.IsThreadVaryingLocal(local))
+        {
+            return false;
+        }
         var cache = state.Shared.GetIntraBlockVaryingCache();
         if (cache.TryGetValue(local, out var cached))
             return cached;
@@ -723,16 +772,21 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private bool IsLocalCanonicalSingleThreadIndex(ILocalSymbol local, FunctionState state)
     {
+        if ((state.Shared.Capabilities & FunctionCapabilities.KernelRace) != FunctionCapabilities.None &&
+            !state.Shared.IsThreadVaryingLocal(local))
+        {
+            return false;
+        }
         var cache = state.Shared.GetCanonicalSingleThreadIndexCache();
         if (cache.TryGetValue(local, out var cached))
             return cached;
 
         cache[local] = false;
         var result = local.DeclaringSyntaxReferences.Length == 1 &&
-            !GetMutatedLocals(state).Contains(local) &&
             local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
             GetCachedOperation(init, state) is { } op &&
-            IsCanonicalSingleThreadIndex(op, state);
+            IsCanonicalSingleThreadIndex(op, state) &&
+            !GetMutatedLocals(state).Contains(local);
         cache[local] = result;
         return result;
     }
@@ -742,34 +796,57 @@ internal sealed partial class CudaMemoryWarningAnalysis
         if (state.Shared.MutatedLocals is { } cached)
             return cached;
 
+        var filter = (state.Shared.Capabilities & FunctionCapabilities.KernelRace) != FunctionCapabilities.None
+            ? state.Shared.ThreadVaryingLocals
+            : null;
+        var soleFilter = filter is not null ? state.Shared.SoleThreadVaryingLocal : null;
         HashSet<ILocalSymbol>? mutated = null;
         var syntax = state.Function.Syntax;
         var model = state.Function.Model;
         if (!syntax.GetFeatures(model).HasClosureOrDelegate)
         {
             foreach (var current in syntax.GetBodyOperations(model))
-                CollectMutatedLocalOperation(current, ref mutated);
+            {
+                CollectMutatedLocalOperation(current, filter, soleFilter, ref mutated);
+                if (filter is not null && mutated is not null && mutated.Count >= filter.Count)
+                    break;
+            }
         }
         else if (syntax.GetBodyRoot(model) is { } root)
         {
-            var stack = new Stack<IOperation>(InitialWalkStackCapacity);
-            stack.Push(root);
-            while (stack.Count > 0)
-            {
-                var current = stack.Pop();
-                CollectMutatedLocalOperation(current, ref mutated);
-                if (IsLeafOperationKind(current.Kind))
-                    continue;
-                foreach (var child in current.ChildOperations)
-                    stack.Push(child);
-            }
+            CollectMutatedLocalsWithClosures(root, filter, soleFilter, ref mutated);
         }
         var result = mutated ?? EmptyLocalSet;
         state.Shared.MutatedLocals = result;
         return result;
     }
 
-    private static void CollectMutatedLocalOperation(IOperation operation, ref HashSet<ILocalSymbol>? mutated)
+    private static void CollectMutatedLocalsWithClosures(
+        IOperation root,
+        HashSet<ILocalSymbol>? filter,
+        ILocalSymbol? soleFilter,
+        ref HashSet<ILocalSymbol>? mutated)
+    {
+        var stack = new Stack<IOperation>(InitialWalkStackCapacity);
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            var current = stack.Pop();
+            CollectMutatedLocalOperation(current, filter, soleFilter, ref mutated);
+            if (filter is not null && mutated is not null && mutated.Count >= filter.Count)
+                break;
+            if (IsLeafOperationKind(current.Kind))
+                continue;
+            foreach (var child in current.ChildOperations)
+                stack.Push(child);
+        }
+    }
+
+    private static void CollectMutatedLocalOperation(
+        IOperation operation,
+        HashSet<ILocalSymbol>? filter,
+        ILocalSymbol? soleFilter,
+        ref HashSet<ILocalSymbol>? mutated)
     {
         switch (operation.Kind)
         {
@@ -777,14 +854,14 @@ internal sealed partial class CudaMemoryWarningAnalysis
             case OperationKind.CompoundAssignment:
             case OperationKind.CoalesceAssignment:
             case OperationKind.DeconstructionAssignment:
-                AddMutatedLocalTarget(((IAssignmentOperation)operation).Target, ref mutated);
+                AddMutatedLocalTarget(((IAssignmentOperation)operation).Target, filter, soleFilter, ref mutated);
                 break;
             case OperationKind.Increment:
             case OperationKind.Decrement:
-                AddMutatedLocalTarget(((IIncrementOrDecrementOperation)operation).Target, ref mutated);
+                AddMutatedLocalTarget(((IIncrementOrDecrementOperation)operation).Target, filter, soleFilter, ref mutated);
                 break;
             case OperationKind.AddressOf:
-                AddMutatedLocalTarget(((IAddressOfOperation)operation).Reference, ref mutated);
+                AddMutatedLocalTarget(((IAddressOfOperation)operation).Reference, filter, soleFilter, ref mutated);
                 break;
             case OperationKind.Argument:
                 var argument = (IArgumentOperation)operation;
@@ -792,12 +869,13 @@ internal sealed partial class CudaMemoryWarningAnalysis
                     (argument.Syntax is ArgumentSyntax argSyntax &&
                      argSyntax.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword))
                 {
-                    AddMutatedLocalTarget(argument.Value, ref mutated);
+                    AddMutatedLocalTarget(argument.Value, filter, soleFilter, ref mutated);
                 }
                 break;
             case OperationKind.LocalReference:
                 var localRef = (ILocalReferenceOperation)operation;
-                if (IsRefExpressionOperand(localRef))
+                if (MatchesMutatedFilter(localRef.Local, filter, soleFilter) &&
+                    IsRefExpressionOperand(localRef))
                 {
                     mutated ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
                     _ = mutated.Add(localRef.Local);
@@ -806,15 +884,34 @@ internal sealed partial class CudaMemoryWarningAnalysis
         }
     }
 
-    private static void AddMutatedLocalTarget(IOperation target, ref HashSet<ILocalSymbol>? mutated)
+    private static void AddMutatedLocalTarget(
+        IOperation target,
+        HashSet<ILocalSymbol>? filter,
+        ILocalSymbol? soleFilter,
+        ref HashSet<ILocalSymbol>? mutated)
     {
         while (target is IParenthesizedOperation parenthesized)
             target = parenthesized.Operand;
-        if (target is ILocalReferenceOperation localRef)
+        if (target is ILocalReferenceOperation localRef &&
+            MatchesMutatedFilter(localRef.Local, filter, soleFilter))
         {
             mutated ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
             _ = mutated.Add(localRef.Local);
         }
+    }
+
+    private static bool MatchesMutatedFilter(
+        ILocalSymbol local,
+        HashSet<ILocalSymbol>? filter,
+        ILocalSymbol? soleFilter)
+    {
+        if (soleFilter is not null)
+        {
+            return ReferenceEquals(local, soleFilter) ||
+                (string.Equals(local.Name, soleFilter.Name, StringComparison.Ordinal) &&
+                 SymbolEqualityComparer.Default.Equals(local, soleFilter));
+        }
+        return filter is null || filter.Contains(local);
     }
 
     private static bool IsRefExpressionOperand(ILocalReferenceOperation localRef)
@@ -998,7 +1095,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
     }
 
     private static bool IsViewOrSpanType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol named && named.Name is "Span" or "ReadOnlySpan";
+        type is INamedTypeSymbol { SpecialType: SpecialType.None } named &&
+        named.Name is "Span" or "ReadOnlySpan";
 
     private sealed partial class FunctionState
     {
@@ -1010,7 +1108,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
                 {
                     IsThreadGuarded = IsThreadGuarded,
                     ScopeDepth = ScopeDepth,
-                    currentScope = currentScope
+                    currentScope = currentScope,
+                    version = version
                 };
             }
             sharedMask |= populatedMask;
@@ -1019,6 +1118,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
                 IsThreadGuarded = IsThreadGuarded,
                 ScopeDepth = ScopeDepth,
                 currentScope = currentScope,
+                version = version,
                 knownLengths = knownLengths,
                 alignments = alignments,
                 aliases = aliases,
@@ -1042,6 +1142,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
             IsThreadGuarded = other.IsThreadGuarded;
             ScopeDepth = other.ScopeDepth;
             currentScope = other.currentScope;
+            version = other.version;
             knownLengths = other.knownLengths;
             alignments = other.alignments;
             aliases = other.aliases;
@@ -1068,18 +1169,33 @@ internal sealed partial class CudaMemoryWarningAnalysis
             var unionMask = populatedMask | other.populatedMask;
             if (unionMask == 0)
                 return;
+            if (version == other.version)
+            {
+                sharedMask |= populatedMask;
+                other.sharedMask |= other.populatedMask;
+                return;
+            }
             JoinCollections(this, other, this, unionMask);
         }
 
         public static FunctionState Join(FunctionState left, FunctionState right)
         {
+            var unionMask = left.populatedMask | right.populatedMask;
+            if (unionMask != 0 && left.version == right.version)
+            {
+                var cloned = left.Clone();
+                cloned.IsThreadGuarded = left.IsThreadGuarded && right.IsThreadGuarded;
+                cloned.ScopeDepth = Math.Min(left.ScopeDepth, right.ScopeDepth);
+                cloned.currentScope = JoinScopeFrames(left.currentScope, right.currentScope);
+                right.sharedMask |= right.populatedMask;
+                return cloned;
+            }
             var joined = new FunctionState(left.Shared)
             {
                 IsThreadGuarded = left.IsThreadGuarded && right.IsThreadGuarded,
                 ScopeDepth = Math.Min(left.ScopeDepth, right.ScopeDepth),
                 currentScope = JoinScopeFrames(left.currentScope, right.currentScope)
             };
-            var unionMask = left.populatedMask | right.populatedMask;
             if (unionMask != 0)
                 JoinCollections(left, right, joined, unionMask);
             return joined;
@@ -1106,6 +1222,7 @@ internal sealed partial class CudaMemoryWarningAnalysis
             right.sharedMask = rightShared;
             target.sharedMask = joinedShared;
             target.populatedMask = joinedPopulated;
+            target.version = target.Shared.NextStateVersion();
         }
 
         private static void JoinPointerMaps(

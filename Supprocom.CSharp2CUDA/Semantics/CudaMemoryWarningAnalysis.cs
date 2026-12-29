@@ -20,7 +20,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     private const int SafeLocalStorageBytes = 4096;
     private const int SafeLocalStorageElements = 1024;
     private const int ScalarRegisterSizeLimit = 8;
-    private const int ParallelFunctionThreshold = 2;
+    private const int ParallelFunctionThreshold = 32;
     private const int InitialWalkStackCapacity = 32;
     private const int PureExpressionNodeBudget = 16;
 
@@ -37,15 +37,16 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private static readonly HashSet<ILocalSymbol> EmptyLocalSet = new(SymbolEqualityComparer.Default);
 
-    private readonly ConcurrentDictionary<ITypeSymbol, (bool Found, int Size, int Alignment)> typeLayoutCache =
-        new(SymbolEqualityComparer.Default);
-    private readonly ConcurrentDictionary<IParameterSymbol, bool> readOnlyParameterCache =
-        new(SymbolEqualityComparer.Default);
+    private bool isParallel;
+    private Dictionary<ITypeSymbol, (bool Found, int Size, int Alignment)>? sequentialTypeLayoutCache;
+    private Dictionary<IParameterSymbol, bool>? sequentialReadOnlyParameterCache;
+    private ConcurrentDictionary<ITypeSymbol, (bool Found, int Size, int Alignment)>? parallelTypeLayoutCache;
+    private ConcurrentDictionary<IParameterSymbol, bool>? parallelReadOnlyParameterCache;
 
     public void Analyze()
     {
         var functions = plan.Functions;
-        if (functions.Length < ParallelFunctionThreshold)
+        if (!ShouldRunParallel(functions))
         {
             foreach (var function in functions)
             {
@@ -57,8 +58,18 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             return;
         }
 
+        isParallel = true;
+        parallelTypeLayoutCache = new ConcurrentDictionary<ITypeSymbol, (bool Found, int Size, int Alignment)>(
+            SymbolEqualityComparer.Default);
+        parallelReadOnlyParameterCache = new ConcurrentDictionary<IParameterSymbol, bool>(
+            SymbolEqualityComparer.Default);
+
         var slots = new List<Diagnostic>?[functions.Length];
-        Parallel.For(0, functions.Length, index =>
+        var options = new ParallelOptions
+        {
+            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2)
+        };
+        Parallel.For(0, functions.Length, options, index =>
         {
             var function = functions[index];
             if (function.IsExternal || function.HasAsmAttribute)
@@ -70,6 +81,22 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             if (slot is not null)
                 diagnostics.AddRange(slot);
         }
+    }
+
+    private static bool ShouldRunParallel(ImmutableArray<CudaFunctionPlan> functions)
+    {
+        if (functions.Length < ParallelFunctionThreshold)
+            return false;
+        var analyzable = 0;
+        foreach (var function in functions)
+        {
+            if (function.IsExternal || function.HasAsmAttribute)
+                continue;
+            analyzable++;
+            if (analyzable >= ParallelFunctionThreshold)
+                return true;
+        }
+        return false;
     }
 
     private List<Diagnostic>? AnalyzeFunction(CudaFunctionPlan function)
@@ -90,6 +117,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         var shared = new FunctionSharedContext(
             function,
             facts.Capabilities,
+            facts.HasPointerLocalReassignment,
             facts.LocalStoragePlans,
             facts.FunctionSkipLocalsInit,
             functionDiagnostics);
@@ -109,26 +137,51 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     {
         if (parameter.GetAttributes().IsEmpty)
             return false;
-        if (readOnlyParameterCache.TryGetValue(parameter, out var cached))
-            return cached;
-        var result = plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
-        readOnlyParameterCache.TryAdd(parameter, result);
-        return result;
+        if (isParallel)
+        {
+            var concurrent = parallelReadOnlyParameterCache!;
+            if (concurrent.TryGetValue(parameter, out var cached))
+                return cached;
+            var result = plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
+            concurrent.TryAdd(parameter, result);
+            return result;
+        }
+        sequentialReadOnlyParameterCache ??= new Dictionary<IParameterSymbol, bool>(SymbolEqualityComparer.Default);
+        if (sequentialReadOnlyParameterCache.TryGetValue(parameter, out var sequentialCached))
+            return sequentialCached;
+        var sequentialResult = plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
+        sequentialReadOnlyParameterCache[parameter] = sequentialResult;
+        return sequentialResult;
     }
 
     private bool TryGetTypeLayout(ITypeSymbol type, out int size, out int alignment)
     {
         if (TryGetFastTypeLayout(type, out size, out alignment))
             return true;
-        if (typeLayoutCache.TryGetValue(type, out var cached))
+        if (isParallel)
         {
-            size = cached.Size;
-            alignment = cached.Alignment;
-            return cached.Found;
+            var concurrent = parallelTypeLayoutCache!;
+            if (concurrent.TryGetValue(type, out var cached))
+            {
+                size = cached.Size;
+                alignment = cached.Alignment;
+                return cached.Found;
+            }
+            var found = plan.TryGetTypeLayout(type, out size, out alignment);
+            concurrent.TryAdd(type, (found, size, alignment));
+            return found;
         }
-        var found = plan.TryGetTypeLayout(type, out size, out alignment);
-        typeLayoutCache.TryAdd(type, (found, size, alignment));
-        return found;
+        sequentialTypeLayoutCache ??=
+            new Dictionary<ITypeSymbol, (bool Found, int Size, int Alignment)>(SymbolEqualityComparer.Default);
+        if (sequentialTypeLayoutCache.TryGetValue(type, out var sequentialCached))
+        {
+            size = sequentialCached.Size;
+            alignment = sequentialCached.Alignment;
+            return sequentialCached.Found;
+        }
+        var sequentialFound = plan.TryGetTypeLayout(type, out size, out alignment);
+        sequentialTypeLayoutCache[type] = (sequentialFound, size, alignment);
+        return sequentialFound;
     }
 
     private static bool TryGetFastTypeLayout(ITypeSymbol type, out int size, out int alignment)
@@ -228,6 +281,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private void WalkOperation(IOperation operation, FunctionState state)
     {
+        if (state.CanSkipGuardedSubtree)
+            return;
         switch (operation.Kind)
         {
             case OperationKind.Block:
@@ -480,6 +535,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         var checkThreadGuard = (caps & FunctionCapabilities.KernelRace) != FunctionCapabilities.None;
         foreach (var statement in block.Operations)
         {
+            if (state.CanSkipGuardedSubtree)
+                break;
             WalkOperation(statement, state);
             if (checkThreadGuard &&
                 !state.IsThreadGuarded &&
@@ -511,11 +568,21 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             return;
         }
 
-        var isGlobal = (state.Shared.Capabilities & FunctionCapabilities.KernelRace) != FunctionCapabilities.None;
+        var caps = state.Shared.Capabilities;
+        var isGlobal = (caps & FunctionCapabilities.KernelRace) != FunctionCapabilities.None;
         var needSingleThreadGuard =
             (isGlobal && !state.IsThreadGuarded) ||
             (conditional.WhenFalse is null && state.HasUninitializedKeys);
         var singleThreadGuard = needSingleThreadGuard && IsSingleThreadGuard(conditional.Condition, state);
+
+        if (singleThreadGuard &&
+            caps == FunctionCapabilities.KernelRace &&
+            !state.Shared.HasPointerLocalReassignment)
+        {
+            if (conditional.WhenFalse is { } guardedWhenFalse)
+                WalkConditionalElseWithUnmodifiedThen(conditional.Condition, conditional.WhenTrue, guardedWhenFalse, state);
+            return;
+        }
 
         var thenState = state.Clone();
         if (singleThreadGuard)
@@ -542,6 +609,26 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         }
 
         WalkConditionalElse(conditional.Condition, whenFalse, state, thenState, thenExits, isGlobal);
+    }
+
+    private void WalkConditionalElseWithUnmodifiedThen(
+        IOperation condition,
+        IOperation whenTrue,
+        IOperation whenFalse,
+        FunctionState state)
+    {
+        var thenExits = AlwaysExits(whenTrue);
+        var elseState = state.Clone();
+        if (!state.IsThreadGuarded && IsSingleThreadDisqualifyingGuard(condition, state))
+            elseState.IsThreadGuarded = true;
+        WalkOperation(whenFalse, elseState);
+        elseState.IsThreadGuarded = state.IsThreadGuarded;
+        var elseExits = AlwaysExits(whenFalse);
+
+        if (thenExits && !elseExits)
+            state.Adopt(elseState);
+        else if (!thenExits && !elseExits)
+            state.JoinWith(elseState);
     }
 
     private void WalkConditionalElse(
@@ -1515,6 +1602,9 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         public bool? FunctionSkipLocalsInit;
         public long TotalBytes;
         public long TotalElements;
+        public bool HasCandidatePointerCast;
+        public bool HasPointerOffset;
+        public bool HasPointerLocalReassignment;
     }
 
     private FactCollectionState CollectFunctionFacts(
@@ -1531,18 +1621,23 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         };
         var syntax = function.Syntax;
         var model = function.Model;
-        if (!collectThreadVarying || !syntax.GetFeatures(model).HasClosureOrDelegate)
+        if (!collectThreadVarying)
         {
             foreach (var node in syntax.GetBodyOperations(model))
-            {
-                if (collectThreadVarying)
-                    RecordThreadVaryingCandidate(node, ref candidates);
                 CollectOuterFunctionFact(node, ref facts);
-            }
-            return facts;
+        }
+        else if (!syntax.GetFeatures(model).HasClosureOrDelegate)
+        {
+            foreach (var node in syntax.GetBodyOperations(model))
+                CollectGlobalFunctionFact(node, ref facts, ref candidates);
+        }
+        else
+        {
+            CollectFunctionFactsWithClosures(root, ref facts, ref candidates);
         }
 
-        CollectFunctionFactsWithClosures(root, ref facts, ref candidates);
+        if (facts.HasCandidatePointerCast && facts.HasPointerOffset)
+            facts.Capabilities |= FunctionCapabilities.PointerCast;
         return facts;
     }
 
@@ -1558,12 +1653,73 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             var (node, insideNested) = stack.Pop();
             if (IsLeafOperationKind(node.Kind))
                 continue;
-            RecordThreadVaryingCandidate(node, ref candidates);
             var nextNested = insideNested || node.Kind is OperationKind.LocalFunction or OperationKind.AnonymousFunction;
             if (!nextNested)
-                CollectOuterFunctionFact(node, ref facts);
+                CollectGlobalFunctionFact(node, ref facts, ref candidates);
+            else
+                RecordThreadVaryingCandidate(node, ref candidates);
             foreach (var child in node.ChildOperations)
                 stack.Push((child, nextNested));
+        }
+    }
+
+    private void CollectGlobalFunctionFact(
+        IOperation node,
+        ref FactCollectionState facts,
+        ref List<ThreadVaryingCandidate>? candidates)
+    {
+        switch (node.Kind)
+        {
+            case OperationKind.Literal:
+            case OperationKind.LocalReference:
+            case OperationKind.ParameterReference:
+            case OperationKind.FieldReference:
+            case OperationKind.ExpressionStatement:
+            case OperationKind.Block:
+            case OperationKind.Argument:
+            case OperationKind.Conditional:
+            case OperationKind.Loop:
+            case OperationKind.Return:
+            case OperationKind.Unary:
+            case OperationKind.Branch:
+                return;
+            case OperationKind.VariableDeclarator:
+                var declarator = (IVariableDeclaratorOperation)node;
+                RecordDeclaratorThreadVaryingCandidate(declarator, ref candidates);
+                AccumulateDeclaratorFacts(declarator, ref facts);
+                return;
+            case OperationKind.SimpleAssignment:
+                RecordSimpleAssignmentFacts((ISimpleAssignmentOperation)node, ref facts, ref candidates);
+                return;
+            case OperationKind.CompoundAssignment:
+                var compound = (ICompoundAssignmentOperation)node;
+                RecordAssignmentThreadVaryingCandidate(compound, ref candidates);
+                if (!facts.HasPointerOffset && compound.Type is IPointerTypeSymbol)
+                    facts.HasPointerOffset = true;
+                return;
+            case OperationKind.CoalesceAssignment:
+            case OperationKind.DeconstructionAssignment:
+                RecordAssignmentThreadVaryingCandidate((IAssignmentOperation)node, ref candidates);
+                return;
+            default:
+                CollectOuterFunctionFact(node, ref facts);
+                return;
+        }
+    }
+
+    private static void RecordSimpleAssignmentFacts(
+        ISimpleAssignmentOperation assignment,
+        ref FactCollectionState facts,
+        ref List<ThreadVaryingCandidate>? candidates)
+    {
+        if (UnwrapExpression(assignment.Target) is not ILocalReferenceOperation target)
+            return;
+        if (!facts.HasPointerLocalReassignment && target.Local.Type is IPointerTypeSymbol)
+            facts.HasPointerLocalReassignment = true;
+        if (!IsTrivialNonVaryingValue(assignment.Value))
+        {
+            candidates ??= new List<ThreadVaryingCandidate>(16);
+            candidates.Add(new ThreadVaryingCandidate(target.Local, assignment.Value));
         }
     }
 
@@ -1596,15 +1752,66 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                     AccumulateStackAllocStorage(node, ref facts);
                 break;
             case OperationKind.AddressOf:
-                if ((facts.Capabilities & FunctionCapabilities.AddressOf) == FunctionCapabilities.None &&
-                    CanAddressOfEscapeOrBind((IAddressOfOperation)node))
-                {
-                    facts.Capabilities |= FunctionCapabilities.AddressOf;
-                }
+                CollectAddressOfFacts((IAddressOfOperation)node, ref facts);
                 break;
             case OperationKind.Invocation:
                 CollectInvocationFacts((IInvocationOperation)node, ref facts.Capabilities);
                 break;
+            case OperationKind.Binary:
+                if (!facts.HasPointerOffset)
+                    CollectBinaryPointerOffsetFact((IBinaryOperation)node, ref facts);
+                break;
+            case OperationKind.CompoundAssignment:
+            case OperationKind.Increment:
+            case OperationKind.Decrement:
+                if (!facts.HasPointerOffset && node.Type is IPointerTypeSymbol)
+                    facts.HasPointerOffset = true;
+                break;
+        }
+    }
+
+    private static void CollectAddressOfFacts(IAddressOfOperation address, ref FactCollectionState facts)
+    {
+        if (!facts.HasPointerOffset && CudaStorageAnalysis.IsPointerElement(address.Reference))
+            facts.HasPointerOffset = true;
+        if ((facts.Capabilities & FunctionCapabilities.AddressOf) == FunctionCapabilities.None &&
+            CanAddressOfEscapeOrBind(address))
+        {
+            facts.Capabilities |= FunctionCapabilities.AddressOf;
+        }
+    }
+
+    private static void CollectBinaryPointerOffsetFact(IBinaryOperation binary, ref FactCollectionState facts)
+    {
+        if (binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract))
+            return;
+        if (binary.Type is IPointerTypeSymbol)
+        {
+            if ((TryGetConstantInt(binary.RightOperand, out var rightOffset) && rightOffset != 0) ||
+                (binary.OperatorKind == BinaryOperatorKind.Add &&
+                 TryGetConstantInt(binary.LeftOperand, out var leftOffset) &&
+                 leftOffset != 0))
+            {
+                facts.HasPointerOffset = true;
+            }
+            return;
+        }
+        if (binary.Type?.SpecialType is not (
+            SpecialType.System_Int32 or SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or SpecialType.System_UInt64 or
+            SpecialType.System_IntPtr or SpecialType.System_UIntPtr))
+        {
+            return;
+        }
+        if ((TryGetConstantInt(binary.RightOperand, out var intRightOffset) &&
+             intRightOffset != 0 &&
+             CanHavePointerAlignment(binary.LeftOperand)) ||
+            (binary.OperatorKind == BinaryOperatorKind.Add &&
+             TryGetConstantInt(binary.LeftOperand, out var intLeftOffset) &&
+             intLeftOffset != 0 &&
+             CanHavePointerAlignment(binary.RightOperand)))
+        {
+            facts.HasPointerOffset = true;
         }
     }
 
@@ -1612,18 +1819,75 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     {
         if (conversion.Type is IPointerTypeSymbol targetPtr)
         {
-            if ((facts.Capabilities & FunctionCapabilities.PointerCast) == FunctionCapabilities.None &&
+            if (!facts.HasCandidatePointerCast &&
                 !conversion.IsImplicit &&
+                CanHaveNonZeroPointerAlignmentOffset(conversion.Operand) &&
                 TryGetTypeLayout(targetPtr.PointedAtType, out _, out var targetAlign) &&
                 targetAlign > 1)
             {
-                facts.Capabilities |= FunctionCapabilities.PointerCast;
+                facts.HasCandidatePointerCast = true;
             }
             AccumulateStackAllocStorage(conversion, ref facts);
         }
         else if (IsViewOrSpanType(conversion.Type))
         {
             AccumulateStackAllocStorage(conversion, ref facts);
+        }
+    }
+
+    private static bool CanHaveNonZeroPointerAlignmentOffset(IOperation operation)
+    {
+        switch (operation.Kind)
+        {
+            case OperationKind.Parenthesized:
+                return CanHaveNonZeroPointerAlignmentOffset(((IParenthesizedOperation)operation).Operand);
+            case OperationKind.Conversion:
+                var conversion = (IConversionOperation)operation;
+                return (conversion.Type is IPointerTypeSymbol || conversion.Operand.Type is IPointerTypeSymbol) &&
+                    CanHaveNonZeroPointerAlignmentOffset(conversion.Operand);
+            case OperationKind.LocalReference:
+                return ((ILocalReferenceOperation)operation).Local.Type is IPointerTypeSymbol;
+            case OperationKind.AddressOf:
+                return CudaStorageAnalysis.IsPointerElement(((IAddressOfOperation)operation).Reference);
+            case OperationKind.Binary:
+                var binary = (IBinaryOperation)operation;
+                if (binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract))
+                    return false;
+                return (CanHavePointerAlignment(binary.LeftOperand) && TryGetConstantInt(binary.RightOperand, out _)) ||
+                    (binary.OperatorKind == BinaryOperatorKind.Add &&
+                     CanHavePointerAlignment(binary.RightOperand) &&
+                     TryGetConstantInt(binary.LeftOperand, out _));
+            default:
+                return false;
+        }
+    }
+
+    private static bool CanHavePointerAlignment(IOperation operation)
+    {
+        switch (operation.Kind)
+        {
+            case OperationKind.Parenthesized:
+                return CanHavePointerAlignment(((IParenthesizedOperation)operation).Operand);
+            case OperationKind.Conversion:
+                var conversion = (IConversionOperation)operation;
+                return (conversion.Type is IPointerTypeSymbol || conversion.Operand.Type is IPointerTypeSymbol) &&
+                    CanHavePointerAlignment(conversion.Operand);
+            case OperationKind.LocalReference:
+                return ((ILocalReferenceOperation)operation).Local.Type is IPointerTypeSymbol;
+            case OperationKind.ParameterReference:
+                return ((IParameterReferenceOperation)operation).Parameter.Type is IPointerTypeSymbol;
+            case OperationKind.AddressOf:
+                return CudaStorageAnalysis.IsPointerElement(((IAddressOfOperation)operation).Reference);
+            case OperationKind.Binary:
+                var binary = (IBinaryOperation)operation;
+                if (binary.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract))
+                    return false;
+                return (CanHavePointerAlignment(binary.LeftOperand) && TryGetConstantInt(binary.RightOperand, out _)) ||
+                    (binary.OperatorKind == BinaryOperatorKind.Add &&
+                     CanHavePointerAlignment(binary.RightOperand) &&
+                     TryGetConstantInt(binary.LeftOperand, out _));
+            default:
+                return false;
         }
     }
 
@@ -2334,12 +2598,14 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     private sealed class FunctionSharedContext(
         CudaFunctionPlan function,
         FunctionCapabilities capabilities,
+        bool hasPointerLocalReassignment,
         Dictionary<ILocalSymbol, CudaStoragePlan>? localStoragePlans,
         bool? functionSkipLocalsInit,
         List<Diagnostic>? initialDiagnostics)
     {
         private readonly Dictionary<ILocalSymbol, CudaStoragePlan>? localStoragePlans = localStoragePlans;
         private HashSet<ILocalSymbol>? threadVaryingLocals;
+        private ILocalSymbol? soleThreadVaryingLocal;
         private HashSet<Microsoft.CodeAnalysis.Text.TextSpan>? reportedOob;
         private HashSet<object>? reportedUninitialized;
         private HashSet<(ILocalSymbol, Microsoft.CodeAnalysis.Text.TextSpan)>? reportedDangling;
@@ -2351,10 +2617,16 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         private HashSet<ILocalSymbol>? mutatedLocals;
         private bool? usesFunctionsSyntax;
         private bool? functionSkipLocalsInit = functionSkipLocalsInit;
+        private int nextStateVersion;
 
         public CudaFunctionPlan Function { get; } = function;
         public FunctionCapabilities Capabilities { get; } = capabilities;
+        public bool HasPointerLocalReassignment { get; } = hasPointerLocalReassignment;
         public List<Diagnostic>? Diagnostics { get; private set; } = initialDiagnostics;
+        public HashSet<ILocalSymbol>? ThreadVaryingLocals => threadVaryingLocals;
+        public ILocalSymbol? SoleThreadVaryingLocal => soleThreadVaryingLocal;
+
+        public int NextStateVersion() => ++nextStateVersion;
 
         public void AddDiagnostic(Diagnostic diagnostic)
         {
@@ -2362,11 +2634,27 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             Diagnostics.Add(diagnostic);
         }
 
-        public bool IsThreadVaryingLocal(ILocalSymbol local) =>
-            threadVaryingLocals is not null && threadVaryingLocals.Contains(local);
+        public bool IsThreadVaryingLocal(ILocalSymbol local)
+        {
+            if (soleThreadVaryingLocal is { } sole)
+            {
+                return ReferenceEquals(local, sole) ||
+                    (string.Equals(local.Name, sole.Name, StringComparison.Ordinal) &&
+                     SymbolEqualityComparer.Default.Equals(local, sole));
+            }
+            return threadVaryingLocals is not null && threadVaryingLocals.Contains(local);
+        }
 
-        public void SetThreadVaryingLocals(HashSet<ILocalSymbol> locals) =>
+        public void SetThreadVaryingLocals(HashSet<ILocalSymbol> locals)
+        {
             threadVaryingLocals = locals;
+            soleThreadVaryingLocal = null;
+            if (locals.Count == 1)
+            {
+                foreach (var local in locals)
+                    soleThreadVaryingLocal = local;
+            }
+        }
 
         public bool TryAddReportedOob(Microsoft.CodeAnalysis.Text.TextSpan span)
         {
@@ -2475,6 +2763,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         private ScopeFrame? currentScope;
         private int sharedMask;
         private int populatedMask;
+        private int version;
         private Dictionary<ILocalSymbol, BoundedStorage>? knownLengths;
         private Dictionary<ILocalSymbol, AlignmentInfo>? alignments;
         private Dictionary<ILocalSymbol, object>? aliases;
@@ -2495,6 +2784,10 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         public int ScopeDepth { get; private set; }
         public bool HasUninitializedKeys => uninitializedKeys is { Count: > 0 };
         public bool HasDanglingLocals => danglingLocals is { Count: > 0 };
+        public bool CanSkipGuardedSubtree =>
+            IsThreadGuarded &&
+            Shared.Capabilities == FunctionCapabilities.KernelRace &&
+            !Shared.HasPointerLocalReassignment;
 
         public void PushScope() => ScopeDepth++;
 
@@ -2662,6 +2955,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             pendingBarrierInitKeys = null;
             sharedMask &= ~SharedPendingBarrierInitKeys;
             populatedMask &= ~SharedPendingBarrierInitKeys;
+            version = Shared.NextStateVersion();
         }
 
         public static void RecordPendingBarrierSharedWrites(
@@ -2794,6 +3088,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                 field = new Dictionary<TKey, TValue>(field, comparer);
                 sharedMask &= ~slot;
             }
+            version = Shared.NextStateVersion();
             return field;
         }
 
@@ -2813,6 +3108,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                 field = new HashSet<T>(field, comparer);
                 sharedMask &= ~slot;
             }
+            version = Shared.NextStateVersion();
             return field;
         }
 

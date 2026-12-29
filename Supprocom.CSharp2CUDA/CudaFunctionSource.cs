@@ -32,8 +32,7 @@ internal sealed class CudaFunctionSource
     private const int MaxRetainedListCapacity = 512;
     private const int MaxRetainedAllOpsCapacity = 4096;
     private const int MaxRetainedNonPrimitiveTypeCapacity = 512;
-    private static readonly Dictionary<SyntaxNode, IOperation> EmptySyntaxOperations =
-        new(SyntaxNodeReferenceComparer.Instance);
+    private const int SmallSyntaxSearchThreshold = 16;
 
     [ThreadStatic]
     private static OperationWalkScratch? threadWalkScratch;
@@ -81,15 +80,17 @@ internal sealed class CudaFunctionSource
     private sealed class CachedOperationData(
         SemanticModel model,
         IOperation? rootMemberOperation,
+        bool registerRootMemberSyntax,
         ImmutableArray<IOperation> allOperations,
         IOperation? bodyRoot,
         ImmutableArray<IOperation> bodyOperations,
         ImmutableArray<IInvocationOperation> callSites,
         ImmutableArray<IOperation> localDeclarations,
         ImmutableArray<ITypeSymbol> nonPrimitiveTypes,
-        Dictionary<SyntaxNode, IOperation> syntaxOperations,
         OperationFeatures features)
     {
+        private Dictionary<SyntaxNode, IOperation>? syntaxOperations;
+
         public SemanticModel Model { get; } = model;
         public IOperation? RootMemberOperation { get; } = rootMemberOperation;
         public ImmutableArray<IOperation> AllOperations { get; } = allOperations;
@@ -98,8 +99,95 @@ internal sealed class CudaFunctionSource
         public ImmutableArray<IInvocationOperation> CallSites { get; } = callSites;
         public ImmutableArray<IOperation> LocalDeclarations { get; } = localDeclarations;
         public ImmutableArray<ITypeSymbol> NonPrimitiveTypes { get; } = nonPrimitiveTypes;
-        public Dictionary<SyntaxNode, IOperation> SyntaxOperations { get; } = syntaxOperations;
         public OperationFeatures Features { get; } = features;
+
+        public bool TryGetSyntaxOperation(SyntaxNode syntax, out IOperation operation)
+        {
+            if (BodyRoot is { } bodyRoot &&
+                !bodyRoot.IsImplicit &&
+                ReferenceEquals(bodyRoot.Syntax, syntax))
+            {
+                operation = bodyRoot;
+                return true;
+            }
+
+            if (AllOperations.Length <= SmallSyntaxSearchThreshold)
+                return TryGetSyntaxOperationLinear(syntax, out operation);
+
+            var map = GetOrBuildSyntaxOperations();
+            if (map.Count > 0 && map.TryGetValue(syntax, out operation!))
+                return true;
+
+            operation = null!;
+            return false;
+        }
+
+        private bool TryGetSyntaxOperationLinear(SyntaxNode syntax, out IOperation operation)
+        {
+            var allOps = AllOperations;
+            foreach (var current in allOps)
+            {
+                if (ReferenceEquals(current.Syntax, syntax) && !current.IsImplicit)
+                {
+                    operation = current;
+                    return true;
+                }
+            }
+
+            if (registerRootMemberSyntax &&
+                RootMemberOperation is { } rootMember &&
+                ReferenceEquals(rootMember.Syntax, syntax))
+            {
+                operation = rootMember;
+                return true;
+            }
+
+            operation = null!;
+            return false;
+        }
+
+        private Dictionary<SyntaxNode, IOperation> GetOrBuildSyntaxOperations()
+        {
+            var existing = Volatile.Read(ref syntaxOperations);
+            if (existing is not null)
+                return existing;
+
+            var built = BuildSyntaxOperations();
+            return Interlocked.CompareExchange(ref syntaxOperations, built, null) ?? built;
+        }
+
+        private Dictionary<SyntaxNode, IOperation> BuildSyntaxOperations()
+        {
+            var allOps = AllOperations;
+            var rootMember = registerRootMemberSyntax ? RootMemberOperation : null;
+            var map = new Dictionary<SyntaxNode, IOperation>(
+                allOps.Length + (rootMember is not null ? 1 : 0),
+                SyntaxNodeReferenceComparer.Instance);
+            foreach (var current in allOps)
+            {
+                if (!current.IsImplicit)
+                {
+                    ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(
+                        map,
+                        current.Syntax,
+                        out var exists);
+                    if (!exists)
+                        slot = current;
+                }
+            }
+
+            if (rootMember is not null)
+            {
+                ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(
+                    map,
+                    rootMember.Syntax,
+                    out var exists);
+                if (!exists)
+                    slot = rootMember;
+            }
+
+            return map;
+        }
     }
 
     private readonly Lock cacheLock = new();
@@ -193,12 +281,27 @@ internal sealed class CudaFunctionSource
         _ => null
     };
 
-    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, TypeDeclarationSyntax record) =>
-        call.IsKind(SyntaxKind.ThisConstructorInitializer) &&
-        record.ParameterList is null &&
-        call.ArgumentList.Arguments.Count == 0 &&
-        !record.Members.OfType<ConstructorDeclarationSyntax>().Any(static declared =>
-            declared.ParameterList.Parameters.Count == 0 && !declared.Modifiers.Any(SyntaxKind.StaticKeyword));
+    private static bool IsSuppliedConstructorCall(ConstructorInitializerSyntax call, TypeDeclarationSyntax record)
+    {
+        if (!call.IsKind(SyntaxKind.ThisConstructorInitializer) ||
+            record.ParameterList is not null ||
+            call.ArgumentList.Arguments.Count != 0)
+        {
+            return false;
+        }
+
+        foreach (var member in record.Members)
+        {
+            if (member is ConstructorDeclarationSyntax declared &&
+                declared.ParameterList.Parameters.Count == 0 &&
+                !declared.Modifiers.Any(SyntaxKind.StaticKeyword))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     // The syntax that has the operations of the function.
     public IReadOnlyList<SyntaxNode> OperationRoots =>
@@ -308,9 +411,9 @@ internal sealed class CudaFunctionSource
 
     public bool TryGetSyntaxOperation(SyntaxNode syntax, out IOperation operation)
     {
-        var map = operationCache?.SyntaxOperations;
-        if (map is not null && map.TryGetValue(syntax, out operation!))
-            return true;
+        var cached = operationCache;
+        if (cached is not null)
+            return cached.TryGetSyntaxOperation(syntax, out operation);
         operation = null!;
         return false;
     }
@@ -356,42 +459,19 @@ internal sealed class CudaFunctionSource
 
     private static CachedOperationData CreateEmptyOperationData(
         SemanticModel model,
-        IOperation? rootMemberOperation) =>
+        IOperation? rootMemberOperation,
+        bool registerRootMemberSyntax = false) =>
         new(
             model,
             rootMemberOperation,
+            registerRootMemberSyntax,
             [],
             null,
             [],
             [],
             [],
             [],
-            EmptySyntaxOperations,
             new OperationFeatures(false, false, false, false, false, false));
-
-    private CachedOperationData CreateEmptyOperationDataWithRootMember(
-        SemanticModel model,
-        IOperation? resolvedRootMember)
-    {
-        if (resolvedRootMember is null || !ShouldRegisterRootMemberSyntax(resolvedRootMember))
-            return CreateEmptyOperationData(model, resolvedRootMember);
-
-        var syntaxOperations = new Dictionary<SyntaxNode, IOperation>(1, SyntaxNodeReferenceComparer.Instance)
-        {
-            [resolvedRootMember.Syntax] = resolvedRootMember
-        };
-        return new CachedOperationData(
-            model,
-            resolvedRootMember,
-            [],
-            null,
-            [],
-            [],
-            [],
-            [],
-            syntaxOperations,
-            new OperationFeatures(false, false, false, false, false, false));
-    }
 
     private static int EstimateOperationCapacity(SyntaxNode[] roots)
     {
@@ -410,10 +490,13 @@ internal sealed class CudaFunctionSource
         ImmutableArray<IOperation> preboundRoots)
     {
         var roots = operationRoots ?? BuildOperationRoots();
-        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
         if (roots.Length == 0)
-            return CreateEmptyOperationData(model, resolvedRootMember);
+            return CreateEmptyOperationData(model, WalkToRootOperation(rootMemberOperation));
 
+        if (rootMemberOperation is null && preboundRoots.IsDefaultOrEmpty)
+            rootMemberOperation = TryResolveMemberRootOperation(model);
+
+        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
         if (roots.Length == 1 &&
             Node is not (ConstructorDeclarationSyntax or RecordDeclarationSyntax))
         {
@@ -433,6 +516,18 @@ internal sealed class CudaFunctionSource
             preboundRoots);
     }
 
+    private IOperation? TryResolveMemberRootOperation(SemanticModel model) => Node switch
+    {
+        MethodDeclarationSyntax or
+            ConstructorDeclarationSyntax or
+            OperatorDeclarationSyntax or
+            ConversionOperatorDeclarationSyntax or
+            AccessorDeclarationSyntax => model.GetOperation(Node),
+        PropertyDeclarationSyntax or IndexerDeclarationSyntax when ExpressionBody is { } arrow =>
+            model.GetOperation(arrow),
+        _ => null
+    };
+
     private CachedOperationData CollectSingleBodyOperationData(
         SemanticModel model,
         SyntaxNode bodySyntax,
@@ -442,7 +537,12 @@ internal sealed class CudaFunctionSource
     {
         var rootOperation = ResolveRootOperation(model, bodySyntax, rootMemberOperation, preboundRoots);
         if (rootOperation is null)
-            return CreateEmptyOperationDataWithRootMember(model, resolvedRootMember);
+        {
+            return CreateEmptyOperationData(
+                model,
+                resolvedRootMember,
+                resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember));
+        }
 
         var estimatedCapacity = EstimateOperationCapacity(bodySyntax.Span.Length);
         var scratch = RentWalkScratch();
@@ -451,10 +551,10 @@ internal sealed class CudaFunctionSource
             var state = OperationWalkState.Create(scratch, estimatedCapacity);
             WalkOperationsIterative(rootOperation, ref state);
             resolvedRootMember ??= WalkToRootOperation(rootOperation);
-            TryRegisterRootMemberSyntax(resolvedRootMember, state.SyntaxOperations);
             return state.Build(
                 model,
                 resolvedRootMember,
+                resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember),
                 rootOperation,
                 [],
                 bodySharesAll: true,
@@ -486,7 +586,7 @@ internal sealed class CudaFunctionSource
 
             foreach (var rootSyntax in roots)
             {
-                var rootOperation = ResolveRootOperation(model, rootSyntax, rootMemberOperation, preboundRoots);
+                var rootOperation = ResolveRootOperation(model, rootSyntax, rootMemberOperation ?? resolvedRootMember, preboundRoots);
                 if (rootOperation is null)
                 {
                     hasAllRootOperations = false;
@@ -510,8 +610,8 @@ internal sealed class CudaFunctionSource
                 }
             }
 
-            TryRegisterRootMemberSyntax(resolvedRootMember, state.SyntaxOperations);
-            return state.Build(model, resolvedRootMember, bodyRoot, bodyOps, bodySharesAll, hasAllRootOperations);
+            var registerRootMember = resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember);
+            return state.Build(model, resolvedRootMember, registerRootMember, bodyRoot, bodyOps, bodySharesAll, hasAllRootOperations);
         }
         finally
         {
@@ -523,21 +623,6 @@ internal sealed class CudaFunctionSource
         !resolvedRootMember.IsImplicit &&
         (ReferenceEquals(resolvedRootMember.Syntax, Node) ||
             ReferenceEquals(resolvedRootMember.Syntax, ExpressionBody));
-
-    private void TryRegisterRootMemberSyntax(
-        IOperation? resolvedRootMember,
-        Dictionary<SyntaxNode, IOperation> syntaxOperations)
-    {
-        if (resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember))
-        {
-            ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(
-                syntaxOperations,
-                resolvedRootMember.Syntax,
-                out var exists);
-            if (!exists)
-                slot = resolvedRootMember;
-        }
-    }
 
     private static IOperation? ResolveRootOperation(
         SemanticModel model,
@@ -728,8 +813,9 @@ internal sealed class CudaFunctionSource
         public HashSet<ITypeSymbol> NonPrimitiveTypeSet;
         public ITypeSymbol? LastPrimitiveType;
         public ITypeSymbol? PreviousPrimitiveType;
+        public ITypeSymbol? ThirdPrimitiveType;
         public ITypeSymbol? LastNonPrimitiveType;
-        public Dictionary<SyntaxNode, IOperation> SyntaxOperations;
+        public ITypeSymbol? PreviousNonPrimitiveType;
         public Stack<IOperation> Stack;
         public List<IOperation> Children;
         public FeatureFlags Flags;
@@ -744,7 +830,6 @@ internal sealed class CudaFunctionSource
                 LocalDeclarations = scratch.LocalDeclarations,
                 NonPrimitiveTypes = scratch.NonPrimitiveTypes,
                 NonPrimitiveTypeSet = scratch.NonPrimitiveTypeSet,
-                SyntaxOperations = new(estimatedCapacity, SyntaxNodeReferenceComparer.Instance),
                 Stack = scratch.Stack,
                 Children = scratch.Children
             };
@@ -761,7 +846,9 @@ internal sealed class CudaFunctionSource
         {
             if (ReferenceEquals(type, LastPrimitiveType) ||
                 ReferenceEquals(type, PreviousPrimitiveType) ||
-                ReferenceEquals(type, LastNonPrimitiveType))
+                ReferenceEquals(type, ThirdPrimitiveType) ||
+                ReferenceEquals(type, LastNonPrimitiveType) ||
+                ReferenceEquals(type, PreviousNonPrimitiveType))
             {
                 return;
             }
@@ -773,11 +860,36 @@ internal sealed class CudaFunctionSource
         {
             if (IsPrimitiveNonGenericType(type))
             {
+                ThirdPrimitiveType = PreviousPrimitiveType;
                 PreviousPrimitiveType = LastPrimitiveType;
                 LastPrimitiveType = type;
                 return;
             }
 
+            TrackNonPrimitiveType(type);
+        }
+
+        private void TrackNonPrimitiveType(ITypeSymbol type)
+        {
+            if (LastNonPrimitiveType is null)
+            {
+                LastNonPrimitiveType = type;
+                NonPrimitiveTypes.Add(type);
+                return;
+            }
+
+            if (NonPrimitiveTypeSet.Count == 0)
+            {
+                if (SymbolEqualityComparer.Default.Equals(type, LastNonPrimitiveType))
+                {
+                    PreviousNonPrimitiveType = type;
+                    return;
+                }
+
+                _ = NonPrimitiveTypeSet.Add(LastNonPrimitiveType);
+            }
+
+            PreviousNonPrimitiveType = LastNonPrimitiveType;
             LastNonPrimitiveType = type;
             if (NonPrimitiveTypeSet.Add(type))
                 NonPrimitiveTypes.Add(type);
@@ -786,6 +898,7 @@ internal sealed class CudaFunctionSource
         public readonly CachedOperationData Build(
             SemanticModel model,
             IOperation? rootMemberOperation,
+            bool registerRootMemberSyntax,
             IOperation? bodyRoot,
             ImmutableArray<IOperation> bodyOps,
             bool bodySharesAll,
@@ -805,13 +918,13 @@ internal sealed class CudaFunctionSource
             return new CachedOperationData(
                 model,
                 rootMemberOperation,
+                registerRootMemberSyntax,
                 allImmutable,
                 bodyRoot,
                 bodyOps,
                 ToImmutableArray(CallSites),
                 ToImmutableArray(LocalDeclarations),
                 ToImmutableArray(NonPrimitiveTypes),
-                SyntaxOperations,
                 features);
         }
     }
@@ -843,22 +956,12 @@ internal sealed class CudaFunctionSource
     {
         var stack = state.Stack;
         var allOps = state.AllOps;
-        var syntaxOps = state.SyntaxOperations;
         var children = state.Children;
         stack.Push(root);
         while (stack.Count > 0)
         {
             var current = stack.Pop();
             allOps.Add(current);
-            if (!current.IsImplicit)
-            {
-                ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(
-                    syntaxOps,
-                    current.Syntax,
-                    out var exists);
-                if (!exists)
-                    slot = current;
-            }
             if (current.Type is { } opType)
                 state.TrackOperationType(opType);
             var kind = current.Kind;
@@ -945,7 +1048,8 @@ internal sealed class CudaFunctionSource
                     stack.Push(fieldInstance);
                 return true;
             case OperationKind.SimpleAssignment:
-                PushSimpleAssignmentChildrenReversed((ISimpleAssignmentOperation)current, stack);
+            case OperationKind.CompoundAssignment:
+                PushAssignmentChildrenReversed((IAssignmentOperation)current, stack);
                 return true;
             case OperationKind.ExpressionStatement:
                 stack.Push(((IExpressionStatementOperation)current).Operation);
@@ -1018,6 +1122,43 @@ internal sealed class CudaFunctionSource
                     stack.Push(yieldValue);
                 return true;
             default:
+                return TryPushTertiaryChildrenReversed(current, kind, stack);
+        }
+    }
+
+    private static bool TryPushTertiaryChildrenReversed(
+        IOperation current,
+        OperationKind kind,
+        Stack<IOperation> stack)
+    {
+        switch (kind)
+        {
+            case OperationKind.ObjectCreation:
+                PushObjectCreationChildrenReversed((IObjectCreationOperation)current, stack);
+                return true;
+            case OperationKind.ObjectOrCollectionInitializer:
+                PushReversed(((IObjectOrCollectionInitializerOperation)current).Initializers, stack);
+                return true;
+            case OperationKind.ArrayInitializer:
+                PushReversed(((IArrayInitializerOperation)current).ElementValues, stack);
+                return true;
+            case OperationKind.Tuple:
+                PushReversed(((ITupleOperation)current).Elements, stack);
+                return true;
+            case OperationKind.DelegateCreation:
+                stack.Push(((IDelegateCreationOperation)current).Target);
+                return true;
+            case OperationKind.Coalesce:
+                PushCoalesceChildrenReversed((ICoalesceOperation)current, stack);
+                return true;
+            case OperationKind.IsType:
+                stack.Push(((IIsTypeOperation)current).ValueOperand);
+                return true;
+            case OperationKind.Throw:
+                if (((IThrowOperation)current).Exception is { } exception)
+                    stack.Push(exception);
+                return true;
+            default:
                 return false;
         }
     }
@@ -1028,12 +1169,29 @@ internal sealed class CudaFunctionSource
         stack.Push(binary.LeftOperand);
     }
 
-    private static void PushSimpleAssignmentChildrenReversed(
-        ISimpleAssignmentOperation assignment,
+    private static void PushAssignmentChildrenReversed(
+        IAssignmentOperation assignment,
         Stack<IOperation> stack)
     {
         stack.Push(assignment.Value);
         stack.Push(assignment.Target);
+    }
+
+    private static void PushObjectCreationChildrenReversed(
+        IObjectCreationOperation creation,
+        Stack<IOperation> stack)
+    {
+        if (creation.Initializer is { } initializer)
+            stack.Push(initializer);
+        PushReversed(creation.Arguments, stack);
+    }
+
+    private static void PushCoalesceChildrenReversed(
+        ICoalesceOperation coalesce,
+        Stack<IOperation> stack)
+    {
+        stack.Push(coalesce.WhenNull);
+        stack.Push(coalesce.Value);
     }
 
     private static void PushInvocationChildrenReversed(
@@ -1159,10 +1317,11 @@ internal sealed class CudaFunctionSource
                 break;
             case OperationKind.ArrayElementReference:
             case OperationKind.ImplicitIndexerReference:
-                ClassifyRangeAccess(operation, ref state.Flags);
+                if (!state.Flags.HasArrayRanges || !state.Flags.HasLocalArrayCreation)
+                    ClassifyRangeAccess(operation, kind, ref state.Flags);
                 break;
             case OperationKind.Argument:
-                if (IsExpandedParamsArgument((IArgumentOperation)operation))
+                if (!state.Flags.HasExpandedParams && IsExpandedParamsArgument((IArgumentOperation)operation))
                     state.Flags.HasExpandedParams = true;
                 break;
             case OperationKind.ArrayCreation:
@@ -1175,11 +1334,8 @@ internal sealed class CudaFunctionSource
                 state.Flags.HasClosureOrDelegate = true;
                 break;
             case OperationKind.Branch:
-                if (operation is IBranchOperation { BranchKind: BranchKind.GoTo, Syntax: GotoStatementSyntax branch } &&
-                    branch.IsKind(SyntaxKind.GotoStatement))
-                {
+                if (!state.Flags.HasUserGoto && IsUserGotoBranch((IBranchOperation)operation))
                     state.Flags.HasUserGoto = true;
-                }
                 break;
             case OperationKind.VariableDeclarator:
             case OperationKind.Labeled:
@@ -1200,38 +1356,49 @@ internal sealed class CudaFunctionSource
                 }
                 break;
             case OperationKind.None:
-                if (operation.Syntax is StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax)
+                if (!state.Flags.HasLocalArrayCreation &&
+                    operation.Syntax is StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax)
+                {
                     state.Flags.HasLocalArrayCreation = true;
+                }
                 break;
         }
     }
+
+    private static bool IsUserGotoBranch(IBranchOperation branch) =>
+        branch.BranchKind == BranchKind.GoTo &&
+        branch.Syntax is GotoStatementSyntax gotoStatement &&
+        gotoStatement.IsKind(SyntaxKind.GotoStatement);
 
     private static bool IsExpandedParamsArgument(IArgumentOperation argument) =>
         argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection &&
         argument.Value is IArrayCreationOperation { Initializer.ElementValues.Length: > 0 } or
             ICollectionExpressionOperation { Elements.Length: > 0 };
 
-    private static void ClassifyRangeAccess(IOperation operation, ref FeatureFlags flags)
+    private static void ClassifyRangeAccess(IOperation operation, OperationKind kind, ref FeatureFlags flags)
     {
-        if (operation is IArrayElementReferenceOperation { Indices: [IRangeOperation] } arrayRange)
+        if (kind == OperationKind.ArrayElementReference)
         {
-            flags.HasLocalArrayCreation = true;
-            if (arrayRange.ArrayReference.Type is IArrayTypeSymbol { Rank: 1 })
-                flags.HasArrayRanges = true;
+            var arrayRange = (IArrayElementReferenceOperation)operation;
+            var indices = arrayRange.Indices;
+            if (indices.Length == 1 && indices[0].Kind == OperationKind.Range)
+            {
+                flags.HasLocalArrayCreation = true;
+                if (arrayRange.ArrayReference.Type is IArrayTypeSymbol { Rank: 1 })
+                    flags.HasArrayRanges = true;
+            }
             return;
         }
 
-        if (operation is IImplicitIndexerReferenceOperation { Argument: IRangeOperation } indexerRange)
+        var indexerRange = (IImplicitIndexerReferenceOperation)operation;
+        if (indexerRange.Argument.Kind != OperationKind.Range)
+            return;
+
+        if (indexerRange.Instance.Type is IArrayTypeSymbol arrayType)
         {
-            if (indexerRange.Instance.Type is IArrayTypeSymbol { Rank: 1 })
-            {
+            flags.HasLocalArrayCreation = true;
+            if (arrayType.Rank == 1)
                 flags.HasArrayRanges = true;
-                flags.HasLocalArrayCreation = true;
-            }
-            else if (indexerRange.Instance.Type is IArrayTypeSymbol)
-            {
-                flags.HasLocalArrayCreation = true;
-            }
         }
     }
     public bool IsLocalFunction { get; }
@@ -1369,7 +1536,9 @@ internal sealed class CudaFunctionSource
         };
         var identifier = syntax is AnonymousMethodExpressionSyntax { ParameterList: null }
             ? syntax.GetFirstToken()
-            : parameters.Parameters.FirstOrDefault()?.Identifier ?? syntax.GetFirstToken();
+            : parameters.Parameters.Count > 0
+                ? parameters.Parameters[0].Identifier
+                : syntax.GetFirstToken();
         return new CudaFunctionSource(
             syntax,
             identifier,
@@ -1487,19 +1656,18 @@ internal sealed class CudaFunctionSource
         ExplicitInterfaceSpecifierSyntax? explicitInterfaceSpecifier,
         SeparatedSyntaxList<ParameterSyntax> sourceParameters)
     {
-        var parameters = sourceParameters.ToList();
-        if (method.MethodKind is MethodKind.PropertySet)
-        {
-            parameters.Add(SyntaxFactory.Parameter(SyntaxFactory.Identifier("value"))
-                .WithType(propertyType.WithoutTrivia()));
-        }
+        var parameterList = method.MethodKind is MethodKind.PropertySet
+            ? CreateSetterParameterList(sourceParameters, propertyType)
+            : sourceParameters.Count == 0
+                ? SyntaxFactory.ParameterList()
+                : SyntaxFactory.ParameterList(sourceParameters);
         var returnType = method.ReturnsVoid
             ? SyntaxFactory.PredefinedType(SyntaxFactory.Token(SyntaxKind.VoidKeyword))
             : propertyType;
         return new CudaFunctionSource(
             syntax,
             identifier,
-            SyntaxFactory.ParameterList(SyntaxFactory.SeparatedList(parameters)),
+            parameterList,
             syntax.Body,
             syntax.ExpressionBody,
             returnType,
@@ -1510,5 +1678,17 @@ internal sealed class CudaFunctionSource
             false,
             false,
             true);
+    }
+
+    private static ParameterListSyntax CreateSetterParameterList(
+        SeparatedSyntaxList<ParameterSyntax> sourceParameters,
+        TypeSyntax propertyType)
+    {
+        var valueParameter = SyntaxFactory.Parameter(SyntaxFactory.Identifier("value"))
+            .WithType(propertyType.WithoutTrivia());
+        return SyntaxFactory.ParameterList(
+            sourceParameters.Count == 0
+                ? SyntaxFactory.SingletonSeparatedList(valueParameter)
+                : sourceParameters.Add(valueParameter));
     }
 }
