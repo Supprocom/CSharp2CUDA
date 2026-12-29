@@ -187,7 +187,7 @@ internal sealed partial class CudaAddressAnalysis
             case IParameterReferenceOperation { Parameter: var parameter }:
                 return Named(operation, Variable(parameter), suffix, read);
             case IInstanceReferenceOperation:
-                return Named(operation, Get(InstanceOwner(), ObjectKind.Instance), suffix, read);
+                return Named(operation, InstanceObject(InstanceOwner()), suffix, read);
             case IFieldReferenceOperation { Instance: { } instance, Field: var field }:
                 var holder = Describe(instance, "." + field.Name + suffix, read, ref memory);
                 return holder is null ? null : holder + "." + field.Name;
@@ -404,6 +404,8 @@ internal sealed partial class CudaAddressAnalysis
     // Values that are evaluated one after another: a later one can replace a mark that an earlier one holds.
     private (EntrySet Left, EntrySet Right) Pair(IOperation left, IOperation right)
     {
+        if (!moduleHasInlineArrays)
+            return (Evaluate(left), Evaluate(right));
         var first = Evaluate(left);
         var between = replaced.Count;
         var second = Evaluate(right);
