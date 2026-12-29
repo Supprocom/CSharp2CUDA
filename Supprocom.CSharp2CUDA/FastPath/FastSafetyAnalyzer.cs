@@ -134,6 +134,17 @@ internal static class FastSafetyAnalyzer
             layouts[structure.Name] = info;
             layouts[structure.EmittedName] = info;
         }
+        foreach (var structure in plan.StructsByName.Values)
+        {
+            if (layouts.ContainsKey(structure.Name))
+                continue;
+            if (structure.Fields.Length == 0)
+                return false;
+            if (!TryComputeSingleStructLayout(structure, layouts, out var info))
+                return false;
+            layouts[structure.Name] = info;
+            layouts[structure.EmittedName] = info;
+        }
         return true;
     }
 
@@ -940,7 +951,7 @@ internal static class FastSafetyAnalyzer
             var deadDepth = scopeDepth;
             var declared = scopes[^1];
             scopes.RemoveAt(scopes.Count - 1);
-            foreach (var name in declared)
+            foreach (ref readonly var name in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(declared))
                 activeVars.Remove(name);
             foreach (var entry in activeVars.Values)
             {
@@ -1477,7 +1488,7 @@ internal static class FastSafetyAnalyzer
 
         private void ResetSwitchScopedLocals()
         {
-            foreach (var name in scopes[^1])
+            foreach (ref readonly var name in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(scopes[^1]))
             {
                 if (activeVars.TryGetValue(name, out var entry))
                 {
@@ -1899,8 +1910,9 @@ internal static class FastSafetyAnalyzer
         private bool TryEvalPointerIndex(in ExprInfo target, in ExprInfo idx, out ExprInfo info)
         {
             var elemType = target.Type.Dereference();
+            var elemSize = 0;
             var hasAlign = target.HasAlignment && idx.IsConstantInt &&
-                TryGetTypeLayout(elemType, structLayouts, out var elemSize, out _);
+                TryGetTypeLayout(elemType, structLayouts, out elemSize, out _);
             var byteOffset = hasAlign ? target.ByteOffset + (idx.ConstantIntValue * elemSize) : 0L;
             var addrVarying = target.IsThreadVarying || idx.IsThreadVarying;
             info = CombineFlowFlags(elemType, target, idx, false) with
@@ -2767,6 +2779,15 @@ internal static class FastSafetyAnalyzer
                 handled = false;
                 return true;
             }
+            if (string.Equals(name, "signbit", StringComparison.Ordinal))
+            {
+                handled = args.Length == 1 &&
+                    args[0].RefKind == FastParamRefKind.None &&
+                    TryEvalExpr(args[0].Expression, out var argInfo) &&
+                    argInfo.Type.IsFloatingPoint;
+                info = new ExprInfo(FastType.IntType);
+                return true;
+            }
             if (IsSupportedAtomicName(name))
             {
                 handled = TryEvalAtomicCall(name, args, out info);
@@ -2791,10 +2812,10 @@ internal static class FastSafetyAnalyzer
             {
                 return false;
             }
-            for (var index = 1; index < args.Length; index++)
+            foreach (ref readonly var arg in args.AsSpan(1))
             {
-                if (args[index].RefKind != FastParamRefKind.None ||
-                    !TryEvalExpr(args[index].Expression, out var argInfo) ||
+                if (arg.RefKind != FastParamRefKind.None ||
+                    !TryEvalExpr(arg.Expression, out var argInfo) ||
                     !IsImplicitlyConvertible(plan, argInfo, targetInfo.Type))
                 {
                     return false;

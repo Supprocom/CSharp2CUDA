@@ -47,9 +47,9 @@ internal sealed partial class FastLowerer
     private readonly FastFunctionLoweringContext context;
     private readonly Dictionary<string, FastType> locals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, FastLiteralExpr> constLocals = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> readOnlyLocals = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> isInParam = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, bool> isRefParam = new(StringComparer.Ordinal);
+    private readonly HashSet<string> readOnlyLocals = new(StringComparer.Ordinal);
+    private readonly HashSet<string> isInParam = new(StringComparer.Ordinal);
+    private readonly HashSet<string> isRefParam = new(StringComparer.Ordinal);
     private readonly Stack<List<string>> scopes = [];
     private readonly Stack<FastLoopFrame> loops = [];
     private readonly StringBuilder output = new(512);
@@ -79,21 +79,28 @@ internal sealed partial class FastLowerer
         if (method.Declaration.Body is not { } body)
             return null;
 
-        var context = new FastFunctionLoweringContext(
+        var loweringContext = new FastFunctionLoweringContext(
             plan,
             method,
             escapedFilePath,
             sourceFilePath,
             emitLineDirectives);
-        var lowerer = new FastLowerer(context);
+        var lowerer = new FastLowerer(loweringContext);
         var estimatedCapacity = Math.Min(body.Statements.Length, 4096) * (emitLineDirectives ? 96 : 64);
         if (estimatedCapacity > 512)
             lowerer.output.EnsureCapacity(estimatedCapacity);
 
-        lowerer.SeedParameters(method.Parameters);
-        lowerer.CollectAddressTakenStmt(body);
-        lowerer.AssignContinueLabels(body);
-        lowerer.EmitStatement(body, default);
+        try
+        {
+            lowerer.SeedParameters(method.Parameters);
+            lowerer.CollectAddressTakenStmt(body);
+            lowerer.AssignContinueLabels(body);
+            lowerer.EmitStatement(body, default);
+        }
+        catch (OperationCanceledException) when (lowerer.failed)
+        {
+            return null;
+        }
         if (lowerer.failed)
             return null;
 
@@ -104,10 +111,10 @@ internal sealed partial class FastLowerer
         return new FastLoweredFunction(
             method,
             lowerer.output.ToString(0, length),
-            context.UsesArrayViews,
-            context.UsesAtomics,
-            context.DotNetHelpers,
-            context.SystemHeaders);
+            loweringContext.UsesArrayViews,
+            loweringContext.UsesAtomics,
+            loweringContext.DotNetHelpers,
+            loweringContext.SystemHeaders);
     }
 
     private void Fail() => failed = true;
@@ -116,32 +123,31 @@ internal sealed partial class FastLowerer
 
     private void SeedParameters(FastParamSymbol[] parameters)
     {
-        for (var i = 0; i < parameters.Length; i++)
+        foreach (var param in parameters)
         {
-            var param = parameters[i];
             locals[param.Name] = param.Type;
-            readOnlyLocals[param.Name] = param.IsReadOnly ||
+            if (param.IsReadOnly ||
                 param.Type.IsReadOnlyPointee ||
-                param.Type.IsReadOnlySpan;
+                param.Type.IsReadOnlySpan)
+            {
+                readOnlyLocals.Add(param.Name);
+            }
 
             if (param.RefKind == FastParamRefKind.In)
-                isInParam[param.Name] = true;
+                isInParam.Add(param.Name);
             else if (param.RefKind is FastParamRefKind.Ref or FastParamRefKind.Out)
-                isRefParam[param.Name] = true;
+                isRefParam.Add(param.Name);
 
             if (param.Type.IsReadOnlySpan)
-            {
                 context.UsesArrayViews = true;
-                context.SystemHeaders.Add("<cstddef>");
-            }
         }
     }
 
     private static bool HasSkipLocalsInitAttribute(FastAttr[] attributes)
     {
-        for (var i = 0; i < attributes.Length; i++)
+        foreach (var item in attributes)
         {
-            var name = attributes[i].Name;
+            var name = item.Name;
             if (string.Equals(name, "SkipLocalsInit", StringComparison.Ordinal) ||
                 string.Equals(name, "SkipLocalsInitAttribute", StringComparison.Ordinal))
             {
@@ -176,7 +182,8 @@ internal sealed partial class FastLowerer
             Fail();
             return;
         }
-        readOnlyLocals[name] = isReadOnly;
+        if (isReadOnly)
+            readOnlyLocals.Add(name);
         if (constLiteral is not null)
             constLocals[name] = constLiteral;
         scopes.Peek().Add(name);
@@ -186,12 +193,12 @@ internal sealed partial class FastLowerer
     {
         var declaredInScope = false;
         FastPendingUnroll pending = default;
-        for (var i = 0; i < statements.Length; i++)
+        foreach (var item in statements)
         {
             if (failed)
                 return declaredInScope;
 
-            var stmt = statements[i];
+            var stmt = item;
             if (TryParseUnroll(stmt, out var parsed))
             {
                 if (pending.IsActive)
@@ -330,7 +337,7 @@ internal sealed partial class FastLowerer
 
         var prefix = new List<FastEmittedStmt>();
         var returnType = context.Method.ReturnType;
-        var lowered = LowerExprConverted(statement.Expression, returnType, prefix);
+        var lowered = LowerTopLevelExprConverted(statement.Expression, returnType, prefix);
         if (failed)
             return false;
 
@@ -477,12 +484,12 @@ internal sealed partial class FastLowerer
         if (loop.Declaration is not null)
             EmitLocalDeclaration(loop.Declaration);
 
-        for (var i = 0; i < loop.Initializers.Length; i++)
+        foreach (var item in loop.Initializers)
         {
             if (failed)
                 return;
 
-            var init = loop.Initializers[i];
+            var init = item;
             var savedLine = currentLine;
             var savedHasLine = hasCurrentLine;
             SetLine(init.Line);
@@ -507,10 +514,10 @@ internal sealed partial class FastLowerer
     private List<FastLoweredForIncrementor> LowerForIncrementors(FastExpr[] incrementors)
     {
         var loweredList = new List<FastLoweredForIncrementor>(incrementors.Length);
-        for (var i = 0; i < incrementors.Length; i++)
+        foreach (var item in incrementors)
         {
             var prefix = new List<FastEmittedStmt>();
-            var lowered = LowerExpr(incrementors[i], prefix, requireValue: false);
+            var lowered = LowerExpr(item, prefix, requireValue: false);
             if (failed)
                 return loweredList;
             loweredList.Add(new FastLoweredForIncrementor(prefix, lowered.Code));
@@ -625,9 +632,9 @@ internal sealed partial class FastLowerer
 
     private static bool AnyContainsDirectContinue(FastStmt[] statements)
     {
-        for (var i = 0; i < statements.Length; i++)
+        foreach (var item in statements)
         {
-            if (ContainsDirectContinue(statements[i]))
+            if (ContainsDirectContinue(item))
                 return true;
         }
         return false;
@@ -635,9 +642,9 @@ internal sealed partial class FastLowerer
 
     private static bool SwitchContainsDirectContinue(FastSwitchSection[] sections)
     {
-        for (var i = 0; i < sections.Length; i++)
+        foreach (var item in sections)
         {
-            if (AnyContainsDirectContinue(sections[i].Statements))
+            if (AnyContainsDirectContinue(item.Statements))
                 return true;
         }
         return false;
@@ -646,7 +653,7 @@ internal sealed partial class FastLowerer
     private bool EmitSwitch(FastSwitchStmt selection)
     {
         var exprPrefix = new List<FastEmittedStmt>();
-        var value = LowerExpr(selection.Expression, exprPrefix);
+        var value = LowerTopLevelExpr(selection.Expression, exprPrefix);
         if (failed)
             return false;
 
@@ -712,9 +719,8 @@ internal sealed partial class FastLowerer
 
     private void EmitSwitchLabels(FastSwitchLabel[] labels, FastType switchType)
     {
-        for (var i = 0; i < labels.Length; i++)
+        foreach (var label in labels)
         {
-            var label = labels[i];
             if (label.IsDefault)
             {
                 WriteIndentedLine("default:");
@@ -766,9 +772,9 @@ internal sealed partial class FastLowerer
     {
         HashSet<string>? declaredNames = null;
         var stmts = selection.Sections[sectionIndex].Statements;
-        for (var i = 0; i < stmts.Length; i++)
+        foreach (var item in stmts)
         {
-            if (stmts[i] is not FastLocalDeclStmt decl)
+            if (item is not FastLocalDeclStmt decl)
                 continue;
             declaredNames ??= new HashSet<string>(StringComparer.Ordinal);
             for (var j = 0; j < decl.Declarators.Length; j++)
@@ -806,9 +812,9 @@ internal sealed partial class FastLowerer
             return true;
         }
 
-        for (var i = 0; i < declaration.Declarators.Length; i++)
+        foreach (var item in declaration.Declarators)
         {
-            EmitLocalDeclarator(declaration, declaration.Declarators[i], explicitType);
+            EmitLocalDeclarator(declaration, item, explicitType);
             if (failed)
                 return true;
         }
@@ -855,10 +861,7 @@ internal sealed partial class FastLowerer
             localType.IsReadOnlyPointee || localType.IsReadOnlySpan,
             constLiteral);
         if (localType.IsReadOnlySpan)
-        {
             context.UsesArrayViews = true;
-            context.SystemHeaders.Add("<cstddef>");
-        }
     }
 
     private bool TryLowerDeclaratorInitializer(
@@ -888,7 +891,7 @@ internal sealed partial class FastLowerer
 
         if (declaration.IsVar)
         {
-            var lowered = LowerExpr(declarator.Initializer, prefix);
+            var lowered = LowerTopLevelExpr(declarator.Initializer, prefix);
             if (failed || lowered.Type.Kind is FastPrimitiveKind.None or FastPrimitiveKind.Void)
             {
                 Fail();
@@ -938,7 +941,7 @@ internal sealed partial class FastLowerer
             constLiteral = folded;
         }
 
-        var lowered = LowerExprConverted(initializer, targetType, prefix);
+        var lowered = LowerTopLevelExprConverted(initializer, targetType, prefix);
         if (failed)
             return false;
 
@@ -960,7 +963,7 @@ internal sealed partial class FastLowerer
             return false;
 
         var declarator = declaration.Declarators[0];
-        if (UnwrapParens(declarator.Initializer) is not FastStackallocExpr stackallocExpr)
+        if (UnwrapParensOrNull(declarator.Initializer) is not FastStackallocExpr stackallocExpr)
             return false;
 
         if (declaration.IsVar ||
@@ -1088,7 +1091,6 @@ internal sealed partial class FastLowerer
         string elemTypeName)
     {
         context.UsesArrayViews = true;
-        context.SystemHeaders.Add("<cstddef>");
 
         var savedLine = currentLine;
         var savedHasLine = hasCurrentLine;
@@ -1118,10 +1120,10 @@ internal sealed partial class FastLowerer
             return result;
 
         var hasPriorNonConst = false;
-        for (var i = 0; i < initializers.Length; i++)
+        foreach (var item in initializers)
         {
             var elemPrefix = new List<FastEmittedStmt>();
-            var lowered = LowerExprConverted(initializers[i], elemType, elemPrefix);
+            var lowered = LowerTopLevelExprConverted(item, elemType, elemPrefix);
             if (failed)
                 return result;
 
@@ -1133,7 +1135,7 @@ internal sealed partial class FastLowerer
 
             allPrefix.AddRange(elemPrefix);
             result.Add(lowered.Code);
-            if (!TryFoldConstLiteral(initializers[i], out _))
+            if (!TryFoldConstLiteral(item, out _))
                 hasPriorNonConst = true;
         }
         return result;
@@ -1195,7 +1197,6 @@ internal sealed partial class FastLowerer
         }
 
         context.UsesArrayViews = true;
-        context.SystemHeaders.Add("<cstddef>");
         output.Append("csharp2cuda_readonly_array_view<")
             .Append(elemTypeName)
             .Append("> ")
@@ -1214,7 +1215,7 @@ internal sealed partial class FastLowerer
         if (statement is not FastExprStmt { Expression: FastCallExpr call })
             return false;
 
-        var callee = UnwrapParens(call.Callee);
+        var callee = UnwrapParensOrNull(call.Callee);
         var isUnroll = callee switch
         {
             FastIdentExpr id => string.Equals(id.Name, "Unroll", StringComparison.Ordinal),
@@ -1262,7 +1263,7 @@ internal sealed partial class FastLowerer
 
     private bool TryFoldConstLiteral(FastExpr expr, out FastLiteralExpr literal)
     {
-        if (UnwrapParens(expr) is not { } unwrapped)
+        if (UnwrapParensOrNull(expr) is not { } unwrapped)
         {
             literal = null!;
             return false;
@@ -1348,7 +1349,7 @@ internal sealed partial class FastLowerer
         }
     }
 
-    private static FastExpr? UnwrapParens(FastExpr? expr)
+    private static FastExpr? UnwrapParensOrNull(FastExpr? expr)
     {
         while (expr is FastParenExpr paren)
             expr = paren.Inner;
@@ -1380,16 +1381,16 @@ internal sealed partial class FastLowerer
                 continueLabels[loop] = context.NextContinueLabel();
                 break;
             case FastSwitchStmt selection:
-                for (var i = 0; i < selection.Sections.Length; i++)
-                    AssignContinueLabelsList(selection.Sections[i].Statements);
+                foreach (var item in selection.Sections)
+                    AssignContinueLabelsList(item.Statements);
                 break;
         }
     }
 
     private void AssignContinueLabelsList(FastStmt[] statements)
     {
-        for (var i = 0; i < statements.Length; i++)
-            AssignContinueLabels(statements[i]);
+        foreach (var item in statements)
+            AssignContinueLabels(item);
     }
 
     private void CollectAddressTakenStmt(FastStmt statement)
@@ -1400,8 +1401,8 @@ internal sealed partial class FastLowerer
                 CollectAddressTakenStmts(block.Statements);
                 break;
             case FastLocalDeclStmt decl:
-                for (var i = 0; i < decl.Declarators.Length; i++)
-                    CollectAddressTakenExpr(decl.Declarators[i].Initializer);
+                foreach (var item in decl.Declarators)
+                    CollectAddressTakenExpr(item.Initializer);
                 break;
             case FastExprStmt exprStmt:
                 CollectAddressTakenExpr(exprStmt.Expression);
@@ -1425,8 +1426,8 @@ internal sealed partial class FastLowerer
                 break;
             case FastSwitchStmt selection:
                 CollectAddressTakenExpr(selection.Expression);
-                for (var i = 0; i < selection.Sections.Length; i++)
-                    CollectAddressTakenStmts(selection.Sections[i].Statements);
+                foreach (var item in selection.Sections)
+                    CollectAddressTakenStmts(item.Statements);
                 break;
             case FastReturnStmt ret:
                 CollectAddressTakenExpr(ret.Expression);
@@ -1436,19 +1437,19 @@ internal sealed partial class FastLowerer
 
     private void CollectAddressTakenStmts(FastStmt[] statements)
     {
-        for (var i = 0; i < statements.Length; i++)
-            CollectAddressTakenStmt(statements[i]);
+        foreach (var item in statements)
+            CollectAddressTakenStmt(item);
     }
 
     private void CollectAddressTakenFor(FastForStmt loop)
     {
         if (loop.Declaration is not null)
             CollectAddressTakenStmt(loop.Declaration);
-        for (var i = 0; i < loop.Initializers.Length; i++)
-            CollectAddressTakenExpr(loop.Initializers[i]);
+        foreach (var item in loop.Initializers)
+            CollectAddressTakenExpr(item);
         CollectAddressTakenExpr(loop.Condition);
-        for (var i = 0; i < loop.Incrementors.Length; i++)
-            CollectAddressTakenExpr(loop.Incrementors[i]);
+        foreach (var item in loop.Incrementors)
+            CollectAddressTakenExpr(item);
         CollectAddressTakenStmt(loop.Body);
     }
 
@@ -1515,16 +1516,16 @@ internal sealed partial class FastLowerer
 
     private void CollectAddressTakenArgs(FastCallArg[] args)
     {
-        for (var i = 0; i < args.Length; i++)
-            CollectAddressTakenExpr(args[i].Expression);
+        foreach (var item in args)
+            CollectAddressTakenExpr(item.Expression);
     }
 
     private void CollectAddressTakenExprArray(FastExpr[]? exprs)
     {
         if (exprs is null)
             return;
-        for (var i = 0; i < exprs.Length; i++)
-            CollectAddressTakenExpr(exprs[i]);
+        foreach (var item in exprs)
+            CollectAddressTakenExpr(item);
     }
 
     private static void CollectIdentNames(FastExpr? expr, HashSet<string> names)
@@ -1565,17 +1566,17 @@ internal sealed partial class FastLowerer
                 break;
             case FastCallExpr call:
                 CollectIdentNames(call.Callee, names);
-                for (var i = 0; i < call.Arguments.Length; i++)
-                    CollectIdentNames(call.Arguments[i].Expression, names);
+                foreach (var item in call.Arguments)
+                    CollectIdentNames(item.Expression, names);
                 break;
         }
     }
 
     private static bool StmtsReferenceAnyName(FastStmt[] statements, HashSet<string> names)
     {
-        for (var i = 0; i < statements.Length; i++)
+        foreach (var item in statements)
         {
-            if (StmtReferencesAnyName(statements[i], names))
+            if (StmtReferencesAnyName(item, names))
                 return true;
         }
         return false;
@@ -1599,9 +1600,9 @@ internal sealed partial class FastLowerer
 
     private static bool LocalDeclReferencesAnyName(FastLocalDeclStmt decl, HashSet<string> names)
     {
-        for (var i = 0; i < decl.Declarators.Length; i++)
+        foreach (var item in decl.Declarators)
         {
-            if (ExprReferencesAnyName(decl.Declarators[i].Initializer, names))
+            if (ExprReferencesAnyName(item.Initializer, names))
                 return true;
         }
         return false;
@@ -1624,9 +1625,9 @@ internal sealed partial class FastLowerer
     {
         if (ExprReferencesAnyName(selection.Expression, names))
             return true;
-        for (var i = 0; i < selection.Sections.Length; i++)
+        foreach (var item in selection.Sections)
         {
-            if (StmtsReferenceAnyName(selection.Sections[i].Statements, names))
+            if (StmtsReferenceAnyName(item.Statements, names))
                 return true;
         }
         return false;
@@ -1654,9 +1655,9 @@ internal sealed partial class FastLowerer
 
     private static bool ArgsReferenceAnyName(FastCallArg[] args, HashSet<string> names)
     {
-        for (var i = 0; i < args.Length; i++)
+        foreach (var item in args)
         {
-            if (ExprReferencesAnyName(args[i].Expression, names))
+            if (ExprReferencesAnyName(item.Expression, names))
                 return true;
         }
         return false;
@@ -1666,9 +1667,9 @@ internal sealed partial class FastLowerer
     {
         if (exprs is null)
             return false;
-        for (var i = 0; i < exprs.Length; i++)
+        foreach (var item in exprs)
         {
-            if (ExprReferencesAnyName(exprs[i], names))
+            if (ExprReferencesAnyName(item, names))
                 return true;
         }
         return false;
@@ -1691,7 +1692,7 @@ internal sealed partial class FastLowerer
 
     private void EmitPrefixCode(string code)
     {
-        if (code.IndexOf('\n') < 0)
+        if (code.IndexOf('\n', StringComparison.Ordinal) < 0)
         {
             WriteIndentedLine(code);
             return;

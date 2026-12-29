@@ -613,7 +613,7 @@ public sealed class CudaTranspilerTests
         var result = CudaTestCompiler.Transpile(source);
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("!= 0", result.Source, StringComparison.Ordinal);
+        Assert.Contains("!= (0)", result.Source, StringComparison.Ordinal);
         Assert.Contains("(unsigned long long)", result.Source, StringComparison.Ordinal);
         Assert.Contains("csharp2cuda_u64_shr", result.Source, StringComparison.Ordinal);
     }

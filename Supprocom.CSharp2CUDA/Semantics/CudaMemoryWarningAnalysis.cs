@@ -464,6 +464,12 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                  state.TryGetAlias(sourceLocal.Local, out var sourceAlias))
         {
             state.BindAlias(local, sourceAlias);
+            if (state.IsSharedLocal(sourceLocal.Local))
+                state.AddSharedLocal(local);
+            if (state.IsSharedViewLocal(sourceLocal.Local))
+                state.AddSharedViewLocal(local);
+            if (state.IsSharedScalarLocal(sourceLocal.Local))
+                state.AddSharedScalarLocal(local);
         }
     }
 
@@ -857,7 +863,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                 return;
             }
             if (IsViewOrSpanType(localRef.Local.Type) &&
-                unwrapped.Parent is IPropertyReferenceOperation { Property.IsIndexer: true } or IImplicitIndexerReferenceOperation)
+                unwrapped.Parent is IPropertyReferenceOperation { Property.IsIndexer: true } or IImplicitIndexerReferenceOperation or IVariableInitializerOperation)
             {
                 return;
             }
@@ -1568,7 +1574,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             if (usesFunctionsSyntax is { } cached)
                 return cached;
             var found = false;
-            foreach (var token in node.DescendantTokens())
+            var root = node.SyntaxTree.GetRoot();
+            foreach (var token in root.DescendantTokens())
             {
                 if (string.Equals(token.ValueText, "CudaCalls", StringComparison.Ordinal))
                 {

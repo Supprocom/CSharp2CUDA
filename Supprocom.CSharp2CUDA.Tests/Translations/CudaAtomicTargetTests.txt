@@ -1,6 +1,7 @@
 === frame
 --- C#
 using System;
+using System.Threading;
 using Supprocom.CSharp2CUDA;
 using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
@@ -15,11 +16,9 @@ public static unsafe class MeaningModule
     }
 
     [CudaGlobal(Name = "k")]
-    private static void K(int* input, int* result)
+    private static void K(int* cells, long* table, int* input, int* result)
     {
-        Span<int> cellsBuf = sharedArray<int>("cells", 8);
-        Span<long> tableBuf = sharedArray<long>("table", 2);
-        result[0] = Case(input, (int**)result, input[0], input[1]);
+        result[0] = Case(cells, (int**)table, input[0], input[1]);
         
     }
 }
@@ -32,11 +31,12 @@ __device__ void cs2cuda_global_namespace_MeaningModule_Bump_2a5bd7a7e4699855(int
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ void cs2cuda_global_namespace_MeaningModule_Bump_2a5bd7a7e4699855(int** csharp2cuda_capture_p_0)
 {
-    atomicAdd(&((*(csharp2cuda_capture_p_0))[0]), 1);
+    int* csharp2cuda_temp_0 = &((*(csharp2cuda_capture_p_0))[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_0)), ((int)(1)));
 }
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
@@ -47,10 +47,8 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     return (p)[0];
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -64,7 +62,7 @@ int* s = stackalloc int[4]; if (a > 0) s = cells; else s = cells + 1; atomicAdd(
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
@@ -80,14 +78,13 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
         int** csharp2cuda_temp_2 = &(s);
         (*(csharp2cuda_temp_2) = csharp2cuda_pointer_add(cells, 1));
     }
-    atomicAdd(&((s)[0]), 1);
+    int* csharp2cuda_temp_3 = &((s)[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_3)), ((int)(1)));
     return (s)[0];
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -103,11 +100,12 @@ __device__ void cs2cuda_global_namespace_MeaningModule_Add_f9aee319a006c9b4(int*
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ void cs2cuda_global_namespace_MeaningModule_Add_f9aee319a006c9b4(int* p)
 {
-    atomicAdd(&((p)[0]), 1);
+    int* csharp2cuda_temp_0 = &((p)[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_0)), ((int)(1)));
 }
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
@@ -118,10 +116,8 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     ;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -135,7 +131,7 @@ int* s = stackalloc int[4]; s[0] = 0; s = cells; atomicAdd(ref s[0], 1); return 
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
@@ -145,14 +141,13 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     (*(csharp2cuda_temp_1) = 0);
     int** csharp2cuda_temp_2 = &(s);
     (*(csharp2cuda_temp_2) = cells);
-    atomicAdd(&((s)[0]), 1);
+    int* csharp2cuda_temp_3 = &((s)[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_3)), ((int)(1)));
     return (s)[0];
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -166,7 +161,7 @@ int* s = stackalloc int[4]; s[0] = a; int* end = s + 2; long n = ((long)end - (l
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
@@ -176,17 +171,17 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     (*(csharp2cuda_temp_1) = a);
     int* end = csharp2cuda_pointer_add(s, 2);
     long long n = csharp2cuda_i64_div(csharp2cuda_i64_sub(((long long)(end)), ((long long)(s))), ((long long)(4)));
-    atomicAdd(&((cells)[n]), 1);
+    int* csharp2cuda_temp_2 = &((cells)[n]);
+    atomicAdd(((int*)(csharp2cuda_temp_2)), ((int)(1)));
     int* p = csharp2cuda_pointer_add(cells, n);
-    int csharp2cuda_temp_2 = (s)[0];
-    atomicAdd(p, csharp2cuda_temp_2);
+    int* csharp2cuda_temp_3 = p;
+    int csharp2cuda_temp_4 = (s)[0];
+    atomicAdd(((int*)(csharp2cuda_temp_3)), ((int)(csharp2cuda_temp_4)));
     return 0;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -200,21 +195,20 @@ int x = 0; ref int r = ref x; r = ref cells[0]; atomicAdd(ref r, 1); return x;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
     int x = 0;
     int* r = &(x);
     *(r = &((cells)[0]));
-    atomicAdd(r, 1);
+    int* csharp2cuda_temp_0 = r;
+    atomicAdd(((int*)(csharp2cuda_temp_0)), ((int)(1)));
     return x;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -236,7 +230,7 @@ struct Holder
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
@@ -248,15 +242,14 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     int* csharp2cuda_temp_2 = &(x);
     (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     int* csharp2cuda_temp_3 = (h).P;
-    atomicAdd(&((csharp2cuda_temp_3)[0]), 1);
-    int* csharp2cuda_temp_4 = (h).Q;
-    return (csharp2cuda_temp_4)[0];
+    int* csharp2cuda_temp_4 = &((csharp2cuda_temp_3)[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_4)), ((int)(1)));
+    int* csharp2cuda_temp_5 = (h).Q;
+    return (csharp2cuda_temp_5)[0];
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -270,20 +263,19 @@ Span<int> s = new Span<int>(cells, 8); Span<int> t = s.Slice(1); atomicAdd(ref t
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
     csharp2cuda_array_view<int> s = csharp2cuda_array_view<int>((int*)(((void*)(cells))), 8);
     csharp2cuda_array_view<int> t = (s).slice(1);
-    atomicAdd(&((t)[0]), 1);
+    int* csharp2cuda_temp_0 = &((t)[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_0)), ((int)(1)));
     return (t)[0];
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -297,21 +289,20 @@ table[0] = cells; atomicAdd(ref *table[0], 1); return 0;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
     int** csharp2cuda_temp_0 = &((table)[0]);
     (*(csharp2cuda_temp_0) = cells);
     int* csharp2cuda_temp_1 = (table)[0];
-    atomicAdd(csharp2cuda_temp_1, 1);
+    int* csharp2cuda_temp_2 = csharp2cuda_temp_1;
+    atomicAdd(((int*)(csharp2cuda_temp_2)), ((int)(1)));
     return 0;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -327,7 +318,7 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
 
 __device__ void cs2cuda_global_namespace_MeaningModule_Point_8a439296ced9ed11(int** r, int* v);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
@@ -335,7 +326,8 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     int* s = csharp2cuda_temp_0_storage;
     int** csharp2cuda_temp_1 = &(s);
     cs2cuda_global_namespace_MeaningModule_Point_8a439296ced9ed11(csharp2cuda_temp_1, cells);
-    atomicAdd(&((s)[0]), 1);
+    int* csharp2cuda_temp_2 = &((s)[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_2)), ((int)(1)));
     return (s)[0];
     ;
 }
@@ -346,10 +338,8 @@ __device__ void cs2cuda_global_namespace_MeaningModule_Point_8a439296ced9ed11(in
     (*(csharp2cuda_temp_0) = v);
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -364,29 +354,28 @@ Span<int> v = sharedDynamic<int>(); atomicAdd(ref v[input[0]], 1); result[1] = v
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
     return 0;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
+    extern __shared__ int csharp2cuda_temp_4_dynamic_shared[];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
     int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(cells, ((int**)(table)), csharp2cuda_temp_1, csharp2cuda_temp_2);
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
-    extern __shared__ __align__(4) unsigned char storage[];
-    int* v = ((int*)(storage) + (0ull));
-    int csharp2cuda_temp_4 = (input)[0];
-    atomicAdd(&((v)[csharp2cuda_temp_4]), 1);
-    int* csharp2cuda_temp_5 = &((result)[1]);
-    int csharp2cuda_temp_6 = (v)[0];
-    (*(csharp2cuda_temp_5) = csharp2cuda_temp_6);
+    csharp2cuda_array_view<int> v = csharp2cuda_array_view<int>(csharp2cuda_temp_4_dynamic_shared, 2147483647);
+    int csharp2cuda_temp_5 = (input)[0];
+    int* csharp2cuda_temp_6 = &((v)[csharp2cuda_temp_5]);
+    atomicAdd(((int*)(csharp2cuda_temp_6)), ((int)(1)));
+    int* csharp2cuda_temp_7 = &((result)[1]);
+    int csharp2cuda_temp_8 = (v)[0];
+    (*(csharp2cuda_temp_7) = csharp2cuda_temp_8);
 }
 
 === case method_called_with_both_kinds
@@ -397,7 +386,7 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
 
 __device__ int* cs2cuda_global_namespace_MeaningModule_Id_09242e07b5b90ca0(int* p);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
@@ -405,7 +394,8 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     int* s = csharp2cuda_temp_0_storage;
     int* own = cs2cuda_global_namespace_MeaningModule_Id_09242e07b5b90ca0(s);
     int* csharp2cuda_temp_1 = cs2cuda_global_namespace_MeaningModule_Id_09242e07b5b90ca0(cells);
-    atomicAdd(csharp2cuda_temp_1, 1);
+    int* csharp2cuda_temp_2 = csharp2cuda_temp_1;
+    atomicAdd(((int*)(csharp2cuda_temp_2)), ((int)(1)));
     return *(own);
     ;
 }
@@ -415,10 +405,8 @@ __device__ int* cs2cuda_global_namespace_MeaningModule_Id_09242e07b5b90ca0(int* 
     return p;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -429,33 +417,35 @@ extern "C" __global__ void k(int* input, int* result)
 === case shared_array_and_shared_variable
 --- C#
 return 0;
-Span<int> s = sharedArray<int>("s_buf", 2); ref int c = ref shared<int>("c_val"); ref int r = ref c; atomicAdd(ref s[1], 1); atomicAdd(ref r, 1); result[1] = c;
+Span<int> s = sharedArray<int>("s_buf", 2); ref int c = ref shared<int>("c_buf"); ref int r = ref c; atomicAdd(ref s[1], 1); atomicAdd(ref r, 1); result[1] = c;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
     return 0;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
+    __shared__ int s_buf[2];
+    __shared__ int c_buf;
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
     int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(cells, ((int**)(table)), csharp2cuda_temp_1, csharp2cuda_temp_2);
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
-    __shared__ int s[2];
-    __shared__ int c;
-    int* r = &(c);
-    atomicAdd(&((s)[1]), 1);
-    atomicAdd(r, 1);
-    int* csharp2cuda_temp_4 = &((result)[1]);
-    (*(csharp2cuda_temp_4) = c);
+    csharp2cuda_array_view<int> s = csharp2cuda_array_view<int>(s_buf, 2);
+    int* c = &(c_buf);
+    int* r = c;
+    int* csharp2cuda_temp_4 = &((s)[1]);
+    atomicAdd(((int*)(csharp2cuda_temp_4)), ((int)(1)));
+    int* csharp2cuda_temp_5 = r;
+    atomicAdd(((int*)(csharp2cuda_temp_5)), ((int)(1)));
+    int* csharp2cuda_temp_6 = &((result)[1]);
+    (*(csharp2cuda_temp_6) = *(c));
 }
 
 === case span_elements_of_shared_memory
@@ -464,7 +454,7 @@ Span<int> s = new Span<int>(cells, 8); foreach (ref int v in s) atomicAdd(ref v,
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
 
-extern "C" __global__ void k(int* input, int* result);
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result);
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b)
 {
@@ -477,17 +467,16 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
             if (!((csharp2cuda_temp_1 < csharp2cuda_temp_0.get_length())))
                 break;
             int* v = &((csharp2cuda_temp_0)[csharp2cuda_temp_1]);
-            atomicAdd(v, 1);
+            int* csharp2cuda_temp_2 = v;
+            atomicAdd(((int*)(csharp2cuda_temp_2)), ((int)(1)));
             ++csharp2cuda_temp_1;
         }
     }
     return 0;
 }
 
-extern "C" __global__ void k(int* input, int* result)
+extern "C" __global__ void k(int* cells, long long* table, int* input, int* result)
 {
-    __shared__ int cells[8];
-    __shared__ long long table[2];
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];

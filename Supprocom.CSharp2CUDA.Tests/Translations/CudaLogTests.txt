@@ -1,5 +1,3 @@
-The C# of the log module and the CUDA it must produce.
-
 === case log_and_weekly_formula
 --- C#
 using Supprocom.CSharp2CUDA;
@@ -30,11 +28,15 @@ extern "C" __global__ void transpiled_week_profit(int wins, int losses, double* 
 extern "C" __global__ void transpiled_log(double value, double* output)
 {
     double* csharp2cuda_temp_0 = &((output)[0]);
-    (*(csharp2cuda_temp_0) = log(value));
+    double csharp2cuda_temp_1 = log(((double)(value)));
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
 extern "C" __global__ void transpiled_week_profit(int wins, int losses, double* output)
 {
     double* csharp2cuda_temp_0 = &((output)[0]);
-    (*(csharp2cuda_temp_0) = __dsub_rn(__dmul_rn(exp(__dadd_rn(__dmul_rn(((double)(wins)), log(1.01)), __dmul_rn(((double)(losses)), log(0.99)))), 10000.0), 10000.0));
+    double csharp2cuda_temp_1 = log(((double)(1.01)));
+    double csharp2cuda_temp_2 = log(((double)(0.99)));
+    double csharp2cuda_temp_3 = exp(((double)(__dadd_rn(__dmul_rn(((double)(wins)), csharp2cuda_temp_1), __dmul_rn(((double)(losses)), csharp2cuda_temp_2)))));
+    (*(csharp2cuda_temp_0) = __dsub_rn(__dmul_rn(csharp2cuda_temp_3, 10000.0), 10000.0));
 }

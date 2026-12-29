@@ -158,7 +158,7 @@ internal sealed partial class FastParser
         }
     }
 
-    private FastExpr? TryParseMemberAccess(FastExpr target)
+    private FastMemberExpr? TryParseMemberAccess(FastExpr target)
     {
         var isArrow = Advance().Kind == FastTokenKind.Arrow;
         if (!Check(FastTokenKind.Identifier))
@@ -170,7 +170,7 @@ internal sealed partial class FastParser
         return new FastMemberExpr(target, GetText(memberToken), isArrow, target.Line);
     }
 
-    private FastExpr? TryParseIndexAccess(FastExpr target)
+    private FastIndexExpr? TryParseIndexAccess(FastExpr target)
     {
         Advance();
         var index = TryParseExpression();
@@ -235,7 +235,7 @@ internal sealed partial class FastParser
         return new FastIdentExpr(GetText(token), token.Line);
     }
 
-    private FastExpr? TryParseParenExpression()
+    private FastParenExpr? TryParseParenExpression()
     {
         var openParen = Advance();
         var inner = TryParseExpression();
@@ -247,7 +247,7 @@ internal sealed partial class FastParser
         return new FastParenExpr(inner, openParen.Line);
     }
 
-    private FastExpr? TryParseDefaultExpression()
+    private FastDefaultExpr? TryParseDefaultExpression()
     {
         var defaultToken = Advance();
         if (!Match(FastTokenKind.LParen))
@@ -264,7 +264,7 @@ internal sealed partial class FastParser
         return new FastDefaultExpr(typeRef, defaultToken.Line);
     }
 
-    private FastExpr? TryParseSizeofExpression()
+    private FastSizeofExpr? TryParseSizeofExpression()
     {
         var sizeofToken = Advance();
         if (!Match(FastTokenKind.LParen))
@@ -281,7 +281,7 @@ internal sealed partial class FastParser
         return new FastSizeofExpr(typeRef, sizeofToken.Line);
     }
 
-    private FastExpr? TryParseStackallocExpression()
+    private FastStackallocExpr? TryParseStackallocExpression()
     {
         var stackallocToken = Advance();
         var elementType = TryParseTypeRef();
@@ -353,7 +353,7 @@ internal sealed partial class FastParser
         return [.. items];
     }
 
-    private FastExpr? TryParseObjectCreateExpression()
+    private FastObjectCreateExpr? TryParseObjectCreateExpression()
     {
         var newToken = Advance();
         var typeRef = TryParseTypeRef();
@@ -431,7 +431,7 @@ internal sealed partial class FastParser
         return expr is not null ? new FastCallArg(expr, refKind, argLine) : null;
     }
 
-    private FastExpr? TryParseCharLiteral()
+    private FastLiteralExpr? TryParseCharLiteral()
     {
         var token = Advance();
         var span = GetSpan(token);
@@ -444,7 +444,7 @@ internal sealed partial class FastParser
         return new FastLiteralExpr(FastLiteralKind.Char, GetText(token), ch, ch, 0.0, 0.0f, false, token.Line);
     }
 
-    private FastExpr? TryParseIntLiteral()
+    private FastLiteralExpr? TryParseIntLiteral()
     {
         var token = Advance();
         var body = ExtractIntSuffix(GetSpan(token), out var hasU, out var hasL);
@@ -465,7 +465,7 @@ internal sealed partial class FastParser
             token.Line);
     }
 
-    private FastExpr? TryParseFloatLiteral()
+    private FastLiteralExpr? TryParseFloatLiteral()
     {
         var token = Advance();
         var span = GetSpan(token);
@@ -625,9 +625,8 @@ internal sealed partial class FastParser
     {
         value = 0;
         var hasDigit = false;
-        for (var i = 0; i < digits.Length; i++)
+        foreach (ref readonly var ch in digits)
         {
-            var ch = digits[i];
             if (ch == '_')
             {
                 continue;
@@ -638,7 +637,7 @@ internal sealed partial class FastParser
                 return false;
             }
 
-            value = (value << 1) | (ulong)(ch - '0');
+            value = (value << 1) | (uint)(ch - '0');
             hasDigit = true;
         }
 
@@ -703,9 +702,8 @@ internal sealed partial class FastParser
     private static int StripUnderscores(ReadOnlySpan<char> input, Span<char> destination)
     {
         var written = 0;
-        for (var i = 0; i < input.Length; i++)
+        foreach (ref readonly var ch in input)
         {
-            var ch = input[i];
             if (ch == '_')
             {
                 continue;

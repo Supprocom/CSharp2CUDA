@@ -110,24 +110,3 @@ internal enum FastTokenKind
     UShr,
     FatArrow
 }
-
-internal readonly record struct FastToken(
-    FastTokenKind Kind,
-    int Start,
-    int Length,
-    int Line,
-    int EndLine)
-{
-    public ReadOnlySpan<char> AsSpan(string source) => source.AsSpan(Start, Length);
-
-    public string GetText(string source) => source.Substring(Start, Length);
-}
-
-internal sealed class FastSourceFile(string filePath, string source, FastToken[] tokens)
-{
-    public string FilePath { get; } = filePath;
-
-    public string Source { get; } = source;
-
-    public FastToken[] Tokens { get; } = tokens;
-}

@@ -118,7 +118,7 @@ public sealed class PortabilityCorpusTests
             paths,
             compilationOptions: new CudaFileCompilationOptions
             {
-                MetadataReferencePaths = [typeof(CudaTestCompiler).Assembly.Location]
+                MetadataReferencePaths = [CudaTestCompiler.FunctionsStubAssemblyPath]
             },
             options: new CudaTranspilationOptions
             {

@@ -357,8 +357,8 @@ public sealed class CudaClusterTileTextureTests
     [Fact]
     public void Row22cMapSharedRankReadOnlyArrayRefusesWrite()
     {
-        var result = TranspileModule("[CudaDevice] private static void WriteMapped(int[] ro) { var g = CudaCalls.this_cluster(); var r = g.map_shared_rank(ro, 1); r[0] = 2; } [CudaGlobal(Name = \"k\")] public static void K(int* o) { int[] a = [1, 2, 3, 4]; WriteMapped(a); _ = o; }");
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+        var result = TranspileModule("[CudaConstant] private static readonly int[] ConstData = [1, 2, 3, 4]; [CudaGlobal(Name = \"k\")] public static void K(int* o) { var g = CudaCalls.this_cluster(); var r = g.map_shared_rank(ConstData, 1); r[0] = 2; _ = o; }");
+        CudaTestCompiler.AssertRefused(result, "CS2CUDA020");
     }
 
     [Fact]

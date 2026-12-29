@@ -145,19 +145,26 @@ extern "C" __global__ void k(const int* input, int* result)
 
 === case write_beside_a_read_only_view_of_the_same_memory
 --- C#
-ReadOnlySpan<int> q = new ReadOnlySpan<int>(result, 4); result[1] = q[0]; result[0] = 2;
+Run(result, result); static void Run([CudaReadOnly] int* q, int* w) { w[1] = q[0]; w[0] = 2; }
 --- CUDA
+__device__ void cs2cuda_global_namespace_MeaningModule_Run_9fbbc819fe7e66aa(const int* q, int* w);
+
 extern "C" __global__ void k(const int* input, int* result);
+
+__device__ void cs2cuda_global_namespace_MeaningModule_Run_9fbbc819fe7e66aa(const int* q, int* w)
+{
+    int* csharp2cuda_temp_0 = &((w)[1]);
+    int csharp2cuda_temp_1 = (q)[0];
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+    int* csharp2cuda_temp_2 = &((w)[0]);
+    (*(csharp2cuda_temp_2) = 2);
+}
 
 extern "C" __global__ void k(const int* input, int* result)
 {
     int a = (result)[2];
-    csharp2cuda_readonly_array_view<int> q = csharp2cuda_readonly_array_view<int>((int*)(((void*)(result))), 4);
-    int* csharp2cuda_temp_0 = &((result)[1]);
-    int csharp2cuda_temp_1 = (q)[0];
-    (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
-    int* csharp2cuda_temp_2 = &((result)[0]);
-    (*(csharp2cuda_temp_2) = 2);
+    cs2cuda_global_namespace_MeaningModule_Run_9fbbc819fe7e66aa(result, result);
+    ;
 }
 
 === case read_only_span_copied_to_a_writable_one

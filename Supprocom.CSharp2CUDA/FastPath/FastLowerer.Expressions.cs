@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -292,6 +291,68 @@ internal sealed partial class FastLowerer
         _ => FailExpr()
     };
 
+    private FastLoweredExpr LowerTopLevelExpr(FastExpr expr, List<FastEmittedStmt> prefix, bool requireValue = true)
+    {
+        if (TryLowerTopLevelConstantUnary(expr, out var constant))
+            return constant;
+        return LowerExpr(expr, prefix, requireValue);
+    }
+
+    private FastLoweredExpr LowerTopLevelExprConverted(
+        FastExpr expr,
+        FastType targetType,
+        List<FastEmittedStmt> prefix)
+    {
+        var unwrapped = UnwrapParens(expr);
+        if (unwrapped is FastDefaultExpr { Type: null } defaultExpr)
+            return LowerDefault(defaultExpr, targetType);
+
+        var lowered = TryLowerTopLevelConstantUnary(unwrapped, out var constant)
+            ? constant
+            : LowerExpr(unwrapped, prefix);
+        return ApplyConversion(lowered, targetType, prefix, isExplicit: false);
+    }
+
+    private bool TryLowerTopLevelConstantUnary(FastExpr expr, out FastLoweredExpr result)
+    {
+        var unwrapped = UnwrapParens(expr);
+        if (unwrapped is FastUnaryExpr { IsPostfix: false, Operator: FastTokenKind.Minus } minus &&
+            UnwrapParens(minus.Operand) is FastLiteralExpr lit)
+        {
+            if (TryLowerNegatedMinLiteral(minus, out result))
+                return true;
+            if (lit.Kind == FastLiteralKind.Int && lit.SignedValue >= 0)
+            {
+                result = new FastLoweredExpr((-lit.SignedValue).ToString(CultureInfo.InvariantCulture), FastType.IntType, false, false, false, false, false, minus.Line);
+                return true;
+            }
+            if (lit.Kind == FastLiteralKind.Long && lit.SignedValue >= 0)
+            {
+                result = new FastLoweredExpr($"{(-lit.SignedValue).ToString(CultureInfo.InvariantCulture)}LL", FastType.LongType, false, false, false, false, false, minus.Line);
+                return true;
+            }
+            if (lit.Kind == FastLiteralKind.Float)
+            {
+                result = new FastLoweredExpr(FormatFloat(-(float)lit.DoubleValue), FastType.FloatType, false, false, false, false, false, minus.Line);
+                return true;
+            }
+            if (lit.Kind == FastLiteralKind.Double)
+            {
+                result = new FastLoweredExpr(FormatDouble(-lit.DoubleValue), FastType.DoubleType, false, false, false, false, false, minus.Line);
+                return true;
+            }
+        }
+        if (unwrapped is FastUnaryExpr { IsPostfix: false, Operator: FastTokenKind.Plus } plus &&
+            UnwrapParens(plus.Operand) is FastLiteralExpr plusLit &&
+            plusLit.Kind is FastLiteralKind.Int or FastLiteralKind.Long or FastLiteralKind.Float or FastLiteralKind.Double)
+        {
+            result = LowerLiteral(plusLit);
+            return true;
+        }
+        result = EmptyExpr;
+        return false;
+    }
+
     private FastLoweredExpr LowerExprConverted(
         FastExpr expr,
         FastType targetType,
@@ -329,21 +390,14 @@ internal sealed partial class FastLowerer
 
     private FastLoweredExpr LowerIdent(FastIdentExpr ident)
     {
-        if (constLocals.TryGetValue(ident.Name, out var constLiteral) &&
-            locals.TryGetValue(ident.Name, out var constType))
-        {
-            if (!TryFormatConstant(constLiteral, constType, out var constCode))
-                return FailExpr();
-            return new FastLoweredExpr(constCode, constType, false, false, false, false, false, ident.Line);
-        }
-
         if (locals.TryGetValue(ident.Name, out var localType))
         {
+            var isConstLocal = constLocals.ContainsKey(ident.Name);
             var isIndirect = isRefParam.Contains(ident.Name) ||
                 (isInParam.Contains(ident.Name) && context.Method.Kind != CudaFunctionKind.Global);
             var code = isIndirect ? $"*({ident.Name})" : ident.Name;
             var isReadOnly = localType.IsPointer && (localType.IsReadOnlyPointee || readOnlyLocals.Contains(ident.Name));
-            return new FastLoweredExpr(code, localType, isReadOnly, false, true, false, !isInParam.Contains(ident.Name), ident.Line);
+            return new FastLoweredExpr(code, localType, isReadOnly, false, !isConstLocal, false, !isConstLocal && !isInParam.Contains(ident.Name), ident.Line);
         }
 
         if (context.ModulePlan.HasStaticCudaCallsUsing &&
@@ -386,9 +440,8 @@ internal sealed partial class FastLowerer
         }
 
         var fields = enclosingClass.Fields;
-        for (var i = 0; i < fields.Length; i++)
+        foreach (var field in fields)
         {
-            var field = fields[i];
             if (!field.IsConst || !string.Equals(field.Name, name, StringComparison.Ordinal))
                 continue;
             if (field.Initializer is null || !TryResolveType(field.Type, out var fieldType))
@@ -463,16 +516,14 @@ internal sealed partial class FastLowerer
     {
         var targetDecl = context.Method.Declaration;
         var units = context.ModulePlan.Units;
-        for (var u = 0; u < units.Length; u++)
+        foreach (var item_u in units)
         {
-            var classes = units[u].Classes;
-            for (var c = 0; c < classes.Length; c++)
+            foreach (var cls in item_u.Classes)
             {
-                var methods = classes[c].Methods;
-                for (var m = 0; m < methods.Length; m++)
+                foreach (var method in cls.Methods)
                 {
-                    if (ReferenceEquals(methods[m], targetDecl))
-                        return classes[c];
+                    if (ReferenceEquals(method, targetDecl))
+                        return cls;
                 }
             }
         }
@@ -553,13 +604,13 @@ internal sealed partial class FastLowerer
     private FastLoweredExpr LowerDim3Create(FastObjectCreateExpr create, List<FastEmittedStmt> prefix)
     {
         var slots = new List<FastOperandSlot>(create.Arguments.Length);
-        for (var i = 0; i < create.Arguments.Length; i++)
+        foreach (var item in create.Arguments)
         {
-            if (create.Arguments[i].RefKind != FastParamRefKind.None)
+            if (item.RefKind != FastParamRefKind.None)
                 return FailExpr();
-            PinEarlierOperands(slots, create.Arguments[i].Expression, prefix);
-            var val = Materialize(LowerExprConverted(create.Arguments[i].Expression, FastType.UIntType, prefix), prefix);
-            slots.Add(new FastOperandSlot(create.Arguments[i].Expression, val));
+            PinEarlierOperands(slots, item.Expression, prefix);
+            var val = Materialize(LowerExprConverted(item.Expression, FastType.UIntType, prefix), prefix);
+            slots.Add(new FastOperandSlot(item.Expression, val));
         }
 
         var args = new string[slots.Count];
@@ -589,15 +640,17 @@ internal sealed partial class FastLowerer
         {
             if (!targetType.IsPointer)
                 return FailExpr();
-            var nullCast = $"(({FormatType(targetType)})({source.Code}))";
+            var nullCast = $"(({FormatType(targetType with { IsReadOnlyPointee = false })})({source.Code}))";
             return new FastLoweredExpr(nullCast, targetType, false, false, false, false, false, source.Line);
         }
 
         if (IsSameBaseType(source.Type, targetType))
         {
-            if (!isExplicit && source.Type.IsPointer && source.IsReadOnlyPointee && !targetType.IsReadOnlyPointee)
-                return FailExpr();
-            return source with { Type = targetType, IsReadOnlyPointee = source.IsReadOnlyPointee };
+            var effectiveReadOnly = source.IsReadOnlyPointee || source.Type.IsReadOnlyPointee || targetType.IsReadOnlyPointee;
+            var effectiveType = targetType.IsPointer && effectiveReadOnly && !targetType.IsReadOnlyPointee
+                ? targetType with { IsReadOnlyPointee = true }
+                : targetType;
+            return source with { Type = effectiveType, IsReadOnlyPointee = effectiveReadOnly };
         }
 
         if (!TryGetConversionHelper(source.Type, targetType, out var helper))
@@ -2289,13 +2342,13 @@ internal sealed partial class FastLowerer
     private FastLoweredExpr[] LowerPureArgList(FastCallArg[] args, List<FastEmittedStmt> prefix)
     {
         var slots = new List<FastOperandSlot>(args.Length);
-        for (var i = 0; i < args.Length; i++)
+        foreach (var item in args)
         {
-            if (args[i].RefKind != FastParamRefKind.None)
+            if (item.RefKind != FastParamRefKind.None)
                 Fail();
-            PinEarlierOperands(slots, args[i].Expression, prefix);
-            var val = Materialize(LowerExpr(args[i].Expression, prefix), prefix);
-            slots.Add(new FastOperandSlot(args[i].Expression, val));
+            PinEarlierOperands(slots, item.Expression, prefix);
+            var val = Materialize(LowerExpr(item.Expression, prefix), prefix);
+            slots.Add(new FastOperandSlot(item.Expression, val));
         }
         var result = new FastLoweredExpr[slots.Count];
         for (var i = 0; i < slots.Count; i++)
@@ -2389,14 +2442,14 @@ internal sealed partial class FastLowerer
             : $"(({cudaElemType}*)({pinnedAddr}))";
 
         var slots = new List<FastOperandSlot>(args.Length) { new(args[0].Expression, EmptyExpr, refArg) };
-        for (var i = 1; i < args.Length; i++)
+        foreach (ref readonly var arg in args.AsSpan(1))
         {
-            if (args[i].RefKind != FastParamRefKind.None)
+            if (arg.RefKind != FastParamRefKind.None)
                 return FailExpr();
-            PinEarlierOperands(slots, args[i].Expression, prefix);
-            var val = Materialize(LowerExprConverted(args[i].Expression, elemType, prefix), prefix);
+            PinEarlierOperands(slots, arg.Expression, prefix);
+            var val = Materialize(LowerExprConverted(arg.Expression, elemType, prefix), prefix);
             var argCode = IsScalarCastType(elemType) ? $"(({cudaElemType})({val.Code}))" : val.Code;
-            slots.Add(new FastOperandSlot(args[i].Expression, val, argCode));
+            slots.Add(new FastOperandSlot(arg.Expression, val, argCode));
         }
 
         var formatted = new string[slots.Count];
@@ -2576,9 +2629,8 @@ internal sealed partial class FastLowerer
         FastCallArg[] args,
         List<FastMethodSymbol> matches)
     {
-        for (var i = 0; i < methods.Length; i++)
+        foreach (var candidate in methods)
         {
-            var candidate = methods[i];
             if (!string.Equals(candidate.Name, name, StringComparison.Ordinal) ||
                 candidate.Parameters.Length != args.Length ||
                 !RefKindsMatch(candidate.Parameters, args) ||
@@ -2858,8 +2910,8 @@ internal sealed partial class FastLowerer
                 VisitCallAccess(call, access);
                 break;
             case FastObjectCreateExpr create:
-                for (var i = 0; i < create.Arguments.Length; i++)
-                    VisitAccess(create.Arguments[i].Expression, access);
+                foreach (var item in create.Arguments)
+                    VisitAccess(item.Expression, access);
                 break;
         }
     }
@@ -2912,9 +2964,8 @@ internal sealed partial class FastLowerer
 
     private void VisitCallAccess(FastCallExpr call, FastOperandAccess access)
     {
-        for (var i = 0; i < call.Arguments.Length; i++)
+        foreach (var arg in call.Arguments)
         {
-            var arg = call.Arguments[i];
             if (arg.RefKind is FastParamRefKind.Ref or FastParamRefKind.Out)
                 NoteWriteAccess(arg.Expression, access);
             VisitAccess(arg.Expression, access);
@@ -2986,11 +3037,11 @@ internal sealed partial class FastLowerer
         if (context.ModulePlan.StructsByName.TryGetValue(name, out structSymbol!))
             return true;
         var ordered = context.ModulePlan.OrderedStructs;
-        for (var i = 0; i < ordered.Length; i++)
+        foreach (var item in ordered)
         {
-            if (string.Equals(ordered[i].EmittedName, name, StringComparison.Ordinal))
+            if (string.Equals(item.EmittedName, name, StringComparison.Ordinal))
             {
-                structSymbol = ordered[i];
+                structSymbol = item;
                 return true;
             }
         }
@@ -3041,27 +3092,27 @@ internal sealed partial class FastLowerer
     private FastLoweredExpr FailExpr()
     {
         Fail();
-        throw new UnreachableException();
+        throw new OperationCanceledException();
     }
 
     [DoesNotReturn]
     private FastPlace FailPlace()
     {
         Fail();
-        throw new UnreachableException();
+        throw new OperationCanceledException();
     }
 
     [DoesNotReturn]
     private FastType FailType()
     {
         Fail();
-        throw new UnreachableException();
+        throw new OperationCanceledException();
     }
 
     [DoesNotReturn]
     private string FailString()
     {
         Fail();
-        throw new UnreachableException();
+        throw new OperationCanceledException();
     }
 }

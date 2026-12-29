@@ -245,6 +245,8 @@ internal sealed partial class CudaEmissionPlan
 
     public void RequireAtomics() => usesAtomics = true;
 
+    public void RequirePointerComparison() => usesPointerComparison = true;
+
     public void RequireHalfHeader() => usesHalfHeader = true;
 
     public void RequireBFloat16Header() => usesBFloat16Header = true;
@@ -1422,7 +1424,8 @@ internal sealed partial class CudaEmissionPlan
         // Missing CFGs affect the address analysis itself, including loop-array planning.
         if (!HasErrors())
         {
-            if (analysis is null && (usesAtomics || usesReadOnly || usesPointerComparison || !allStandardBodies))
+            var hasInlineArrays = HasAnyInlineArrayStruct();
+            if (analysis is null && (usesAtomics || usesReadOnly || usesPointerComparison || hasInlineArrays || !allStandardBodies))
             {
                 addresses = ImmutableArray.CreateBuilder<Diagnostic>();
                 analysis = RunAddressAnalysis(addresses);
@@ -1430,7 +1433,7 @@ internal sealed partial class CudaEmissionPlan
             if (analysis is not null)
             {
                 diagnostics.AddRange(analysis.UnfollowedDiagnostics);
-                if (usesAtomics || usesReadOnly || usesPointerComparison)
+                if (usesAtomics || usesReadOnly || usesPointerComparison || hasInlineArrays)
                     diagnostics.AddRange(addresses!);
             }
         }
@@ -1438,6 +1441,21 @@ internal sealed partial class CudaEmissionPlan
         {
             new CudaMemoryWarningAnalysis(this, diagnostics).Analyze();
         }
+    }
+
+    private bool HasAnyInlineArrayStruct()
+    {
+        foreach (var structure in Structs)
+        {
+            if (structure.InlineArrayLength > 0)
+                return true;
+            foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+            {
+                if (!field.Symbol.IsFixedSizeBuffer && field.InlineArrayLength > 0)
+                    return true;
+            }
+        }
+        return false;
     }
 
     private CudaAddressAnalysis RunAddressAnalysis(ImmutableArray<Diagnostic>.Builder addresses)

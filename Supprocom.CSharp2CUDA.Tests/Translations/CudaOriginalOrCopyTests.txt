@@ -1,8 +1,7 @@
-The C# of each case is the body of MeaningModule.Case in the frame below.
-
 === frame
 --- C#
 using System;
+using System.Runtime.CompilerServices;
 using Supprocom.CSharp2CUDA;
 
 internal struct C
@@ -40,15 +39,15 @@ internal struct Shut
     public readonly O O;
 }
 
-[System.Runtime.CompilerServices.InlineArray(2)]
-internal struct C2
+[InlineArray(2)]
+internal struct CSlots
 {
     private C _element0;
 }
 
 internal struct Slots
 {
-    public C2 Items;
+    public CSlots Items;
 }
 
 internal unsafe struct Handle
@@ -3103,6 +3102,7 @@ extern "C" __global__ void k(int* input, int* result)
 Slots l = default; l.Items[1].V = a; l.Items[1].P += l.Items[1].Next; l.Items[1].P++; l.Items[1].Bump(); l.Items[1][1] = l.Items[1][2]; Twice(ref l.Items[1]); Same(ref l).Items[1].P += Same(ref l).Items[1].Next; Same(ref l).Items[1].P++; Same(ref l).Items[1].Bump(); Same(ref l).Items[1][1] = Same(ref l).Items[1][2]; Twice(ref Same(ref l).Items[1]); (a > 0 ? ref l : ref Same(ref l)).Items[1].P += (a > 0 ? ref l : ref Same(ref l)).Items[1].Next; (a > 0 ? ref l : ref Same(ref l)).Items[1].P++; (a > 0 ? ref l : ref Same(ref l)).Items[1].Bump(); (a > 0 ? ref l : ref Same(ref l)).Items[1][1] = (a > 0 ? ref l : ref Same(ref l)).Items[1][2]; Twice(ref (a > 0 ? ref l : ref Same(ref l)).Items[1]); return l.Items[1].V;
 --- CUDA
 struct C;
+struct CSlots;
 struct Slots;
 
 struct C
@@ -3111,10 +3111,23 @@ struct C
     int A;
 };
 
+struct CSlots
+{
+    C _element0[2];
+};
+static_assert(sizeof(CSlots) == 16, "CUDA structure size mismatch");
+static_assert(alignof(CSlots) == 4, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(CSlots, _element0) == 0, "CUDA structure field offset mismatch");
+
+
 struct Slots
 {
-    C Items[2];
+    CSlots Items;
 };
+static_assert(sizeof(Slots) == 16, "CUDA structure size mismatch");
+static_assert(alignof(Slots) == 4, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Slots, Items) == 0, "CUDA structure field offset mismatch");
+
 
 __device__ void cs2cuda_global_namespace_C_Bump_2a5bd7a7e4699855(C* csharp2cuda_this);
 
@@ -3177,183 +3190,160 @@ __device__ void cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(C* csharp2cuda
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b)
 {
     Slots l = Slots{};
-    C* csharp2cuda_temp_0 = (l).Items;
-    int* csharp2cuda_temp_1 = &(((csharp2cuda_temp_0)[1]).V);
-    (*(csharp2cuda_temp_1) = a);
-    C* csharp2cuda_temp_2 = (l).Items;
-    C* csharp2cuda_temp_3 = &((csharp2cuda_temp_2)[1]);
-    int csharp2cuda_temp_4 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_3);
-    C* csharp2cuda_temp_5 = (l).Items;
-    C* csharp2cuda_temp_6 = &((csharp2cuda_temp_5)[1]);
-    int csharp2cuda_temp_7 = cs2cuda_global_namespace_C_get_Next_cc984e255ce4f05e(csharp2cuda_temp_6);
-    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_3, csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_7));
-    csharp2cuda_i32_add(csharp2cuda_temp_4, csharp2cuda_temp_7);
-    C* csharp2cuda_temp_8 = (l).Items;
-    C* csharp2cuda_temp_9 = &((csharp2cuda_temp_8)[1]);
-    int csharp2cuda_temp_10 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_9);
-    int csharp2cuda_temp_11 = csharp2cuda_i32_post_increment(csharp2cuda_temp_10);
-    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_9, csharp2cuda_temp_10);
+    int* csharp2cuda_temp_0 = &((((l).Items)._element0[csharp2cuda_inline_index(1, 2)]).V);
+    (*(csharp2cuda_temp_0) = a);
+    C* csharp2cuda_temp_1 = &(((l).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_2 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_1);
+    C* csharp2cuda_temp_3 = &(((l).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_4 = cs2cuda_global_namespace_C_get_Next_cc984e255ce4f05e(csharp2cuda_temp_3);
+    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_1, csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_4));
+    csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_4);
+    C* csharp2cuda_temp_5 = &(((l).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_6 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_5);
+    int csharp2cuda_temp_7 = csharp2cuda_i32_post_increment(csharp2cuda_temp_6);
+    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_5, csharp2cuda_temp_6);
+    csharp2cuda_temp_7;
+    C* csharp2cuda_temp_8 = &(((l).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    cs2cuda_global_namespace_C_Bump_2a5bd7a7e4699855(csharp2cuda_temp_8);
+    C* csharp2cuda_temp_9 = &(((l).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    C* csharp2cuda_temp_10 = &(((l).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_11 = cs2cuda_global_namespace_C_get_Item_5fc1170101c87f1f(csharp2cuda_temp_10, 2);
+    cs2cuda_global_namespace_C_set_Item_f7103b00c6458a4b(csharp2cuda_temp_9, 1, csharp2cuda_temp_11);
     csharp2cuda_temp_11;
-    C* csharp2cuda_temp_12 = (l).Items;
-    C* csharp2cuda_temp_13 = &((csharp2cuda_temp_12)[1]);
-    cs2cuda_global_namespace_C_Bump_2a5bd7a7e4699855(csharp2cuda_temp_13);
-    C* csharp2cuda_temp_14 = (l).Items;
-    C* csharp2cuda_temp_15 = &((csharp2cuda_temp_14)[1]);
-    C* csharp2cuda_temp_16 = (l).Items;
-    C* csharp2cuda_temp_17 = &((csharp2cuda_temp_16)[1]);
-    int csharp2cuda_temp_18 = cs2cuda_global_namespace_C_get_Item_5fc1170101c87f1f(csharp2cuda_temp_17, 2);
-    cs2cuda_global_namespace_C_set_Item_f7103b00c6458a4b(csharp2cuda_temp_15, 1, csharp2cuda_temp_18);
-    csharp2cuda_temp_18;
-    C* csharp2cuda_temp_19 = (l).Items;
-    C* csharp2cuda_temp_20 = &((csharp2cuda_temp_19)[1]);
-    cs2cuda_global_namespace_MeaningModule_Twice_48c25e261ab9fa13(csharp2cuda_temp_20);
+    C* csharp2cuda_temp_12 = &(((l).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    cs2cuda_global_namespace_MeaningModule_Twice_48c25e261ab9fa13(csharp2cuda_temp_12);
+    Slots* csharp2cuda_temp_13 = &(l);
+    Slots* csharp2cuda_temp_14 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_13);
+    C* csharp2cuda_temp_15 = &(((*(csharp2cuda_temp_14)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_16 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_15);
+    Slots* csharp2cuda_temp_17 = &(l);
+    Slots* csharp2cuda_temp_18 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_17);
+    C* csharp2cuda_temp_19 = &(((*(csharp2cuda_temp_18)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_20 = cs2cuda_global_namespace_C_get_Next_cc984e255ce4f05e(csharp2cuda_temp_19);
+    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_15, csharp2cuda_i32_add(csharp2cuda_temp_16, csharp2cuda_temp_20));
+    csharp2cuda_i32_add(csharp2cuda_temp_16, csharp2cuda_temp_20);
     Slots* csharp2cuda_temp_21 = &(l);
     Slots* csharp2cuda_temp_22 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_21);
-    C* csharp2cuda_temp_23 = (*(csharp2cuda_temp_22)).Items;
-    C* csharp2cuda_temp_24 = &((csharp2cuda_temp_23)[1]);
-    int csharp2cuda_temp_25 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_24);
+    C* csharp2cuda_temp_23 = &(((*(csharp2cuda_temp_22)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_24 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_23);
+    int csharp2cuda_temp_25 = csharp2cuda_i32_post_increment(csharp2cuda_temp_24);
+    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_23, csharp2cuda_temp_24);
+    csharp2cuda_temp_25;
     Slots* csharp2cuda_temp_26 = &(l);
     Slots* csharp2cuda_temp_27 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_26);
-    C* csharp2cuda_temp_28 = (*(csharp2cuda_temp_27)).Items;
-    C* csharp2cuda_temp_29 = &((csharp2cuda_temp_28)[1]);
-    int csharp2cuda_temp_30 = cs2cuda_global_namespace_C_get_Next_cc984e255ce4f05e(csharp2cuda_temp_29);
-    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_24, csharp2cuda_i32_add(csharp2cuda_temp_25, csharp2cuda_temp_30));
-    csharp2cuda_i32_add(csharp2cuda_temp_25, csharp2cuda_temp_30);
-    Slots* csharp2cuda_temp_31 = &(l);
-    Slots* csharp2cuda_temp_32 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_31);
-    C* csharp2cuda_temp_33 = (*(csharp2cuda_temp_32)).Items;
-    C* csharp2cuda_temp_34 = &((csharp2cuda_temp_33)[1]);
-    int csharp2cuda_temp_35 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_34);
-    int csharp2cuda_temp_36 = csharp2cuda_i32_post_increment(csharp2cuda_temp_35);
-    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_34, csharp2cuda_temp_35);
-    csharp2cuda_temp_36;
-    Slots* csharp2cuda_temp_37 = &(l);
-    Slots* csharp2cuda_temp_38 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_37);
-    C* csharp2cuda_temp_39 = (*(csharp2cuda_temp_38)).Items;
-    C* csharp2cuda_temp_40 = &((csharp2cuda_temp_39)[1]);
-    cs2cuda_global_namespace_C_Bump_2a5bd7a7e4699855(csharp2cuda_temp_40);
-    Slots* csharp2cuda_temp_41 = &(l);
-    Slots* csharp2cuda_temp_42 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_41);
-    C* csharp2cuda_temp_43 = (*(csharp2cuda_temp_42)).Items;
-    C* csharp2cuda_temp_44 = &((csharp2cuda_temp_43)[1]);
-    Slots* csharp2cuda_temp_45 = &(l);
-    Slots* csharp2cuda_temp_46 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_45);
-    C* csharp2cuda_temp_47 = (*(csharp2cuda_temp_46)).Items;
-    C* csharp2cuda_temp_48 = &((csharp2cuda_temp_47)[1]);
-    int csharp2cuda_temp_49 = cs2cuda_global_namespace_C_get_Item_5fc1170101c87f1f(csharp2cuda_temp_48, 2);
-    cs2cuda_global_namespace_C_set_Item_f7103b00c6458a4b(csharp2cuda_temp_44, 1, csharp2cuda_temp_49);
-    csharp2cuda_temp_49;
-    Slots* csharp2cuda_temp_50 = &(l);
-    Slots* csharp2cuda_temp_51 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_50);
-    C* csharp2cuda_temp_52 = (*(csharp2cuda_temp_51)).Items;
-    C* csharp2cuda_temp_53 = &((csharp2cuda_temp_52)[1]);
-    cs2cuda_global_namespace_MeaningModule_Twice_48c25e261ab9fa13(csharp2cuda_temp_53);
-    Slots* csharp2cuda_temp_54;
+    C* csharp2cuda_temp_28 = &(((*(csharp2cuda_temp_27)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    cs2cuda_global_namespace_C_Bump_2a5bd7a7e4699855(csharp2cuda_temp_28);
+    Slots* csharp2cuda_temp_29 = &(l);
+    Slots* csharp2cuda_temp_30 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_29);
+    C* csharp2cuda_temp_31 = &(((*(csharp2cuda_temp_30)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    Slots* csharp2cuda_temp_32 = &(l);
+    Slots* csharp2cuda_temp_33 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_32);
+    C* csharp2cuda_temp_34 = &(((*(csharp2cuda_temp_33)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_35 = cs2cuda_global_namespace_C_get_Item_5fc1170101c87f1f(csharp2cuda_temp_34, 2);
+    cs2cuda_global_namespace_C_set_Item_f7103b00c6458a4b(csharp2cuda_temp_31, 1, csharp2cuda_temp_35);
+    csharp2cuda_temp_35;
+    Slots* csharp2cuda_temp_36 = &(l);
+    Slots* csharp2cuda_temp_37 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_36);
+    C* csharp2cuda_temp_38 = &(((*(csharp2cuda_temp_37)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    cs2cuda_global_namespace_MeaningModule_Twice_48c25e261ab9fa13(csharp2cuda_temp_38);
+    Slots* csharp2cuda_temp_39;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_54 = (Slots*)(&(l));
+        csharp2cuda_temp_39 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_55 = &(l);
-        Slots* csharp2cuda_temp_56 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_55);
-        csharp2cuda_temp_54 = (Slots*)(csharp2cuda_temp_56);
+        Slots* csharp2cuda_temp_40 = &(l);
+        Slots* csharp2cuda_temp_41 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_40);
+        csharp2cuda_temp_39 = (Slots*)(csharp2cuda_temp_41);
     }
-    C* csharp2cuda_temp_57 = (*(csharp2cuda_temp_54)).Items;
-    C* csharp2cuda_temp_58 = &((csharp2cuda_temp_57)[1]);
-    int csharp2cuda_temp_59 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_58);
-    Slots* csharp2cuda_temp_60;
+    C* csharp2cuda_temp_42 = &(((*(csharp2cuda_temp_39)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_43 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_42);
+    Slots* csharp2cuda_temp_44;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_60 = (Slots*)(&(l));
+        csharp2cuda_temp_44 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_61 = &(l);
-        Slots* csharp2cuda_temp_62 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_61);
-        csharp2cuda_temp_60 = (Slots*)(csharp2cuda_temp_62);
+        Slots* csharp2cuda_temp_45 = &(l);
+        Slots* csharp2cuda_temp_46 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_45);
+        csharp2cuda_temp_44 = (Slots*)(csharp2cuda_temp_46);
     }
-    C* csharp2cuda_temp_63 = (*(csharp2cuda_temp_60)).Items;
-    C* csharp2cuda_temp_64 = &((csharp2cuda_temp_63)[1]);
-    int csharp2cuda_temp_65 = cs2cuda_global_namespace_C_get_Next_cc984e255ce4f05e(csharp2cuda_temp_64);
-    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_58, csharp2cuda_i32_add(csharp2cuda_temp_59, csharp2cuda_temp_65));
-    csharp2cuda_i32_add(csharp2cuda_temp_59, csharp2cuda_temp_65);
-    Slots* csharp2cuda_temp_66;
+    C* csharp2cuda_temp_47 = &(((*(csharp2cuda_temp_44)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_48 = cs2cuda_global_namespace_C_get_Next_cc984e255ce4f05e(csharp2cuda_temp_47);
+    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_42, csharp2cuda_i32_add(csharp2cuda_temp_43, csharp2cuda_temp_48));
+    csharp2cuda_i32_add(csharp2cuda_temp_43, csharp2cuda_temp_48);
+    Slots* csharp2cuda_temp_49;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_66 = (Slots*)(&(l));
+        csharp2cuda_temp_49 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_67 = &(l);
-        Slots* csharp2cuda_temp_68 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_67);
-        csharp2cuda_temp_66 = (Slots*)(csharp2cuda_temp_68);
+        Slots* csharp2cuda_temp_50 = &(l);
+        Slots* csharp2cuda_temp_51 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_50);
+        csharp2cuda_temp_49 = (Slots*)(csharp2cuda_temp_51);
     }
-    C* csharp2cuda_temp_69 = (*(csharp2cuda_temp_66)).Items;
-    C* csharp2cuda_temp_70 = &((csharp2cuda_temp_69)[1]);
-    int csharp2cuda_temp_71 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_70);
-    int csharp2cuda_temp_72 = csharp2cuda_i32_post_increment(csharp2cuda_temp_71);
-    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_70, csharp2cuda_temp_71);
-    csharp2cuda_temp_72;
-    Slots* csharp2cuda_temp_73;
+    C* csharp2cuda_temp_52 = &(((*(csharp2cuda_temp_49)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_53 = cs2cuda_global_namespace_C_get_P_0e0662b5c5473a5d(csharp2cuda_temp_52);
+    int csharp2cuda_temp_54 = csharp2cuda_i32_post_increment(csharp2cuda_temp_53);
+    cs2cuda_global_namespace_C_set_P_600a2eb5628529b1(csharp2cuda_temp_52, csharp2cuda_temp_53);
+    csharp2cuda_temp_54;
+    Slots* csharp2cuda_temp_55;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_73 = (Slots*)(&(l));
+        csharp2cuda_temp_55 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_74 = &(l);
-        Slots* csharp2cuda_temp_75 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_74);
-        csharp2cuda_temp_73 = (Slots*)(csharp2cuda_temp_75);
+        Slots* csharp2cuda_temp_56 = &(l);
+        Slots* csharp2cuda_temp_57 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_56);
+        csharp2cuda_temp_55 = (Slots*)(csharp2cuda_temp_57);
     }
-    C* csharp2cuda_temp_76 = (*(csharp2cuda_temp_73)).Items;
-    C* csharp2cuda_temp_77 = &((csharp2cuda_temp_76)[1]);
-    cs2cuda_global_namespace_C_Bump_2a5bd7a7e4699855(csharp2cuda_temp_77);
-    Slots* csharp2cuda_temp_78;
+    C* csharp2cuda_temp_58 = &(((*(csharp2cuda_temp_55)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    cs2cuda_global_namespace_C_Bump_2a5bd7a7e4699855(csharp2cuda_temp_58);
+    Slots* csharp2cuda_temp_59;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_78 = (Slots*)(&(l));
+        csharp2cuda_temp_59 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_79 = &(l);
-        Slots* csharp2cuda_temp_80 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_79);
-        csharp2cuda_temp_78 = (Slots*)(csharp2cuda_temp_80);
+        Slots* csharp2cuda_temp_60 = &(l);
+        Slots* csharp2cuda_temp_61 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_60);
+        csharp2cuda_temp_59 = (Slots*)(csharp2cuda_temp_61);
     }
-    C* csharp2cuda_temp_81 = (*(csharp2cuda_temp_78)).Items;
-    C* csharp2cuda_temp_82 = &((csharp2cuda_temp_81)[1]);
-    Slots* csharp2cuda_temp_83;
+    C* csharp2cuda_temp_62 = &(((*(csharp2cuda_temp_59)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    Slots* csharp2cuda_temp_63;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_83 = (Slots*)(&(l));
+        csharp2cuda_temp_63 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_84 = &(l);
-        Slots* csharp2cuda_temp_85 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_84);
-        csharp2cuda_temp_83 = (Slots*)(csharp2cuda_temp_85);
+        Slots* csharp2cuda_temp_64 = &(l);
+        Slots* csharp2cuda_temp_65 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_64);
+        csharp2cuda_temp_63 = (Slots*)(csharp2cuda_temp_65);
     }
-    C* csharp2cuda_temp_86 = (*(csharp2cuda_temp_83)).Items;
-    C* csharp2cuda_temp_87 = &((csharp2cuda_temp_86)[1]);
-    int csharp2cuda_temp_88 = cs2cuda_global_namespace_C_get_Item_5fc1170101c87f1f(csharp2cuda_temp_87, 2);
-    cs2cuda_global_namespace_C_set_Item_f7103b00c6458a4b(csharp2cuda_temp_82, 1, csharp2cuda_temp_88);
-    csharp2cuda_temp_88;
-    Slots* csharp2cuda_temp_89;
+    C* csharp2cuda_temp_66 = &(((*(csharp2cuda_temp_63)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    int csharp2cuda_temp_67 = cs2cuda_global_namespace_C_get_Item_5fc1170101c87f1f(csharp2cuda_temp_66, 2);
+    cs2cuda_global_namespace_C_set_Item_f7103b00c6458a4b(csharp2cuda_temp_62, 1, csharp2cuda_temp_67);
+    csharp2cuda_temp_67;
+    Slots* csharp2cuda_temp_68;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_89 = (Slots*)(&(l));
+        csharp2cuda_temp_68 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_90 = &(l);
-        Slots* csharp2cuda_temp_91 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_90);
-        csharp2cuda_temp_89 = (Slots*)(csharp2cuda_temp_91);
+        Slots* csharp2cuda_temp_69 = &(l);
+        Slots* csharp2cuda_temp_70 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_69);
+        csharp2cuda_temp_68 = (Slots*)(csharp2cuda_temp_70);
     }
-    C* csharp2cuda_temp_92 = (*(csharp2cuda_temp_89)).Items;
-    C* csharp2cuda_temp_93 = &((csharp2cuda_temp_92)[1]);
-    cs2cuda_global_namespace_MeaningModule_Twice_48c25e261ab9fa13(csharp2cuda_temp_93);
-    C* csharp2cuda_temp_94 = (l).Items;
-    return ((csharp2cuda_temp_94)[1]).V;
+    C* csharp2cuda_temp_71 = &(((*(csharp2cuda_temp_68)).Items)._element0[csharp2cuda_inline_index(1, 2)]);
+    cs2cuda_global_namespace_MeaningModule_Twice_48c25e261ab9fa13(csharp2cuda_temp_71);
+    return (((l).Items)._element0[csharp2cuda_inline_index(1, 2)]).V;
 }
 
 __device__ Slots* cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(Slots* s)
@@ -7398,6 +7388,7 @@ extern "C" __global__ void k(int* input, int* result)
 Slots l = default; int i = 0; Same(ref l).Items[i++].V = a; (a > 0 ? ref l : ref Same(ref l)).Items[i].V += 3; return l.Items[0].V * 100 + l.Items[1].V;
 --- CUDA
 struct C;
+struct CSlots;
 struct Slots;
 
 struct C
@@ -7406,10 +7397,23 @@ struct C
     int A;
 };
 
+struct CSlots
+{
+    C _element0[2];
+};
+static_assert(sizeof(CSlots) == 16, "CUDA structure size mismatch");
+static_assert(alignof(CSlots) == 4, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(CSlots, _element0) == 0, "CUDA structure field offset mismatch");
+
+
 struct Slots
 {
-    C Items[2];
+    CSlots Items;
 };
+static_assert(sizeof(Slots) == 16, "CUDA structure size mismatch");
+static_assert(alignof(Slots) == 4, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Slots, Items) == 0, "CUDA structure field offset mismatch");
+
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
 
@@ -7423,31 +7427,27 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int 
     int i = 0;
     Slots* csharp2cuda_temp_0 = &(l);
     Slots* csharp2cuda_temp_1 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_0);
-    C* csharp2cuda_temp_3 = (*(csharp2cuda_temp_1)).Items;
     int* csharp2cuda_temp_2 = &(i);
-    int csharp2cuda_temp_4 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
-    int* csharp2cuda_temp_5 = &(((csharp2cuda_temp_3)[csharp2cuda_temp_4]).V);
-    (*(csharp2cuda_temp_5) = a);
-    Slots* csharp2cuda_temp_6;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_2));
+    int* csharp2cuda_temp_4 = &((((*(csharp2cuda_temp_1)).Items)._element0[csharp2cuda_inline_index(csharp2cuda_temp_3, 2)]).V);
+    (*(csharp2cuda_temp_4) = a);
+    Slots* csharp2cuda_temp_5;
     if (((a) > (0)))
     {
-        csharp2cuda_temp_6 = (Slots*)(&(l));
+        csharp2cuda_temp_5 = (Slots*)(&(l));
     }
     else
     {
-        Slots* csharp2cuda_temp_7 = &(l);
-        Slots* csharp2cuda_temp_8 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_7);
-        csharp2cuda_temp_6 = (Slots*)(csharp2cuda_temp_8);
+        Slots* csharp2cuda_temp_6 = &(l);
+        Slots* csharp2cuda_temp_7 = cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(csharp2cuda_temp_6);
+        csharp2cuda_temp_5 = (Slots*)(csharp2cuda_temp_7);
     }
-    C* csharp2cuda_temp_9 = (*(csharp2cuda_temp_6)).Items;
-    int* csharp2cuda_temp_10 = &(((csharp2cuda_temp_9)[i]).V);
-    int csharp2cuda_temp_11 = *(csharp2cuda_temp_10);
-    (*(csharp2cuda_temp_10) = csharp2cuda_i32_add(csharp2cuda_temp_11, 3));
-    C* csharp2cuda_temp_12 = (l).Items;
-    int csharp2cuda_temp_13 = ((csharp2cuda_temp_12)[0]).V;
-    C* csharp2cuda_temp_14 = (l).Items;
-    int csharp2cuda_temp_15 = ((csharp2cuda_temp_14)[1]).V;
-    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_13, 100), csharp2cuda_temp_15);
+    int* csharp2cuda_temp_8 = &((((*(csharp2cuda_temp_5)).Items)._element0[csharp2cuda_inline_index(i, 2)]).V);
+    int csharp2cuda_temp_9 = *(csharp2cuda_temp_8);
+    (*(csharp2cuda_temp_8) = csharp2cuda_i32_add(csharp2cuda_temp_9, 3));
+    int csharp2cuda_temp_10 = (((l).Items)._element0[csharp2cuda_inline_index(0, 2)]).V;
+    int csharp2cuda_temp_11 = (((l).Items)._element0[csharp2cuda_inline_index(1, 2)]).V;
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_10, 100), csharp2cuda_temp_11);
 }
 
 __device__ Slots* cs2cuda_global_namespace_MeaningModule_Same_34095f24c104633b(Slots* s)

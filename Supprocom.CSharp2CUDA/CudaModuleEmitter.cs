@@ -48,6 +48,8 @@ internal sealed class CudaModuleEmitter(
 
     internal static string GetArrayViewTypes() => NormalizedArrayViewTypes;
 
+    internal static string GetOffsetOfMacro() => NormalizedOffsetOfMacro;
+
     internal static (string Name, string Source)[] GetMathHelpers() => NormalizedMathHelpers;
 
     public CudaModuleEmission Emit()

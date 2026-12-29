@@ -15,9 +15,9 @@ public sealed class CudaLogTests
         var result = CudaTestCompiler.Transpile(GeneratedProbeSource);
 
         Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("log(value)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("log(1.01)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("log(0.99)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("log(((double)(value)))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("log(((double)(1.01)))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("log(((double)(0.99)))", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("CudaCalls", result.Source, StringComparison.Ordinal);
     }
 

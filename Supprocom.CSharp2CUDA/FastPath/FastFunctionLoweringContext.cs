@@ -1,18 +1,5 @@
 namespace Supprocom.CSharp2CUDA.FastPath;
 
-internal readonly record struct FastMappedLine(
-    string SourcePath,
-    int SourceLine,
-    string EscapedSourcePath);
-
-internal sealed record FastLoweredFunction(
-    FastMethodSymbol Method,
-    string BodyCode,
-    bool UsesArrayViews,
-    bool UsesAtomics,
-    HashSet<string> DotNetHelpers,
-    HashSet<string> SystemHeaders);
-
 internal sealed class FastFunctionLoweringContext(
     FastModulePlan modulePlan,
     FastMethodSymbol method,

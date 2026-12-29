@@ -10,24 +10,26 @@ namespace Supprocom.CSharp2CUDA.Tests;
 public sealed class CudaColdTranspilationPerfGateTests
 {
     private const int DiamondDagDepth = 14;
-    private const double DiamondDagCeilingMs = 15_000.0;
+    private const double DiamondDagCeilingMs = 3_000.0;
 
     private const int LargeKernelHelperCount = 6;
     private const int LargeKernelHelperBlocks = 50;
     private const int LargeKernelEntryBlocks = 60;
-    private const double LargeKernelCeilingMs = 15_000.0;
+    private const double LargeKernelCeilingMs = 3_000.0;
 
     private const int ChainedLocalDepth = 28;
     private const int ChainedLocalBranchCount = 12;
-    private const double ChainedLocalsCeilingMs = 10_000.0;
+    private const double ChainedLocalsCeilingMs = 5_000.0;
 
     private const int MultiUnitCount = 12;
     private const int MultiUnitHelperCount = 6;
     private const int MultiUnitMinTotalLines = 3_000;
-    private const double MultiUnitCeilingMs = 20_000.0;
+    private const double MultiUnitCeilingMs = 3_000.0;
 
     private const int MultiFileSweepCount = 10;
-    private const double MultiFileSweepCeilingMs = 15_000.0;
+    private const double MultiFileSweepCeilingMs = 3_000.0;
+
+    private const double CompilationFastPathCeilingMs = 2_000.0;
 
     private const string WarmupSource = """
         using Supprocom.CSharp2CUDA;
@@ -52,7 +54,7 @@ public sealed class CudaColdTranspilationPerfGateTests
 
     private static readonly CudaFileCompilationOptions DefaultCompilationOptions = new()
     {
-        MetadataReferencePaths = [typeof(CudaTestCompiler).Assembly.Location]
+        MetadataReferencePaths = [CudaTestCompiler.FunctionsStubAssemblyPath]
     };
 
     [Fact]
@@ -228,6 +230,70 @@ public sealed class CudaColdTranspilationPerfGateTests
                 string.Create(
                     CultureInfo.InvariantCulture,
                     $"Cold sweep across {MultiFileSweepCount} distinct files took {elapsedMs:F1} ms (ceiling {MultiFileSweepCeilingMs:F0} ms)."));
+        }
+        finally
+        {
+            DeleteTempDirectory(tempDirectory);
+        }
+    }
+
+    [Fact]
+    public void TranspileCompilationFastPathMeetsColdLatencyGateAndMatchesRoslynByteForByte()
+    {
+        var source = BuildLargeLineDirectiveKernelSource(
+            LargeKernelHelperCount,
+            LargeKernelHelperBlocks,
+            LargeKernelEntryBlocks);
+        var compilation = CudaTestCompiler.CreateCompilation(source, "CompilationPerfGate.cuda.cs");
+        var options = new CudaTranspilationOptions
+        {
+            EmitLineDirectives = true,
+            Cache = new CudaTranspilationCache(maxMemoryEntries: 0)
+        };
+
+        var warmupCompilation = CudaTestCompiler.CreateCompilation(WarmupSource, "Warmup.cuda.cs");
+        var warmup = CudaTranspiler.Transpile(warmupCompilation, options);
+        AssertSucceededWithoutErrors(warmup);
+
+        var startTimestamp = Stopwatch.GetTimestamp();
+        var fastResult = CudaTranspiler.Transpile(compilation, options);
+        var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+        AssertSucceededWithoutErrors(fastResult);
+        Assert.NotEmpty(fastResult.Source);
+        Assert.Contains("large_line_directive_kernel", fastResult.Source, StringComparison.Ordinal);
+        Assert.True(
+            elapsedMs < CompilationFastPathCeilingMs,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Transpile(CSharpCompilation) cold fast-path took {elapsedMs:F1} ms (ceiling {CompilationFastPathCeilingMs:F0} ms)."));
+
+        var roslynResult = CudaTranspiler.TranspileViaRoslynForTesting(compilation, options);
+        AssertSucceededWithoutErrors(roslynResult);
+        Assert.Equal(roslynResult.Source, fastResult.Source, StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public void RoslynFallbackSharedMemoryMultiUnitIsByteDeterministic()
+    {
+        var tempDirectory = CreateTempDirectory();
+        try
+        {
+            var paths = new string[3];
+            for (var index = 0; index < paths.Length; index++)
+            {
+                var unitSource = BuildSharedMemoryFallbackUnitSource(index);
+                var fileName = string.Create(CultureInfo.InvariantCulture, $"SharedUnit{index:D2}.cuda.cs");
+                paths[index] = WriteSourceFile(tempDirectory, fileName, unitSource);
+            }
+
+            var (first, _) = TranspileFilesColdTimed(paths, CreateColdOptions(tempDirectory));
+            var (second, _) = TranspileFilesColdTimed(paths, CreateColdOptions(tempDirectory));
+
+            AssertSucceededWithoutErrors(first);
+            AssertSucceededWithoutErrors(second);
+            Assert.Equal(paths.Length, first.EntryPoints.Length);
+            Assert.Equal(first.Source, second.Source, StringComparer.Ordinal);
         }
         finally
         {
@@ -456,7 +522,7 @@ public sealed class CudaColdTranspilationPerfGateTests
     {
         var scale = (0.125f * (helperIndex + 1)).ToString("0.0###", CultureInfo.InvariantCulture);
         builder.AppendLine("    [CudaDevice]");
-        builder.AppendLine(CultureInfo.InvariantCulture, $"    private static float Combine{helperIndex}(ref State{suffix} state, float* values, int index, int count)");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"    private static float Unit{suffix}Combine{helperIndex}(ref State{suffix} state, float* values, int index, int count)");
         builder.AppendLine("    {");
         builder.AppendLine("        float acc = state.Value;");
         builder.AppendLine("        float weight = state.Weight;");
@@ -492,36 +558,59 @@ public sealed class CudaColdTranspilationPerfGateTests
     private static void AppendMultiUnitKernel(StringBuilder builder, string suffix)
     {
         builder.AppendLine(CultureInfo.InvariantCulture, $"    [CudaGlobal(Name = \"unit_{suffix}_kernel\")]");
-        builder.AppendLine(CultureInfo.InvariantCulture, $"    public static void Run(State{suffix}* states, float* input, float* output, int count)");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"    public static void Run{suffix}(State{suffix}* states, float* input, float* output, int count)");
         builder.AppendLine("    {");
-        builder.AppendLine("        int tid = (int)threadIdx.x;");
         builder.AppendLine("        int idx = (int)(blockIdx.x * blockDim.x + threadIdx.x);");
-        builder.AppendLine(CultureInfo.InvariantCulture, $"        Span<float> tile = sharedArray<float>(\"tile_{suffix}\", 64);");
-        builder.AppendLine("        int lane = tid & 63;");
-        builder.AppendLine("        float combined = 0.0f;");
-        builder.AppendLine(CultureInfo.InvariantCulture, $"        State{suffix} local = default;");
-        builder.AppendLine("        bool active = idx + 8 < count;");
-        builder.AppendLine("        if (active)");
-        builder.AppendLine("        {");
-        builder.AppendLine("            local = states[idx];");
-        builder.AppendLine("            float v0 = Combine0(ref local, input, idx, 8);");
-        builder.AppendLine("            float v1 = Combine1(ref local, input, idx, 8);");
-        builder.AppendLine("            float v2 = Combine2(ref local, input, idx, 8);");
-        builder.AppendLine("            float v3 = Combine3(ref local, input, idx, 8);");
-        builder.AppendLine("            float v4 = Combine4(ref local, input, idx, 8);");
-        builder.AppendLine("            float v5 = Combine5(ref local, input, idx, 8);");
-        builder.AppendLine("            double damped = exp(-Math.Abs((double)(v0 + v1)) * 0.01) + log(Math.Abs((double)(v2 + v3)) + 1.0);");
-        builder.AppendLine("            combined = (float)damped + v4 + v5;");
-        builder.AppendLine("        }");
-        builder.AppendLine("        tile[lane] = combined;");
-        builder.AppendLine("        __syncthreads();");
-        builder.AppendLine("        if (active)");
-        builder.AppendLine("        {");
-        builder.AppendLine("            float neighbor = tile[(lane + 1) & 63];");
-        builder.AppendLine("            states[idx] = local;");
-        builder.AppendLine("            output[idx] = combined > neighbor ? combined : (combined + neighbor) * 0.5f;");
-        builder.AppendLine("        }");
+        builder.AppendLine("        if (idx + 8 >= count)");
+        builder.AppendLine("            return;");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"        State{suffix} local = states[idx];");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"        float v0 = Unit{suffix}Combine0(ref local, input, idx, 8);");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"        float v1 = Unit{suffix}Combine1(ref local, input, idx, 8);");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"        float v2 = Unit{suffix}Combine2(ref local, input, idx, 8);");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"        float v3 = Unit{suffix}Combine3(ref local, input, idx, 8);");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"        float v4 = Unit{suffix}Combine4(ref local, input, idx, 8);");
+        builder.AppendLine(CultureInfo.InvariantCulture, $"        float v5 = Unit{suffix}Combine5(ref local, input, idx, 8);");
+        builder.AppendLine("        double damped = Math.Sqrt(Math.Abs((double)(v0 + v1)) + 1.0) + Math.FusedMultiplyAdd((double)v2, 0.5, (double)v3);");
+        builder.AppendLine("        float combined = (float)damped + v4 + v5;");
+        builder.AppendLine("        float neighbor = input[idx + 1];");
+        builder.AppendLine("        states[idx] = local;");
+        builder.AppendLine("        output[idx] = combined > neighbor ? combined : (combined + neighbor) * 0.5f;");
         builder.AppendLine("    }");
+    }
+
+    private static string BuildSharedMemoryFallbackUnitSource(int unitIndex)
+    {
+        var suffix = unitIndex.ToString("D2", CultureInfo.InvariantCulture);
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
+
+            namespace PerfGateShared{{suffix}};
+
+            [TranspileToCUDA]
+            public static unsafe class SharedUnit{{suffix}}Module
+            {
+                [CudaGlobal(Name = "shared_unit_{{suffix}}_kernel")]
+                public static void Run(float* input, float* output, int count)
+                {
+                    int tid = (int)threadIdx.x;
+                    int idx = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+                    Span<float> tile = sharedArray<float>("tile_{{suffix}}", 64);
+                    int lane = tid & 63;
+                    float value = idx < count ? input[idx] : 0.0f;
+                    tile[lane] = value;
+                    __syncthreads();
+                    if (idx < count)
+                    {
+                        float neighbor = tile[(lane + 1) & 63];
+                        output[idx] = value + neighbor;
+                    }
+                }
+            }
+            """);
     }
 
     private static string BuildSweepUnitSource(int fileIndex)

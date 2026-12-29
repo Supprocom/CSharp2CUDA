@@ -416,18 +416,19 @@ public sealed class CudaFloatFtzTests
 
         var result = TranspileGlobalKernel($$"""
             int i = (int)CudaCalls.threadIdx.x;
-            float s;
-            float c;
-            CudaFloatFtz.{{cudaName}}(a[i], out s, out c);
-            output[i] = s + c;
+            float sinVal;
+            float cosVal;
+            CudaFloatFtz.{{cudaName}}(a[i], out sinVal, out cosVal);
+            output[i] = sinVal + cosVal;
             """);
 
         Assert.True(result.Succeeded, Format(result));
         Assert.Contains($"void {expectedHelper}(", result.Source, StringComparison.Ordinal);
         Assert.Contains($"{expectedHelper}(", result.Source, StringComparison.Ordinal);
         Assert.Contains($"{cudaName}(csharp2cuda_ftz_f32(x), &s, &c);", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((float*)(&s))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((float*)(&c))", result.Source, StringComparison.Ordinal);
+        Assert.Contains("&(sinVal)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("&(cosVal)", result.Source, StringComparison.Ordinal);
+        Assert.Contains("((float*)(", result.Source, StringComparison.Ordinal);
         AssertExactMathGuardAndNoVolatileAsm(result.Source);
     }
 

@@ -1,5 +1,3 @@
-The C# is every file of PortabilityCorpus, each after a line with its path, and the CUDA of the whole corpus.
-
 === case ordinary_algorithm_corpus
 --- C#
 // Adapters/CorpusCudaAdapters.cs
@@ -760,7 +758,7 @@ extern "C" __global__ void corpus_binary_search(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_BinarySearchValue_Find_d1fe2584eebc40fa(csharp2cuda_readonly_array_view<int>((const int*)(((const void*)(values))), length), target);
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_BinarySearchValue_Find_d1fe2584eebc40fa(csharp2cuda_readonly_array_view<int>((const int*)(((void*)(values))), length), target);
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -852,7 +850,7 @@ extern "C" __global__ void corpus_maximum_value(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MaximumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>((const int*)(((const void*)(values))), length));
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MaximumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>((const int*)(((void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -862,7 +860,7 @@ extern "C" __global__ void corpus_mean_value(
     double* output)
 {
     double* csharp2cuda_temp_0 = &((output)[0]);
-    double csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MeanValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>((const double*)(((const void*)(values))), length));
+    double csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MeanValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>((const double*)(((void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -872,7 +870,7 @@ extern "C" __global__ void corpus_minimum_value(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MinimumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>((const int*)(((const void*)(values))), length));
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MinimumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int>((const int*)(((void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -901,7 +899,7 @@ extern "C" __global__ void corpus_positive_count(
     int* output)
 {
     int* csharp2cuda_temp_0 = &((output)[0]);
-    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_PositiveCount_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>((const double*)(((const void*)(values))), length));
+    int csharp2cuda_temp_1 = cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_PositiveCount_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<double>((const double*)(((void*)(values))), length));
     (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
 }
 
@@ -1019,7 +1017,8 @@ __device__ int cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_EnumWeight_
 
 __device__ double cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_ExponentialDecay_Calculate_fe81d5d73a35a2cf(double initial, double rate, double time)
 {
-    return __dmul_rn(initial, exp(__dmul_rn((-(rate)), time)));
+    double csharp2cuda_temp_0 = exp(((double)(__dmul_rn((-(rate)), time))));
+    return __dmul_rn(initial, csharp2cuda_temp_0);
 }
 
 __device__ int cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_FibonacciValue_Calculate_fe81d5d73a35a2cf(int index)
@@ -1106,7 +1105,7 @@ __device__ double cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_LinearIn
 
 __device__ double cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_LogGrowth_Calculate_fe81d5d73a35a2cf(double value)
 {
-    return log(__dadd_rn(value, 1.0));
+    return log(((double)(__dadd_rn(value, 1.0))));
 }
 
 __device__ int cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_MaximumValue_Calculate_fe81d5d73a35a2cf(csharp2cuda_readonly_array_view<int> values)
@@ -1223,7 +1222,7 @@ __device__ int cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_PositiveCou
 
 __device__ double cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_PowerValue_Calculate_fe81d5d73a35a2cf(double value, double power)
 {
-    return pow(value, power);
+    return pow(((double)(value)), ((double)(power)));
 }
 
 __device__ int cs2cuda_Supprocom_CSharp2CUDA_Tests_PortabilityCorpus_PropertyCounter_Increment_82c4cff90db2e31e(int value)

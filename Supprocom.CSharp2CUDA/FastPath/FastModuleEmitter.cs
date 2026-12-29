@@ -25,11 +25,13 @@ internal static class FastModuleEmitter
         if (lowered is null)
             return null;
 
+        var abiStructLayouts = ComputeAbiStructLayouts(plan);
         var sections = EmitAllSections(
             plan,
             functions,
             functionPaths,
             lowered,
+            abiStructLayouts,
             pathCache,
             normalizedSourceRoot,
             options.EmitLineDirectives,
@@ -40,6 +42,7 @@ internal static class FastModuleEmitter
             functions.Length > 0,
             options.RequireExactMathOptions,
             usesArrayViews,
+            abiStructLayouts.Count > 0,
             dotNetHelpers,
             systemHeaders);
         var source = JoinSections(preamble, sections);
@@ -55,6 +58,7 @@ internal static class FastModuleEmitter
         FastMethodSymbol[] functions,
         MappedPath?[] functionPaths,
         FastLoweredFunction[] lowered,
+        Dictionary<string, FastStructLayout> abiStructLayouts,
         Dictionary<string, MappedPath?> pathCache,
         string? normalizedSourceRoot,
         bool emitLineDirectives,
@@ -67,6 +71,7 @@ internal static class FastModuleEmitter
         EmitStructSections(
             sections,
             plan.OrderedStructs,
+            abiStructLayouts,
             pathCache,
             normalizedSourceRoot,
             emitLineDirectives,
@@ -91,9 +96,9 @@ internal static class FastModuleEmitter
     private static FastMethodSymbol[] CollectNonExternalFunctions(FastMethodSymbol[] orderedFunctions)
     {
         var count = 0;
-        for (var index = 0; index < orderedFunctions.Length; index++)
+        foreach (var item_index in orderedFunctions)
         {
-            if (!orderedFunctions[index].IsExternal)
+            if (!item_index.IsExternal)
                 count++;
         }
 
@@ -104,9 +109,8 @@ internal static class FastModuleEmitter
 
         var result = new FastMethodSymbol[count];
         var writeIndex = 0;
-        for (var index = 0; index < orderedFunctions.Length; index++)
+        foreach (var method in orderedFunctions)
         {
-            var method = orderedFunctions[index];
             if (!method.IsExternal)
                 result[writeIndex++] = method;
         }
@@ -213,6 +217,7 @@ internal static class FastModuleEmitter
     private static void EmitStructSections(
         List<EmittedSection> sections,
         FastStructSymbol[] structures,
+        Dictionary<string, FastStructLayout> abiStructLayouts,
         Dictionary<string, MappedPath?> pathCache,
         string? normalizedSourceRoot,
         bool emitLineDirectives,
@@ -222,12 +227,12 @@ internal static class FastModuleEmitter
             return;
 
         AddSection(sections, EmitStructForwardDeclarations(structures), ref usesArrayViews);
-        for (var index = 0; index < structures.Length; index++)
+        foreach (var structure in structures)
         {
-            var structure = structures[index];
             var mapped = GetMappedPath(pathCache, normalizedSourceRoot, structure.FilePath);
+            abiStructLayouts.TryGetValue(structure.EmittedName, out var abiLayout);
             var text = CreateMappedSection(
-                EmitStruct(structure),
+                EmitStruct(structure, abiLayout),
                 mapped,
                 structure.Declaration.Line,
                 emitLineDirectives);
@@ -243,9 +248,8 @@ internal static class FastModuleEmitter
         bool emitLineDirectives,
         ref bool usesArrayViews)
     {
-        for (var index = 0; index < prototypes.Length; index++)
+        foreach (var prototype in prototypes)
         {
-            var prototype = prototypes[index];
             var mapped = GetMappedPath(pathCache, normalizedSourceRoot, prototype.FilePath);
             AddSection(
                 sections,
@@ -280,9 +284,8 @@ internal static class FastModuleEmitter
     {
         dotNetHelpers = null;
         systemHeaders = null;
-        for (var index = 0; index < lowered.Length; index++)
+        foreach (var item in lowered)
         {
-            var item = lowered[index];
             if (item.UsesArrayViews)
                 usesArrayViews = true;
             if (item.DotNetHelpers.Count > 0)
@@ -309,10 +312,11 @@ internal static class FastModuleEmitter
         bool hasFunctions,
         bool requireExactMathOptions,
         bool usesArrayViews,
+        bool usesOffsetOf,
         HashSet<string>? dotNetHelpers,
         HashSet<string>? systemHeaders)
     {
-        var preamble = new List<string>(4);
+        var preamble = new List<string>(5);
         AddSystemHeaders(preamble, systemHeaders);
         if (hasFunctions)
         {
@@ -324,6 +328,8 @@ internal static class FastModuleEmitter
         AddMathHelpers(preamble, dotNetHelpers);
         if (usesArrayViews)
             preamble.Add(CudaModuleEmitter.GetArrayViewTypes());
+        if (usesOffsetOf)
+            preamble.Add(CudaModuleEmitter.GetOffsetOfMacro());
 
         return preamble;
     }
@@ -347,9 +353,8 @@ internal static class FastModuleEmitter
             return;
 
         var helpers = CudaModuleEmitter.GetMathHelpers();
-        for (var index = 0; index < helpers.Length; index++)
+        foreach (var (name, source) in helpers)
         {
-            var (name, source) = helpers[index];
             if (dotNetHelpers.Contains(name))
                 preamble.Add(source);
         }
@@ -396,15 +401,14 @@ internal static class FastModuleEmitter
         return output.ToString();
     }
 
-    private static string EmitStruct(FastStructSymbol structure)
+    private static string EmitStruct(FastStructSymbol structure, FastStructLayout? abiLayout)
     {
-        var output = new StringBuilder(64 + structure.Fields.Length * 32);
+        var output = new StringBuilder(64 + structure.Fields.Length * 64);
         output.Append("struct ");
         output.Append(structure.EmittedName);
         output.Append("\n{\n");
-        for (var index = 0; index < structure.Fields.Length; index++)
+        foreach (var field in structure.Fields)
         {
-            var field = structure.Fields[index];
             output.Append("    ");
             output.Append(field.Type.FormatCudaType());
             output.Append(' ');
@@ -413,8 +417,144 @@ internal static class FastModuleEmitter
         }
 
         output.Append("};");
+        if (abiLayout is not null)
+            AppendStructLayoutAssertions(output, structure.EmittedName, abiLayout);
         return output.ToString();
     }
+
+    private static void AppendStructLayoutAssertions(
+        StringBuilder output,
+        string structName,
+        FastStructLayout layout)
+    {
+        output.Append('\n');
+        output.Append(CultureInfo.InvariantCulture, $"static_assert(sizeof({structName}) == {layout.Size}, \"CUDA structure size mismatch\");");
+        output.Append('\n');
+        output.Append(CultureInfo.InvariantCulture, $"static_assert(alignof({structName}) == {layout.Alignment}, \"CUDA structure alignment mismatch\");");
+        foreach (var (fieldName, fieldOffset) in layout.FieldOffsets)
+        {
+            output.Append('\n');
+            output.Append(CultureInfo.InvariantCulture, $"static_assert(CSHARP2CUDA_OFFSETOF({structName}, {fieldName}) == {fieldOffset}, \"CUDA structure field offset mismatch\");");
+        }
+        output.Append('\n');
+    }
+
+    private static Dictionary<string, FastStructLayout> ComputeAbiStructLayouts(FastModulePlan plan)
+    {
+        var result = new Dictionary<string, FastStructLayout>(StringComparer.Ordinal);
+        if (plan.OrderedStructs.Length == 0)
+            return result;
+
+        var abiNames = CollectAbiStructNames(plan);
+        if (abiNames.Count == 0)
+            return result;
+
+        var allLayouts = new Dictionary<string, FastStructLayout>(plan.OrderedStructs.Length, StringComparer.Ordinal);
+        foreach (var structure in plan.OrderedStructs)
+        {
+            if (TryComputeLayout(structure, allLayouts, out var layout))
+                allLayouts[structure.EmittedName] = layout;
+        }
+        foreach (var name in abiNames)
+        {
+            if (allLayouts.TryGetValue(name, out var layout))
+                result[name] = layout;
+        }
+        return result;
+    }
+
+    private static HashSet<string> CollectAbiStructNames(FastModulePlan plan)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<FastStructSymbol>();
+        foreach (var method in plan.OrderedFunctions)
+        {
+            if (method.Kind != CudaFunctionKind.Global)
+                continue;
+            foreach (var param in method.Parameters)
+            {
+                if (param.Type.StructName is { } sName &&
+                    plan.StructsByName.TryGetValue(sName, out var sym) &&
+                    names.Add(sym.EmittedName))
+                {
+                    queue.Enqueue(sym);
+                }
+            }
+        }
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var field in current.Fields)
+            {
+                if (field.Type.StructName is { } fName &&
+                    plan.StructsByName.TryGetValue(fName, out var dep) &&
+                    names.Add(dep.EmittedName))
+                {
+                    queue.Enqueue(dep);
+                }
+            }
+        }
+        return names;
+    }
+
+    private static bool TryComputeLayout(
+        FastStructSymbol structure,
+        Dictionary<string, FastStructLayout> layouts,
+        out FastStructLayout layout)
+    {
+        var offset = 0;
+        var maxAlign = 1;
+        var fieldOffsets = new (string Name, int Offset)[structure.Fields.Length];
+        for (var i = 0; i < structure.Fields.Length; i++)
+        {
+            var field = structure.Fields[i];
+            if (!TryGetTypeSizeAlign(field.Type, layouts, out var size, out var align))
+            {
+                layout = null!;
+                return false;
+            }
+            offset = (offset + align - 1) & ~(align - 1);
+            fieldOffsets[i] = (field.Name, offset);
+            offset += size;
+            if (align > maxAlign)
+                maxAlign = align;
+        }
+        var totalSize = (offset + maxAlign - 1) & ~(maxAlign - 1);
+        layout = new FastStructLayout(totalSize, maxAlign, fieldOffsets);
+        return true;
+    }
+
+    private static bool TryGetTypeSizeAlign(
+        FastType type,
+        Dictionary<string, FastStructLayout> layouts,
+        out int size,
+        out int align)
+    {
+        if (type.IsPointer)
+        {
+            size = 8;
+            align = 8;
+            return true;
+        }
+        if (type.IsStruct && type.StructName is { } sName && layouts.TryGetValue(sName, out var sLayout))
+        {
+            size = sLayout.Size;
+            align = sLayout.Alignment;
+            return true;
+        }
+        (size, align) = type.Kind switch
+        {
+            FastPrimitiveKind.Bool or FastPrimitiveKind.SByte or FastPrimitiveKind.Byte => (1, 1),
+            FastPrimitiveKind.Short or FastPrimitiveKind.UShort or FastPrimitiveKind.Char => (2, 2),
+            FastPrimitiveKind.Int or FastPrimitiveKind.UInt or FastPrimitiveKind.Float => (4, 4),
+            FastPrimitiveKind.Long or FastPrimitiveKind.ULong or FastPrimitiveKind.Double => (8, 8),
+            FastPrimitiveKind.CudaUint3 or FastPrimitiveKind.CudaDim3 => (12, 4),
+            _ => (0, 0)
+        };
+        return size > 0;
+    }
+
+    private sealed record FastStructLayout(int Size, int Alignment, (string Name, int Offset)[] FieldOffsets);
 
     private static string EmitFunctionPrototype(
         FastMethodSymbol function,
@@ -604,9 +744,9 @@ internal static class FastModuleEmitter
     private static string ReplaceControlCharacters(string text)
     {
         var hasControl = false;
-        for (var index = 0; index < text.Length; index++)
+        foreach (var item_index in text)
         {
-            if (char.IsControl(text[index]))
+            if (char.IsControl(item_index))
             {
                 hasControl = true;
                 break;

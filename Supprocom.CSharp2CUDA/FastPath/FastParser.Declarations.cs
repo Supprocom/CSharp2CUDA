@@ -469,7 +469,7 @@ internal sealed partial class FastParser
 
     private FastStructDecl? TryParseStructDecl(FastAttr[] attrs, DeclModifiers modifiers, int startLine)
     {
-        if ((modifiers & ~StructModifiersMask) != 0 || !Match(FastTokenKind.Struct))
+        if ((modifiers & ~StructModifiersMask) != DeclModifiers.None || !Match(FastTokenKind.Struct))
             return null;
 
         if (!Check(FastTokenKind.Identifier))
@@ -490,7 +490,7 @@ internal sealed partial class FastParser
         Match(FastTokenKind.Semicolon);
         return new FastStructDecl(
             name,
-            (modifiers & DeclModifiers.ReadOnly) != 0,
+            (modifiers & DeclModifiers.ReadOnly) != DeclModifiers.None,
             attrs,
             [.. fields],
             startLine);
@@ -500,14 +500,14 @@ internal sealed partial class FastParser
     {
         var fieldLine = Current.Line;
         var modifiers = ParseModifiers();
-        if ((modifiers & ~StructFieldModifiersMask) != 0)
+        if ((modifiers & ~StructFieldModifiersMask) != DeclModifiers.None)
             return false;
 
         var fieldType = TryParseTypeRef();
         if (fieldType is null)
             return false;
 
-        var isReadOnly = (modifiers & DeclModifiers.ReadOnly) != 0;
+        var isReadOnly = (modifiers & DeclModifiers.ReadOnly) != DeclModifiers.None;
         do
         {
             if (!Check(FastTokenKind.Identifier))
@@ -530,8 +530,8 @@ internal sealed partial class FastParser
 
     private FastClassDecl? TryParseClassDecl(FastAttr[] attrs, DeclModifiers modifiers, int startLine)
     {
-        if ((modifiers & DeclModifiers.Static) == 0 ||
-            (modifiers & ~ClassModifiersMask) != 0 ||
+        if ((modifiers & DeclModifiers.Static) == DeclModifiers.None ||
+            (modifiers & ~ClassModifiersMask) != DeclModifiers.None ||
             !Match(FastTokenKind.Class))
         {
             return null;
@@ -558,7 +558,7 @@ internal sealed partial class FastParser
         return new FastClassDecl(
             name,
             IsStatic: true,
-            (modifiers & DeclModifiers.Unsafe) != 0,
+            (modifiers & DeclModifiers.Unsafe) != DeclModifiers.None,
             attrs,
             [.. nestedStructs],
             [.. fields],
@@ -609,7 +609,7 @@ internal sealed partial class FastParser
         DeclModifiers modifiers,
         int startLine)
     {
-        if ((modifiers & DeclModifiers.Static) == 0 || (modifiers & ~MethodModifiersMask) != 0)
+        if ((modifiers & DeclModifiers.Static) == DeclModifiers.None || (modifiers & ~MethodModifiersMask) != DeclModifiers.None)
             return null;
 
         if (!TryParseParameterList(out var parameters, out var isMultilineParams))
@@ -619,7 +619,7 @@ internal sealed partial class FastParser
         var isArrowThrow = false;
         var openBraceLine = 0;
         var closeBraceLine = 0;
-        if ((modifiers & DeclModifiers.Extern) != 0)
+        if ((modifiers & DeclModifiers.Extern) != DeclModifiers.None)
         {
             if (!Match(FastTokenKind.Semicolon))
                 return null;
@@ -761,12 +761,12 @@ internal sealed partial class FastParser
         int startLine,
         List<FastFieldDecl> fields)
     {
-        if (attrs.Length > 0 || (modifiers & ~ClassFieldModifiersMask) != 0)
+        if (attrs.Length > 0 || (modifiers & ~ClassFieldModifiersMask) != DeclModifiers.None)
             return false;
 
-        var isConst = (modifiers & DeclModifiers.Const) != 0;
-        var isStatic = (modifiers & DeclModifiers.Static) != 0;
-        var isReadOnly = (modifiers & DeclModifiers.ReadOnly) != 0;
+        var isConst = (modifiers & DeclModifiers.Const) != DeclModifiers.None;
+        var isStatic = (modifiers & DeclModifiers.Static) != DeclModifiers.None;
+        var isReadOnly = (modifiers & DeclModifiers.ReadOnly) != DeclModifiers.None;
         if (isConst ? (isStatic || isReadOnly) : !(isStatic && isReadOnly))
             return false;
 

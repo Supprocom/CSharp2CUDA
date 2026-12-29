@@ -2247,7 +2247,10 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 semanticModel.GetTypeInfo(syntax).Type,
                 CudaEffectIr.Read,
                 false,
-                syntax.GetLocation()));
+                syntax.GetLocation())
+            {
+                PointsToReadOnly = target.PointsToReadOnly
+            });
     }
 
     private CudaExpressionIr LowerIndirection(IOperation indirection)
@@ -7839,10 +7842,15 @@ string.Equals(conversion.Type?.ContainingNamespace?.ToDisplayString(), "System",
                 (rightType is IPointerTypeSymbol || rightType is null);
         }
         // Both languages order two addresses of one array alike; null has no order in C++.
-        return operation.OperatorKind is BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
+        if (operation.OperatorKind is BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
                 BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual &&
             leftType is IPointerTypeSymbol &&
-            rightType is IPointerTypeSymbol;
+            rightType is IPointerTypeSymbol)
+        {
+            plan.RequirePointerComparison();
+            return true;
+        }
+        return false;
     }
 
     private bool TryPlanUnary(IUnaryOperation operation, out string? helper)

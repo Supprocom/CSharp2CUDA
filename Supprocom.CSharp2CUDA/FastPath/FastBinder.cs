@@ -299,9 +299,8 @@ internal static class FastBinder
         unitHasSystem = false;
         unitHasFunctions = false;
 
-        for (var i = 0; i < usings.Length; i++)
+        foreach (var directive in usings)
         {
-            var directive = usings[i];
             if (directive.IsStatic)
             {
                 if (!string.Equals(directive.Target, "Supprocom.CSharp2CUDA.Functions.CudaCalls", StringComparison.Ordinal))
@@ -334,9 +333,8 @@ internal static class FastBinder
         ref bool anyAttributedClass)
     {
         var classes = context.Unit.Classes;
-        for (var i = 0; i < classes.Length; i++)
+        foreach (var classDecl in classes)
         {
-            var classDecl = classes[i];
             if (HasTranspileAttributeOnAnyMethod(classDecl.Methods))
                 return false;
 
@@ -360,12 +358,11 @@ internal static class FastBinder
 
     private static bool HasTranspileAttributeOnAnyMethod(FastMethodDecl[] methods)
     {
-        for (var i = 0; i < methods.Length; i++)
+        foreach (var item in methods)
         {
-            var attrs = methods[i].Attributes;
-            for (var j = 0; j < attrs.Length; j++)
+            foreach (var attr in item.Attributes)
             {
-                if (string.Equals(NormalizeAttributeName(attrs[j].Name), "TranspileToCUDA", StringComparison.Ordinal))
+                if (string.Equals(NormalizeAttributeName(attr.Name), "TranspileToCUDA", StringComparison.Ordinal))
                     return true;
             }
         }
@@ -376,9 +373,8 @@ internal static class FastBinder
     private static bool TryCheckClassAttributes(FastAttr[] attributes, out bool hasTranspileAttr)
     {
         hasTranspileAttr = false;
-        for (var i = 0; i < attributes.Length; i++)
+        foreach (var attr in attributes)
         {
-            var attr = attributes[i];
             if (!string.Equals(NormalizeAttributeName(attr.Name), "TranspileToCUDA", StringComparison.Ordinal))
                 return false;
             if (hasTranspileAttr || attr.Arguments.Length > 0)
@@ -451,27 +447,24 @@ internal static class FastBinder
         List<StructCandidate> candidates,
         StructScopeIndex scopeIndex)
     {
-        for (var i = 0; i < unitContexts.Length; i++)
+        foreach (var ctx in unitContexts)
         {
-            var ctx = unitContexts[i];
             var topStructs = ctx.Unit.TopLevelStructs;
             if (attributedClassesOnly && topStructs.Length > 0)
                 return false;
 
-            for (var j = 0; j < topStructs.Length; j++)
+            foreach (var topStruct in topStructs)
             {
-                if (!TryAddStructCandidate(topStructs[j], ctx, null, candidates, scopeIndex))
+                if (!TryAddStructCandidate(topStruct, ctx, null, candidates, scopeIndex))
                     return false;
             }
         }
 
-        for (var i = 0; i < selectedClasses.Length; i++)
+        foreach (var selected in selectedClasses)
         {
-            var selected = selectedClasses[i];
-            var nested = selected.Declaration.NestedStructs;
-            for (var j = 0; j < nested.Length; j++)
+            foreach (var nestedStruct in selected.Declaration.NestedStructs)
             {
-                if (!TryAddStructCandidate(nested[j], selected.UnitContext, selected.Declaration.Name, candidates, scopeIndex))
+                if (!TryAddStructCandidate(nestedStruct, selected.UnitContext, selected.Declaration.Name, candidates, scopeIndex))
                     return false;
             }
         }
@@ -524,9 +517,8 @@ internal static class FastBinder
             return false;
 
         var fieldNames = new HashSet<string>(decl.Fields.Length, StringComparer.Ordinal);
-        for (var i = 0; i < decl.Fields.Length; i++)
+        foreach (var field in decl.Fields)
         {
-            var field = decl.Fields[i];
             if (field.IsStatic || field.IsConst || field.Initializer is not null)
                 return false;
             if (!CudaIdentifier.IsValid(field.Name) || CudaIdentifier.IsForExternalDeclarationsOnly(field.Name))
@@ -646,19 +638,19 @@ internal static class FastBinder
             definition = entries[i];
         }
 
-        if (definition is not null)
+        if (definition is { } def)
         {
             for (var i = 0; i < entries.Count; i++)
             {
                 if (entries[i].Candidate.IsExternal &&
-                    !ExternalViewMatchesDefinition(entries[i].Symbol, definition.Symbol))
+                    !ExternalViewMatchesDefinition(entries[i].Symbol, def.Symbol))
                 {
                     return false;
                 }
             }
 
-            structsByName.Add(name, definition.Symbol);
-            emittedByName.Add(name, definition.Symbol);
+            structsByName.Add(name, def.Symbol);
+            emittedByName.Add(name, def.Symbol);
             return true;
         }
 
@@ -671,9 +663,8 @@ internal static class FastBinder
 
     private static bool ExternalViewMatchesDefinition(FastStructSymbol view, FastStructSymbol definition)
     {
-        for (var i = 0; i < view.Fields.Length; i++)
+        foreach (var viewField in view.Fields)
         {
-            var viewField = view.Fields[i];
             if (!definition.FieldsByName.TryGetValue(viewField.Name, out var defField))
                 return false;
             if (viewField.Type != defField.Type)
@@ -696,9 +687,8 @@ internal static class FastBinder
         for (var i = 0; i < views.Count; i++)
         {
             var view = views[i].Symbol;
-            for (var j = 0; j < view.Fields.Length; j++)
+            foreach (var field in view.Fields)
             {
-                var field = view.Fields[j];
                 if (!fieldsByName.TryGetValue(field.Name, out var existing))
                 {
                     fieldsByName.Add(field.Name, field);
@@ -742,9 +732,9 @@ internal static class FastBinder
         var visited = new HashSet<string>(sorted.Length, StringComparer.Ordinal);
         var visiting = new HashSet<string>(StringComparer.Ordinal);
 
-        for (var i = 0; i < sorted.Length; i++)
+        foreach (var item in sorted)
         {
-            if (!TryVisitStruct(sorted[i], emittedByName, visited, visiting, ordered))
+            if (!TryVisitStruct(item, emittedByName, visited, visiting, ordered))
             {
                 orderedStructs = [];
                 return false;
@@ -770,9 +760,9 @@ internal static class FastBinder
         Array.Copy(structure.Fields, sortedFields, structure.Fields.Length);
         Array.Sort(sortedFields, static (left, right) => string.CompareOrdinal(left.Name, right.Name));
 
-        for (var i = 0; i < sortedFields.Length; i++)
+        foreach (var item in sortedFields)
         {
-            var fieldType = sortedFields[i].Type;
+            var fieldType = item.Type;
             if (fieldType.IsPointer || !fieldType.IsStruct || fieldType.StructName is null)
                 continue;
             if (!emittedByName.TryGetValue(fieldType.StructName, out var dependency))
@@ -794,13 +784,11 @@ internal static class FastBinder
         out BoundMethodEntry[] boundMethods)
     {
         List<BoundMethodEntry> list = [];
-        for (var i = 0; i < selectedClasses.Length; i++)
+        foreach (var owner in selectedClasses)
         {
-            var owner = selectedClasses[i];
-            var methods = owner.Declaration.Methods;
-            for (var j = 0; j < methods.Length; j++)
+            foreach (var methodDecl in owner.Declaration.Methods)
             {
-                if (!TryBindMethod(owner, methods[j], scopeIndex, out var entry))
+                if (!TryBindMethod(owner, methodDecl, scopeIndex, out var entry))
                 {
                     boundMethods = [];
                     return false;
@@ -845,6 +833,18 @@ internal static class FastBinder
         if (!TryBindParameters(owner, decl.Parameters, attrs.Kind, scopeIndex, out var parameters, out var managedParamTypes))
             return false;
 
+        if (attrs.IsExternal && attrs.IsPure)
+        {
+            foreach (var param in parameters)
+            {
+                if (param.RefKind is FastParamRefKind.Ref or FastParamRefKind.Out ||
+                    (param.Type.IsPointer && !param.IsReadOnly))
+                {
+                    return false;
+                }
+            }
+        }
+
         var symbol = new FastMethodSymbol(
             decl.Name, emittedName, attrs.Kind, attrs.IsExternal, attrs.EmitsDeclaration,
             attrs.ExternC, attrs.IsPure, returnType, parameters, decl,
@@ -868,9 +868,9 @@ internal static class FastBinder
     private static bool TryParseMethodAttributes(FastAttr[] attributes, out MethodAttrInfo info)
     {
         info = new MethodAttrInfo();
-        for (var i = 0; i < attributes.Length; i++)
+        foreach (var item in attributes)
         {
-            if (!TryApplyMethodAttribute(attributes[i], info))
+            if (!TryApplyMethodAttribute(item, info))
                 return false;
         }
 
@@ -916,9 +916,9 @@ internal static class FastBinder
         var seenExternC = false;
         var seenTile = false;
 
-        for (var i = 0; i < attr.Arguments.Length; i++)
+        foreach (var item in attr.Arguments)
         {
-            if (!TryApplyGlobalArg(attr.Arguments[i], info, ref seenName, ref seenExternC, ref seenTile))
+            if (!TryApplyGlobalArg(item, info, ref seenName, ref seenExternC, ref seenTile))
                 return false;
         }
 
@@ -971,9 +971,8 @@ internal static class FastBinder
         var seenName = false;
         var seenTile = false;
 
-        for (var i = 0; i < attr.Arguments.Length; i++)
+        foreach (var arg in attr.Arguments)
         {
-            var arg = attr.Arguments[i];
             if (string.Equals(arg.Name, "Name", StringComparison.Ordinal) && !seenName)
             {
                 if (!TryParseStringArg(arg, out var name))
@@ -1006,9 +1005,8 @@ internal static class FastBinder
         info.IsExternal = true;
         var seenIsPure = false;
 
-        for (var i = 0; i < attr.Arguments.Length; i++)
+        foreach (var arg in attr.Arguments)
         {
-            var arg = attr.Arguments[i];
             if (string.Equals(arg.Name, "IsPure", StringComparison.Ordinal) && !seenIsPure)
             {
                 if (!TryParseBoolArg(arg, out var isPure))
@@ -1037,9 +1035,8 @@ internal static class FastBinder
         var seenName = false;
         var seenIsPure = false;
 
-        for (var i = 0; i < attr.Arguments.Length; i++)
+        foreach (var arg in attr.Arguments)
         {
-            var arg = attr.Arguments[i];
             if (string.Equals(arg.Name, "Name", StringComparison.Ordinal) && !seenName)
             {
                 if (!TryParseStringArg(arg, out var name))
@@ -1133,7 +1130,7 @@ internal static class FastBinder
         if (raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"')
         {
             var inner = raw[1..^1];
-            if (inner.Contains('\\') || inner.Contains('"'))
+            if (inner.Contains('\\', StringComparison.Ordinal) || inner.Contains('"', StringComparison.Ordinal))
                 return false;
             value = inner;
             return true;
@@ -1145,7 +1142,7 @@ internal static class FastBinder
             return false;
         }
 
-        if (raw.Length == 0 || raw.Contains('\\') || raw.Contains('"') ||
+        if (raw.Length == 0 || raw.Contains('\\', StringComparison.Ordinal) || raw.Contains('"', StringComparison.Ordinal) ||
             string.Equals(raw, "true", StringComparison.Ordinal) ||
             string.Equals(raw, "false", StringComparison.Ordinal) ||
             string.Equals(raw, "null", StringComparison.Ordinal))
@@ -1176,7 +1173,7 @@ internal static class FastBinder
         if (arg.LiteralKind != FastLiteralKind.Int)
             return false;
 
-        var text = arg.RawValue.Contains('_')
+        var text = arg.RawValue.Contains('_', StringComparison.Ordinal)
             ? arg.RawValue.Replace("_", string.Empty, StringComparison.Ordinal)
             : arg.RawValue;
         return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value > 0;
@@ -1259,9 +1256,8 @@ internal static class FastBinder
         isReadOnly = false;
         isRestrict = false;
 
-        for (var i = 0; i < attributes.Length; i++)
+        foreach (var attr in attributes)
         {
-            var attr = attributes[i];
             if (attr.Arguments.Length > 0)
                 return false;
 
@@ -1455,9 +1451,8 @@ internal static class FastBinder
     {
         surviving = new List<BoundMethodEntry>(boundMethods.Length);
         var groups = new Dictionary<string, List<BoundMethodEntry>>(boundMethods.Length, StringComparer.Ordinal);
-        for (var i = 0; i < boundMethods.Length; i++)
+        foreach (var item in boundMethods)
         {
-            var item = boundMethods[i];
             if (!groups.TryGetValue(item.Symbol.EmittedName, out var list))
             {
                 list = [];
@@ -1543,7 +1538,9 @@ internal static class FastBinder
         out ImmutableArray<CudaEntryPoint> entryPoints)
     {
         orderedFunctions = new FastMethodSymbol[surviving.Count];
+        orderedPrototypes = [];
         functionsByName = new Dictionary<string, FastMethodSymbol>(surviving.Count, StringComparer.Ordinal);
+        entryPoints = [];
         var prototypes = new List<FastMethodSymbol>(surviving.Count);
         var entries = ImmutableArray.CreateBuilder<CudaEntryPoint>();
 
@@ -1607,9 +1604,8 @@ internal static class FastBinder
         var dependents = new Dictionary<FastMethodSymbol, List<FastMethodSymbol>>(ReferenceEqualityComparer.Instance);
         var worklist = new Queue<FastMethodSymbol>();
 
-        for (var i = 0; i < orderedFunctions.Length; i++)
+        foreach (var method in orderedFunctions)
         {
-            var method = orderedFunctions[i];
             if (method.IsExternal)
                 continue;
             if (!TryCollectPurityDependencies(method, functionsByName, hasStaticCudaCallsUsing, out var dependencies))
@@ -1703,9 +1699,8 @@ internal static class FastBinder
             return false;
 
         var ownVars = new HashSet<string>(method.Parameters.Length, StringComparer.Ordinal);
-        for (var i = 0; i < method.Parameters.Length; i++)
+        foreach (var param in method.Parameters)
         {
-            var param = method.Parameters[i];
             if (param.RefKind != FastParamRefKind.None || param.Type.IsPointer || param.Type.IsReadOnlySpan)
                 return false;
             ownVars.Add(param.Name);
@@ -1754,9 +1749,9 @@ internal static class FastBinder
         bool hasStaticCudaCallsUsing,
         ref HashSet<FastMethodSymbol>? dependencies)
     {
-        for (var i = 0; i < statements.Length; i++)
+        foreach (var item in statements)
         {
-            if (!TryInspectPurityStmt(statements[i], ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies))
+            if (!TryInspectPurityStmt(item, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies))
                 return false;
         }
 
@@ -1770,9 +1765,8 @@ internal static class FastBinder
         bool hasStaticCudaCallsUsing,
         ref HashSet<FastMethodSymbol>? dependencies)
     {
-        for (var i = 0; i < localDecl.Declarators.Length; i++)
+        foreach (var decl in localDecl.Declarators)
         {
-            var decl = localDecl.Declarators[i];
             if (decl.Initializer is not null &&
                 !TryInspectPurityExpr(decl.Initializer, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies))
             {
@@ -1822,9 +1816,8 @@ internal static class FastBinder
         if (!TryInspectPurityExpr(switchStmt.Expression, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies))
             return false;
 
-        for (var i = 0; i < switchStmt.Sections.Length; i++)
+        foreach (var section in switchStmt.Sections)
         {
-            var section = switchStmt.Sections[i];
             for (var j = 0; j < section.Labels.Length; j++)
             {
                 var labelVal = section.Labels[j].Value;
@@ -1849,9 +1842,9 @@ internal static class FastBinder
         bool hasStaticCudaCallsUsing,
         ref HashSet<FastMethodSymbol>? dependencies)
     {
-        for (var i = 0; i < expressions.Length; i++)
+        foreach (var item in expressions)
         {
-            if (!TryInspectPurityExpr(expressions[i], ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies))
+            if (!TryInspectPurityExpr(item, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies))
                 return false;
         }
 
@@ -1887,6 +1880,11 @@ internal static class FastBinder
                 TryInspectPurityExpr(assign.Value, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies),
             FastCallExpr call => TryInspectPurityCall(call, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies),
             FastObjectCreateExpr create => TryInspectPurityCallArgs(create.Arguments, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies),
+            FastStackallocExpr stackallocExpr =>
+                (stackallocExpr.CountExpression is null ||
+                 TryInspectPurityExpr(stackallocExpr.CountExpression, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies)) &&
+                (stackallocExpr.Initializers is null ||
+                 TryInspectPurityExprArray(stackallocExpr.Initializers, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies)),
             _ => false
         };
 
@@ -1940,9 +1938,8 @@ internal static class FastBinder
         bool hasStaticCudaCallsUsing,
         ref HashSet<FastMethodSymbol>? dependencies)
     {
-        for (var i = 0; i < arguments.Length; i++)
+        foreach (var arg in arguments)
         {
-            var arg = arguments[i];
             if (arg.RefKind != FastParamRefKind.None)
                 return false;
             if (!TryInspectPurityExpr(arg.Expression, ownVars, functionsByName, hasStaticCudaCallsUsing, ref dependencies))

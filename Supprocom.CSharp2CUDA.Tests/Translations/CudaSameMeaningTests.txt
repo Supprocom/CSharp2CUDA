@@ -1,6 +1,3 @@
-The C# of each case is the body of MeaningModule.Case in the frame below; the cases of shared memory add
-the parameter "int* s", which the kernel declares with sharedArray<int>("s_buf", 8).
-
 === frame
 --- C#
 using System;
@@ -133,7 +130,7 @@ internal struct Cell
 [System.Runtime.CompilerServices.InlineArray(2)]
 internal struct Cell2
 {
-    private Cell _element0;
+    private Cell element0;
 }
 
 [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
@@ -5042,23 +5039,25 @@ s[0] = a; int v = b + 10; atomicAdd(val: v, address: ref s[0]); return s[0] * 10
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
-__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* s, int a, int b);
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_array_view<int> s, int a, int b);
 
 extern "C" __global__ void k(int* input, int* result);
 
-__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* s, int a, int b)
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_array_view<int> s, int a, int b)
 {
     int* csharp2cuda_temp_0 = &((s)[0]);
     (*(csharp2cuda_temp_0) = a);
     int v = csharp2cuda_i32_add(b, 10);
-    atomicAdd(&((s)[0]), v);
-    int csharp2cuda_temp_1 = (s)[0];
-    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_1, 100), v);
+    int* csharp2cuda_temp_1 = &((s)[0]);
+    atomicAdd(((int*)(csharp2cuda_temp_1)), ((int)(v)));
+    int csharp2cuda_temp_2 = (s)[0];
+    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_2, 100), v);
 }
 
 extern "C" __global__ void k(int* input, int* result)
 {
-    __shared__ int s[8];
+    __shared__ int s_buf[8];
+    csharp2cuda_array_view<int> s = csharp2cuda_array_view<int>(s_buf, 8);
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -5072,11 +5071,11 @@ for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; atomicAdd(ref s[i], i++); i
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
-__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* s, int a, int b);
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_array_view<int> s, int a, int b);
 
 extern "C" __global__ void k(int* input, int* result);
 
-__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* s, int a, int b)
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_array_view<int> s, int a, int b)
 {
     {
         int k = 0;
@@ -5094,7 +5093,7 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
     int* csharp2cuda_temp_2 = &((s)[i]);
     int* csharp2cuda_temp_3 = &(i);
     int csharp2cuda_temp_4 = csharp2cuda_i32_post_increment(*(csharp2cuda_temp_3));
-    atomicAdd(csharp2cuda_temp_2, csharp2cuda_temp_4);
+    atomicAdd(((int*)(csharp2cuda_temp_2)), ((int)(csharp2cuda_temp_4)));
     int r = i;
     {
         int k = 0;
@@ -5114,7 +5113,8 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int*
 
 extern "C" __global__ void k(int* input, int* result)
 {
-    __shared__ int s[8];
+    __shared__ int s_buf[8];
+    csharp2cuda_array_view<int> s = csharp2cuda_array_view<int>(s_buf, 8);
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -5128,21 +5128,23 @@ s[0] = a; atomicCAS(val: 7, compare: b, address: ref s[0]); return s[0];
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
-__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* s, int a, int b);
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_array_view<int> s, int a, int b);
 
 extern "C" __global__ void k(int* input, int* result);
 
-__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* s, int a, int b)
+__device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_array_view<int> s, int a, int b)
 {
     int* csharp2cuda_temp_0 = &((s)[0]);
     (*(csharp2cuda_temp_0) = a);
-    atomicCAS(&((s)[0]), b, 7);
+    int* csharp2cuda_temp_1 = &((s)[0]);
+    atomicCAS(((int*)(csharp2cuda_temp_1)), ((int)(b)), ((int)(7)));
     return (s)[0];
 }
 
 extern "C" __global__ void k(int* input, int* result)
 {
-    __shared__ int s[8];
+    __shared__ int s_buf[8];
+    csharp2cuda_array_view<int> s = csharp2cuda_array_view<int>(s_buf, 8);
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
@@ -5152,11 +5154,13 @@ extern "C" __global__ void k(int* input, int* result)
 
 === case read_only_array_with_named_arguments_out_of_order
 --- C#
-int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; ReadOnlySpan<int> v = new ReadOnlySpan<int>(length: 5, pointer: s + 2); return v.Length * 100 + v[0];
+int* s = stackalloc int[8]; for (int k = 0; k < 8; k++) s[k] = k + a; return Use(s); static int Use(int* p) { ReadOnlySpan<int> v = new ReadOnlySpan<int>(length: 5, pointer: p + 2); return v.Length * 100 + v[0]; }
 --- CUDA
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Use_625ad019db843f94(int* p);
 
 extern "C" __global__ void k(int* input, int* result);
 
@@ -5176,10 +5180,17 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int 
             csharp2cuda_i32_post_increment(*(csharp2cuda_temp_1));
         }
     }
-    csharp2cuda_readonly_array_view<int> v = csharp2cuda_readonly_array_view<int>((int*)(((void*)(csharp2cuda_pointer_add(s, 2)))), 5);
-    int csharp2cuda_temp_3 = (v).get_length();
-    int csharp2cuda_temp_4 = (v)[0];
-    return csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_3, 100), csharp2cuda_temp_4);
+    return cs2cuda_global_namespace_MeaningModule_Use_625ad019db843f94(s);
+    ;
+}
+
+__device__ int cs2cuda_global_namespace_MeaningModule_Use_625ad019db843f94(int* p)
+{
+    csharp2cuda_readonly_array_view<int> v = csharp2cuda_readonly_array_view<int>((int*)(((void*)(csharp2cuda_pointer_add(p, 2)))), 5);
+    int csharp2cuda_temp_0 = (v).get_length();
+    int csharp2cuda_temp_1 = csharp2cuda_i32_mul(csharp2cuda_temp_0, 100);
+    int csharp2cuda_temp_2 = (v)[0];
+    return csharp2cuda_i32_add(csharp2cuda_temp_1, csharp2cuda_temp_2);
 }
 
 extern "C" __global__ void k(int* input, int* result)
@@ -5187,7 +5198,8 @@ extern "C" __global__ void k(int* input, int* result)
     int* csharp2cuda_temp_0 = &((result)[0]);
     int csharp2cuda_temp_1 = (input)[0];
     int csharp2cuda_temp_2 = (input)[1];
-    (*(csharp2cuda_temp_0) = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2));
+    int csharp2cuda_temp_3 = cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(csharp2cuda_temp_1, csharp2cuda_temp_2);
+    (*(csharp2cuda_temp_0) = csharp2cuda_temp_3);
 }
 
 === case elements_of_a_misaligned_inline_array
@@ -5197,6 +5209,7 @@ int i = a & 1; PackedBuffered s = default; PackedBuffered* v = &s; PackedCells c
 __device__ __constant__ int Table[4] = { 2, 0, 3, 1 };
 
 struct Cell;
+struct Cell2;
 struct PackedBuffered;
 struct PackedCells;
 
@@ -5206,6 +5219,15 @@ struct Cell
     int Y;
 };
 
+struct Cell2
+{
+    Cell element0[2];
+};
+static_assert(sizeof(Cell2) == 16, "CUDA structure size mismatch");
+static_assert(alignof(Cell2) == 4, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(Cell2, element0) == 0, "CUDA structure field offset mismatch");
+
+
 #pragma pack(push, 1)
 struct PackedBuffered
 {
@@ -5213,14 +5235,24 @@ struct PackedBuffered
     int V[2];
 };
 #pragma pack(pop)
+static_assert(sizeof(PackedBuffered) == 9, "CUDA structure size mismatch");
+static_assert(alignof(PackedBuffered) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedBuffered, Head) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedBuffered, V) == 1, "CUDA structure field offset mismatch");
+
 
 #pragma pack(push, 1)
 struct PackedCells
 {
     unsigned char Head;
-    Cell Items[2];
+    Cell2 Items;
 };
 #pragma pack(pop)
+static_assert(sizeof(PackedCells) == 17, "CUDA structure size mismatch");
+static_assert(alignof(PackedCells) == 1, "CUDA structure alignment mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedCells, Head) == 0, "CUDA structure field offset mismatch");
+static_assert(CSHARP2CUDA_OFFSETOF(PackedCells, Items) == 1, "CUDA structure field offset mismatch");
+
 
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int a, int b);
 
@@ -5251,18 +5283,19 @@ __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int 
     int csharp2cuda_temp_7 = ((v)->V)[0];
     int csharp2cuda_temp_8 = ((v)->V)[1];
     int r = csharp2cuda_i32_add(csharp2cuda_i32_mul(csharp2cuda_temp_7, 100), csharp2cuda_temp_8);
-    ((((w)->Items)[0]).X = a);
-    ((((w)->Items)[1]).Y = b);
-    int csharp2cuda_temp_9 = (((w)->Items)[1]).Y;
-    ((((w)->Items)[1]).Y = csharp2cuda_i32_add(csharp2cuda_temp_9, 2));
-    int csharp2cuda_temp_10 = (((w)->Items)[i]).X;
-    int csharp2cuda_temp_11 = csharp2cuda_i32_post_increment(csharp2cuda_temp_10);
-    (((w)->Items)[i]).X = csharp2cuda_temp_10;
-    csharp2cuda_temp_11;
-    int csharp2cuda_temp_12 = (((w)->Items)[0]).X;
-    int csharp2cuda_temp_13 = (((w)->Items)[1]).X;
-    int csharp2cuda_temp_14 = (((w)->Items)[1]).Y;
-    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 10000), csharp2cuda_i32_mul(csharp2cuda_temp_12, 100)), csharp2cuda_i32_mul(csharp2cuda_temp_13, 10)), csharp2cuda_temp_14);
+    int* csharp2cuda_temp_9 = &((((w)->Items).element0[csharp2cuda_inline_index(0, 2)]).X);
+    (*(csharp2cuda_temp_9) = a);
+    int* csharp2cuda_temp_10 = &((((w)->Items).element0[csharp2cuda_inline_index(1, 2)]).Y);
+    (*(csharp2cuda_temp_10) = b);
+    int* csharp2cuda_temp_11 = &((((w)->Items).element0[csharp2cuda_inline_index(1, 2)]).Y);
+    int csharp2cuda_temp_12 = *(csharp2cuda_temp_11);
+    (*(csharp2cuda_temp_11) = csharp2cuda_i32_add(csharp2cuda_temp_12, 2));
+    int* csharp2cuda_temp_13 = &((((w)->Items).element0[csharp2cuda_inline_index(i, 2)]).X);
+    csharp2cuda_i32_post_increment(*(csharp2cuda_temp_13));
+    int csharp2cuda_temp_14 = (((w)->Items).element0[csharp2cuda_inline_index(0, 2)]).X;
+    int csharp2cuda_temp_15 = (((w)->Items).element0[csharp2cuda_inline_index(1, 2)]).X;
+    int csharp2cuda_temp_16 = (((w)->Items).element0[csharp2cuda_inline_index(1, 2)]).Y;
+    return csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_add(csharp2cuda_i32_mul(r, 10000), csharp2cuda_i32_mul(csharp2cuda_temp_14, 100)), csharp2cuda_i32_mul(csharp2cuda_temp_15, 10)), csharp2cuda_temp_16);
 }
 
 extern "C" __global__ void k(int* input, int* result)

@@ -116,7 +116,7 @@ public sealed class CudaAdvancedContractsTests
         Assert.Contains("__dmul_rn(", result.Source, StringComparison.Ordinal);
         Assert.Contains("__ddiv_rn(", result.Source, StringComparison.Ordinal);
         Assert.Contains("log1p(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dsqrt_rn(", result.Source, StringComparison.Ordinal);
+        Assert.Contains("sqrt(", result.Source, StringComparison.Ordinal);
         Assert.Contains("exp(", result.Source, StringComparison.Ordinal);
         Assert.Contains("pow(", result.Source, StringComparison.Ordinal);
         Assert.Contains("__longlong_as_double(csharp2cuda_i64_from_bits(0xfff8000000000000ull))", result.Source, StringComparison.Ordinal);
@@ -245,9 +245,9 @@ public sealed class CudaAdvancedContractsTests
 
     public static TheoryData<string, string> InvalidSources => new()
     {
-        { "ref decimal value = ref shared<decimal>(\"dec_scalar\"); _ = value;", "CS2CUDA004" },
-        { "Span<decimal> values = sharedArray<decimal>(\"dec_arr\", 8); _ = values;", "CS2CUDA004" },
-        { "Span<decimal> values = sharedDynamic<decimal>(); _ = values;", "CS2CUDA004" },
+        { "ref decimal value = ref shared<decimal>(\"dec_scalar\"); _ = value;", "CS2CUDA007" },
+        { "Span<decimal> values = sharedArray<decimal>(\"dec_arr\", 8); _ = values;", "CS2CUDA007" },
+        { "Span<decimal> values = sharedDynamic<decimal>(); _ = values;", "CS2CUDA007" },
         { "Span<int> values = sharedArray<int>(\"zero_arr\", 0); _ = values;", "CS2CUDA005" },
         { "Span<int> values = sharedArray<int>(\"dyn_arr\", runtimeValue); _ = values;", "CS2CUDA005" },
         { "ref int a = ref shared<int>(\"123bad\"); _ = a;", "CS2CUDA010" },

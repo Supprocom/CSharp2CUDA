@@ -1,6 +1,3 @@
-The C# of each case is what it puts into the frame below: the declarations at {{top}}, the members at {{members}} and the
-body of F at {{body}}.
-
 === frame
 --- C#
 using System;
@@ -19,7 +16,7 @@ public static unsafe class FormModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* output, int n)
     {
-        int i = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+        int i = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
         if (i < n) output[i] = F(input[i]);
     }
 }
@@ -42,13 +39,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -72,13 +72,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -100,13 +103,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -128,13 +134,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -157,13 +166,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -201,13 +213,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -230,13 +245,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -259,13 +277,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -288,13 +309,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -317,13 +341,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -355,13 +382,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -384,13 +414,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -414,13 +447,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -461,13 +497,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -493,13 +532,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -524,13 +566,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -562,13 +607,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -600,14 +648,17 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }
 
@@ -634,13 +685,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -664,13 +718,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -708,13 +765,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -757,13 +817,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -787,13 +850,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -823,14 +889,17 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }
 
@@ -859,13 +928,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -889,13 +961,16 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        (*(csharp2cuda_temp_2) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3));
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        (*(csharp2cuda_temp_5) = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6));
     }
 }
 
@@ -924,14 +999,17 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }
 
@@ -965,14 +1043,17 @@ __device__ int cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int x)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }
 
@@ -1012,14 +1093,17 @@ __device__ int cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int x)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }
 
@@ -1072,14 +1156,17 @@ __device__ int cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(int p0)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }
 
@@ -1160,14 +1247,17 @@ __device__ int cs2cuda_global_namespace_FormModule_Q_af640c4c86023e1c(int w)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }
 
@@ -1236,13 +1326,16 @@ __device__ int cs2cuda_global_namespace_FormModule_Other_c9e494c8346b7cb5(int x)
 extern "C" __global__ void k(int* input, int* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    int csharp2cuda_temp_1 = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
+    unsigned int csharp2cuda_temp_2 = (blockDim).x;
+    int csharp2cuda_temp_3 = csharp2cuda_i32_mul(csharp2cuda_temp_1, csharp2cuda_i32_from_bits(csharp2cuda_temp_2));
+    unsigned int csharp2cuda_temp_4 = (threadIdx).x;
+    int i = csharp2cuda_i32_add(csharp2cuda_temp_3, csharp2cuda_i32_from_bits(csharp2cuda_temp_4));
     if (((i) < (n)))
     {
-        int* csharp2cuda_temp_2 = &((output)[i]);
-        int csharp2cuda_temp_3 = (input)[i];
-        int csharp2cuda_temp_4 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_3);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_4);
+        int* csharp2cuda_temp_5 = &((output)[i]);
+        int csharp2cuda_temp_6 = (input)[i];
+        int csharp2cuda_temp_7 = cs2cuda_global_namespace_FormModule_F_af63fb4c86022139(csharp2cuda_temp_6);
+        (*(csharp2cuda_temp_5) = csharp2cuda_temp_7);
     }
 }

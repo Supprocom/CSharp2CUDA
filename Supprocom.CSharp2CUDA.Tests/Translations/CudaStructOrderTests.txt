@@ -1,5 +1,3 @@
-The C# of each case is the whole module.
-
 === case Mixed
 --- C#
 using System.Runtime.InteropServices;
@@ -98,21 +96,25 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_2 = &((output)[i]);
-        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+        long long* csharp2cuda_temp_4 = &((output)[i]);
+        long long csharp2cuda_temp_5 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
     }
 }
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -222,21 +224,25 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_2 = &((output)[i]);
-        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+        long long* csharp2cuda_temp_4 = &((output)[i]);
+        long long csharp2cuda_temp_5 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
     }
 }
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -336,21 +342,25 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_2 = &((output)[i]);
-        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+        long long* csharp2cuda_temp_4 = &((output)[i]);
+        long long csharp2cuda_temp_5 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
     }
 }
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -466,21 +476,25 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_2 = &((output)[i]);
-        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+        long long* csharp2cuda_temp_4 = &((output)[i]);
+        long long csharp2cuda_temp_5 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
     }
 }
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -579,21 +593,25 @@ __device__ long long cs2cuda_global_namespace_Module_Read_740d542bbe696de5(S* al
 extern "C" __global__ void r(unsigned char* memory, long long* output, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_2 = &((output)[i]);
-        long long csharp2cuda_temp_3 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
-        (*(csharp2cuda_temp_2) = csharp2cuda_temp_3);
+        long long* csharp2cuda_temp_4 = &((output)[i]);
+        long long csharp2cuda_temp_5 = cs2cuda_global_namespace_Module_Read_740d542bbe696de5(((S*)(memory)), i);
+        (*(csharp2cuda_temp_4) = csharp2cuda_temp_5);
     }
 }
 
 extern "C" __global__ void w(unsigned char* memory, int n)
 {
     unsigned int csharp2cuda_temp_0 = (blockIdx).x;
-    unsigned int csharp2cuda_temp_1 = ((csharp2cuda_temp_0) * ((blockDim).x));
-    int i = ((int)(((csharp2cuda_temp_1) + ((threadIdx).x))));
+    unsigned int csharp2cuda_temp_1 = (blockDim).x;
+    unsigned int csharp2cuda_temp_2 = ((csharp2cuda_temp_0) * (csharp2cuda_temp_1));
+    unsigned int csharp2cuda_temp_3 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(((csharp2cuda_temp_2) + (csharp2cuda_temp_3)));
     if (((i) < (n)))
     {
         cs2cuda_global_namespace_Module_Fill_d1f81984eeb7c0e8(((S*)(memory)), i);
@@ -725,12 +743,13 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }
 
@@ -824,12 +843,13 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }
 
@@ -925,12 +945,13 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }
 
@@ -1035,12 +1056,13 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }
 
@@ -1136,12 +1158,13 @@ __device__ long long cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(Packed
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }
 
@@ -1241,12 +1264,13 @@ __device__ long long cs2cuda_global_namespace_Module_Twice_48c25e261ab9fa13(cons
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }
 
@@ -1346,12 +1370,13 @@ __device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(c
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }
 
@@ -1463,11 +1488,12 @@ __device__ long long cs2cuda_global_namespace_PackedInner_Sum_987abe19fac8d108(c
 
 extern "C" __global__ void k(Packed* all, long long* output, int n)
 {
-    int i = ((int)((threadIdx).x));
+    unsigned int csharp2cuda_temp_0 = (threadIdx).x;
+    int i = csharp2cuda_i32_from_bits(csharp2cuda_temp_0);
     if (((i) < (n)))
     {
-        long long* csharp2cuda_temp_0 = &((output)[i]);
-        long long csharp2cuda_temp_1 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
-        (*(csharp2cuda_temp_0) = csharp2cuda_temp_1);
+        long long* csharp2cuda_temp_1 = &((output)[i]);
+        long long csharp2cuda_temp_2 = cs2cuda_global_namespace_Module_Run_9fbbc819fe7e66aa(all, i);
+        (*(csharp2cuda_temp_1) = csharp2cuda_temp_2);
     }
 }

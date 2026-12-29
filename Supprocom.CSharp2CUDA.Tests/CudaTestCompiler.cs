@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -96,11 +97,16 @@ namespace Supprocom.CSharp2CUDA.Tests
         private static readonly Lazy<ImmutableArray<MetadataReference>> References =
             new(CreateReferences, LazyThreadSafetyMode.ExecutionAndPublication);
 
+        private static readonly Lazy<string> LazyFunctionsStubAssemblyPath =
+            new(CreateFunctionsStubAssemblyPath, LazyThreadSafetyMode.ExecutionAndPublication);
+
         private static readonly Lazy<MetadataReference> LazyFunctionsStubReference =
-            new(CreateFunctionsStubReference, LazyThreadSafetyMode.ExecutionAndPublication);
+            new(() => MetadataReference.CreateFromFile(LazyFunctionsStubAssemblyPath.Value), LazyThreadSafetyMode.ExecutionAndPublication);
 
         private static readonly Lazy<ImmutableArray<MetadataReference>> ReferencesWithFunctions =
             new(CreateReferencesWithFunctions, LazyThreadSafetyMode.ExecutionAndPublication);
+
+        public static string FunctionsStubAssemblyPath => LazyFunctionsStubAssemblyPath.Value;
 
         public static MetadataReference FunctionsStubReference => LazyFunctionsStubReference.Value;
 
@@ -217,8 +223,15 @@ namespace Supprocom.CSharp2CUDA.Tests
         private static ImmutableArray<MetadataReference> CreateReferencesWithFunctions() =>
             References.Value.Add(LazyFunctionsStubReference.Value);
 
-        private static PortableExecutableReference CreateFunctionsStubReference()
+        private static string CreateFunctionsStubAssemblyPath()
         {
+            var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FunctionsStubSource)));
+            var stubPath = Path.Combine(
+                Path.GetTempPath(),
+                string.Concat("Supprocom.CSharp2CUDA.Functions.Stub.", hash[..16], ".dll"));
+            if (File.Exists(stubPath))
+                return stubPath;
+
             var syntaxTree = CSharpSyntaxTree.ParseText(
                 SourceText.From(FunctionsStubSource, Encoding.UTF8),
                 new CSharpParseOptions(LanguageVersion.CSharp14),
@@ -243,7 +256,24 @@ namespace Supprocom.CSharp2CUDA.Tests
                 throw new InvalidOperationException("Failed to emit Functions stub reference: " + errors);
             }
 
-            return MetadataReference.CreateFromImage(stream.ToArray());
+            var tempPath = string.Concat(stubPath, ".", Guid.NewGuid().ToString("N"), ".tmp");
+            File.WriteAllBytes(tempPath, stream.ToArray());
+            try
+            {
+                File.Move(tempPath, stubPath, overwrite: false);
+            }
+            catch (IOException) when (File.Exists(stubPath))
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (IOException)
+                {
+                }
+            }
+
+            return stubPath;
         }
     }
 }
