@@ -42,6 +42,8 @@ internal sealed partial class CudaEmissionPlan
 
     private bool HasDeviceVariableAttribute(SemanticModel model, FieldDeclarationSyntax syntax)
     {
+        if (syntax.AttributeLists.Count == 0)
+            return false;
         foreach (var variable in syntax.Declaration.Variables)
         {
             if (model.GetDeclaredSymbol(variable) is IFieldSymbol symbol &&
@@ -111,7 +113,7 @@ internal sealed partial class CudaEmissionPlan
         };
         if (kind == CudaDeviceVariableKind.TileMemory)
             UsesTileHeader = true;
-        if (!HasOnlyAttributes(syntax.AttributeLists, attributeName))
+        if (!HasOnlyAttributes(syntax.AttributeLists, symbol, attributeName))
         {
             ReportInvalidDeviceVariable(syntax, symbol.Name, "conflicting or unsupported attributes");
             return;
@@ -131,8 +133,13 @@ internal sealed partial class CudaEmissionPlan
 
     private bool TryRegisterPlainStaticReadOnlyScalar(SemanticModel model, FieldDeclarationSyntax syntax)
     {
-        if (syntax.AttributeLists.Count != 0 || syntax.Declaration.Variables.Count != 1)
+        if (syntax.AttributeLists.Count != 0 ||
+            syntax.Declaration.Variables.Count != 1 ||
+            !syntax.Modifiers.Any(SyntaxKind.StaticKeyword) ||
+            !syntax.Modifiers.Any(SyntaxKind.ReadOnlyKeyword))
+        {
             return false;
+        }
         var variable = syntax.Declaration.Variables[0];
         if (variable.Initializer?.Value is not { } initializer ||
             model.GetDeclaredSymbol(variable) is not IFieldSymbol
@@ -593,6 +600,8 @@ internal sealed partial class CudaEmissionPlan
 
     private void ValidateFunctionQualifiersAndAsm(CudaFunctionPlan function)
     {
+        if (function.Symbol.GetAttributes().IsEmpty)
+            return;
         ValidateLaunchQualifiers(function);
         ValidateRemainingQualifiers(function);
         ValidateAsmFunction(function);
