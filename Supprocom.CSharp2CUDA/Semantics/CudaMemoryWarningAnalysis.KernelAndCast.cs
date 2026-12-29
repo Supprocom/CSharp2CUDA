@@ -426,21 +426,15 @@ internal sealed partial class CudaMemoryWarningAnalysis
             IsSingleThreadGuard(notOp.Operand, state);
     }
 
-    private bool IsCanonicalSingleThreadIndex(IOperation operation, FunctionState state) =>
-        IsCanonicalSingleThreadIndex(operation, state, visited: null);
-
-    private bool IsCanonicalSingleThreadIndex(
-        IOperation operation,
-        FunctionState state,
-        HashSet<ILocalSymbol>? visited)
+    private bool IsCanonicalSingleThreadIndex(IOperation operation, FunctionState state)
     {
         var unwrapped = UnwrapExpression(operation);
         if (IsDirectIntraBlockThreadCoordinate(unwrapped))
             return true;
         if (unwrapped is ILocalReferenceOperation localRef)
-            return IsLocalCanonicalSingleThreadIndex(localRef.Local, state, visited);
+            return IsLocalCanonicalSingleThreadIndex(localRef.Local, state);
         if (unwrapped is IBinaryOperation binary)
-            return IsCanonicalSingleThreadBinary(binary, state, visited);
+            return IsCanonicalSingleThreadBinary(binary, state);
         return false;
     }
 
@@ -457,83 +451,73 @@ internal sealed partial class CudaMemoryWarningAnalysis
         _ => false
     };
 
-    private bool IsLocalCanonicalSingleThreadIndex(
-        ILocalSymbol local,
-        FunctionState state,
-        HashSet<ILocalSymbol>? visited)
+    private bool IsLocalCanonicalSingleThreadIndex(ILocalSymbol local, FunctionState state)
     {
-        visited ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-        if (!visited.Add(local))
-            return false;
-        try
-        {
-            if (local.DeclaringSyntaxReferences.Length != 1 || IsLocalMutated(local, state))
-                return false;
-            return local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
-                GetCachedOperation(init, state) is { } op &&
-                IsCanonicalSingleThreadIndex(op, state, visited);
-        }
-        finally
-        {
-            _ = visited.Remove(local);
-        }
+        var cache = state.Shared.GetCanonicalSingleThreadIndexCache();
+        if (cache.TryGetValue(local, out var cached))
+            return cached;
+
+        cache[local] = false;
+        var result = local.DeclaringSyntaxReferences.Length == 1 &&
+            !GetMutatedLocals(state).Contains(local) &&
+            local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
+            GetCachedOperation(init, state) is { } op &&
+            IsCanonicalSingleThreadIndex(op, state);
+        cache[local] = result;
+        return result;
     }
 
-    private bool IsLocalMutated(ILocalSymbol local, FunctionState state)
+    private HashSet<ILocalSymbol> GetMutatedLocals(FunctionState state)
     {
+        if (state.Shared.MutatedLocals is { } cached)
+            return cached;
+
+        var mutated = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
         var root = (SyntaxNode?)state.Function.Syntax.Body ?? state.Function.Syntax.OperationBodyExpression;
-        if (root is null)
-            return false;
-        foreach (var node in root.DescendantNodes())
+        if (root is not null)
         {
-            switch (node)
-            {
-                case AssignmentExpressionSyntax assignment
-                    when IsLocalIdentifierTarget(assignment.Left, local, state):
-                    return true;
-                case PrefixUnaryExpressionSyntax prefix
-                    when prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression &&
-                         IsLocalIdentifierTarget(prefix.Operand, local, state):
-                    return true;
-                case PostfixUnaryExpressionSyntax postfix
-                    when postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression &&
-                         IsLocalIdentifierTarget(postfix.Operand, local, state):
-                    return true;
-                case ArgumentSyntax argument
-                    when argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword &&
-                         IsLocalIdentifierTarget(argument.Expression, local, state):
-                    return true;
-                case RefExpressionSyntax refExpression
-                    when IsLocalIdentifierTarget(refExpression.Expression, local, state):
-                    return true;
-            }
+            foreach (var node in root.DescendantNodes())
+                CollectMutatedLocalTarget(node, state, mutated);
         }
-        return false;
+        state.Shared.MutatedLocals = mutated;
+        return mutated;
     }
 
-    private bool IsLocalIdentifierTarget(ExpressionSyntax expression, ILocalSymbol local, FunctionState state)
+    private void CollectMutatedLocalTarget(SyntaxNode node, FunctionState state, HashSet<ILocalSymbol> mutated)
     {
-        while (expression is ParenthesizedExpressionSyntax parenthesized)
-            expression = parenthesized.Expression;
-        if (expression is not IdentifierNameSyntax identifier ||
-            !string.Equals(identifier.Identifier.ValueText, local.Name, StringComparison.Ordinal))
+        ExpressionSyntax? target = node switch
         {
-            return false;
+            AssignmentExpressionSyntax assignment => assignment.Left,
+            PrefixUnaryExpressionSyntax prefix
+                when prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression =>
+                prefix.Operand,
+            PostfixUnaryExpressionSyntax postfix
+                when postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression =>
+                postfix.Operand,
+            ArgumentSyntax argument
+                when argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword =>
+                argument.Expression,
+            RefExpressionSyntax refExpression => refExpression.Expression,
+            _ => null
+        };
+        if (target is null)
+            return;
+
+        while (target is ParenthesizedExpressionSyntax parenthesized)
+            target = parenthesized.Expression;
+        if (target is IdentifierNameSyntax identifier &&
+            GetSemanticModel(identifier, state.Function).GetSymbolInfo(identifier).Symbol is ILocalSymbol local)
+        {
+            _ = mutated.Add(local);
         }
-        return SymbolEqualityComparer.Default.Equals(
-            GetSemanticModel(identifier, state.Function).GetSymbolInfo(identifier).Symbol,
-            local);
     }
 
-    private bool IsCanonicalSingleThreadBinary(
-        IBinaryOperation binary,
-        FunctionState state,
-        HashSet<ILocalSymbol>? visited)
+    private bool IsCanonicalSingleThreadBinary(IBinaryOperation binary, FunctionState state)
     {
         if (binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract)
         {
-            var leftCanonical = IsCanonicalSingleThreadIndex(binary.LeftOperand, state, visited);
-            var rightCanonical = IsCanonicalSingleThreadIndex(binary.RightOperand, state, visited);
+            var leftCanonical = IsCanonicalSingleThreadIndex(binary.LeftOperand, state);
+            var rightCanonical = IsCanonicalSingleThreadIndex(binary.RightOperand, state);
             if (leftCanonical && rightCanonical)
                 return true;
             if (leftCanonical)
@@ -544,8 +528,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
         }
         if (binary.OperatorKind == BinaryOperatorKind.Multiply)
         {
-            var leftCanonical = IsCanonicalSingleThreadIndex(binary.LeftOperand, state, visited);
-            var rightCanonical = IsCanonicalSingleThreadIndex(binary.RightOperand, state, visited);
+            var leftCanonical = IsCanonicalSingleThreadIndex(binary.LeftOperand, state);
+            var rightCanonical = IsCanonicalSingleThreadIndex(binary.RightOperand, state);
             if (leftCanonical && !rightCanonical)
                 return !IsIntraBlockThreadVarying(binary.RightOperand, state) && !IsConstantZero(binary.RightOperand);
             if (rightCanonical && !leftCanonical)

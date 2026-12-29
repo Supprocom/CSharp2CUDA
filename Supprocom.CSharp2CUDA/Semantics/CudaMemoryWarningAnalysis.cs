@@ -1503,6 +1503,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         private HashSet<Microsoft.CodeAnalysis.Text.TextSpan>? reportedMisaligned;
         private Dictionary<SyntaxNode, IOperation?>? operationCache;
         private Dictionary<ILocalSymbol, bool>? intraBlockVaryingCache;
+        private Dictionary<ILocalSymbol, bool>? canonicalSingleThreadIndexCache;
+        private HashSet<ILocalSymbol>? mutatedLocals;
         private Dictionary<ILocalSymbol, CudaStoragePlan>? localStoragePlans;
         private bool? usesFunctionsSyntax;
         private bool? functionSkipLocalsInit;
@@ -1557,6 +1559,15 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
         public Dictionary<ILocalSymbol, bool> GetIntraBlockVaryingCache() =>
             intraBlockVaryingCache ??= new Dictionary<ILocalSymbol, bool>(SymbolEqualityComparer.Default);
+
+        public Dictionary<ILocalSymbol, bool> GetCanonicalSingleThreadIndexCache() =>
+            canonicalSingleThreadIndexCache ??= new Dictionary<ILocalSymbol, bool>(SymbolEqualityComparer.Default);
+
+        public HashSet<ILocalSymbol>? MutatedLocals
+        {
+            get => mutatedLocals;
+            set => mutatedLocals = value;
+        }
 
         public void RegisterLocalStoragePlan(ILocalSymbol local, CudaStoragePlan storage)
         {

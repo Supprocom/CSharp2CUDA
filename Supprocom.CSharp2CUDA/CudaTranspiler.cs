@@ -331,7 +331,6 @@ public static class CudaTranspiler
         options ??= new CudaTranspilationOptions();
         ValidateOptions(options);
 
-        CudaTranspilationResult? precomputedFastResult = null;
         ImmutableArray<Diagnostic>? compilerDiagnostics = null;
         if (compilation.Options.SyntaxTreeOptionsProvider is not null)
         {
@@ -339,17 +338,24 @@ public static class CudaTranspiler
                 !compilation.Options.CheckOverflow &&
                 FastPathTranspiler.TryTranspileCompilation(compilation, options) is { } fastResult)
             {
-                precomputedFastResult = fastResult;
+                return ReturnWithOptionalCache(compilation, options, fastResult);
             }
-            else
-            {
-                var visibleDiagnostics = GetAllVisibleCompilerDiagnostics(compilation);
-                if (!visibleDiagnostics.IsEmpty)
-                    return TranspileUncached(compilation, options, visibleDiagnostics);
-                compilerDiagnostics = visibleDiagnostics;
-            }
+
+            var visibleDiagnostics = GetAllVisibleCompilerDiagnostics(compilation);
+            if (!visibleDiagnostics.IsEmpty)
+                return TranspileUncached(compilation, options, visibleDiagnostics);
+            compilerDiagnostics = visibleDiagnostics;
         }
 
+        return ReturnWithOptionalCache(compilation, options, precomputedResult: null, compilerDiagnostics);
+    }
+
+    private static CudaTranspilationResult ReturnWithOptionalCache(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options,
+        CudaTranspilationResult? precomputedResult,
+        ImmutableArray<Diagnostic>? compilerDiagnostics = null)
+    {
         var cache = options.Cache ?? CudaTranspilationCache.Default;
         var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
         if (cacheEnabled &&
@@ -358,13 +364,13 @@ public static class CudaTranspiler
             var result = cache.GetOrCompute(
                 cacheKey,
                 () => compilation.SyntaxTrees,
-                () => (precomputedFastResult ?? TranspileUncached(compilation, options, compilerDiagnostics), compilation.SyntaxTrees),
+                () => (precomputedResult ?? TranspileUncached(compilation, options, compilerDiagnostics), compilation.SyntaxTrees),
                 out var diskError);
             if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
                 return AppendCacheWarning(result, diskDirectory, diskError);
             return result;
         }
-        return precomputedFastResult ?? TranspileUncached(compilation, options, compilerDiagnostics);
+        return precomputedResult ?? TranspileUncached(compilation, options, compilerDiagnostics);
     }
 
     internal static CudaTranspilationResult TranspileViaRoslynForTesting(

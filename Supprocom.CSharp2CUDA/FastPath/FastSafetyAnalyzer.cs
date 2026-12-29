@@ -1494,10 +1494,12 @@ internal static class FastSafetyAnalyzer
             if (!initInfo.IsStackAlloc && !TrackNonStackallocLocalStorage(declType))
                 return false;
             var hasConstInt = isConst && declType.IsInteger && initInfo.IsConstantInt;
+            var constULongVal = 0UL;
             var hasConstULong = isConst && declType.Kind is FastPrimitiveKind.UInt or FastPrimitiveKind.ULong &&
-                TryGetConstantULong(initInfo, out var constULongVal);
+                TryGetConstantULong(initInfo, out constULongVal);
+            var constDoubleVal = 0.0;
             var hasConstFloat = isConst && declType.IsFloatingPoint &&
-                TryGetConstantDouble(initInfo, out var constDoubleVal);
+                TryGetConstantDouble(initInfo, out constDoubleVal);
             if (hasConstFloat && declType.Kind == FastPrimitiveKind.Float)
                 constDoubleVal = (float)constDoubleVal;
             var hasConstBool = isConst && IsBoolType(declType) && initInfo.IsConstantBool;

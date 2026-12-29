@@ -27,7 +27,7 @@ internal static class FastPathTranspiler
         IReadOnlyList<CudaTranspilationCacheKey.SourceInput> sources,
         CudaTranspilationOptions options,
         bool hasFunctionsReference = true,
-        IReadOnlySet<string>? externalPublicNamespaces = null)
+        HashSet<string>? externalPublicNamespaces = null)
     {
         if (DisabledForTesting || sources.Count == 0 || options.Specializations.Count > 0)
             return null;
@@ -120,7 +120,7 @@ internal static class FastPathTranspiler
         ImmutableArray<string> extraReferencePaths,
         bool defaultHasFunctionsReference,
         out bool hasFunctionsReference,
-        out IReadOnlySet<string>? externalPublicNamespaces)
+        out HashSet<string>? externalPublicNamespaces)
     {
         hasFunctionsReference = defaultHasFunctionsReference;
         HashSet<string>? collectedNamespaces = null;
@@ -159,7 +159,7 @@ internal static class FastPathTranspiler
     private static bool TryInspectCompilationReferences(
         CSharpCompilation compilation,
         out bool hasFunctionsReference,
-        out IReadOnlySet<string>? externalPublicNamespaces)
+        out HashSet<string>? externalPublicNamespaces)
     {
         hasFunctionsReference = false;
         HashSet<string>? collectedNamespaces = null;
@@ -225,7 +225,7 @@ internal static class FastPathTranspiler
         string.Equals(assemblyName, "mscorlib", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(assemblyName, "netstandard", StringComparison.OrdinalIgnoreCase);
 
-    private static bool HasReservedExternalNamespace(IReadOnlySet<string> externalPublicNamespaces) =>
+    private static bool HasReservedExternalNamespace(HashSet<string> externalPublicNamespaces) =>
         externalPublicNamespaces.Contains(string.Empty) ||
         externalPublicNamespaces.Contains("System") ||
         externalPublicNamespaces.Contains("System.Numerics") ||
@@ -236,7 +236,7 @@ internal static class FastPathTranspiler
 
     private static bool HasUnitNamespaceConflict(
         FastCompilationUnit[] units,
-        IReadOnlySet<string> externalPublicNamespaces)
+        HashSet<string> externalPublicNamespaces)
     {
         foreach (var unit in units)
         {
@@ -255,7 +255,7 @@ internal static class FastPathTranspiler
 
     private static bool HasNamespacePrefixConflict(
         string? ns,
-        IReadOnlySet<string> externalPublicNamespaces)
+        HashSet<string> externalPublicNamespaces)
     {
         if (string.IsNullOrEmpty(ns))
             return false;
@@ -276,7 +276,7 @@ internal static class FastPathTranspiler
 
     private static bool HasUsingConflict(
         FastUsingDirective usingDirective,
-        IReadOnlySet<string> externalPublicNamespaces)
+        HashSet<string> externalPublicNamespaces)
     {
         var target = usingDirective.Target;
         if (string.IsNullOrEmpty(target))

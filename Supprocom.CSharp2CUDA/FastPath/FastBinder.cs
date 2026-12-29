@@ -288,9 +288,8 @@ internal static class FastBinder
         var anyAttributedClass = false;
         List<SelectedClass> allClasses = [];
         var seenSingleAssemblyAttrs = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < contexts.Length; i++)
+        foreach (var context in contexts)
         {
-            var context = contexts[i];
             if (!TryValidateAssemblyAttributes(context, seenSingleAssemblyAttrs) ||
                 !TryCollectUnitClasses(context, allClasses, classFullNames, ref anyAttributedClass))
             {

@@ -115,7 +115,18 @@ public sealed class CudaFastPathDiagnosticParityTests
         }
         """;
 
-    private const string MalformedPragmaWarningNumberSource = """
+    private const string MalformedPragmaWarningZeroSource = """
+        #pragma warning disable 0
+        using Supprocom.CSharp2CUDA;
+
+        internal static unsafe class T
+        {
+            [CudaDevice]
+            static int F(int a) { return a; }
+        }
+        """;
+
+    private const string MalformedPragmaWarningOverflowSource = """
         #pragma warning disable 999999999999
         using Supprocom.CSharp2CUDA;
 
@@ -145,7 +156,8 @@ public sealed class CudaFastPathDiagnosticParityTests
         { "float-literal-overflow", WrapDeviceMethod("static float F() { return 1e40f; }"), "CS0594" },
         { "int-literal-overflow", WrapDeviceMethod("static ulong F() { return 99999999999999999999999; }"), "CS1021" },
         { "empty-char-literal", WrapDeviceMethod("static char F() { return ''; }"), "CS1011" },
-        { "multi-char-literal", WrapDeviceMethod("static char F() { return 'ab'; }"), "CS1012" }
+        { "multi-char-literal", WrapDeviceMethod("static char F() { return 'ab'; }"), "CS1012" },
+        { "malformed-pragma-warning-overflow", MalformedPragmaWarningOverflowSource, "CS1021" }
     };
 
     public static TheoryData<string, string, string> DeclarationAndAccessibilityErrorCases() => new()
@@ -186,19 +198,19 @@ public sealed class CudaFastPathDiagnosticParityTests
         { "continue-outside-loop", WrapDeviceMethod("static int F(int a) { continue; return a; }"), "CS0139" },
         { "switch-fall-through", WrapDeviceMethod("static int F(int a) { switch (a) { case 0: a++; case 1: return a; default: return 0; } }"), "CS0163" },
         { "switch-duplicate-case", WrapDeviceMethod("static int F(int a) { switch (a) { case 1: return 1; case 1: return 2; default: return 0; } }"), "CS0152" },
-        { "switch-non-constant-case", WrapDeviceMethod("static int F(int a, int b) { switch (a) { case b: return 1; default: return 0; } }"), "CS0150" },
+        { "switch-non-constant-case", WrapDeviceMethod("static int F(int a, int b) { switch (a) { case b: return 1; default: return 0; } }"), "CS9135" },
         { "missing-return-path", WrapDeviceMethod("static int F(int a) { if (a > 0) return a; }"), "CS0161" },
         { "unassigned-local-read", WrapDeviceMethod("static int F() { int x; return x; }"), "CS0165" },
         { "unassigned-struct-field-read", WrapClassMembers("public struct P { public int X; public int Y; } [CudaDevice] static int F() { P p; p.X = 1; return p.Y; }"), "CS0170" },
         { "duplicate-local-same-scope", WrapDeviceMethod("static int F(int a) { int x = 1; int x = 2; return a + x; }"), "CS0128" },
         { "local-shadows-parameter", WrapDeviceMethod("static int F(int a) { int a = 1; return a; }"), "CS0136" },
-        { "local-conflicts-with-simple-name", WrapClassMembers("private const int X = 1; [CudaDevice] static int F(int a) { int y = X; if (a > 0) { int X = a; return y + X; } return y; }"), "CS0135" },
+        { "local-conflicts-with-simple-name", WrapClassMembers("private const int X = 1; [CudaDevice] static int F(int a) { if (a > 0) { int y = X; a += y; } int X = a; return X; }"), "CS0844" },
         { "expression-not-valid-statement", WrapDeviceMethod("static int F(int a) { a + 1; return a; }"), "CS0201" }
     };
 
     public static TheoryData<string, string, string> ExpressionAndConversionErrorCases() => new()
     {
-        { "byte-plus-assign-300", WrapDeviceMethod("static int F(byte a) { a += 300; return a; }"), "CS0266" },
+        { "byte-plus-assign-300", WrapDeviceMethod("static int F(byte a) { a += 300; return a; }"), "CS0031" },
         { "int-plus-assign-long", WrapDeviceMethod("static int F(int a) { a += 1L; return a; }"), "CS0266" },
         { "double-to-int-implicit", WrapDeviceMethod("static int F() { int a = 1.5; return a; }"), "CS0266" },
         { "int-to-bool-implicit", WrapDeviceMethod("static bool F() { bool b = 1; return b; }"), "CS0029" },
@@ -244,17 +256,17 @@ public sealed class CudaFastPathDiagnosticParityTests
         { "unreachable-if-false", WrapDeviceMethod("static int F(int a) { if (false) a++; return a; }"), "CS0162" },
         { "unreachable-for-increment", WrapDeviceMethod("static int F(int a) { for (int i = 0; i < a; i++) { return i; } return 0; }"), "CS0162" },
         { "empty-if-statement", WrapDeviceMethod("static int F(int a) { if (a > 0); return a; }"), "CS0642" },
-        { "empty-while-statement", WrapDeviceMethod("static int F(int a) { while (a > 0); return a; }"), "CS0642" },
+        { "empty-else-statement", WrapDeviceMethod("static int F(int a) { if (a > 0) a++; else; return a; }"), "CS0642" },
         { "const-compare-byte-out-of-range", WrapDeviceMethod("static int F(byte a) { if (a == 300) return 1; return 0; }"), "CS0652" },
         { "const-compare-uint-negative", WrapDeviceMethod("static int F(uint a) { if (a < -1) return 1; return 0; }"), "CS0652" },
-        { "bitwise-or-sign-extended-int", WrapDeviceMethod("static int F(int a) { long r = a | 1L; return (int)r; }"), "CS0675" }
+        { "bitwise-or-sign-extended-int", WrapDeviceMethod("static int F(sbyte a) { int r = 0x100 | a; return r; }"), "CS0675" }
     };
 
     public static TheoryData<string, string, string> DirectiveAndUsingWarningParityCases() => new()
     {
         { "duplicate-using-system", DuplicateUsingSystemSource, "CS0105" },
         { "malformed-pragma-warning-keyword", MalformedPragmaWarningKeywordSource, "CS1634" },
-        { "malformed-pragma-warning-number", MalformedPragmaWarningNumberSource, "CS1692" }
+        { "malformed-pragma-warning-zero", MalformedPragmaWarningZeroSource, "CS1691" }
     };
 
     public static TheoryData<string, string> ValidFastPathAcceptedCases() => new()
