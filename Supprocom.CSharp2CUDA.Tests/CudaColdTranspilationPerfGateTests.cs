@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using Supprocom.CSharp2CUDA.FastPath;
 using Xunit;
@@ -52,6 +53,74 @@ public sealed class CudaColdTranspilationPerfGateTests
             }
         }
         """;
+
+    private const string SdkAssemblyAttributesSource = """
+        using System;
+        using System.Reflection;
+        [assembly: global::System.Runtime.Versioning.TargetFrameworkAttribute(".NETCoreApp,Version=v10.0", FrameworkDisplayName = ".NET 10.0")]
+        """;
+
+    private const string SdkAssemblyInfoSource = """
+        using System;
+        using System.Reflection;
+        [assembly: System.Reflection.AssemblyCompanyAttribute("Sample")]
+        [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
+        [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
+        [assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+        [assembly: System.Reflection.AssemblyProductAttribute("Sample")]
+        [assembly: System.Reflection.AssemblyTitleAttribute("Sample")]
+        [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
+        """;
+
+    private const string SdkGlobalUsingsSource = """
+        global using global::System;
+        global using global::System.Collections.Generic;
+        global using global::System.IO;
+        global using global::System.Linq;
+        global using global::System.Threading;
+        global using global::System.Threading.Tasks;
+        """;
+
+    private const string PreprocessorBranchSource = """
+        using Supprocom.CSharp2CUDA;
+        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
+
+        namespace PerfGatePreprocessor;
+
+        [TranspileToCUDA]
+        public static unsafe class PreprocessorBranchModule
+        {
+            [CudaDevice]
+            private static int SelectOffset()
+            {
+        #if USE_ALT
+                return 42;
+        #else
+                return 7;
+        #endif
+            }
+
+            [CudaGlobal(Name = "preprocessor_branch_kernel")]
+            public static void Run(int* input, int* output, int count)
+            {
+                int idx = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+                if (idx < count)
+                    output[idx] = input[idx] + SelectOffset();
+            }
+        }
+        """;
+
+    private static readonly string[] SdkPreprocessorSymbols =
+        ["NET", "NET10_0", "NET10_0_OR_GREATER", "RELEASE", "TRACE"];
+
+    private static readonly string[] PreprocessorWithAltSymbols =
+        ["NET", "NET10_0", "USE_ALT"];
+
+    private static readonly string[] PreprocessorWithoutAltSymbols =
+        ["NET", "NET10_0"];
+
+    private static readonly string[] FilePreprocessorSymbols =
+        ["NET", "NET10_0", "RELEASE"];
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
@@ -330,6 +399,137 @@ public sealed class CudaColdTranspilationPerfGateTests
             AssertSucceededWithoutErrors(second);
             Assert.Equal(paths.Length, first.EntryPoints.Length);
             Assert.Equal(first.Source, second.Source, StringComparer.Ordinal);
+        }
+        finally
+        {
+            DeleteTempDirectory(tempDirectory);
+        }
+    }
+
+    [Fact]
+    public void RealProjectCompilationWithPreprocessorSymbolsAndSdkTreesUsesFastPathAndMeetsSpeedupGate()
+    {
+        var kernelSource = BuildLargeLineDirectiveKernelSource(
+            LargeKernelHelperCount,
+            LargeKernelHelperBlocks,
+            LargeKernelEntryBlocks);
+        var compilation = CreateRealProjectCompilation(kernelSource);
+        var options = CreateColdCompilationOptions();
+
+        var warmupCompilation = CudaTestCompiler.CreateCompilation(WarmupSource, "Warmup.cuda.cs");
+        AssertSucceededWithoutErrors(CudaTranspiler.Transpile(warmupCompilation, options));
+
+        var startTimestamp = Stopwatch.GetTimestamp();
+        var fastResult = CudaTranspiler.Transpile(compilation, options);
+        var elapsedMs = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+
+        AssertSucceededWithoutErrors(fastResult);
+        Assert.Empty(fastResult.Diagnostics);
+        Assert.NotEmpty(fastResult.Source);
+        Assert.Contains("large_line_directive_kernel", fastResult.Source, StringComparison.Ordinal);
+
+        var directFast = FastPathTranspiler.TryTranspileCompilation(compilation, options);
+        Assert.NotNull(directFast);
+        Assert.Empty(directFast.Diagnostics);
+        Assert.Equal(directFast.Source, fastResult.Source, StringComparer.Ordinal);
+        Assert.True(
+            elapsedMs < CompilationFastPathCeilingMs,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Real-project Transpile(CSharpCompilation) cold fast-path took {elapsedMs:F1} ms (ceiling {CompilationFastPathCeilingMs:F0} ms)."));
+
+        var roslynStart = Stopwatch.GetTimestamp();
+        var roslynResult = CudaTranspiler.TranspileViaRoslynForTesting(compilation, options);
+        var roslynMs = Stopwatch.GetElapsedTime(roslynStart).TotalMilliseconds;
+        AssertSucceededWithoutErrors(roslynResult);
+        Assert.Empty(roslynResult.Diagnostics);
+        Assert.Equal(roslynResult.Source, fastResult.Source, StringComparer.Ordinal);
+
+        // Re-measure CudaTranspiler.Transpile beside Roslyn under identical host load for a load-invariant ratio gate.
+        var fastStart = Stopwatch.GetTimestamp();
+        var fastCheck = CudaTranspiler.Transpile(compilation, options);
+        var fastMs = Math.Max(0.01, Stopwatch.GetElapsedTime(fastStart).TotalMilliseconds);
+        AssertSucceededWithoutErrors(fastCheck);
+        Assert.Empty(fastCheck.Diagnostics);
+        var ratio = roslynMs / fastMs;
+        Assert.True(
+            ratio >= MinFastPathSpeedupRatio,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Expected real-project FastPath speedup >= {MinFastPathSpeedupRatio:F1}x over Roslyn, got {ratio:F1}x (Roslyn {roslynMs:F1} ms vs FastPath {fastMs:F1} ms)."));
+    }
+
+    [Fact]
+    public void CompilationWithPreprocessorDirectiveStillFallsBackToRoslynAndRespectsSymbols()
+    {
+        var withAltCompilation = CreateCompilationWithParseOptions(
+            new CSharpParseOptions(LanguageVersion.CSharp14, preprocessorSymbols: PreprocessorWithAltSymbols),
+            [("PreprocessorBranch.cuda.cs", PreprocessorBranchSource)]);
+        var withoutAltCompilation = CreateCompilationWithParseOptions(
+            new CSharpParseOptions(LanguageVersion.CSharp14, preprocessorSymbols: PreprocessorWithoutAltSymbols),
+            [("PreprocessorBranch.cuda.cs", PreprocessorBranchSource)]);
+        var options = CreateColdCompilationOptions();
+
+        Assert.Null(FastPathTranspiler.TryTranspileCompilation(withAltCompilation, options));
+        Assert.Null(FastPathTranspiler.TryTranspileCompilation(withoutAltCompilation, options));
+
+        var withAltResult = CudaTranspiler.Transpile(withAltCompilation, options);
+        var withoutAltResult = CudaTranspiler.Transpile(withoutAltCompilation, options);
+
+        AssertSucceededWithoutErrors(withAltResult);
+        AssertSucceededWithoutErrors(withoutAltResult);
+        Assert.Empty(withAltResult.Diagnostics);
+        Assert.Empty(withoutAltResult.Diagnostics);
+        Assert.NotEqual(withAltResult.Source, withoutAltResult.Source, StringComparer.Ordinal);
+        Assert.Contains("return 42;", withAltResult.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("return 7;", withAltResult.Source, StringComparison.Ordinal);
+        Assert.Contains("return 7;", withoutAltResult.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("return 42;", withoutAltResult.Source, StringComparison.Ordinal);
+
+        var withAltRoslyn = CudaTranspiler.TranspileViaRoslynForTesting(withAltCompilation, options);
+        var withoutAltRoslyn = CudaTranspiler.TranspileViaRoslynForTesting(withoutAltCompilation, options);
+        AssertSucceededWithoutErrors(withAltRoslyn);
+        AssertSucceededWithoutErrors(withoutAltRoslyn);
+        Assert.Equal(withAltRoslyn.Source, withAltResult.Source, StringComparer.Ordinal);
+        Assert.Equal(withoutAltRoslyn.Source, withoutAltResult.Source, StringComparer.Ordinal);
+    }
+
+    [Fact]
+    public void TranspileFilesWithPreprocessorSymbolsTakesFastPathWhenNoDirectivesPresent()
+    {
+        var tempDirectory = CreateTempDirectory();
+        try
+        {
+            var source = BuildSweepUnitSource(0);
+            var sourcePath = WriteSourceFile(tempDirectory, "CleanSymbolsKernel.cuda.cs", source);
+            var coldOptions = CreateColdOptions(tempDirectory);
+            var fileCompilationOptions = new CudaFileCompilationOptions
+            {
+                PreprocessorSymbols = FilePreprocessorSymbols,
+                MetadataReferencePaths = [CudaTestCompiler.FunctionsStubAssemblyPath]
+            };
+
+            var result = CudaTranspiler.TranspileFiles([sourcePath], fileCompilationOptions, coldOptions);
+
+            AssertSucceededWithoutErrors(result);
+            Assert.Empty(result.Diagnostics);
+            Assert.Contains("sweep_00_kernel", result.Source, StringComparison.Ordinal);
+
+            using var stream = File.OpenRead(sourcePath);
+            var sourceText = SourceText.From(stream, encoding: null, checksumAlgorithm: SourceHashAlgorithm.Sha256);
+            var directFast = FastPathTranspiler.TryTranspileSources(
+                [new CudaTranspilationCacheKey.SourceInput(sourcePath, sourceText)],
+                coldOptions);
+            Assert.NotNull(directFast);
+            Assert.Equal(directFast.Source, result.Source, StringComparer.Ordinal);
+
+            var roslynCompilation = CreateCompilationWithParseOptions(
+                new CSharpParseOptions(LanguageVersion.CSharp14, preprocessorSymbols: FilePreprocessorSymbols),
+                [(sourcePath, source)]);
+            var roslynResult = CudaTranspiler.TranspileViaRoslynForTesting(roslynCompilation, coldOptions);
+            AssertSucceededWithoutErrors(roslynResult);
+            Assert.Empty(roslynResult.Diagnostics);
+            Assert.Equal(roslynResult.Source, result.Source, StringComparer.Ordinal);
         }
         finally
         {
@@ -727,6 +927,48 @@ public sealed class CudaColdTranspilationPerfGateTests
         Cache = new CudaTranspilationCache(maxMemoryEntries: 0)
     };
 
+    private static CudaTranspilationOptions CreateColdCompilationOptions() => new()
+    {
+        EmitLineDirectives = true,
+        Cache = new CudaTranspilationCache(maxMemoryEntries: 0)
+    };
+
+    private static CSharpCompilation CreateRealProjectCompilation(string kernelSource) =>
+        CreateCompilationWithParseOptions(
+            new CSharpParseOptions(LanguageVersion.CSharp14, preprocessorSymbols: SdkPreprocessorSymbols),
+            [
+                (".NETCoreApp,Version=v10.0.AssemblyAttributes.cs", SdkAssemblyAttributesSource),
+                ("SampleCudaProject.AssemblyInfo.cs", SdkAssemblyInfoSource),
+                ("SampleCudaProject.GlobalUsings.g.cs", SdkGlobalUsingsSource),
+                ("RealProjectLargeKernel.cuda.cs", kernelSource)
+            ],
+            new DefaultSyntaxTreeOptionsProvider());
+
+    private static CSharpCompilation CreateCompilationWithParseOptions(
+        CSharpParseOptions parseOptions,
+        ReadOnlySpan<(string Path, string Source)> files,
+        SyntaxTreeOptionsProvider? optionsProvider = null)
+    {
+        var template = CudaTestCompiler.CreateCompilation(WarmupSource, "Template.cuda.cs");
+        var trees = new SyntaxTree[files.Length];
+        for (var index = 0; index < files.Length; index++)
+        {
+            trees[index] = CSharpSyntaxTree.ParseText(
+                SourceText.From(files[index].Source, Utf8NoBom, SourceHashAlgorithm.Sha256),
+                parseOptions,
+                files[index].Path);
+        }
+
+        var compilationOptions = optionsProvider is null
+            ? template.Options
+            : template.Options.WithSyntaxTreeOptionsProvider(optionsProvider);
+        return CSharpCompilation.Create(
+            "SampleCudaProject",
+            trees,
+            template.References,
+            compilationOptions);
+    }
+
     private static (CudaTranspilationResult Result, double ElapsedMs) TranspileFilesColdTimed(
         string[] paths,
         CudaTranspilationOptions options)
@@ -802,5 +1044,30 @@ public sealed class CudaColdTranspilationPerfGateTests
             first = false;
         }
         return builder.ToString();
+    }
+
+    private sealed class DefaultSyntaxTreeOptionsProvider : SyntaxTreeOptionsProvider
+    {
+        public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken cancellationToken) =>
+            GeneratedKind.NotGenerated;
+
+        public override bool TryGetDiagnosticValue(
+            SyntaxTree tree,
+            string diagnosticId,
+            CancellationToken cancellationToken,
+            out ReportDiagnostic severity)
+        {
+            severity = ReportDiagnostic.Default;
+            return false;
+        }
+
+        public override bool TryGetGlobalDiagnosticValue(
+            string diagnosticId,
+            CancellationToken cancellationToken,
+            out ReportDiagnostic severity)
+        {
+            severity = ReportDiagnostic.Default;
+            return false;
+        }
     }
 }
