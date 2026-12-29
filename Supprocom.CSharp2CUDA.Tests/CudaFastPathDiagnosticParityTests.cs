@@ -115,8 +115,8 @@ public sealed class CudaFastPathDiagnosticParityTests
         }
         """;
 
-    private const string MalformedPragmaWarningZeroSource = """
-        #pragma warning disable 0
+    private const string MalformedPragmaWarningSignSource = """
+        #pragma warning disable +1
         using Supprocom.CSharp2CUDA;
 
         internal static unsafe class T
@@ -266,7 +266,7 @@ public sealed class CudaFastPathDiagnosticParityTests
     {
         { "duplicate-using-system", DuplicateUsingSystemSource, "CS0105" },
         { "malformed-pragma-warning-keyword", MalformedPragmaWarningKeywordSource, "CS1634" },
-        { "malformed-pragma-warning-zero", MalformedPragmaWarningZeroSource, "CS1691" }
+        { "malformed-pragma-warning-sign", MalformedPragmaWarningSignSource, "CS1692" }
     };
 
     public static TheoryData<string, string> ValidFastPathAcceptedCases() => new()
