@@ -21,7 +21,6 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     private const int ScalarRegisterSizeLimit = 8;
     private const int ParallelFunctionThreshold = 4;
 
-    private readonly ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels = new();
     private readonly ConcurrentDictionary<ITypeSymbol, (bool Found, int Size, int Alignment)> typeLayoutCache =
         new(SymbolEqualityComparer.Default);
     private readonly ConcurrentDictionary<IParameterSymbol, bool> readOnlyParameterCache =
@@ -77,15 +76,10 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         return shared.Diagnostics;
     }
 
-    private SemanticModel GetSemanticModel(SyntaxNode syntax, CudaFunctionPlan function)
-    {
-        if (ReferenceEquals(syntax.SyntaxTree, function.Model.SyntaxTree))
-            return function.Model;
-        return semanticModels.GetOrAdd(
-            syntax.SyntaxTree,
-            static (tree, compilation) => compilation.GetSemanticModel(tree),
-            function.Model.Compilation);
-    }
+    private SemanticModel GetSemanticModel(SyntaxNode syntax, CudaFunctionPlan function) =>
+        ReferenceEquals(syntax.SyntaxTree, function.Model.SyntaxTree)
+            ? function.Model
+            : plan.GetSemanticModel(syntax);
 
     private bool HasReadOnlyAttribute(IParameterSymbol parameter)
     {
