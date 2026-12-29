@@ -2,19 +2,26 @@ using System.Collections.Concurrent;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.Compilation;
 
 namespace Supprocom.CSharp2CUDA;
 
 // All names in the source of a compilation, found in one walk of its trees, so that no search walks them again.
 internal sealed class CudaSourceNames
 {
+    private readonly CudaCompilationAnalysis? compilationAnalysis;
     private readonly Dictionary<SyntaxTree, int> treeOrdinals;
     private readonly Dictionary<string, NameEntries> byName;
-    private readonly ConcurrentDictionary<SyntaxTree, SemanticModel> models = new();
+    private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? models;
 
-    public CudaSourceNames(CSharpCompilation compilation)
+    public CudaSourceNames(
+        CSharpCompilation compilation,
+        CudaCompilationAnalysis? compilationAnalysis = null)
     {
         Compilation = compilation;
+        this.compilationAnalysis = compilationAnalysis;
+        if (compilationAnalysis is null)
+            models = new();
         var trees = compilation.SyntaxTrees;
         treeOrdinals = new Dictionary<SyntaxTree, int>(trees.Length);
         var buckets = new Dictionary<string, NameBucket>(StringComparer.Ordinal);
@@ -69,7 +76,12 @@ internal sealed class CudaSourceNames
     }
 
     public SemanticModel GetModel(SyntaxTree tree) =>
-        models.GetOrAdd(tree, static (syntaxTree, compilation) => compilation.GetSemanticModel(syntaxTree), Compilation);
+        compilationAnalysis is not null
+            ? compilationAnalysis.GetSemanticModel(tree)
+            : models!.GetOrAdd(
+                tree,
+                static (syntaxTree, compilation) => compilation.GetSemanticModel(syntaxTree),
+                Compilation);
 
     private static void CollectTreeNames(
         SyntaxNode root,

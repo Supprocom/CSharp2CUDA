@@ -153,10 +153,11 @@ internal sealed partial class CudaEmissionPlan
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IPropertySymbol, CudaPropertyPlan> propertyPlans =
         new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<SyntaxNode, ImmutableArray<CudaArrayHolder>> loopRows = [];
+    private readonly Dictionary<SyntaxNode, ImmutableArray<CudaArrayHolder>> loopRows =
+        new(SyntaxNodeReferenceComparer.Instance);
     private readonly HashSet<ISymbol> arrayHolders = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<LocalDeclarationStatementSyntax, CudaFixedLocalArrayPlan>
-        fixedLocalArrays = [];
+    private readonly Dictionary<SyntaxNode, CudaFixedLocalArrayPlan> fixedLocalArrays =
+        new(SyntaxNodeReferenceComparer.Instance);
     private readonly Dictionary<IFieldSymbol, CudaConstantArrayPlan> constantArrayPlans =
         new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IFieldSymbol, CudaParameterPlan> parameterPlans =
@@ -455,10 +456,16 @@ internal sealed partial class CudaEmissionPlan
     public bool TryGetFunction(IMethodSymbol method, out CudaFunctionPlan function) =>
         functionPlans.TryGetValue(NormalizeMethod(method), out function!);
 
+    private static bool HasTypeParameters(CudaFunctionPlan function) =>
+        !function.DefinitionSymbol.TypeParameters.IsEmpty ||
+        !function.DefinitionSymbol.ContainingType.TypeParameters.IsEmpty;
+
     public IMethodSymbol ResolveMethod(IMethodSymbol method, CudaFunctionPlan caller)
     {
         method = NormalizeMethod(method);
         if (!method.IsGenericMethod)
+            return method;
+        if (!method.ContainingType.IsGenericType && !HasTypeParameters(caller))
             return method;
 
         var typeArguments = method.TypeArguments;
@@ -590,6 +597,9 @@ internal sealed partial class CudaEmissionPlan
 
     public ITypeSymbol SubstituteType(ITypeSymbol type, CudaFunctionPlan function)
     {
+        if (!HasTypeParameters(function))
+            return type;
+
         if (type is ITypeParameterSymbol parameter)
         {
             for (var index = 0; index < function.DefinitionSymbol.TypeParameters.Length; index++)
@@ -1716,9 +1726,14 @@ internal sealed partial class CudaEmissionPlan
 
     private void PlanLoopArrays(IReadOnlyDictionary<SyntaxNode, CudaLocalArrayUse> arrays)
     {
-        var declared = fixedLocalArrays.ToDictionary(
-            static SyntaxNode (item) => WithoutParentheses(item.Key.Declaration.Variables[0].Initializer!.Value),
-            static item => item.Value);
+        var declared = new Dictionary<SyntaxNode, CudaFixedLocalArrayPlan>(
+            fixedLocalArrays.Count,
+            SyntaxNodeReferenceComparer.Instance);
+        foreach (var (declaration, plan) in fixedLocalArrays)
+        {
+            var initializer = ((LocalDeclarationStatementSyntax)declaration).Declaration.Variables[0].Initializer!.Value;
+            declared.Add(WithoutParentheses(initializer), plan);
+        }
         foreach (var (creation, use) in arrays.OrderBy(static item => item.Key.SpanStart))
         {
             declared.TryGetValue(creation, out var array);
@@ -2411,51 +2426,30 @@ internal sealed partial class CudaEmissionPlan
     }
 
     private void DiscoverReachableStructs(
-        IEnumerable<CudaFunctionPlan> functions,
+        List<CudaFunctionPlan> functions,
         ICollection<CudaStructPlan> structures)
     {
         var queue = new Queue<ITypeSymbol>();
-        foreach (ref readonly var variable in CollectionsMarshal.AsSpan(pendingDeviceVariables))
-            queue.Enqueue(variable.ElementType ?? variable.Symbol.Type);
-        foreach (var function in functions)
-        {
-            queue.Enqueue(function.Symbol.ReturnType);
-            foreach (var parameter in function.Symbol.Parameters)
-                queue.Enqueue(parameter.Type);
-
-            foreach (var operation in GetFunctionOperations(function))
-            {
-                if (operation.Type is not null)
-                    queue.Enqueue(SubstituteType(operation.Type, function));
-                if (operation is IInvocationOperation invocation &&
-                    invocation.TargetMethod.IsGenericMethod &&
-                    CudaFunctionsMetadata.IsInFunctionsNamespace(invocation.TargetMethod.ContainingType) &&
-                    CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionsCall) &&
-                    functionsCall.Name is "sizeof" or "std::is_standard_layout_v" or "std::is_layout_compatible_v")
-                {
-                    foreach (var argument in invocation.TargetMethod.TypeArguments)
-                        queue.Enqueue(SubstituteType(argument, function));
-                }
-            }
-        }
-
         var visited = new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+        foreach (ref readonly var variable in CollectionsMarshal.AsSpan(pendingDeviceVariables))
+            EnqueueStructCandidate(variable.ElementType ?? variable.Symbol.Type, queue, visited);
+        foreach (ref readonly var function in CollectionsMarshal.AsSpan(functions))
+            EnqueueFunctionStructCandidates(function, queue, visited);
+
         while (queue.Count > 0)
         {
             var type = queue.Dequeue();
-            if (!visited.Add(type))
-                continue;
             switch (type)
             {
                 case IPointerTypeSymbol pointer:
-                    queue.Enqueue(pointer.PointedAtType);
+                    EnqueueStructCandidate(pointer.PointedAtType, queue, visited);
                     continue;
                 case IArrayTypeSymbol array:
-                    queue.Enqueue(array.ElementType);
+                    EnqueueStructCandidate(array.ElementType, queue, visited);
                     continue;
                 case INamedTypeSymbol named when named.IsGenericType:
                     foreach (var argument in named.TypeArguments)
-                        queue.Enqueue(argument);
+                        EnqueueStructCandidate(argument, queue, visited);
                     break;
             }
 
@@ -2467,17 +2461,7 @@ internal sealed partial class CudaEmissionPlan
                 continue;
             }
 
-            var declaration = structure.DeclaringSyntaxReferences
-                .OrderBy(static reference => reference.SyntaxTree.FilePath, StringComparer.Ordinal)
-                .ThenBy(static reference => reference.Span.Start)
-                .Select(static reference => reference.GetSyntax())
-                .OfType<TypeDeclarationSyntax>()
-                .FirstOrDefault(static candidate =>
-                    candidate is StructDeclarationSyntax ||
-                    candidate is RecordDeclarationSyntax
-                    {
-                        ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
-                    });
+            var declaration = FindStructDeclaration(structure);
             if (declaration is null)
                 continue;
 
@@ -2486,18 +2470,116 @@ internal sealed partial class CudaEmissionPlan
                 declaration,
                 structures,
                 constructedSymbol: structure);
-            foreach (var field in structure.GetMembers().OfType<IFieldSymbol>().Where(
-                         static field => !field.IsStatic))
+            EnqueueStructMemberTypes(structure, queue, visited);
+        }
+    }
+
+    private static void EnqueueStructCandidate(
+        ITypeSymbol type,
+        Queue<ITypeSymbol> queue,
+        HashSet<ITypeSymbol> visited)
+    {
+        if (!IsPrimitiveNonGenericType(type) && visited.Add(type))
+            queue.Enqueue(type);
+    }
+
+    private void EnqueueFunctionStructCandidates(
+        CudaFunctionPlan function,
+        Queue<ITypeSymbol> queue,
+        HashSet<ITypeSymbol> visited)
+    {
+        EnqueueStructCandidate(function.Symbol.ReturnType, queue, visited);
+        foreach (var parameter in function.Symbol.Parameters)
+            EnqueueStructCandidate(parameter.Type, queue, visited);
+
+        var hasTypeParameters = HasTypeParameters(function);
+        foreach (var operation in GetFunctionOperations(function))
+        {
+            if (operation.Type is { } operationType && !IsPrimitiveNonGenericType(operationType))
             {
-                queue.Enqueue(field.Type);
+                var resolved = hasTypeParameters ? SubstituteType(operationType, function) : operationType;
+                EnqueueStructCandidate(resolved, queue, visited);
             }
-            foreach (var property in structure.GetMembers().OfType<IPropertySymbol>().Where(
-                         static property => !property.IsStatic))
+            if (operation.Kind == OperationKind.Invocation)
             {
-                queue.Enqueue(property.Type);
+                var target = ((IInvocationOperation)operation).TargetMethod;
+                if (target.IsGenericMethod &&
+                    CudaFunctionsMetadata.IsInFunctionsNamespace(target.ContainingType) &&
+                    CudaFunctionsMetadata.TryGetMethodCallPlan(target, out var functionsCall) &&
+                    functionsCall.Name is "sizeof" or "std::is_standard_layout_v" or "std::is_layout_compatible_v")
+                {
+                    foreach (var argument in target.TypeArguments)
+                    {
+                        var resolved = hasTypeParameters ? SubstituteType(argument, function) : argument;
+                        EnqueueStructCandidate(resolved, queue, visited);
+                    }
+                }
             }
         }
     }
+
+    private static void EnqueueStructMemberTypes(
+        INamedTypeSymbol structure,
+        Queue<ITypeSymbol> queue,
+        HashSet<ITypeSymbol> visited)
+    {
+        var members = structure.GetMembers();
+        foreach (var member in members)
+        {
+            if (member is IFieldSymbol { IsStatic: false } field)
+                EnqueueStructCandidate(field.Type, queue, visited);
+        }
+        foreach (var member in members)
+        {
+            if (member is IPropertySymbol { IsStatic: false } property)
+                EnqueueStructCandidate(property.Type, queue, visited);
+        }
+    }
+
+    private static TypeDeclarationSyntax? FindStructDeclaration(INamedTypeSymbol structure)
+    {
+        var references = structure.DeclaringSyntaxReferences;
+        if (references.IsEmpty)
+            return null;
+        if (references.Length == 1)
+            return TryAsStructDeclaration(references[0].GetSyntax());
+
+        return references
+            .OrderBy(static reference => reference.SyntaxTree.FilePath, StringComparer.Ordinal)
+            .ThenBy(static reference => reference.Span.Start)
+            .Select(static reference => TryAsStructDeclaration(reference.GetSyntax()))
+            .FirstOrDefault(static candidate => candidate is not null);
+    }
+
+    private static TypeDeclarationSyntax? TryAsStructDeclaration(SyntaxNode node) =>
+        node is StructDeclarationSyntax ||
+        node is RecordDeclarationSyntax
+        {
+            ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
+        }
+            ? (TypeDeclarationSyntax)node
+            : null;
+
+    private static bool IsPrimitiveNonGenericType(ITypeSymbol type) =>
+        type.SpecialType is
+            SpecialType.System_Void or
+            SpecialType.System_Boolean or
+            SpecialType.System_Char or
+            SpecialType.System_SByte or
+            SpecialType.System_Byte or
+            SpecialType.System_Int16 or
+            SpecialType.System_UInt16 or
+            SpecialType.System_Int32 or
+            SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or
+            SpecialType.System_UInt64 or
+            SpecialType.System_Single or
+            SpecialType.System_Double or
+            SpecialType.System_Decimal or
+            SpecialType.System_String or
+            SpecialType.System_Object or
+            SpecialType.System_IntPtr or
+            SpecialType.System_UIntPtr;
 
     private void RegisterFunction(
         SemanticModel model,
@@ -4513,7 +4595,7 @@ internal sealed partial class CudaEmissionPlan
     {
         if (constantArrayPlans.Count == 0)
             return;
-        var source = new CudaSourceNames(compilation);
+        var source = new CudaSourceNames(compilation, compilationAnalysis);
         foreach (var table in constantArrayPlans.Keys)
         {
             var changes = CudaConstantArrayUses.FindChanges(source, table);
@@ -6857,20 +6939,69 @@ internal sealed partial class CudaEmissionPlan
             .OfType<IFieldSymbol>()
             .Any(symbol => GetAttribute(symbol, ConstantAttributeName) is not null);
 
+    private readonly record struct ReachabilityWalk(
+        List<CudaFunctionPlan> Functions,
+        Queue<CudaFunctionPlan> Queue,
+        Dictionary<IMethodSymbol, CudaCallParent?> Parents,
+        Dictionary<IMethodSymbol, List<CudaCallEdge>> Edges,
+        HashSet<IMethodSymbol> SkippedTargets,
+        HashSet<IMethodSymbol> NonConstevalPlanned);
+
+    private ref struct CallSiteCollector
+    {
+        private ImmutableArray<CudaCallSite>.Builder? sites;
+        private int previousSpanStart;
+        private bool unsorted;
+
+        public void Add(CudaCallSite site)
+        {
+            var spanStart = site.Syntax.SpanStart;
+            if (sites is null)
+                sites = ImmutableArray.CreateBuilder<CudaCallSite>();
+            else if (spanStart < previousSpanStart)
+                unsorted = true;
+            previousSpanStart = spanStart;
+            sites.Add(site);
+        }
+
+        public readonly ImmutableArray<CudaCallSite> Build()
+        {
+            if (sites is null)
+                return [];
+            return unsorted
+                ? sites.OrderBy(static invocation => invocation.Syntax.SpanStart).ToImmutableArray()
+                : sites.ToImmutable();
+        }
+    }
+
     private void DiscoverReachableFunctions(List<CudaFunctionPlan> functions)
     {
-        var roots = functions.Where(static function =>
-                !function.IsExternal &&
-                (function.HasDeviceAttribute || function.HasGlobalAttribute))
-            .ToArray();
-        var queue = new Queue<CudaFunctionPlan>(roots);
+        var roots = new List<CudaFunctionPlan>(functions.Count);
+        var queue = new Queue<CudaFunctionPlan>();
         var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         var parents = new Dictionary<IMethodSymbol, CudaCallParent?>(
+            functions.Count,
             SymbolEqualityComparer.Default);
         var edges = new Dictionary<IMethodSymbol, List<CudaCallEdge>>(
             SymbolEqualityComparer.Default);
-        foreach (var root in roots)
-            parents.TryAdd(root.Symbol, null);
+        var walk = new ReachabilityWalk(
+            functions,
+            queue,
+            parents,
+            edges,
+            new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default),
+            new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+
+        foreach (ref readonly var candidate in CollectionsMarshal.AsSpan(functions))
+        {
+            if (!candidate.IsExternal &&
+                (candidate.HasDeviceAttribute || candidate.HasGlobalAttribute))
+            {
+                roots.Add(candidate);
+                queue.Enqueue(candidate);
+                parents.TryAdd(candidate.Symbol, null);
+            }
+        }
 
         while (queue.Count > 0)
         {
@@ -6878,61 +7009,127 @@ internal sealed partial class CudaEmissionPlan
             if (!visited.Add(function.Symbol) || function.IsExternal || function.HasAsmAttribute)
                 continue;
 
+            List<CudaCallEdge>? functionEdges = null;
             foreach (var invocation in EnumerateCallSites(function))
-            {
-                var target = ResolveMethod(invocation.Target, function);
-                if (TryGetRefusedCall(target, invocation.ConstrainedTo, function, out var implementation, out var refused))
-                {
-                    var callPath = BuildCallPath(function.Symbol, implementation, parents);
-                    diagnostics.Add(Diagnostic.Create(
-                        CudaDiagnostics.NoTranslation,
-                        invocation.Syntax.GetLocation(),
-                        CreateReachabilityProperties(function.Symbol, implementation, parents, callPath, refused.Advice),
-                        refused.Name,
-                        refused.Reason,
-                        refused.Advice));
-                    continue;
-                }
-                if (target.MethodKind == MethodKind.Constructor &&
-                    (symbols.IsSpanType(target.ContainingType, out _) ||
-                     target.ContainingType.IsReferenceType))
-                {
-                    continue;
-                }
-                if (CudaFunctionsMetadata.IsConstevalMethod(target) ||
-                    GetCallPlan(target) is { Kind: not CudaCallKind.PlannedFunction })
-                {
-                    continue;
-                }
-
-                if (!TryGetOrRegisterReachableFunction(
-                        target,
-                        invocation,
-                        function,
-                        functions,
-                        parents,
-                        out var targetFunction))
-                    continue;
-
-                if (targetFunction.IsExternal)
-                    continue;
-
-                if (!edges.TryGetValue(function.Symbol, out var functionEdges))
-                {
-                    functionEdges = [];
-                    edges.Add(function.Symbol, functionEdges);
-                }
-                functionEdges.Add(new CudaCallEdge(targetFunction.Symbol, invocation.Syntax.GetLocation()));
-                if (parents.TryAdd(
-                        targetFunction.Symbol,
-                        new CudaCallParent(function.Symbol, invocation.Syntax.GetLocation())))
-                {
-                    queue.Enqueue(targetFunction);
-                }
-            }
+                ProcessReachableCallSite(function, invocation, in walk, ref functionEdges);
         }
 
-        ValidateNoRecursion(roots, edges);
+        if (edges.Count > 0)
+            ValidateNoRecursion(roots, edges);
+    }
+
+    private void ProcessReachableCallSite(
+        CudaFunctionPlan function,
+        CudaCallSite invocation,
+        in ReachabilityWalk walk,
+        ref List<CudaCallEdge>? functionEdges)
+    {
+        var target = ResolveMethod(invocation.Target, function);
+        if (invocation.ConstrainedTo is null && walk.SkippedTargets.Contains(target))
+            return;
+
+        if (TryGetRefusedCall(target, invocation.ConstrainedTo, function, out var implementation, out var refused))
+        {
+            var callPath = BuildCallPath(function.Symbol, implementation, walk.Parents);
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.NoTranslation,
+                invocation.Syntax.GetLocation(),
+                CreateReachabilityProperties(function.Symbol, implementation, walk.Parents, callPath, refused.Advice),
+                refused.Name,
+                refused.Reason,
+                refused.Advice));
+            return;
+        }
+        if (target.MethodKind == MethodKind.Constructor &&
+            (symbols.IsSpanType(target.ContainingType, out _) ||
+             target.ContainingType.IsReferenceType))
+        {
+            if (invocation.ConstrainedTo is null)
+                walk.SkippedTargets.Add(target);
+            return;
+        }
+
+        if (!TryResolveReachableTarget(target, invocation, function, in walk, out var targetFunction))
+            return;
+
+        if (targetFunction.IsExternal)
+        {
+            if (invocation.ConstrainedTo is null)
+                walk.SkippedTargets.Add(target);
+            return;
+        }
+
+        if (functionEdges is null)
+        {
+            functionEdges = [];
+            walk.Edges.Add(function.Symbol, functionEdges);
+        }
+        var location = invocation.Syntax.GetLocation();
+        functionEdges.Add(new CudaCallEdge(targetFunction.Symbol, location));
+        ref var parentSlot = ref CollectionsMarshal.GetValueRefOrAddDefault(
+            walk.Parents,
+            targetFunction.Symbol,
+            out var hasParent);
+        if (!hasParent)
+        {
+            parentSlot = new CudaCallParent(function.Symbol, location);
+            walk.Queue.Enqueue(targetFunction);
+        }
+    }
+
+    private bool TryResolveReachableTarget(
+        IMethodSymbol target,
+        CudaCallSite invocation,
+        CudaFunctionPlan caller,
+        in ReachabilityWalk walk,
+        out CudaFunctionPlan targetFunction)
+    {
+        if (functionPlans.TryGetValue(target, out targetFunction!))
+        {
+            if (walk.NonConstevalPlanned.Contains(target))
+                return true;
+            if (CudaFunctionsMetadata.IsConstevalMethod(target))
+            {
+                if (invocation.ConstrainedTo is null)
+                    walk.SkippedTargets.Add(target);
+                return false;
+            }
+            walk.NonConstevalPlanned.Add(target);
+            return true;
+        }
+
+        if (CudaFunctionsMetadata.IsConstevalMethod(target))
+        {
+            if (invocation.ConstrainedTo is null)
+                walk.SkippedTargets.Add(target);
+            return false;
+        }
+
+        var cachedExternal = externalCallPlanCache.GetOrAdd(
+            target,
+            static (symbol, self) => self.ComputeExternalCallPlan(symbol),
+            this);
+        ApplyCallPlanSideEffects(cachedExternal);
+        if (cachedExternal.Plan is { Kind: not CudaCallKind.PlannedFunction })
+        {
+            if (invocation.ConstrainedTo is null)
+                walk.SkippedTargets.Add(target);
+            return false;
+        }
+
+        if (!TryGetOrRegisterReachableFunction(
+                target,
+                invocation,
+                caller,
+                walk.Functions,
+                walk.Parents,
+                out targetFunction))
+        {
+            return false;
+        }
+
+        walk.NonConstevalPlanned.Add(target);
+        return true;
     }
 
     private bool TryGetOrRegisterReachableFunction(
@@ -7043,24 +7240,11 @@ internal sealed partial class CudaEmissionPlan
         if (callSitesCache.TryGetValue(function.Symbol, out var cached))
             return cached;
 
-        var sites = ImmutableArray.CreateBuilder<CudaCallSite>();
-        var previousSpanStart = int.MinValue;
-        var sorted = true;
+        var collector = new CallSiteCollector();
         foreach (var item in GetFunctionOperations(function))
-        {
-            foreach (var site in GetOperationCallSites(item, function))
-            {
-                var spanStart = site.Syntax.SpanStart;
-                if (spanStart < previousSpanStart)
-                    sorted = false;
-                previousSpanStart = spanStart;
-                sites.Add(site);
-            }
-        }
+            CollectOperationCallSites(item, function, ref collector);
 
-        var result = sorted
-            ? sites.ToImmutable()
-            : sites.OrderBy(static invocation => invocation.Syntax.SpanStart).ToImmutableArray();
+        var result = collector.Build();
         callSitesCache[function.Symbol] = result;
         return result;
     }
@@ -7076,10 +7260,21 @@ internal sealed partial class CudaEmissionPlan
         implementation = target;
         if (constrainedTo is not null && SubstituteType(constrainedTo, caller) is INamedTypeSymbol receiver)
         {
-            var member = receiver.AllInterfaces
-                .SelectMany(item => item.GetMembers(target.Name))
-                .OfType<IMethodSymbol>()
-                .FirstOrDefault(item => SymbolEqualityComparer.Default.Equals(item.OriginalDefinition, target.OriginalDefinition));
+            IMethodSymbol? member = null;
+            foreach (var iface in receiver.AllInterfaces)
+            {
+                foreach (var candidate in iface.GetMembers(target.Name))
+                {
+                    if (candidate is IMethodSymbol method &&
+                        SymbolEqualityComparer.Default.Equals(method.OriginalDefinition, target.OriginalDefinition))
+                    {
+                        member = method;
+                        break;
+                    }
+                }
+                if (member is not null)
+                    break;
+            }
             if (member is not null && receiver.FindImplementationForInterfaceMember(member) is IMethodSymbol found)
                 implementation = found;
         }
@@ -7089,10 +7284,95 @@ internal sealed partial class CudaEmissionPlan
     private bool IsRefusedReference(IMethodReferenceOperation reference, CudaFunctionPlan caller) =>
         TryGetRefusedCall(ResolveMethod(reference.Method, caller), reference.ConstrainedToType, caller, out _, out _);
 
-    private IEnumerable<CudaCallSite> GetGeneratedRecordCallSites(IInvocationOperation invocation)
+    private void CollectOperationCallSites(
+        IOperation operation,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
+    {
+        switch (operation.Kind)
+        {
+            case OperationKind.Invocation:
+                CollectInvocationCallSites((IInvocationOperation)operation, function, ref collector);
+                break;
+            case OperationKind.PropertyReference:
+                CollectPropertyCallSites((IPropertyReferenceOperation)operation, function, ref collector);
+                break;
+            case OperationKind.Conversion:
+                CollectConversionCallSites((IConversionOperation)operation, ref collector);
+                break;
+            case OperationKind.Binary:
+                CollectBinaryOperatorCallSites((IBinaryOperation)operation, function, ref collector);
+                break;
+            case OperationKind.Unary:
+                CollectUnaryOperatorCallSites((IUnaryOperation)operation, function, ref collector);
+                break;
+            case OperationKind.CompoundAssignment:
+                CollectCompoundAssignmentCallSites((ICompoundAssignmentOperation)operation, function, ref collector);
+                break;
+            case OperationKind.Increment:
+            case OperationKind.Decrement:
+                CollectIncrementCallSites((IIncrementOrDecrementOperation)operation, function, ref collector);
+                break;
+            case OperationKind.ObjectCreation:
+                CollectObjectCreationCallSites((IObjectCreationOperation)operation, ref collector);
+                break;
+            case OperationKind.MethodReference:
+                if (operation is IMethodReferenceOperation reference && IsRefusedReference(reference, function))
+                    collector.Add(new CudaCallSite(reference.Method, reference.Syntax, reference.ConstrainedToType));
+                break;
+            case OperationKind.DelegateCreation:
+                CollectDelegateCreationCallSites((IDelegateCreationOperation)operation, function, ref collector);
+                break;
+            case OperationKind.DeconstructionAssignment:
+                foreach (var method in GetImplicitCalls(operation))
+                    collector.Add(new CudaCallSite(method, operation.Syntax));
+                break;
+            case OperationKind.TupleBinary:
+                foreach (var equals in GetComparedEquals(((ITupleBinaryOperation)operation).LeftOperand.Type))
+                    collector.Add(new CudaCallSite(equals, operation.Syntax));
+                break;
+        }
+    }
+
+    private void CollectInvocationCallSites(
+        IInvocationOperation invocation,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
+    {
+        if (invocation.Instance is not null &&
+            TryGetDirectAnonymousFunction(invocation.Instance, out var anonymous))
+        {
+            collector.Add(new CudaCallSite(anonymous.Symbol, invocation.Syntax));
+            return;
+        }
+        var target = invocation.TargetMethod;
+        if (target.ContainingType.TypeKind == TypeKind.Delegate)
+            return;
+        // this(...) is an invocation of a constructor, and not every constructor has a function of its own.
+        if (target.MethodKind == MethodKind.Constructor)
+        {
+            if (HasConstructorFunction(target) && !CudaFunctionsMetadata.IsConstevalMethod(target))
+                collector.Add(new CudaCallSite(target, invocation.Syntax));
+            return;
+        }
+        if (IsGeneratedRecordMember(target) &&
+            !CudaFunctionsMetadata.IsFunctionsNamedType(target.ContainingType))
+        {
+            CollectGeneratedRecordCallSites(invocation, ref collector);
+            return;
+        }
+        collector.Add(new CudaCallSite(
+            InvokedMethod(invocation, function),
+            invocation.Syntax,
+            invocation.ConstrainedToType));
+    }
+
+    private static void CollectGeneratedRecordCallSites(
+        IInvocationOperation invocation,
+        ref CallSiteCollector collector)
     {
         if (invocation.Instance is not { Type: INamedTypeSymbol record })
-            yield break;
+            return;
         var called = invocation.TargetMethod.Name switch
         {
             nameof(object.Equals) => GetComparedEquals(record),
@@ -7100,157 +7380,167 @@ internal sealed partial class CudaEmissionPlan
             _ => []
         };
         foreach (var method in called)
-            yield return new CudaCallSite(method, invocation.Syntax);
+            collector.Add(new CudaCallSite(method, invocation.Syntax));
     }
 
-    private IEnumerable<CudaCallSite> GetPropertyAccessorCallSites(IPropertyReferenceOperation property, CudaFunctionPlan function)
+    private void CollectPropertyCallSites(
+        IPropertyReferenceOperation property,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
     {
-        if (property.Property.GetMethod is { } getter)
+        var symbol = property.Property;
+        if (symbol.ContainingType.TypeKind != TypeKind.Interface &&
+            (symbol.GetMethod is null || symbol.GetMethod.DeclaringSyntaxReferences.IsEmpty) &&
+            (symbol.SetMethod is null || symbol.SetMethod.DeclaringSyntaxReferences.IsEmpty))
+        {
+            return;
+        }
+        if (CudaFunctionsMetadata.TryGetBuiltInPropertyName(symbol, out _) ||
+            CudaFunctionsMetadata.IsCLongValueProperty(symbol))
+        {
+            return;
+        }
+        if (symbol.GetMethod is { } getter)
         {
             var resolvedGetter = InvokedAccessor(property, getter, function);
             if (HasSourceBody(resolvedGetter))
-                yield return new CudaCallSite(resolvedGetter, property.Syntax);
+                collector.Add(new CudaCallSite(resolvedGetter, property.Syntax));
         }
-        if (property.Property.SetMethod is { } setter)
+        if (symbol.SetMethod is { } setter)
         {
             var resolvedSetter = InvokedAccessor(property, setter, function);
             if (HasSourceBody(resolvedSetter))
-                yield return new CudaCallSite(resolvedSetter, property.Syntax);
+                collector.Add(new CudaCallSite(resolvedSetter, property.Syntax));
         }
     }
 
-    private IEnumerable<CudaCallSite> GetOperationCallSites(IOperation operation, CudaFunctionPlan function)
+    private void CollectConversionCallSites(
+        IConversionOperation conversion,
+        ref CallSiteCollector collector)
     {
-        switch (operation)
+        if (conversion.OperatorMethod is { } method)
         {
-            case IDeconstructionAssignmentOperation:
-            case IConversionOperation { OperatorMethod: null }:
-                foreach (var method in GetImplicitCalls(operation))
-                    yield return new CudaCallSite(method, operation.Syntax);
-                break;
-            // A method group, delegate or function pointer of a refused method gets that error, not the delegate's own.
-            case IMethodReferenceOperation reference when IsRefusedReference(reference, function):
-                yield return new CudaCallSite(reference.Method, reference.Syntax, reference.ConstrainedToType);
-                break;
-            case IDelegateCreationOperation creation
-                when TryGetFunctionsDelegateCallSite(creation, out var delegateSite):
-                if (delegateSite is not null)
-                    yield return delegateSite;
-                break;
-            case IDelegateCreationOperation creation
-                when !IsDirectlyInvokedDelegate(creation) &&
-                    !(creation.Target is IMethodReferenceOperation target && IsRefusedReference(target, function)):
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.ClosureEscape,
-                    creation.Syntax.GetLocation(),
-                    creation.Syntax.ToString()));
-                break;
-            case IInvocationOperation invocation
-                when TryGetDirectAnonymousFunction(invocation.Instance, out var anonymous):
-                yield return new CudaCallSite(anonymous.Symbol, invocation.Syntax);
-                break;
-            case IInvocationOperation invocation
-                when invocation.TargetMethod.ContainingType.TypeKind == TypeKind.Delegate:
-                break;
-            // this(...) is an invocation of a constructor, and not every constructor has a function of its own.
-            case IInvocationOperation { TargetMethod: { MethodKind: MethodKind.Constructor } chained } invocation:
-                if (HasConstructorFunction(chained) && !CudaFunctionsMetadata.IsConstevalMethod(chained))
-                    yield return new CudaCallSite(chained, invocation.Syntax);
-                break;
-            case IInvocationOperation invocation
-                when IsGeneratedRecordMember(invocation.TargetMethod) &&
-                    !CudaFunctionsMetadata.IsFunctionsNamedType(invocation.TargetMethod.ContainingType):
-                foreach (var site in GetGeneratedRecordCallSites(invocation))
-                    yield return site;
-                break;
-            case ITupleBinaryOperation tuple:
-                foreach (var equals in GetComparedEquals(tuple.LeftOperand.Type))
-                    yield return new CudaCallSite(equals, tuple.Syntax);
-                break;
-            case IInvocationOperation invocation:
-                yield return new CudaCallSite(InvokedMethod(invocation, function), invocation.Syntax, invocation.ConstrainedToType);
-                break;
-            case IObjectCreationOperation { Constructor: { } constructor }
-                when !HasConstructorFunction(constructor) ||
-                    CudaFunctionsMetadata.IsFunctionsNamedType(constructor.ContainingType) ||
-                    CudaFunctionsMetadata.IsConstevalMethod(constructor):
-                break;
-            case IObjectCreationOperation { Constructor: { } constructor } creation:
-                yield return new CudaCallSite(constructor, creation.Syntax);
-                break;
-            case IPropertyReferenceOperation property
-                when CudaFunctionsMetadata.TryGetBuiltInPropertyName(property.Property, out _) ||
-                    CudaFunctionsMetadata.IsCLongValueProperty(property.Property):
-                break;
-            case IPropertyReferenceOperation property:
-                foreach (var site in GetPropertyAccessorCallSites(property, function))
-                    yield return site;
-                break;
-            default:
-                foreach (var callSite in GetOperatorCallSites(operation, function))
-                    yield return callSite;
-                break;
+            if (!symbols.IsIndexType(method.ContainingType) &&
+                !CudaFunctionsMetadata.IsBuiltInConversion(method))
+            {
+                collector.Add(new CudaCallSite(method, conversion.Syntax));
+            }
+            return;
+        }
+        if (conversion.Operand.Type is { } source &&
+            conversion.Type is { } target &&
+            IsTupleType(source))
+        {
+            foreach (var implicitMethod in GetConversionOperators(source, target))
+                collector.Add(new CudaCallSite(implicitMethod, conversion.Syntax));
         }
     }
 
-    private IEnumerable<CudaCallSite> GetOperatorCallSites(IOperation operation, CudaFunctionPlan function)
+    private void CollectBinaryOperatorCallSites(
+        IBinaryOperation binary,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
     {
-        switch (operation)
+        if (binary.OperatorMethod is not { } method ||
+            IsBuiltInNumericInterfaceOperator(method, function) ||
+            CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method))
         {
-            case IBinaryOperation { OperatorMethod: { } method }
-                when IsBuiltInNumericInterfaceOperator(method, function) ||
-                    CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method):
-                break;
-            case IBinaryOperation { OperatorMethod: { } method } comparison
-                when IsGeneratedRecordMember(method):
-                if (comparison.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
-                {
-                    foreach (var equals in GetComparedEquals(comparison.LeftOperand.Type))
-                        yield return new CudaCallSite(equals, comparison.Syntax);
-                }
-                break;
-            case IBinaryOperation { OperatorMethod: { } method } binary:
-                yield return new CudaCallSite(method, binary.Syntax);
-                if (GetShortCircuitTest(binary) is { } test)
-                    yield return new CudaCallSite(test, binary.Syntax);
-                break;
-            case IUnaryOperation { OperatorMethod: { } method }
-                when IsBuiltInNumericInterfaceOperator(method, function) ||
-                    CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method):
-                break;
-            case IUnaryOperation { OperatorMethod: { } method } unary:
-                yield return new CudaCallSite(method, unary.Syntax);
-                break;
-            case IConversionOperation { OperatorMethod: { } method } conversion
-                when !symbols.IsIndexType(method.ContainingType) &&
-                    !CudaFunctionsMetadata.IsBuiltInConversion(method):
-                yield return new CudaCallSite(method, conversion.Syntax);
-                break;
-            case ICompoundAssignmentOperation compound:
-                if (compound.OperatorMethod is { } compoundOperator &&
-                    !IsBuiltInNumericInterfaceOperator(compoundOperator, function) &&
-                    !CudaFunctionsMetadata.IsFunctionsBuiltInOperator(compoundOperator))
-                {
-                    yield return new CudaCallSite(compoundOperator, compound.Syntax);
-                }
-                if (compound.InConversion.MethodSymbol is { } inConversion &&
-                    !CudaFunctionsMetadata.IsBuiltInConversion(inConversion))
-                {
-                    yield return new CudaCallSite(inConversion, compound.Syntax);
-                }
-                if (compound.OutConversion.MethodSymbol is { } outConversion &&
-                    !CudaFunctionsMetadata.IsBuiltInConversion(outConversion))
-                {
-                    yield return new CudaCallSite(outConversion, compound.Syntax);
-                }
-                break;
-            case IIncrementOrDecrementOperation { OperatorMethod: { } method }
-                when IsBuiltInNumericInterfaceOperator(method, function) ||
-                    CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method):
-                break;
-            case IIncrementOrDecrementOperation { OperatorMethod: { } method } increment:
-                yield return new CudaCallSite(method, increment.Syntax);
-                break;
+            return;
+        }
+        if (IsGeneratedRecordMember(method))
+        {
+            if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals)
+            {
+                foreach (var equals in GetComparedEquals(binary.LeftOperand.Type))
+                    collector.Add(new CudaCallSite(equals, binary.Syntax));
+            }
+            return;
+        }
+        collector.Add(new CudaCallSite(method, binary.Syntax));
+        if (GetShortCircuitTest(binary) is { } test)
+            collector.Add(new CudaCallSite(test, binary.Syntax));
+    }
+
+    private void CollectUnaryOperatorCallSites(
+        IUnaryOperation unary,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
+    {
+        if (unary.OperatorMethod is { } method &&
+            !IsBuiltInNumericInterfaceOperator(method, function) &&
+            !CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method))
+        {
+            collector.Add(new CudaCallSite(method, unary.Syntax));
+        }
+    }
+
+    private void CollectCompoundAssignmentCallSites(
+        ICompoundAssignmentOperation compound,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
+    {
+        if (compound.OperatorMethod is { } compoundOperator &&
+            !IsBuiltInNumericInterfaceOperator(compoundOperator, function) &&
+            !CudaFunctionsMetadata.IsFunctionsBuiltInOperator(compoundOperator))
+        {
+            collector.Add(new CudaCallSite(compoundOperator, compound.Syntax));
+        }
+        if (compound.InConversion.MethodSymbol is { } inConversion &&
+            !CudaFunctionsMetadata.IsBuiltInConversion(inConversion))
+        {
+            collector.Add(new CudaCallSite(inConversion, compound.Syntax));
+        }
+        if (compound.OutConversion.MethodSymbol is { } outConversion &&
+            !CudaFunctionsMetadata.IsBuiltInConversion(outConversion))
+        {
+            collector.Add(new CudaCallSite(outConversion, compound.Syntax));
+        }
+    }
+
+    private void CollectIncrementCallSites(
+        IIncrementOrDecrementOperation increment,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
+    {
+        if (increment.OperatorMethod is { } method &&
+            !IsBuiltInNumericInterfaceOperator(method, function) &&
+            !CudaFunctionsMetadata.IsFunctionsBuiltInOperator(method))
+        {
+            collector.Add(new CudaCallSite(method, increment.Syntax));
+        }
+    }
+
+    private static void CollectObjectCreationCallSites(
+        IObjectCreationOperation creation,
+        ref CallSiteCollector collector)
+    {
+        if (creation.Constructor is { } constructor &&
+            HasConstructorFunction(constructor) &&
+            !CudaFunctionsMetadata.IsFunctionsNamedType(constructor.ContainingType) &&
+            !CudaFunctionsMetadata.IsConstevalMethod(constructor))
+        {
+            collector.Add(new CudaCallSite(constructor, creation.Syntax));
+        }
+    }
+
+    private void CollectDelegateCreationCallSites(
+        IDelegateCreationOperation creation,
+        CudaFunctionPlan function,
+        ref CallSiteCollector collector)
+    {
+        if (TryGetFunctionsDelegateCallSite(creation, out var delegateSite))
+        {
+            if (delegateSite is not null)
+                collector.Add(delegateSite);
+            return;
+        }
+        if (!IsDirectlyInvokedDelegate(creation) &&
+            !(creation.Target is IMethodReferenceOperation target && IsRefusedReference(target, function)))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.ClosureEscape,
+                creation.Syntax.GetLocation(),
+                creation.Syntax.ToString()));
         }
     }
 
@@ -7306,12 +7596,22 @@ internal sealed partial class CudaEmissionPlan
     }
 
     // What C# generates for a record struct: its constructor, ==, !=, Equals and Deconstruct.
-    internal static bool IsGeneratedRecordMember(IMethodSymbol method) =>
-        method.DeclaringSyntaxReferences.Any(static reference =>
-            reference.GetSyntax() is RecordDeclarationSyntax
+    internal static bool IsGeneratedRecordMember(IMethodSymbol method)
+    {
+        if (method.ContainingType is not { IsRecord: true, IsValueType: true })
+            return false;
+        foreach (var reference in method.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax() is RecordDeclarationSyntax
+                {
+                    ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
+                })
             {
-                ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
-            });
+                return true;
+            }
+        }
+        return false;
+    }
 
     // The parameterless constructor that C# supplies leaves the value zero, and a record without initializers is
     // constructed where it is constructed.
@@ -7320,10 +7620,20 @@ internal sealed partial class CudaEmissionPlan
             constructor.IsImplicitlyDeclared && constructor.ContainingType.IsValueType);
 
     // A record with initializers is constructed by a function of its own; without them, where it is constructed.
-    internal static bool HasRecordInitializers(IMethodSymbol constructor) =>
-        constructor.DeclaringSyntaxReferences.Any(static reference =>
-            reference.GetSyntax() is RecordDeclarationSyntax record &&
-            CudaFunctionSource.GetInstanceInitializers(record).Any());
+    internal static bool HasRecordInitializers(IMethodSymbol constructor)
+    {
+        if (constructor.ContainingType is not { IsRecord: true })
+            return false;
+        foreach (var reference in constructor.DeclaringSyntaxReferences)
+        {
+            if (reference.GetSyntax() is RecordDeclarationSyntax record &&
+                CudaFunctionSource.GetInstanceInitializers(record).Any())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // The member that stands for each parameter of the record's parameter list: the property C# generates, or the
     // property or field that the record declares in its place.
@@ -7409,15 +7719,23 @@ internal sealed partial class CudaEmissionPlan
         return node is ArrowExpressionClauseSyntax { Parent: BasePropertyDeclarationSyntax property } ? property : node;
     }
 
-    private static bool HasSourceBody(IMethodSymbol method) =>
-        method.DeclaringSyntaxReferences.Any(reference => GetDeclaration(reference) switch
+    private static bool HasSourceBody(IMethodSymbol method)
+    {
+        foreach (var reference in method.DeclaringSyntaxReferences)
         {
-            AccessorDeclarationSyntax accessor =>
-                accessor.Body is not null || accessor.ExpressionBody is not null,
-            PropertyDeclarationSyntax property => property.ExpressionBody is not null,
-            IndexerDeclarationSyntax indexer => indexer.ExpressionBody is not null,
-            _ => false
-        });
+            var hasBody = GetDeclaration(reference) switch
+            {
+                AccessorDeclarationSyntax accessor =>
+                    accessor.Body is not null || accessor.ExpressionBody is not null,
+                PropertyDeclarationSyntax property => property.ExpressionBody is not null,
+                IndexerDeclarationSyntax indexer => indexer.ExpressionBody is not null,
+                _ => false
+            };
+            if (hasBody)
+                return true;
+        }
+        return false;
+    }
 
     private static ImmutableArray<IOperation> GetFunctionOperations(CudaFunctionPlan function) =>
         function.HasAsmAttribute
@@ -7430,43 +7748,69 @@ internal sealed partial class CudaEmissionPlan
         out SemanticModel model)
     {
         method = NormalizeMethod(method);
-        foreach (var syntaxReference in method.OriginalDefinition.DeclaringSyntaxReferences
+        var references = method.OriginalDefinition.DeclaringSyntaxReferences;
+        if (references.IsEmpty)
+        {
+            syntax = null!;
+            model = null!;
+            return false;
+        }
+
+        if (references.Length == 1)
+            return TryCreateSourceFunction(method, references[0], out syntax, out model);
+
+        foreach (var syntaxReference in references
                      .OrderBy(static reference => reference.SyntaxTree.FilePath, StringComparer.Ordinal)
                      .ThenBy(static reference => reference.Span.Start))
         {
-            var node = GetDeclaration(syntaxReference);
-            var candidate = node switch
-            {
-                MethodDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),
-                LocalFunctionStatementSyntax declaration => CudaFunctionSource.Create(declaration),
-                ConstructorDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),
-                OperatorDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),
-                ConversionOperatorDeclarationSyntax declaration =>
-                    CudaFunctionSource.Create(declaration),
-                AnonymousFunctionExpressionSyntax declaration => CudaFunctionSource.Create(
-                    declaration,
-                    method.OriginalDefinition),
-                AccessorDeclarationSyntax declaration => CudaFunctionSource.Create(
-                    declaration,
-                    method.OriginalDefinition),
-                PropertyDeclarationSyntax declaration when declaration.ExpressionBody is not null =>
-                    CudaFunctionSource.Create(declaration, method.OriginalDefinition),
-                IndexerDeclarationSyntax declaration when declaration.ExpressionBody is not null =>
-                    CudaFunctionSource.Create(declaration, method.OriginalDefinition),
-                RecordDeclarationSyntax { ParameterList: not null } declaration
-                    when method.MethodKind == MethodKind.Constructor => CudaFunctionSource.Create(declaration),
-                _ => null
-            };
-            if (candidate is null || candidate.OperationRoots.Count == 0)
-                continue;
-            syntax = candidate;
-            model = GetSemanticModel(candidate.Node);
-            return true;
+            if (TryCreateSourceFunction(method, syntaxReference, out syntax, out model))
+                return true;
         }
 
         syntax = null!;
         model = null!;
         return false;
+    }
+
+    private bool TryCreateSourceFunction(
+        IMethodSymbol method,
+        SyntaxReference syntaxReference,
+        out CudaFunctionSource syntax,
+        out SemanticModel model)
+    {
+        var node = GetDeclaration(syntaxReference);
+        var candidate = node switch
+        {
+            MethodDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),
+            LocalFunctionStatementSyntax declaration => CudaFunctionSource.Create(declaration),
+            ConstructorDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),
+            OperatorDeclarationSyntax declaration => CudaFunctionSource.Create(declaration),
+            ConversionOperatorDeclarationSyntax declaration =>
+                CudaFunctionSource.Create(declaration),
+            AnonymousFunctionExpressionSyntax declaration => CudaFunctionSource.Create(
+                declaration,
+                method.OriginalDefinition),
+            AccessorDeclarationSyntax declaration => CudaFunctionSource.Create(
+                declaration,
+                method.OriginalDefinition),
+            PropertyDeclarationSyntax declaration when declaration.ExpressionBody is not null =>
+                CudaFunctionSource.Create(declaration, method.OriginalDefinition),
+            IndexerDeclarationSyntax declaration when declaration.ExpressionBody is not null =>
+                CudaFunctionSource.Create(declaration, method.OriginalDefinition),
+            RecordDeclarationSyntax { ParameterList: not null } declaration
+                when method.MethodKind == MethodKind.Constructor => CudaFunctionSource.Create(declaration),
+            _ => null
+        };
+        if (candidate is null || candidate.OperationRoots.Count == 0)
+        {
+            syntax = null!;
+            model = null!;
+            return false;
+        }
+
+        syntax = candidate;
+        model = GetSemanticModel(candidate.Node);
+        return true;
     }
 
     private void ValidateNoRecursion(
