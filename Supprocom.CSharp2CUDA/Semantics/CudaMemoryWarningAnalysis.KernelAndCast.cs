@@ -398,13 +398,13 @@ internal sealed partial class CudaMemoryWarningAnalysis
             return IsSingleThreadGuard(andOp.LeftOperand, state) || IsSingleThreadGuard(andOp.RightOperand, state);
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } eq)
         {
-            return (IsIntraBlockThreadVarying(eq.LeftOperand, state) && TryGetConstantInt(eq.RightOperand, out _)) ||
-                (IsIntraBlockThreadVarying(eq.RightOperand, state) && TryGetConstantInt(eq.LeftOperand, out _));
+            return (IsCanonicalSingleThreadIndex(eq.LeftOperand, state) && TryGetConstantInt(eq.RightOperand, out _)) ||
+                (IsCanonicalSingleThreadIndex(eq.RightOperand, state) && TryGetConstantInt(eq.LeftOperand, out _));
         }
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan } lt)
-            return IsIntraBlockThreadVarying(lt.LeftOperand, state) && TryGetConstantInt(lt.RightOperand, out var bound) && bound == 1;
+            return IsCanonicalSingleThreadIndex(lt.LeftOperand, state) && TryGetConstantInt(lt.RightOperand, out var bound) && bound == 1;
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThanOrEqual } le)
-            return IsIntraBlockThreadVarying(le.LeftOperand, state) && TryGetConstantInt(le.RightOperand, out var bound) && bound == 0;
+            return IsCanonicalSingleThreadIndex(le.LeftOperand, state) && TryGetConstantInt(le.RightOperand, out var bound) && bound == 0;
         return false;
     }
 
@@ -415,16 +415,149 @@ internal sealed partial class CudaMemoryWarningAnalysis
             return IsSingleThreadDisqualifyingGuard(orOp.LeftOperand, state) || IsSingleThreadDisqualifyingGuard(orOp.RightOperand, state);
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.NotEquals } ne)
         {
-            return (IsIntraBlockThreadVarying(ne.LeftOperand, state) && TryGetConstantInt(ne.RightOperand, out _)) ||
-                (IsIntraBlockThreadVarying(ne.RightOperand, state) && TryGetConstantInt(ne.LeftOperand, out _));
+            return (IsCanonicalSingleThreadIndex(ne.LeftOperand, state) && TryGetConstantInt(ne.RightOperand, out _)) ||
+                (IsCanonicalSingleThreadIndex(ne.RightOperand, state) && TryGetConstantInt(ne.LeftOperand, out _));
         }
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.GreaterThan } gt)
-            return IsIntraBlockThreadVarying(gt.LeftOperand, state) && TryGetConstantInt(gt.RightOperand, out var bound) && bound == 0;
+            return IsCanonicalSingleThreadIndex(gt.LeftOperand, state) && TryGetConstantInt(gt.RightOperand, out var bound) && bound == 0;
         if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.GreaterThanOrEqual } ge)
-            return IsIntraBlockThreadVarying(ge.LeftOperand, state) && TryGetConstantInt(ge.RightOperand, out var bound) && bound == 1;
+            return IsCanonicalSingleThreadIndex(ge.LeftOperand, state) && TryGetConstantInt(ge.RightOperand, out var bound) && bound == 1;
         return unwrapped is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } notOp &&
             IsSingleThreadGuard(notOp.Operand, state);
     }
+
+    private bool IsCanonicalSingleThreadIndex(IOperation operation, FunctionState state) =>
+        IsCanonicalSingleThreadIndex(operation, state, visited: null);
+
+    private bool IsCanonicalSingleThreadIndex(
+        IOperation operation,
+        FunctionState state,
+        HashSet<ILocalSymbol>? visited)
+    {
+        var unwrapped = UnwrapExpression(operation);
+        if (IsDirectIntraBlockThreadCoordinate(unwrapped))
+            return true;
+        if (unwrapped is ILocalReferenceOperation localRef)
+            return IsLocalCanonicalSingleThreadIndex(localRef.Local, state, visited);
+        if (unwrapped is IBinaryOperation binary)
+            return IsCanonicalSingleThreadBinary(binary, state, visited);
+        return false;
+    }
+
+    private static bool IsDirectIntraBlockThreadCoordinate(IOperation operation) => operation switch
+    {
+        IPropertyReferenceOperation property
+            when CudaEmissionPlan.IsIntraBlockThreadMember(property.Property, property.Instance) => true,
+        IFieldReferenceOperation field
+            when field.Instance is IPropertyReferenceOperation parent &&
+                 CudaEmissionPlan.IsIntraBlockThreadProperty(parent.Property) => true,
+        IInvocationOperation invocation
+            when CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
+                 string.Equals(functionCall.Name, "__lane_id", StringComparison.Ordinal) => true,
+        _ => false
+    };
+
+    private bool IsLocalCanonicalSingleThreadIndex(
+        ILocalSymbol local,
+        FunctionState state,
+        HashSet<ILocalSymbol>? visited)
+    {
+        visited ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        if (!visited.Add(local))
+            return false;
+        try
+        {
+            if (local.DeclaringSyntaxReferences.Length != 1 || IsLocalMutated(local, state))
+                return false;
+            return local.DeclaringSyntaxReferences[0].GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: { } init } &&
+                GetCachedOperation(init, state) is { } op &&
+                IsCanonicalSingleThreadIndex(op, state, visited);
+        }
+        finally
+        {
+            _ = visited.Remove(local);
+        }
+    }
+
+    private bool IsLocalMutated(ILocalSymbol local, FunctionState state)
+    {
+        var root = (SyntaxNode?)state.Function.Syntax.Body ?? state.Function.Syntax.OperationBodyExpression;
+        if (root is null)
+            return false;
+        foreach (var node in root.DescendantNodes())
+        {
+            switch (node)
+            {
+                case AssignmentExpressionSyntax assignment
+                    when IsLocalIdentifierTarget(assignment.Left, local, state):
+                    return true;
+                case PrefixUnaryExpressionSyntax prefix
+                    when prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression &&
+                         IsLocalIdentifierTarget(prefix.Operand, local, state):
+                    return true;
+                case PostfixUnaryExpressionSyntax postfix
+                    when postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression &&
+                         IsLocalIdentifierTarget(postfix.Operand, local, state):
+                    return true;
+                case ArgumentSyntax argument
+                    when argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword &&
+                         IsLocalIdentifierTarget(argument.Expression, local, state):
+                    return true;
+                case RefExpressionSyntax refExpression
+                    when IsLocalIdentifierTarget(refExpression.Expression, local, state):
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private bool IsLocalIdentifierTarget(ExpressionSyntax expression, ILocalSymbol local, FunctionState state)
+    {
+        while (expression is ParenthesizedExpressionSyntax parenthesized)
+            expression = parenthesized.Expression;
+        if (expression is not IdentifierNameSyntax identifier ||
+            !string.Equals(identifier.Identifier.ValueText, local.Name, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        return SymbolEqualityComparer.Default.Equals(
+            GetSemanticModel(identifier, state.Function).GetSymbolInfo(identifier).Symbol,
+            local);
+    }
+
+    private bool IsCanonicalSingleThreadBinary(
+        IBinaryOperation binary,
+        FunctionState state,
+        HashSet<ILocalSymbol>? visited)
+    {
+        if (binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract)
+        {
+            var leftCanonical = IsCanonicalSingleThreadIndex(binary.LeftOperand, state, visited);
+            var rightCanonical = IsCanonicalSingleThreadIndex(binary.RightOperand, state, visited);
+            if (leftCanonical && rightCanonical)
+                return true;
+            if (leftCanonical)
+                return !IsIntraBlockThreadVarying(binary.RightOperand, state);
+            if (rightCanonical)
+                return !IsIntraBlockThreadVarying(binary.LeftOperand, state);
+            return false;
+        }
+        if (binary.OperatorKind == BinaryOperatorKind.Multiply)
+        {
+            var leftCanonical = IsCanonicalSingleThreadIndex(binary.LeftOperand, state, visited);
+            var rightCanonical = IsCanonicalSingleThreadIndex(binary.RightOperand, state, visited);
+            if (leftCanonical && !rightCanonical)
+                return !IsIntraBlockThreadVarying(binary.RightOperand, state) && !IsConstantZero(binary.RightOperand);
+            if (rightCanonical && !leftCanonical)
+                return !IsIntraBlockThreadVarying(binary.LeftOperand, state) && !IsConstantZero(binary.LeftOperand);
+            return false;
+        }
+        return false;
+    }
+
+    private static bool IsConstantZero(IOperation operation) =>
+        (TryGetConstantInt(operation, out var value) && value == 0) ||
+        (TryGetConstantInt(UnwrapExpression(operation), out var unwrappedValue) && unwrappedValue == 0);
 
     private static bool HasOnlySingleValueClauses(ISwitchCaseOperation section)
     {
