@@ -34,8 +34,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
         HashSet<ILocalSymbol>? varying = null;
         Queue<ILocalSymbol>? worklist = null;
         Dictionary<ILocalSymbol, List<ILocalSymbol>>? dependents = null;
-        var traversalStack = new Stack<IOperation>();
-        var candidateRefs = new List<ILocalSymbol>();
+        var traversalStack = new Stack<IOperation>(16);
+        var candidateRefs = new List<ILocalSymbol>(8);
 
         foreach (ref readonly var candidate in span)
         {
@@ -474,55 +474,66 @@ internal sealed partial class CudaMemoryWarningAnalysis
         if (state.Shared.MutatedLocals is { } cached)
             return cached;
 
-        var mutated = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-        var root = state.Function.Syntax.GetBodyRoot(state.Function.Model);
-        if (root is not null)
+        HashSet<ILocalSymbol>? mutated = null;
+        var syntax = state.Function.Syntax;
+        var model = state.Function.Model;
+        if (!syntax.GetFeatures(model).HasClosureOrDelegate)
         {
-            var stack = new Stack<IOperation>();
+            foreach (var current in syntax.GetBodyOperations(model))
+                CollectMutatedLocalOperation(current, ref mutated);
+        }
+        else if (syntax.GetBodyRoot(model) is { } root)
+        {
+            var stack = new Stack<IOperation>(InitialWalkStackCapacity);
             stack.Push(root);
             while (stack.Count > 0)
             {
                 var current = stack.Pop();
-                CollectMutatedLocalOperation(current, mutated);
+                CollectMutatedLocalOperation(current, ref mutated);
                 foreach (var child in current.ChildOperations)
                     stack.Push(child);
             }
         }
-        state.Shared.MutatedLocals = mutated;
-        return mutated;
+        var result = mutated ?? EmptyLocalSet;
+        state.Shared.MutatedLocals = result;
+        return result;
     }
 
-    private static void CollectMutatedLocalOperation(IOperation operation, HashSet<ILocalSymbol> mutated)
+    private static void CollectMutatedLocalOperation(IOperation operation, ref HashSet<ILocalSymbol>? mutated)
     {
         switch (operation)
         {
             case IAssignmentOperation assignment:
-                AddMutatedLocalTarget(assignment.Target, mutated);
+                AddMutatedLocalTarget(assignment.Target, ref mutated);
                 break;
             case IIncrementOrDecrementOperation increment:
-                AddMutatedLocalTarget(increment.Target, mutated);
+                AddMutatedLocalTarget(increment.Target, ref mutated);
                 break;
             case IAddressOfOperation addressOf:
-                AddMutatedLocalTarget(addressOf.Reference, mutated);
+                AddMutatedLocalTarget(addressOf.Reference, ref mutated);
                 break;
             case IArgumentOperation argument
                 when argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out ||
                      (argument.Syntax is ArgumentSyntax argSyntax &&
                       argSyntax.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword):
-                AddMutatedLocalTarget(argument.Value, mutated);
+                AddMutatedLocalTarget(argument.Value, ref mutated);
                 break;
             case ILocalReferenceOperation localRef when IsRefExpressionOperand(localRef):
+                mutated ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
                 _ = mutated.Add(localRef.Local);
                 break;
         }
     }
 
-    private static void AddMutatedLocalTarget(IOperation target, HashSet<ILocalSymbol> mutated)
+    private static void AddMutatedLocalTarget(IOperation target, ref HashSet<ILocalSymbol>? mutated)
     {
         while (target is IParenthesizedOperation parenthesized)
             target = parenthesized.Operand;
         if (target is ILocalReferenceOperation localRef)
+        {
+            mutated ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
             _ = mutated.Add(localRef.Local);
+        }
     }
 
     private static bool IsRefExpressionOperand(ILocalReferenceOperation localRef)

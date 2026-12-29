@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Compilation;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
 
@@ -20,6 +21,9 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     private const int SafeLocalStorageElements = 1024;
     private const int ScalarRegisterSizeLimit = 8;
     private const int ParallelFunctionThreshold = 2;
+    private const int InitialWalkStackCapacity = 32;
+
+    private static readonly HashSet<ILocalSymbol> EmptyLocalSet = new(SymbolEqualityComparer.Default);
 
     private readonly ConcurrentDictionary<ITypeSymbol, (bool Found, int Size, int Alignment)> typeLayoutCache =
         new(SymbolEqualityComparer.Default);
@@ -144,11 +148,13 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private bool TryGetPointerElementBase(IOperation operation, FunctionState state, out IOperation baseOp)
     {
-        if (operation.ChildOperations.Count == 2)
+        var enumerator = operation.ChildOperations.GetEnumerator();
+        if (enumerator.MoveNext())
         {
-            foreach (var child in operation.ChildOperations)
+            var first = enumerator.Current;
+            if (enumerator.MoveNext() && !enumerator.MoveNext())
             {
-                baseOp = child;
+                baseOp = first;
                 return true;
             }
         }
@@ -168,19 +174,17 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         out IOperation baseOp,
         out IOperation indexOp)
     {
-        if (operation.ChildOperations.Count == 2)
+        var enumerator = operation.ChildOperations.GetEnumerator();
+        if (enumerator.MoveNext())
         {
-            IOperation? first = null;
-            foreach (var child in operation.ChildOperations)
+            var first = enumerator.Current;
+            if (enumerator.MoveNext())
             {
-                if (first is null)
-                {
-                    first = child;
-                }
-                else
+                var second = enumerator.Current;
+                if (!enumerator.MoveNext())
                 {
                     baseOp = first;
-                    indexOp = child;
+                    indexOp = second;
                     return true;
                 }
             }
@@ -200,47 +204,50 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private void WalkOperation(IOperation operation, FunctionState state)
     {
-        switch (operation)
+        switch (operation.Kind)
         {
-            case IBlockOperation block:
-                WalkBlock(block, state);
+            case OperationKind.Block:
+                WalkBlock((IBlockOperation)operation, state);
                 return;
-            case IVariableDeclarationGroupOperation group:
-                foreach (var declaration in group.Declarations)
+            case OperationKind.VariableDeclarationGroup:
+                foreach (var declaration in ((IVariableDeclarationGroupOperation)operation).Declarations)
                     WalkVariableDeclaration(declaration, state);
                 return;
-            case IVariableDeclarationOperation declaration:
-                WalkVariableDeclaration(declaration, state);
+            case OperationKind.VariableDeclaration:
+                WalkVariableDeclaration((IVariableDeclarationOperation)operation, state);
                 return;
-            case IConditionalOperation conditional:
-                WalkConditional(conditional, state);
+            case OperationKind.Conditional:
+                WalkConditional((IConditionalOperation)operation, state);
                 return;
-            case ISwitchOperation switchOperation:
-                WalkSwitch(switchOperation, state);
+            case OperationKind.Switch:
+                WalkSwitch((ISwitchOperation)operation, state);
                 return;
-            case IForLoopOperation forLoop:
+            case OperationKind.Loop when operation is IForLoopOperation forLoop:
                 WalkForLoop(forLoop, state);
                 return;
-            case IWhileLoopOperation whileLoop:
+            case OperationKind.Loop when operation is IWhileLoopOperation whileLoop:
                 WalkWhileLoop(whileLoop, state);
                 return;
-            case IReturnOperation returnOperation:
-                WalkReturn(returnOperation, state);
+            case OperationKind.Return:
+                WalkReturn((IReturnOperation)operation, state);
                 return;
-            case ISimpleAssignmentOperation assignment:
-                WalkAssignment(assignment, state);
+            case OperationKind.SimpleAssignment:
+                WalkAssignment((ISimpleAssignmentOperation)operation, state);
                 return;
-            case ICompoundAssignmentOperation compound:
-                WalkCompoundAssignment(compound, state);
+            case OperationKind.CompoundAssignment:
+                WalkCompoundAssignment((ICompoundAssignmentOperation)operation, state);
                 return;
-            case IIncrementOrDecrementOperation increment:
-                WalkIncrement(increment, state);
+            case OperationKind.Increment:
+            case OperationKind.Decrement:
+                WalkIncrement((IIncrementOrDecrementOperation)operation, state);
                 return;
-            case IInvocationOperation invocation:
-                WalkInvocation(invocation, state);
+            case OperationKind.Invocation:
+                WalkInvocation((IInvocationOperation)operation, state);
                 return;
-            case ILocalFunctionOperation:
-            case IAnonymousFunctionOperation:
+            case OperationKind.LocalFunction:
+            case OperationKind.AnonymousFunction:
+            case OperationKind.Literal:
+            case OperationKind.ParameterReference:
                 return;
         }
 
@@ -758,7 +765,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     {
         CheckOutOfBounds(operation, state, isWrite);
         CheckDanglingUse(operation, state);
-        CheckMisalignedCast(operation, state);
+        if (operation.Kind == OperationKind.Conversion)
+            CheckMisalignedCast(operation, state);
         if (!isWrite)
             CheckUninitializedRead(operation, state);
     }
@@ -959,25 +967,58 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         var collectThreadVarying = shared.Function.Kind == CudaFunctionKind.Global;
         HashSet<SyntaxNode>? seenStackAllocs = null;
         HashSet<ILocalSymbol>? seenLocals = null;
-        var stack = new Stack<(IOperation Node, bool InsideNested)>();
+        var syntax = shared.Function.Syntax;
+        var model = shared.Function.Model;
+        if (!collectThreadVarying || !syntax.GetFeatures(model).HasClosureOrDelegate)
+        {
+            foreach (var node in syntax.GetBodyOperations(model))
+            {
+                if (collectThreadVarying)
+                    RecordThreadVaryingCandidate(node, ref candidates);
+                if (node.Kind is OperationKind.LocalFunction or OperationKind.AnonymousFunction)
+                    continue;
+                CollectOuterFunctionFact(node, shared, ref seenStackAllocs, ref seenLocals, ref totalBytes, ref totalElements);
+            }
+            return;
+        }
+
+        var stack = new Stack<(IOperation Node, bool InsideNested)>(InitialWalkStackCapacity);
         stack.Push((root, false));
         while (stack.Count > 0)
         {
             var (node, insideNested) = stack.Pop();
-            if (collectThreadVarying)
-                RecordThreadVaryingCandidate(node, ref candidates);
-            var nextNested = insideNested || node is ILocalFunctionOperation or IAnonymousFunctionOperation;
+            RecordThreadVaryingCandidate(node, ref candidates);
+            var nextNested = insideNested || node.Kind is OperationKind.LocalFunction or OperationKind.AnonymousFunction;
             if (!nextNested)
-            {
+                CollectOuterFunctionFact(node, shared, ref seenStackAllocs, ref seenLocals, ref totalBytes, ref totalElements);
+            foreach (var child in node.ChildOperations)
+                stack.Push((child, nextNested));
+        }
+    }
+
+    private void CollectOuterFunctionFact(
+        IOperation node,
+        FunctionSharedContext shared,
+        ref HashSet<SyntaxNode>? seenStackAllocs,
+        ref HashSet<ILocalSymbol>? seenLocals,
+        ref long totalBytes,
+        ref long totalElements)
+    {
+        switch (node.Kind)
+        {
+            case OperationKind.VariableDeclarationGroup:
                 if (node is IVariableDeclarationGroupOperation { Syntax: LocalDeclarationStatementSyntax decl } group &&
                     plan.TryGetStorageDeclaration(decl, out var storage))
                 {
                     RegisterStoragePlanGroup(group, storage, shared);
                 }
+                break;
+            case OperationKind.VariableDeclarator:
+            case OperationKind.None:
+            case OperationKind.Conversion:
+            case OperationKind.Parenthesized:
                 AccumulateLocalStorage(node, shared, ref seenStackAllocs, ref seenLocals, ref totalBytes, ref totalElements);
-            }
-            foreach (var child in node.ChildOperations)
-                stack.Push((child, nextNested));
+                break;
         }
     }
 
@@ -1024,7 +1065,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             TryGetElementType(allocType, out var elemType) &&
             TryGetTypeLayout(elemType, out var elemSize, out _))
         {
-            seenStackAllocs ??= [];
+            seenStackAllocs ??= new HashSet<SyntaxNode>(SyntaxNodeReferenceComparer.Instance);
             if (seenStackAllocs.Add(node.Syntax))
             {
                 totalElements += length;
@@ -1574,7 +1615,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         }
 
         public Dictionary<SyntaxNode, IOperation?> GetOperationCache() =>
-            operationCache ??= [];
+            operationCache ??= new Dictionary<SyntaxNode, IOperation?>(SyntaxNodeReferenceComparer.Instance);
 
         public Dictionary<ILocalSymbol, bool> GetIntraBlockVaryingCache() =>
             intraBlockVaryingCache ??= new Dictionary<ILocalSymbol, bool>(SymbolEqualityComparer.Default);

@@ -21,7 +21,9 @@ internal sealed class CudaFunctionSource
         bool HasAllRootOperations,
         bool HasUserGoto = false);
 
-    private static readonly Dictionary<SyntaxNode, IOperation> EmptySyntaxOperations = [];
+    private const int InitialOperationCapacity = 32;
+    private static readonly Dictionary<SyntaxNode, IOperation> EmptySyntaxOperations =
+        new(SyntaxNodeReferenceComparer.Instance);
 
     private sealed class CachedOperationData(
         SemanticModel model,
@@ -149,6 +151,14 @@ internal sealed class CudaFunctionSource
 
     private SyntaxNode[] BuildOperationRoots()
     {
+        if (Node is not ConstructorDeclarationSyntax { Initializer: not null } &&
+            InitializedRecord is null)
+        {
+            var singleBody = (SyntaxNode?)Body ?? OperationBodyExpression;
+            SyntaxNode[] singleBuilt = singleBody is null ? [] : [singleBody];
+            return Interlocked.CompareExchange(ref operationRoots, singleBuilt, null) ?? singleBuilt;
+        }
+
         var roots = new List<SyntaxNode>();
         if (Node is ConstructorDeclarationSyntax { Initializer: { } chained })
             roots.Add(chained);
@@ -279,9 +289,9 @@ internal sealed class CudaFunctionSource
         IOperation? rootMemberOperation,
         IReadOnlyList<IOperation>? preboundRoots)
     {
-        var roots = OperationRoots;
+        var roots = operationRoots ?? BuildOperationRoots();
         var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
-        if (roots.Count == 0)
+        if (roots.Length == 0)
             return CreateEmptyOperationData(model, resolvedRootMember);
 
         var bodySyntax = (SyntaxNode?)Body ?? OperationBodyExpression;
@@ -291,7 +301,7 @@ internal sealed class CudaFunctionSource
         var bodySharesAll = false;
         var hasAllRootOperations = true;
 
-        for (var index = 0; index < roots.Count; index++)
+        for (var index = 0; index < roots.Length; index++)
         {
             var rootSyntax = roots[index];
             var rootOperation = ResolveRootOperation(model, rootSyntax, rootMemberOperation, preboundRoots);
@@ -307,7 +317,7 @@ internal sealed class CudaFunctionSource
             {
                 bodyRoot = rootOperation;
                 resolvedRootMember ??= WalkToRootOperation(rootOperation);
-                if (start == 0 && roots.Count == 1)
+                if (start == 0 && roots.Length == 1)
                     bodySharesAll = true;
                 else
                     bodyOps = SliceOperations(state.AllOps, start);
@@ -506,8 +516,8 @@ internal sealed class CudaFunctionSource
     private struct OperationWalkState
     {
         public ImmutableArray<IOperation>.Builder AllOps;
-        public ImmutableArray<IInvocationOperation>.Builder CallSites;
-        public ImmutableArray<IOperation>.Builder LocalDeclarations;
+        public ImmutableArray<IInvocationOperation>.Builder? CallSites;
+        public ImmutableArray<IOperation>.Builder? LocalDeclarations;
         public Dictionary<SyntaxNode, IOperation> SyntaxOperations;
         public Stack<IOperation> Stack;
         public List<IOperation>? Children;
@@ -515,12 +525,22 @@ internal sealed class CudaFunctionSource
 
         public static OperationWalkState Create() => new()
         {
-            AllOps = ImmutableArray.CreateBuilder<IOperation>(),
-            CallSites = ImmutableArray.CreateBuilder<IInvocationOperation>(),
-            LocalDeclarations = ImmutableArray.CreateBuilder<IOperation>(),
-            SyntaxOperations = [],
-            Stack = new()
+            AllOps = ImmutableArray.CreateBuilder<IOperation>(InitialOperationCapacity),
+            SyntaxOperations = new(InitialOperationCapacity, SyntaxNodeReferenceComparer.Instance),
+            Stack = new(InitialOperationCapacity)
         };
+
+        public void AddCallSite(IInvocationOperation invocation)
+        {
+            CallSites ??= ImmutableArray.CreateBuilder<IInvocationOperation>();
+            CallSites.Add(invocation);
+        }
+
+        public void AddLocalDeclaration(IOperation operation)
+        {
+            LocalDeclarations ??= ImmutableArray.CreateBuilder<IOperation>();
+            LocalDeclarations.Add(operation);
+        }
 
         public readonly CachedOperationData Build(
             SemanticModel model,
@@ -547,8 +567,8 @@ internal sealed class CudaFunctionSource
                 allImmutable,
                 bodyRoot,
                 bodyOps,
-                CallSites.ToImmutable(),
-                LocalDeclarations.ToImmutable(),
+                CallSites is not null ? CallSites.ToImmutable() : [],
+                LocalDeclarations is not null ? LocalDeclarations.ToImmutable() : [],
                 SyntaxOperations,
                 features);
         }
@@ -570,15 +590,17 @@ internal sealed class CudaFunctionSource
         ref OperationWalkState state)
     {
         var stack = state.Stack;
+        var allOps = state.AllOps;
+        var syntaxOps = state.SyntaxOperations;
         stack.Push(root);
         while (stack.Count > 0)
         {
             var current = stack.Pop();
-            state.AllOps.Add(current);
+            allOps.Add(current);
             if (!current.IsImplicit)
-                state.SyntaxOperations.TryAdd(current.Syntax, current);
-            ClassifyOperation(current, state.CallSites, state.LocalDeclarations, ref state.Flags);
-            if (current is ILocalFunctionOperation or IAnonymousFunctionOperation)
+                syntaxOps.TryAdd(current.Syntax, current);
+            ClassifyOperation(current, ref state);
+            if (current.Kind is OperationKind.LocalFunction or OperationKind.AnonymousFunction)
                 continue;
 
             PushChildrenReversed(current, stack, ref state.Children);
@@ -606,76 +628,113 @@ internal sealed class CudaFunctionSource
             stack.Push(first);
             return;
         }
+        var third = enumerator.Current;
+        if (!enumerator.MoveNext())
+        {
+            stack.Push(third);
+            stack.Push(second);
+            stack.Push(first);
+            return;
+        }
 
-        children ??= [];
+        children ??= new List<IOperation>(16);
         children.Add(first);
         children.Add(second);
+        children.Add(third);
         do
         {
             children.Add(enumerator.Current);
         }
         while (enumerator.MoveNext());
 
-        for (var index = children.Count - 1; index >= 0; index--)
-            stack.Push(children[index]);
+        var span = CollectionsMarshal.AsSpan(children);
+        for (var index = span.Length - 1; index >= 0; index--)
+            stack.Push(span[index]);
         children.Clear();
     }
 
-    private static void ClassifyOperation(
-        IOperation operation,
-        ImmutableArray<IInvocationOperation>.Builder callSites,
-        ImmutableArray<IOperation>.Builder localDeclarations,
-        ref FeatureFlags flags)
+    private static void ClassifyOperation(IOperation operation, ref OperationWalkState state)
     {
-        switch (operation)
+        switch (operation.Kind)
         {
-            case IInvocationOperation invocation:
-                callSites.Add(invocation);
+            case OperationKind.Invocation:
+                state.AddCallSite((IInvocationOperation)operation);
                 break;
-            case IArrayElementReferenceOperation { Indices: [IRangeOperation] } arrayRange:
+            case OperationKind.ArrayElementReference:
+            case OperationKind.ImplicitIndexerReference:
+                ClassifyRangeAccess(operation, ref state.Flags);
+                break;
+            case OperationKind.Argument:
+                if (IsExpandedParamsArgument(operation))
+                    state.Flags.HasExpandedParams = true;
+                break;
+            case OperationKind.ArrayCreation:
+            case OperationKind.CollectionExpression:
+                state.Flags.HasLocalArrayCreation = true;
+                break;
+            case OperationKind.DelegateCreation:
+            case OperationKind.LocalFunction:
+            case OperationKind.AnonymousFunction:
+                state.Flags.HasClosureOrDelegate = true;
+                break;
+            case OperationKind.Branch:
+                if (operation is IBranchOperation { BranchKind: BranchKind.GoTo, Syntax: GotoStatementSyntax branch } &&
+                    branch.IsKind(SyntaxKind.GotoStatement))
+                {
+                    state.Flags.HasUserGoto = true;
+                }
+                break;
+            case OperationKind.VariableDeclarator:
+            case OperationKind.Labeled:
+            case OperationKind.DeclarationExpression:
+            case OperationKind.DeclarationPattern:
+                state.AddLocalDeclaration(operation);
+                break;
+            case OperationKind.Loop:
+                if (operation is IForEachLoopOperation)
+                    state.AddLocalDeclaration(operation);
+                break;
+            case OperationKind.RecursivePattern:
+            case OperationKind.ListPattern:
+                if (operation is IRecursivePatternOperation { DeclaredSymbol: not null } or
+                    IListPatternOperation { DeclaredSymbol: not null })
+                {
+                    state.AddLocalDeclaration(operation);
+                }
+                break;
+            case OperationKind.None:
+                if (operation.Syntax is StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax)
+                    state.Flags.HasLocalArrayCreation = true;
+                break;
+        }
+    }
+
+    private static bool IsExpandedParamsArgument(IOperation operation) =>
+        operation is IArgumentOperation { ArgumentKind: ArgumentKind.ParamArray or ArgumentKind.ParamCollection } expanded &&
+        expanded.Value is IArrayCreationOperation { Initializer.ElementValues.Length: > 0 } or
+            ICollectionExpressionOperation { Elements.Length: > 0 };
+
+    private static void ClassifyRangeAccess(IOperation operation, ref FeatureFlags flags)
+    {
+        if (operation is IArrayElementReferenceOperation { Indices: [IRangeOperation] } arrayRange)
+        {
+            flags.HasLocalArrayCreation = true;
+            if (arrayRange.ArrayReference.Type is IArrayTypeSymbol { Rank: 1 })
+                flags.HasArrayRanges = true;
+            return;
+        }
+
+        if (operation is IImplicitIndexerReferenceOperation { Argument: IRangeOperation } indexerRange)
+        {
+            if (indexerRange.Instance.Type is IArrayTypeSymbol { Rank: 1 })
+            {
+                flags.HasArrayRanges = true;
                 flags.HasLocalArrayCreation = true;
-                if (arrayRange.ArrayReference.Type is IArrayTypeSymbol { Rank: 1 })
-                    flags.HasArrayRanges = true;
-                break;
-            case IImplicitIndexerReferenceOperation { Argument: IRangeOperation } indexerRange:
-                if (indexerRange.Instance.Type is IArrayTypeSymbol { Rank: 1 })
-                {
-                    flags.HasArrayRanges = true;
-                    flags.HasLocalArrayCreation = true;
-                }
-                else if (indexerRange.Instance.Type is IArrayTypeSymbol)
-                {
-                    flags.HasLocalArrayCreation = true;
-                }
-                break;
-            case IArgumentOperation { ArgumentKind: ArgumentKind.ParamArray or ArgumentKind.ParamCollection } expanded
-                when expanded.Value is IArrayCreationOperation { Initializer.ElementValues.Length: > 0 } or
-                    ICollectionExpressionOperation { Elements.Length: > 0 }:
-                flags.HasExpandedParams = true;
-                break;
-            case IArrayCreationOperation or ICollectionExpressionOperation:
+            }
+            else if (indexerRange.Instance.Type is IArrayTypeSymbol)
+            {
                 flags.HasLocalArrayCreation = true;
-                break;
-            case IDelegateCreationOperation or ILocalFunctionOperation or IAnonymousFunctionOperation:
-                flags.HasClosureOrDelegate = true;
-                break;
-            case IBranchOperation { BranchKind: BranchKind.GoTo, Syntax: GotoStatementSyntax branch }
-                when branch.IsKind(SyntaxKind.GotoStatement):
-                flags.HasUserGoto = true;
-                break;
-            case IVariableDeclaratorOperation or IForEachLoopOperation or ILabeledOperation or
-                IDeclarationExpressionOperation or IDeclarationPatternOperation or
-                IRecursivePatternOperation { DeclaredSymbol: not null } or
-                IListPatternOperation { DeclaredSymbol: not null }:
-                localDeclarations.Add(operation);
-                break;
-            default:
-                if (operation.Kind == OperationKind.None &&
-                    operation.Syntax is StackAllocArrayCreationExpressionSyntax or ImplicitStackAllocArrayCreationExpressionSyntax)
-                {
-                    flags.HasLocalArrayCreation = true;
-                }
-                break;
+            }
         }
     }
     public bool IsLocalFunction { get; }
