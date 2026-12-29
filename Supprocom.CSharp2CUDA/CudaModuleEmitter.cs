@@ -42,6 +42,14 @@ internal sealed class CudaModuleEmitter(
     private readonly Dictionary<CudaFunctionPlan, CudaFunctionSignature> signatures =
         new(ReferenceEqualityComparer.Instance);
 
+    internal static string GetFloatingPointConfigurationGuard() => NormalizedFloatingPointConfigurationGuard;
+
+    internal static string GetIntegerSemantics() => NormalizedIntegerSemantics;
+
+    internal static string GetArrayViewTypes() => NormalizedArrayViewTypes;
+
+    internal static (string Name, string Source)[] GetMathHelpers() => NormalizedMathHelpers;
+
     public CudaModuleEmission Emit()
     {
         var sections = new List<EmittedSection>();
