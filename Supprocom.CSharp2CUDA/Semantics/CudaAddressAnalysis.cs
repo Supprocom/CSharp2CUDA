@@ -1034,7 +1034,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         !binary.IsLifted &&
         !IsNullableType(binary.Type) &&
         (binary.OperatorKind is not (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) ||
-            binary.OperatorMethod is null && binary.Type?.SpecialType == SpecialType.System_Boolean);
+            binary.OperatorMethod is null && binary.Type is { SpecialType: SpecialType.System_Boolean });
 
     private static bool IsNullableType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };

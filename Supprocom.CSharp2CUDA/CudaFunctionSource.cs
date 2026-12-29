@@ -301,9 +301,8 @@ internal sealed class CudaFunctionSource
         var bodySharesAll = false;
         var hasAllRootOperations = true;
 
-        for (var index = 0; index < roots.Length; index++)
+        foreach (var rootSyntax in roots)
         {
-            var rootSyntax = roots[index];
             var rootOperation = ResolveRootOperation(model, rootSyntax, rootMemberOperation, preboundRoots);
             if (rootOperation is null)
             {

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -340,12 +341,11 @@ internal sealed class CudaCompilationAnalysis
         primaryOperation = default;
         extraOperations = null;
 
-        var expressionBody = property switch
-        {
-            PropertyDeclarationSyntax { ExpressionBody: { } propArrow } => propArrow,
-            IndexerDeclarationSyntax { ExpressionBody: { } indexerArrow } => indexerArrow,
-            _ => null
-        };
+        ArrowExpressionClauseSyntax? expressionBody = property is PropertyDeclarationSyntax propDecl
+            ? propDecl.ExpressionBody
+            : property is IndexerDeclarationSyntax indexerDecl
+                ? indexerDecl.ExpressionBody
+                : null;
         if (expressionBody is not null && model.GetOperation(expressionBody) is { } arrowOp)
         {
             var getter = (model.GetDeclaredSymbol(property) as IPropertySymbol)?.GetMethod;
@@ -461,7 +461,7 @@ internal sealed class CudaCompilationAnalysis
 
             if (extraOperations[index] is { } extras)
             {
-                foreach (var extra in extras)
+                foreach (ref readonly var extra in CollectionsMarshal.AsSpan(extras))
                     IndexCollectedOperation(extra, collectedBlocks, collectedRootOps);
             }
         }
