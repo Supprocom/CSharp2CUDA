@@ -106,6 +106,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     private Dictionary<ITypeSymbol, bool>? canHoldPointerOrArrayByRef;
     private Dictionary<IMethodSymbol, bool>? pureScalarCalleeCache;
     private Dictionary<IMethodSymbol, bool>? pureScalarCalleeByRef;
+    private Dictionary<IMethodSymbol, PureScalarCallInfo>? pureScalarCallsByRef;
     private Dictionary<IMethodSymbol, ResolvedCallInfo>? resolvedCallsByRef;
     private Dictionary<IMethodSymbol, ResolvedCallInfo>? resolvedCallsBySymbol;
     private Dictionary<CudaFunctionPlan, FunctionParamInfo>? functionParamInfos;
@@ -1092,15 +1093,16 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             function.IsClosureFunction || function.IsConstructor ||
             function.Syntax.IsRecordConstructor || function.Syntax.InitializedRecord is not null ||
             symbol.ReturnsByRef || symbol.ReturnsByRefReadonly ||
-            CanHoldPointerOrArray(symbol.ReturnType) || HoldsInlineArray(symbol.ReturnType))
+            (!IsPureScalarSpecialType(symbol.ReturnType.SpecialType) &&
+             (CanHoldPointerOrArray(symbol.ReturnType) || HoldsInlineArray(symbol.ReturnType))))
         {
             return false;
         }
         foreach (var parameter in symbol.Parameters)
         {
             if (parameter.RefKind != RefKind.None ||
-                CanHoldPointerOrArray(parameter.Type) ||
-                HoldsInlineArray(parameter.Type) ||
+                (!IsPureScalarSpecialType(parameter.Type.SpecialType) &&
+                 (CanHoldPointerOrArray(parameter.Type) || HoldsInlineArray(parameter.Type))) ||
                 plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName))
             {
                 return false;
@@ -1121,8 +1123,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         while (pending.Count > stackBase)
         {
             var operation = pending.Pop();
-            if (operation.Type is not null &&
-                (CanHoldPointerOrArray(operation.Type) || HoldsInlineArray(operation.Type)))
+            if (operation.Type is { } operationType &&
+                !IsPureScalarSpecialType(operationType.SpecialType) &&
+                (CanHoldPointerOrArray(operationType) || HoldsInlineArray(operationType)))
             {
                 TrimStack(pending, stackBase);
                 return false;
@@ -1274,8 +1277,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             case OperationKind.VariableDeclarator:
                 var declarator = (IVariableDeclaratorOperation)operation;
                 if (declarator.Symbol.RefKind != RefKind.None ||
-                    CanHoldPointerOrArray(declarator.Symbol.Type) ||
-                    HoldsInlineArray(declarator.Symbol.Type))
+                    (!IsPureScalarSpecialType(declarator.Symbol.Type.SpecialType) &&
+                     (CanHoldPointerOrArray(declarator.Symbol.Type) || HoldsInlineArray(declarator.Symbol.Type))))
                 {
                     return false;
                 }
@@ -1414,32 +1417,60 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             if (argument.Parameter is { RefKind: not RefKind.None })
                 return false;
         }
-        var resolved = plan.ResolveMethod(method, function);
+        var callInfo = ResolvePureScalarCallInfo(method, function);
+        if (callInfo.IsDirectlyPure)
+            return true;
+        if (callInfo.IsDisallowedCallKind)
+            return false;
+        if (callInfo.BodyTarget is { } target)
+            return CheckPureScalarCallee(target, visiting, ref hitCycle);
+        return !CanHold(invocation.Type) ||
+            (!moduleHasInlineArrays &&
+             !CanHold(function.Symbol.ReturnType) &&
+             !CanHoldPointerOrArray(invocation.Type));
+    }
+
+    private PureScalarCallInfo ResolvePureScalarCallInfo(IMethodSymbol method, CudaFunctionPlan function)
+    {
+        if (!method.IsGenericMethod && method.ContainingType is { IsGenericType: false })
+        {
+            if (pureScalarCallsByRef is not null && pureScalarCallsByRef.TryGetValue(method, out var cached))
+                return cached;
+            var computed = ComputePureScalarCallInfo(plan.ResolveMethod(method, function));
+            pureScalarCallsByRef ??= new Dictionary<IMethodSymbol, PureScalarCallInfo>(ReferenceEqualityComparer.Instance);
+            pureScalarCallsByRef.Add(method, computed);
+            return computed;
+        }
+        return ComputePureScalarCallInfo(plan.ResolveMethod(method, function));
+    }
+
+    private PureScalarCallInfo ComputePureScalarCallInfo(IMethodSymbol resolved)
+    {
         var call = plan.GetCallPlan(resolved);
         if (call is not null)
         {
             if (call.Kind is CudaCallKind.CompareTo or CudaCallKind.SizeOf)
-                return true;
+                return new(null, false, true);
             if (call.Kind is not (CudaCallKind.PlannedFunction or CudaCallKind.Direct or
                 CudaCallKind.Unroll or CudaCallKind.AnyOrder or
                 CudaCallKind.FunctionsCall or CudaCallKind.FunctionsFloatFtz))
             {
-                return false;
+                return new(null, true, false);
             }
             if (call.Kind == CudaCallKind.FunctionsCall &&
                 (CudaFunctionsMetadata.IsMutatingAtomicTargetCall(call.Name) ||
                  CudaFunctionsMetadata.IsAtomicLoad(call.Name) ||
                  CudaFunctionsMetadata.IsReadOnlyLoad(call.Name)))
             {
-                return false;
+                return new(null, true, false);
             }
         }
-        if (plan.TryGetFunction(resolved, out var target) && !target.IsExternal && !target.HasAsmAttribute)
-            return CheckPureScalarCallee(target, visiting, ref hitCycle);
-        return !CanHold(invocation.Type) ||
-            (!moduleHasInlineArrays &&
-             !CanHold(function.Symbol.ReturnType) &&
-             !CanHoldPointerOrArray(invocation.Type));
+        var target = plan.TryGetFunction(resolved, out var planned) &&
+            !planned.IsExternal &&
+            !planned.HasAsmAttribute
+            ? planned
+            : null;
+        return new(target, false, false);
     }
 
     private bool HasImplicitCall(IOperation operation, SemanticModel model)
@@ -2313,7 +2344,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             binary.OperatorMethod is null && binary.Type is { SpecialType: SpecialType.System_Boolean });
 
     private static bool IsNullableType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
+        type is INamedTypeSymbol
+        {
+            SpecialType: SpecialType.None,
+            IsGenericType: true,
+            OriginalDefinition.SpecialType: SpecialType.System_Nullable_T
+        };
 
     private State SolveStructured(StructuredBodyInfo bodyInfo)
     {
@@ -3590,24 +3626,32 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
     }
 
-    private EntrySet ElementAddress(IOperation operation)
+    private EntrySet ElementAddress(IOperation operation) => operation.Kind switch
     {
-        var whole = operation switch
-        {
-            IArrayElementReferenceOperation element => Evaluate(element.ArrayReference),
-            IImplicitIndexerReferenceOperation indexer => Evaluate(indexer.Instance),
-            _ => Address(((IInlineArrayAccessOperation)operation).Instance)
-        };
-        var skippedFirst = false;
-        foreach (var child in operation.ChildOperations)
-        {
-            if (!skippedFirst)
-            {
-                skippedFirst = true;
-                continue;
-            }
-            Evaluate(child);
-        }
+        OperationKind.ArrayElementReference => ArrayElementAddress((IArrayElementReferenceOperation)operation),
+        OperationKind.ImplicitIndexerReference => ImplicitIndexerAddress((IImplicitIndexerReferenceOperation)operation),
+        _ => InlineArrayElementAddress((IInlineArrayAccessOperation)operation)
+    };
+
+    private EntrySet ArrayElementAddress(IArrayElementReferenceOperation element)
+    {
+        var whole = Evaluate(element.ArrayReference);
+        foreach (var index in element.Indices)
+            Evaluate(index);
+        return Spread(whole);
+    }
+
+    private EntrySet ImplicitIndexerAddress(IImplicitIndexerReferenceOperation indexer)
+    {
+        var whole = Evaluate(indexer.Instance);
+        Evaluate(indexer.Argument);
+        return Spread(whole);
+    }
+
+    private EntrySet InlineArrayElementAddress(IInlineArrayAccessOperation inlineArray)
+    {
+        var whole = Address(inlineArray.Instance);
+        Evaluate(inlineArray.Argument);
         return Spread(whole);
     }
 
@@ -4093,7 +4137,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 var arrayElement = (IArrayElementReferenceOperation)operation;
                 return arrayElement.Indices is [IRangeOperation]
                     ? ElementCopy(arrayElement)
-                    : Load(Address(operation));
+                    : Load(ArrayElementAddress(arrayElement));
             case OperationKind.InstanceReference:
                 return Load(state.Get(InstanceObject(InstanceOwner())));
             case OperationKind.InlineArrayAccess:
@@ -5411,6 +5455,11 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
         public bool IdsStrictlyAscending { get; } = idsStrictlyAscending;
     }
+
+    private readonly record struct PureScalarCallInfo(
+        CudaFunctionPlan? BodyTarget,
+        bool IsDisallowedCallKind,
+        bool IsDirectlyPure);
 
     private readonly record struct ResolvedCallInfo(
         IMethodSymbol Resolved,

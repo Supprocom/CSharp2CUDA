@@ -14,8 +14,6 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 internal static class CudaMarkedMethodTranspiler
 {
-    private const string TranspileAttributeName = "Supprocom.CSharp2CUDA.TranspileToCUDAAttribute";
-
     public static List<MethodDeclarationSyntax> FindMarkedMethods(
         CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
@@ -374,7 +372,9 @@ internal static class CudaMarkedMethodTranspiler
         IReadOnlyList<MethodDeclarationSyntax> markedMethods,
         MarkedContext context)
     {
-        var attribute = context.Compilation.GetTypeByMetadataName(TranspileAttributeName);
+        var attribute = context.CompilationAnalysis is { } analysis
+            ? analysis.Catalog.TranspileToCUDAAttributeType
+            : new CudaSymbolCatalog(context.Compilation).TranspileToCUDAAttributeType;
         if (attribute is null)
             return null;
         string? normalizedPath = null;

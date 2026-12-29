@@ -42,10 +42,18 @@ Security support until December 2031</PackageReleaseNotes>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <DebugType>portable</DebugType>
     <SourceRevisionId Condition="'$(RepositoryCommit)' != ''">$(RepositoryCommit)</SourceRevisionId>
+    <_Crossgen2PackageVersion>10.0.14</_Crossgen2PackageVersion>
+    <_EnableCrossgen2R2R>false</_EnableCrossgen2R2R>
+    <_EnableCrossgen2R2R Condition="'$(Configuration)' == 'Release' and '$(NETCoreSdkPortableRuntimeIdentifier)' == 'linux-x64' and '$(EnableReadyToRunPackage)' != 'false' and '$(DesignTimeBuild)' != 'true'">true</_EnableCrossgen2R2R>
+    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);UseReadyToRunAssemblyForPackage</TargetsForTfmSpecificBuildOutput>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.6.0]" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(NETCoreSdkPortableRuntimeIdentifier)' == 'linux-x64'">
+    <PackageDownload Include="Microsoft.NETCore.App.Crossgen2.linux-x64" Version="[$(_Crossgen2PackageVersion)]" />
   </ItemGroup>
 
   <ItemGroup>
@@ -81,7 +89,96 @@ Security support until December 2031</PackageReleaseNotes>
     </PropertyGroup>
   </Target>
 
+  <Target Name="CompileReadyToRunAssembly"
+          AfterTargets="CoreCompile"
+          DependsOnTargets="ResolvePackageAssets"
+          Condition="'$(_EnableCrossgen2R2R)' == 'true'"
+          Inputs="@(IntermediateAssembly);$(MSBuildProjectFullPath)"
+          Outputs="$(IntermediateOutputPath)r2r/$(TargetFileName)">
+    <PropertyGroup>
+      <_Crossgen2Path>$([MSBuild]::NormalizePath('$(NuGetPackageRoot)', 'microsoft.netcore.app.crossgen2.linux-x64', '$(_Crossgen2PackageVersion)', 'tools/crossgen2'))</_Crossgen2Path>
+      <_Crossgen2RuntimeDir>$([MSBuild]::NormalizeDirectory('$(NetCoreRoot)', 'shared/Microsoft.NETCore.App', '$(BundledNETCoreAppPackageVersion)'))</_Crossgen2RuntimeDir>
+      <_Crossgen2OutputDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'r2r'))</_Crossgen2OutputDir>
+      <_Crossgen2OutputPath>$([MSBuild]::NormalizePath('$(_Crossgen2OutputDir)', '$(TargetFileName)'))</_Crossgen2OutputPath>
+      <_Crossgen2RspPath>$([MSBuild]::NormalizePath('$(_Crossgen2OutputDir)', 'crossgen2.rsp'))</_Crossgen2RspPath>
+      <_Crossgen2InputPath>@(IntermediateAssembly->'%(FullPath)')</_Crossgen2InputPath>
+    </PropertyGroup>
+
+    <Error Condition="!Exists('$(_Crossgen2Path)')"
+           Text="Crossgen2 tool was not found at '$(_Crossgen2Path)'." />
+    <Error Condition="!Exists('$(_Crossgen2RuntimeDir)System.Private.CoreLib.dll')"
+           Text="Shared Microsoft.NETCore.App runtime directory was not found at '$(_Crossgen2RuntimeDir)'." />
+
+    <MakeDir Directories="$(_Crossgen2OutputDir)" />
+
+    <ItemGroup>
+      <_Crossgen2RuntimeRef Include="$(_Crossgen2RuntimeDir)*.dll" />
+      <_Crossgen2PackageRef Include="@(RuntimeCopyLocalItems->'%(FullPath)')"
+                            Condition="'%(RuntimeCopyLocalItems.Extension)' == '.dll'" />
+      <_Crossgen2PackageRefFileName Include="@(_Crossgen2PackageRef->'%(Filename)%(Extension)')" />
+      <_Crossgen2Ref Include="@(_Crossgen2PackageRef)" />
+      <_Crossgen2Ref Include="@(_Crossgen2RuntimeRef->'%(FullPath)')"
+                     Exclude="@(_Crossgen2PackageRefFileName->'$(_Crossgen2RuntimeDir)%(Identity)')" />
+      <_Crossgen2RspLine Include="--optimize-time" />
+      <_Crossgen2RspLine Include="--targetarch:x64" />
+      <_Crossgen2RspLine Include="--targetos:linux" />
+      <_Crossgen2RspLine Include="@(_Crossgen2Ref->'-r:&quot;%(Identity)&quot;')" />
+      <_Crossgen2RspLine Include="--out:&quot;$(_Crossgen2OutputPath)&quot;" />
+      <_Crossgen2RspLine Include="&quot;$(_Crossgen2InputPath)&quot;" />
+    </ItemGroup>
+
+    <WriteLinesToFile File="$(_Crossgen2RspPath)"
+                      Lines="@(_Crossgen2RspLine)"
+                      Overwrite="true" />
+
+    <Exec Command="&quot;$(_Crossgen2Path)&quot; &quot;@$(_Crossgen2RspPath)&quot;" />
+
+    <ItemGroup>
+      <FileWrites Include="$(_Crossgen2OutputPath);$(_Crossgen2RspPath)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CopyReadyToRunAssembly"
+          AfterTargets="CopyFilesToOutputDirectory"
+          DependsOnTargets="CompileReadyToRunAssembly"
+          Condition="'$(_EnableCrossgen2R2R)' == 'true' and '$(CopyBuildOutputToOutputDirectory)' != 'false' and '$(SkipCopyBuildProduct)' != 'true'">
+    <PropertyGroup>
+      <_Crossgen2OutputPath>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'r2r', '$(TargetFileName)'))</_Crossgen2OutputPath>
+      <_Crossgen2RspPath>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'r2r', 'crossgen2.rsp'))</_Crossgen2RspPath>
+    </PropertyGroup>
+
+    <Copy SourceFiles="$(_Crossgen2OutputPath)"
+          DestinationFiles="$(TargetPath)"
+          SkipUnchangedFiles="true"
+          OverwriteReadOnlyFiles="$(OverwriteReadOnlyFiles)"
+          Retries="$(CopyRetryCount)"
+          RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)" />
+
+    <ItemGroup>
+      <FileWrites Include="$(_Crossgen2OutputPath);$(_Crossgen2RspPath)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="UseReadyToRunAssemblyForPackage"
+          DependsOnTargets="BuiltProjectOutputGroup;CopyReadyToRunAssembly"
+          Condition="'$(_EnableCrossgen2R2R)' == 'true' and Exists('$(TargetPath)')">
+    <ItemGroup>
+      <BuiltProjectOutputGroupOutput Remove="@(BuiltProjectOutputGroupOutput)"
+                                     Condition="'%(BuiltProjectOutputGroupOutput.IsKeyOutput)' == 'true'" />
+      <BuiltProjectOutputGroupOutput Include="$(TargetPath)">
+        <IsKeyOutput>true</IsKeyOutput>
+        <FinalOutputPath>$(TargetPath)</FinalOutputPath>
+        <TargetPath>$(TargetFileName)</TargetPath>
+        <OriginalItemSpec>$(TargetPath)</OriginalItemSpec>
+      </BuiltProjectOutputGroupOutput>
+    </ItemGroup>
+  </Target>
+
   <Target Name="BuildPackageTools" BeforeTargets="_GetPackageFiles">
+    <PropertyGroup>
+      <_CudaPackageToolsCoreAssembly Condition="'$(_EnableCrossgen2R2R)' == 'true' and Exists('$(IntermediateOutputPath)$(TargetFileName)')">$(IntermediateOutputPath)$(TargetFileName)</_CudaPackageToolsCoreAssembly>
+      <_CudaPackageToolsCoreAssembly Condition="'$(_CudaPackageToolsCoreAssembly)' == ''">$(TargetPath)</_CudaPackageToolsCoreAssembly>
+    </PropertyGroup>
     <MSBuild Projects="..\Supprocom.CSharp2CUDA.Build\Supprocom.CSharp2CUDA.Build.csproj"
              Targets="Build"
              BuildInParallel="false"
@@ -107,7 +204,7 @@ Security support until December 2031</PackageReleaseNotes>
       <None Include="@(_CudaBuildPdb)"
             Pack="true"
             PackagePath="build\task\Supprocom.CSharp2CUDA.Build.pdb" />
-      <None Include="$(TargetPath)"
+      <None Include="$(_CudaPackageToolsCoreAssembly)"
             Pack="true"
             PackagePath="build\task\Supprocom.CSharp2CUDA.dll" />
       <None Include="@(_CudaBuildCodeAnalysis)"
@@ -116,7 +213,7 @@ Security support until December 2031</PackageReleaseNotes>
       <None Include="@(_CudaBuildCodeAnalysisCSharp)"
             Pack="true"
             PackagePath="build\task\Microsoft.CodeAnalysis.CSharp.dll" />
-      <None Include="$(TargetPath)"
+      <None Include="$(_CudaPackageToolsCoreAssembly)"
             Pack="true"
             PackagePath="build\compiler\Supprocom.CSharp2CUDA.dll" />
       <None Include="@(_CudaCompilerAssembly)"

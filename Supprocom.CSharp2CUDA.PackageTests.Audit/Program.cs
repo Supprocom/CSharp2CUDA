@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -143,10 +144,13 @@ var compilerCoreBytes = ReadEntry(RequireEntry(
     nupkg,
     "build/compiler/Supprocom.CSharp2CUDA.dll"));
 Require(
-    libraryBytes.AsSpan().SequenceEqual(taskCoreBytes),
+    taskCoreBytes.AsSpan().SequenceEqual(compilerCoreBytes),
+    "The compiler has a different core assembly from the build task.");
+Require(
+    AreMatchingCoreAssemblies(libraryBytes, taskCoreBytes, expectedCommit),
     "The build task has a different core assembly.");
 Require(
-    libraryBytes.AsSpan().SequenceEqual(compilerCoreBytes),
+    AreMatchingCoreAssemblies(libraryBytes, compilerCoreBytes, expectedCommit),
     "The compiler has a different core assembly.");
 
 var taskPdbBytes = ReadEntry(RequireEntry(
@@ -320,6 +324,181 @@ static void CompareEntry(ZipArchive archive, string entryName, string sourcePath
         ReadEntry(RequireEntry(archive, entryName)).AsSpan()
             .SequenceEqual(File.ReadAllBytes(sourcePath)),
         $"Package entry '{entryName}' differs from its source file.");
+}
+
+static bool AreMatchingCoreAssemblies(
+    byte[] libraryBytes,
+    byte[] companionBytes,
+    string expectedCommit)
+{
+    if (libraryBytes.AsSpan().SequenceEqual(companionBytes))
+    {
+        return true;
+    }
+
+    using var libraryStream = new MemoryStream(libraryBytes, writable: false);
+    using var companionStream = new MemoryStream(companionBytes, writable: false);
+    using var libraryPe = new PEReader(libraryStream, PEStreamOptions.LeaveOpen);
+    using var companionPe = new PEReader(companionStream, PEStreamOptions.LeaveOpen);
+    var libraryCorHeader = libraryPe.PEHeaders.CorHeader;
+    var companionCorHeader = companionPe.PEHeaders.CorHeader;
+    if (libraryCorHeader is null ||
+        companionCorHeader is null ||
+        !libraryPe.HasMetadata ||
+        !companionPe.HasMetadata ||
+        libraryCorHeader.ManagedNativeHeaderDirectory.Size <= 0 ||
+        companionCorHeader.ManagedNativeHeaderDirectory.Size != 0)
+    {
+        return false;
+    }
+
+    var libraryReader = libraryPe.GetMetadataReader();
+    var companionReader = companionPe.GetMetadataReader();
+    return HaveMatchingAssemblyMetadata(libraryReader, companionReader, expectedCommit);
+}
+
+static bool HaveMatchingAssemblyMetadata(
+    MetadataReader libraryReader,
+    MetadataReader companionReader,
+    string expectedCommit)
+{
+    if (!libraryReader.IsAssembly ||
+        !companionReader.IsAssembly ||
+        !HaveMatchingAssemblyIdentity(libraryReader, companionReader))
+    {
+        return false;
+    }
+
+    if (libraryReader.TypeDefinitions.Count != companionReader.TypeDefinitions.Count ||
+        libraryReader.MethodDefinitions.Count != companionReader.MethodDefinitions.Count ||
+        libraryReader.FieldDefinitions.Count != companionReader.FieldDefinitions.Count)
+    {
+        return false;
+    }
+
+    var libraryCommit = ReadAssemblyMetadataValue(libraryReader, "RepositoryCommit");
+    var companionCommit = ReadAssemblyMetadataValue(companionReader, "RepositoryCommit");
+    if (!string.Equals(libraryCommit, expectedCommit, StringComparison.Ordinal) ||
+        !string.Equals(companionCommit, expectedCommit, StringComparison.Ordinal))
+    {
+        return false;
+    }
+
+    var libraryVersion = ReadAssemblyInformationalVersion(libraryReader);
+    var companionVersion = ReadAssemblyInformationalVersion(companionReader);
+    return libraryVersion is not null &&
+        string.Equals(libraryVersion, companionVersion, StringComparison.Ordinal);
+}
+
+static bool HaveMatchingAssemblyIdentity(
+    MetadataReader libraryReader,
+    MetadataReader companionReader)
+{
+    if (libraryReader.GetGuid(libraryReader.GetModuleDefinition().Mvid) !=
+        companionReader.GetGuid(companionReader.GetModuleDefinition().Mvid))
+    {
+        return false;
+    }
+
+    var libraryAssembly = libraryReader.GetAssemblyDefinition();
+    var companionAssembly = companionReader.GetAssemblyDefinition();
+    return string.Equals(
+            libraryReader.GetString(libraryAssembly.Name),
+            companionReader.GetString(companionAssembly.Name),
+            StringComparison.Ordinal) &&
+        libraryAssembly.Version == companionAssembly.Version &&
+        string.Equals(
+            libraryReader.GetString(libraryAssembly.Culture),
+            companionReader.GetString(companionAssembly.Culture),
+            StringComparison.Ordinal) &&
+        libraryReader.GetBlobBytes(libraryAssembly.PublicKey).AsSpan()
+            .SequenceEqual(companionReader.GetBlobBytes(companionAssembly.PublicKey));
+}
+
+static string? ReadAssemblyMetadataValue(MetadataReader reader, string key)
+{
+    foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
+    {
+        var attribute = reader.GetCustomAttribute(handle);
+        if (!IsSystemReflectionAttribute(reader, attribute.Constructor, "AssemblyMetadataAttribute"))
+        {
+            continue;
+        }
+
+        var blobReader = reader.GetBlobReader(attribute.Value);
+        if (blobReader.Length < 2 || blobReader.ReadUInt16() != 0x0001)
+        {
+            continue;
+        }
+
+        var attributeKey = blobReader.ReadSerializedString();
+        var attributeValue = blobReader.ReadSerializedString();
+        if (string.Equals(attributeKey, key, StringComparison.Ordinal))
+        {
+            return attributeValue;
+        }
+    }
+
+    return null;
+}
+
+static string? ReadAssemblyInformationalVersion(MetadataReader reader)
+{
+    foreach (var handle in reader.GetAssemblyDefinition().GetCustomAttributes())
+    {
+        var attribute = reader.GetCustomAttribute(handle);
+        if (!IsSystemReflectionAttribute(reader, attribute.Constructor, "AssemblyInformationalVersionAttribute"))
+        {
+            continue;
+        }
+
+        var blobReader = reader.GetBlobReader(attribute.Value);
+        if (blobReader.Length < 2 || blobReader.ReadUInt16() != 0x0001)
+        {
+            continue;
+        }
+
+        return blobReader.ReadSerializedString();
+    }
+
+    return null;
+}
+
+static bool IsSystemReflectionAttribute(
+    MetadataReader reader,
+    EntityHandle constructor,
+    string expectedName)
+{
+    const string SystemReflectionNamespace = "System.Reflection";
+    if (constructor.Kind == HandleKind.MemberReference)
+    {
+        var memberRef = reader.GetMemberReference((MemberReferenceHandle)constructor);
+        if (memberRef.Parent.Kind == HandleKind.TypeReference)
+        {
+            var typeRef = reader.GetTypeReference((TypeReferenceHandle)memberRef.Parent);
+            return string.Equals(reader.GetString(typeRef.Namespace), SystemReflectionNamespace, StringComparison.Ordinal) &&
+                string.Equals(reader.GetString(typeRef.Name), expectedName, StringComparison.Ordinal);
+        }
+
+        if (memberRef.Parent.Kind == HandleKind.TypeDefinition)
+        {
+            var typeDef = reader.GetTypeDefinition((TypeDefinitionHandle)memberRef.Parent);
+            return string.Equals(reader.GetString(typeDef.Namespace), SystemReflectionNamespace, StringComparison.Ordinal) &&
+                string.Equals(reader.GetString(typeDef.Name), expectedName, StringComparison.Ordinal);
+        }
+
+        return false;
+    }
+
+    if (constructor.Kind == HandleKind.MethodDefinition)
+    {
+        var methodDef = reader.GetMethodDefinition((MethodDefinitionHandle)constructor);
+        var typeDef = reader.GetTypeDefinition(methodDef.GetDeclaringType());
+        return string.Equals(reader.GetString(typeDef.Namespace), SystemReflectionNamespace, StringComparison.Ordinal) &&
+            string.Equals(reader.GetString(typeDef.Name), expectedName, StringComparison.Ordinal);
+    }
+
+    return false;
 }
 
 static void ValidatePdb(byte[] bytes, string sourceSuffix, string expectedCommit)

@@ -14,7 +14,7 @@ internal sealed class CudaSymbolCatalog
         ".NET has no C# source for it, and CUDA's function differs from it in the last digits";
 
     private const int CoreTypeSlotCount = 23;
-    private const int PackageTypeSlotCount = 20;
+    private const int PackageTypeSlotCount = 21;
     private const int RuntimeMethodBucketCount = 6;
     private const int RefusedMethodBucketCount = 4;
     private const int RuntimeFieldBucketCount = 13;
@@ -48,6 +48,9 @@ internal sealed class CudaSymbolCatalog
     }
 
     public INamedTypeSymbol? CudaType => ResolvePackageType(PackageTypeSlot.Cuda);
+
+    public INamedTypeSymbol? TranspileToCUDAAttributeType =>
+        ResolvePackageType(PackageTypeSlot.TranspileToCUDAAttribute);
 
     public INamedTypeSymbol? SpanType => ResolveCoreType(CoreTypeSlot.Span);
 
@@ -302,7 +305,10 @@ internal sealed class CudaSymbolCatalog
         var sourceHasPackageTypes = HasDirectTypeMembers(sourceAssembly.GlobalNamespace, "Supprocom", "CSharp2CUDA");
         var packageAssembly = FindReferencedAssembly(compilation, PackageAssemblyName);
         if (packageAssembly is null && sourceHasPackageTypes)
-            packageAssembly = sourceAssembly.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName)?.ContainingAssembly;
+        {
+            packageAssembly = (sourceAssembly.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName) ??
+                sourceAssembly.GetTypeByMetadataName(CudaTranspiler.TranspileAttributeName))?.ContainingAssembly;
+        }
         packageAssembly ??= compilation.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName)?.ContainingAssembly;
         var sharedPackage = packageAssembly is not null &&
             !sourceHasPackageTypes &&
@@ -401,7 +407,7 @@ internal sealed class CudaSymbolCatalog
             type = compilation.Assembly.GetTypeByMetadataName(metadataName);
         if (context.SharedCore is null)
             type ??= context.CoreLib?.GetTypeByMetadataName(metadataName);
-        if (slot == CoreTypeSlot.MemoryExtensions)
+        if (slot is CoreTypeSlot.MemoryExtensions or CoreTypeSlot.Span or CoreTypeSlot.ReadOnlySpan)
             type ??= GetMemoryAssembly()?.GetTypeByMetadataName(metadataName);
         type ??= compilation.GetTypeByMetadataName(metadataName);
         return type;
@@ -472,6 +478,26 @@ internal sealed class CudaSymbolCatalog
 
     private static IAssemblySymbol? FindReferencedAssembly(CSharpCompilation compilation, string assemblyName)
     {
+        var assemblyNameSpan = assemblyName.AsSpan();
+        foreach (var reference in compilation.ExternalReferences)
+        {
+            if (reference is PortableExecutableReference { FilePath: { Length: > 0 } filePath } &&
+                Path.GetFileNameWithoutExtension(filePath.AsSpan()).Equals(
+                    assemblyNameSpan,
+                    StringComparison.OrdinalIgnoreCase) &&
+                compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol matched &&
+                string.Equals(matched.Identity.Name, assemblyName, StringComparison.Ordinal))
+            {
+                return matched;
+            }
+            if (reference is CompilationReference { Compilation.AssemblyName: { } refAssemblyName } &&
+                string.Equals(refAssemblyName, assemblyName, StringComparison.Ordinal) &&
+                compilation.GetAssemblyOrModuleSymbol(reference) is IAssemblySymbol compilationMatched &&
+                string.Equals(compilationMatched.Identity.Name, assemblyName, StringComparison.Ordinal))
+            {
+                return compilationMatched;
+            }
+        }
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             if (string.Equals(assembly.Identity.Name, assemblyName, StringComparison.Ordinal))
@@ -524,6 +550,7 @@ internal sealed class CudaSymbolCatalog
             CudaEmissionPlan.MmaThroughputAttributeName => (PackageTypeSlot.MmaThroughputAttribute, "CudaMmaThroughputAttribute"),
             CudaEmissionPlan.AsmAttributeName => (PackageTypeSlot.AsmAttribute, "CudaAsmAttribute"),
             CudaEmissionPlan.AsmOperandAttributeName => (PackageTypeSlot.AsmOperandAttribute, "CudaAsmOperandAttribute"),
+            CudaTranspiler.TranspileAttributeName => (PackageTypeSlot.TranspileToCUDAAttribute, "TranspileToCUDAAttribute"),
             _ => null
         };
 
@@ -609,7 +636,8 @@ internal sealed class CudaSymbolCatalog
         PackageTypeSlot.NvAbiAttribute => CudaEmissionPlan.NvAbiAttributeName,
         PackageTypeSlot.MmaThroughputAttribute => CudaEmissionPlan.MmaThroughputAttributeName,
         PackageTypeSlot.AsmAttribute => CudaEmissionPlan.AsmAttributeName,
-        _ => CudaEmissionPlan.AsmOperandAttributeName
+        PackageTypeSlot.AsmOperandAttribute => CudaEmissionPlan.AsmOperandAttributeName,
+        _ => CudaTranspiler.TranspileAttributeName
     };
 
     private static bool TryMapRuntimeMethod(RuntimeMethodBucket bucket, IMethodSymbol method, out string name)
@@ -1559,7 +1587,8 @@ internal sealed class CudaSymbolCatalog
         NvAbiAttribute = 16,
         MmaThroughputAttribute = 17,
         AsmAttribute = 18,
-        AsmOperandAttribute = 19
+        AsmOperandAttribute = 19,
+        TranspileToCUDAAttribute = 20
     }
 
     private enum RuntimeMethodBucket

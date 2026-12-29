@@ -10,8 +10,8 @@ namespace Supprocom.CSharp2CUDA.Compilation;
 
 internal sealed class CudaCompilationAnalysis
 {
-    private const int MinChunkedTreeLength = 20_000;
-    private const int FourChunkTreeLength = 45_000;
+    private const int MinChunkedTreeLength = 60_000;
+    private const int FourChunkTreeLength = 60_000;
     private const int SubstantiveTreeLength = 10_000;
     private const int MaxSubstantiveTreesForChunking = 3;
 
@@ -26,6 +26,7 @@ internal sealed class CudaCompilationAnalysis
     private readonly SyntaxTree? singleTree;
     private readonly SemanticModel? singleModel;
     private readonly Dictionary<SyntaxTree, SemanticModel>? semanticModels;
+    private CudaSymbolCatalog? catalog;
 
     private CudaCompilationAnalysis(
         CSharpCompilation compilation,
@@ -50,6 +51,8 @@ internal sealed class CudaCompilationAnalysis
     }
 
     public CSharpCompilation Compilation => compilation;
+
+    public CudaSymbolCatalog Catalog => Volatile.Read(ref catalog) ?? InitializeCatalog();
 
     public ImmutableArray<Diagnostic> VisibleCompilerDiagnostics { get; }
 
@@ -141,6 +144,12 @@ internal sealed class CudaCompilationAnalysis
         if (semanticModels is not null && semanticModels.TryGetValue(tree, out var model))
             return model;
         return compilation.GetSemanticModel(tree, ignoreAccessibility: false);
+    }
+
+    private CudaSymbolCatalog InitializeCatalog()
+    {
+        var created = new CudaSymbolCatalog(compilation);
+        return Interlocked.CompareExchange(ref catalog, created, null) ?? created;
     }
 
     private static bool TryGetChunkedVisibleCompilerDiagnostics(
@@ -511,7 +520,7 @@ internal sealed class CudaCompilationAnalysis
         {
             var model = compilation.GetSemanticModel(tree, ignoreAccessibility: false);
             var targetChunks = totalLength >= FourChunkTreeLength
-                ? Math.Min(Math.Max(2, Environment.ProcessorCount), spans.Count)
+                ? Math.Min(Math.Max(4, Environment.ProcessorCount * 2), spans.Count)
                 : totalLength >= MinChunkedTreeLength
                     ? Math.Min(2, spans.Count)
                     : 1;

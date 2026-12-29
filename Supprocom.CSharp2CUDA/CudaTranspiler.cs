@@ -86,7 +86,7 @@ public static class CudaTranspiler
     private static readonly Lazy<DefaultCompilationBundle> FullBundle =
         new(CreateFullBundle, LazyThreadSafetyMode.ExecutionAndPublication);
 
-    private const string TranspileAttributeName =
+    internal const string TranspileAttributeName =
         "Supprocom.CSharp2CUDA.TranspileToCUDAAttribute";
 
     public static CudaTranspilationResult TranspileFiles(
@@ -604,7 +604,7 @@ public static class CudaTranspiler
         CudaCompilationAnalysis analysis,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
+        var attribute = analysis.Catalog.TranspileToCUDAAttributeType;
         var markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
             compilation,
             attribute,
@@ -784,7 +784,7 @@ public static class CudaTranspiler
 
     internal static bool HasAttributedTranslationUnit(CSharpCompilation compilation)
     {
-        var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
+        var attribute = new CudaSymbolCatalog(compilation).TranspileToCUDAAttributeType;
         if (attribute is null)
             return false;
 
@@ -1056,8 +1056,11 @@ public static class CudaTranspiler
             return null;
         foreach (var item in symbol.GetAttributes())
         {
-            if (SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute))
+            if (ReferenceEquals(item.AttributeClass, attribute) ||
+                SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute))
+            {
                 return item;
+            }
         }
         return null;
     }

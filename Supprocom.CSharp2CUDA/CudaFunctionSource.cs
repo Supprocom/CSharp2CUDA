@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis.Operations;
 using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.Emission;
 using Supprocom.CSharp2CUDA.Semantics;
+using RoslynCompilation = Microsoft.CodeAnalysis.Compilation;
 
 namespace Supprocom.CSharp2CUDA;
 
@@ -78,7 +79,7 @@ internal sealed class CudaFunctionSource
     }
 
     private sealed class CachedOperationData(
-        SemanticModel model,
+        RoslynCompilation compilation,
         IOperation? rootMemberOperation,
         bool registerRootMemberSyntax,
         ImmutableArray<IOperation> allOperations,
@@ -91,7 +92,7 @@ internal sealed class CudaFunctionSource
     {
         private Dictionary<SyntaxNode, IOperation>? syntaxOperations;
 
-        public SemanticModel Model { get; } = model;
+        public RoslynCompilation Compilation { get; } = compilation;
         public IOperation? RootMemberOperation { get; } = rootMemberOperation;
         public ImmutableArray<IOperation> AllOperations { get; } = allOperations;
         public IOperation? BodyRoot { get; } = bodyRoot;
@@ -353,14 +354,18 @@ internal sealed class CudaFunctionSource
     public ImmutableArray<ITypeSymbol> GetNonPrimitiveTypes(SemanticModel model) =>
         GetOperationData(model).NonPrimitiveTypes;
 
+    public bool IsWarmedFor(RoslynCompilation compilation) =>
+        operationCache is { } cached && ReferenceEquals(cached.Compilation, compilation);
+
     public void AttachPreboundOperations(
         SemanticModel model,
         IOperation? rootMemberOperation,
         ImmutableArray<IOperation> preboundRoots)
     {
+        var compilation = model.Compilation;
         var existing = operationCache;
         if (existing is not null &&
-            ReferenceEquals(existing.Model, model) &&
+            ReferenceEquals(existing.Compilation, compilation) &&
             (existing.RootMemberOperation is not null || rootMemberOperation is null))
         {
             return;
@@ -369,7 +374,7 @@ internal sealed class CudaFunctionSource
         lock (cacheLock)
         {
             if (operationCache is { } cached &&
-                ReferenceEquals(cached.Model, model) &&
+                ReferenceEquals(cached.Compilation, compilation) &&
                 (cached.RootMemberOperation is not null || rootMemberOperation is null))
             {
                 return;
@@ -383,7 +388,7 @@ internal sealed class CudaFunctionSource
     {
         var cached = operationCache;
         if (cached is not null &&
-            ReferenceEquals(cached.Model, model) &&
+            ReferenceEquals(cached.Compilation, model.Compilation) &&
             cached.RootMemberOperation is { } rootMember)
         {
             return rootMember;
@@ -421,7 +426,7 @@ internal sealed class CudaFunctionSource
     private CachedOperationData GetOperationData(SemanticModel model)
     {
         var cached = operationCache;
-        if (cached is not null && ReferenceEquals(cached.Model, model))
+        if (cached is not null && ReferenceEquals(cached.Compilation, model.Compilation))
             return cached;
         return BuildOperationData(model);
     }
@@ -430,7 +435,7 @@ internal sealed class CudaFunctionSource
     {
         lock (cacheLock)
         {
-            if (operationCache is { } existing && ReferenceEquals(existing.Model, model))
+            if (operationCache is { } existing && ReferenceEquals(existing.Compilation, model.Compilation))
                 return existing;
 
             var data = CollectOperationData(model, rootMemberOperation: null, preboundRoots: default);
@@ -458,11 +463,11 @@ internal sealed class CudaFunctionSource
     }
 
     private static CachedOperationData CreateEmptyOperationData(
-        SemanticModel model,
+        RoslynCompilation compilation,
         IOperation? rootMemberOperation,
         bool registerRootMemberSyntax = false) =>
         new(
-            model,
+            compilation,
             rootMemberOperation,
             registerRootMemberSyntax,
             [],
@@ -491,12 +496,8 @@ internal sealed class CudaFunctionSource
     {
         var roots = operationRoots ?? BuildOperationRoots();
         if (roots.Length == 0)
-            return CreateEmptyOperationData(model, WalkToRootOperation(rootMemberOperation));
+            return CreateEmptyOperationData(model.Compilation, WalkToRootOperation(rootMemberOperation));
 
-        if (rootMemberOperation is null && preboundRoots.IsDefaultOrEmpty)
-            rootMemberOperation = TryResolveMemberRootOperation(model);
-
-        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
         if (roots.Length == 1 &&
             Node is not (ConstructorDeclarationSyntax or RecordDeclarationSyntax))
         {
@@ -504,10 +505,13 @@ internal sealed class CudaFunctionSource
                 model,
                 roots[0],
                 rootMemberOperation,
-                resolvedRootMember,
                 preboundRoots);
         }
 
+        if (rootMemberOperation is null && preboundRoots.IsDefaultOrEmpty)
+            rootMemberOperation = TryResolveMemberRootOperation(model);
+
+        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
         return CollectMultiRootOperationData(
             model,
             roots,
@@ -532,16 +536,27 @@ internal sealed class CudaFunctionSource
         SemanticModel model,
         SyntaxNode bodySyntax,
         IOperation? rootMemberOperation,
-        IOperation? resolvedRootMember,
         ImmutableArray<IOperation> preboundRoots)
     {
+        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
         var rootOperation = ResolveRootOperation(model, bodySyntax, rootMemberOperation, preboundRoots);
         if (rootOperation is null)
         {
-            return CreateEmptyOperationData(
-                model,
-                resolvedRootMember,
-                resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember));
+            if (rootMemberOperation is null && preboundRoots.IsDefaultOrEmpty)
+            {
+                rootMemberOperation = TryResolveMemberRootOperation(model);
+                resolvedRootMember = WalkToRootOperation(rootMemberOperation);
+                if (rootMemberOperation is not null)
+                    rootOperation = TryMatchFromMemberRoot(bodySyntax, rootMemberOperation);
+            }
+
+            if (rootOperation is null)
+            {
+                return CreateEmptyOperationData(
+                    model.Compilation,
+                    resolvedRootMember,
+                    resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember));
+            }
         }
 
         var estimatedCapacity = EstimateOperationCapacity(bodySyntax.Span.Length);
@@ -552,7 +567,7 @@ internal sealed class CudaFunctionSource
             WalkOperationsIterative(rootOperation, ref state);
             resolvedRootMember ??= WalkToRootOperation(rootOperation);
             return state.Build(
-                model,
+                model.Compilation,
                 resolvedRootMember,
                 resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember),
                 rootOperation,
@@ -611,7 +626,7 @@ internal sealed class CudaFunctionSource
             }
 
             var registerRootMember = resolvedRootMember is not null && ShouldRegisterRootMemberSyntax(resolvedRootMember);
-            return state.Build(model, resolvedRootMember, registerRootMember, bodyRoot, bodyOps, bodySharesAll, hasAllRootOperations);
+            return state.Build(model.Compilation, resolvedRootMember, registerRootMember, bodyRoot, bodyOps, bodySharesAll, hasAllRootOperations);
         }
         finally
         {
@@ -896,7 +911,7 @@ internal sealed class CudaFunctionSource
         }
 
         public readonly CachedOperationData Build(
-            SemanticModel model,
+            RoslynCompilation compilation,
             IOperation? rootMemberOperation,
             bool registerRootMemberSyntax,
             IOperation? bodyRoot,
@@ -916,7 +931,7 @@ internal sealed class CudaFunctionSource
                 hasAllRootOperations,
                 Flags.HasUserGoto);
             return new CachedOperationData(
-                model,
+                compilation,
                 rootMemberOperation,
                 registerRootMemberSyntax,
                 allImmutable,
