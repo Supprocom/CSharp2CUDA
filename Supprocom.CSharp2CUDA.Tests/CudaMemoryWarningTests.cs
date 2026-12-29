@@ -510,6 +510,14 @@ public sealed class CudaMemoryWarningTests
         AssertNoMemoryWarnings(CudaTestCompiler.Transpile(GlobalKernel(body)));
     }
 
+    [Fact]
+    public void CS2CUDA058WarnsOnBitmaskedThreadIdxEqualityGuard()
+    {
+        var result = CudaTestCompiler.Transpile(
+            GlobalKernel("if (((int)threadIdx.x & 1) == 0) result[0] = 1;"));
+        _ = AssertSingleWarning(result, "CS2CUDA058");
+    }
+
     private static string GlobalKernel(string body, bool skipLocalsInit = false)
     {
         var attribute = skipLocalsInit

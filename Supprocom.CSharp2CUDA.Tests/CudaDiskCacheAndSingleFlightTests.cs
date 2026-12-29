@@ -118,7 +118,7 @@ public sealed class CudaDiskCacheAndSingleFlightTests : IDisposable
     }
 
     [Fact]
-    public void PreRoslynFastPathDiskHitMatchesColdMissByteForByte()
+    public void PreRoslynDiskCacheHitMatchesColdMissByteForByte()
     {
         var sourceFile = WriteSourceFile("src", "Workload.cs", MultiKernelSource);
         var diskDir = CreateSubDirectory("disk");
@@ -151,7 +151,7 @@ public sealed class CudaDiskCacheAndSingleFlightTests : IDisposable
     }
 
     [Fact]
-    public void PreRoslynFastPathDiskHitReattachesWarningLocations()
+    public void PreRoslynDiskCacheHitReattachesWarningLocations()
     {
         var sourceFile = WriteSourceFile("warn-src", "RaceKernel.cs", WarningKernelSource);
         var diskDir = CreateSubDirectory("warn-disk");

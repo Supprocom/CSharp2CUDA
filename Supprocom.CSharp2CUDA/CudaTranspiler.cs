@@ -5,7 +5,6 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
-using Supprocom.CSharp2CUDA.FastPath;
 
 namespace Supprocom.CSharp2CUDA;
 
@@ -74,8 +73,6 @@ public static class CudaTranspiler
         new(ComputeDefaultReferencePaths, LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<HashSet<string>> DefaultReferencePathSet =
         new(CreateDefaultReferencePathSet, LazyThreadSafetyMode.ExecutionAndPublication);
-    private static readonly Lazy<bool> DefaultReferencesIncludeFunctions =
-        new(ComputeDefaultReferencesIncludeFunctions, LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<byte[]?> DefaultReferenceKeyBytes =
         new(ComputeDefaultReferenceKeyBytes, LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<DefaultCompilationBundle> MinimalBundle =
@@ -166,21 +163,6 @@ public static class CudaTranspiler
         ImmutableArray<string> extraReferencePaths,
         CudaTranspilationOptions options)
     {
-        if (options.Specializations.Count == 0 &&
-            FastPathTranspiler.TryInspectExtraReferencePaths(
-                extraReferencePaths,
-                DefaultReferencesIncludeFunctions.Value,
-                out var hasFunctionsReference,
-                out var externalPublicNamespaces) &&
-            FastPathTranspiler.TryTranspileSources(
-                sources,
-                options,
-                hasFunctionsReference,
-                externalPublicNamespaces) is { } fastResult)
-        {
-            return (fastResult, ImmutableArray<SyntaxTree>.Empty);
-        }
-
         var trees = ParseCachedSourceInputs(sources, parseOptions);
         var minimalCompilation = CreateCompilationFromBundle(
             MinimalBundle.Value,
@@ -190,7 +172,6 @@ public static class CudaTranspiler
             minimalCompilation,
             options,
             precomputedCompilerDiagnostics: null,
-            allowFastPath: false,
             out var hasMissingReferenceError);
         if (hasMissingReferenceError)
         {
@@ -202,7 +183,6 @@ public static class CudaTranspiler
                 fullCompilation,
                 options,
                 precomputedCompilerDiagnostics: null,
-                allowFastPath: false,
                 out _);
         }
         return (result, trees);
@@ -334,28 +314,12 @@ public static class CudaTranspiler
         ImmutableArray<Diagnostic>? compilerDiagnostics = null;
         if (compilation.Options.SyntaxTreeOptionsProvider is not null)
         {
-            if (options.Specializations.Count == 0 &&
-                !compilation.Options.CheckOverflow &&
-                FastPathTranspiler.TryTranspileCompilation(compilation, options) is { } fastResult)
-            {
-                return ReturnWithOptionalCache(compilation, options, fastResult);
-            }
-
             var visibleDiagnostics = GetAllVisibleCompilerDiagnostics(compilation);
             if (!visibleDiagnostics.IsEmpty)
                 return TranspileUncached(compilation, options, visibleDiagnostics);
             compilerDiagnostics = visibleDiagnostics;
         }
 
-        return ReturnWithOptionalCache(compilation, options, precomputedResult: null, compilerDiagnostics);
-    }
-
-    private static CudaTranspilationResult ReturnWithOptionalCache(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        CudaTranspilationResult? precomputedResult,
-        ImmutableArray<Diagnostic>? compilerDiagnostics = null)
-    {
         var cache = options.Cache ?? CudaTranspilationCache.Default;
         var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
         if (cacheEnabled &&
@@ -364,28 +328,13 @@ public static class CudaTranspiler
             var result = cache.GetOrCompute(
                 cacheKey,
                 () => compilation.SyntaxTrees,
-                () => (precomputedResult ?? TranspileUncached(compilation, options, compilerDiagnostics), compilation.SyntaxTrees),
+                () => (TranspileUncached(compilation, options, compilerDiagnostics), compilation.SyntaxTrees),
                 out var diskError);
             if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
                 return AppendCacheWarning(result, diskDirectory, diskError);
             return result;
         }
-        return precomputedResult ?? TranspileUncached(compilation, options, compilerDiagnostics);
-    }
-
-    internal static CudaTranspilationResult TranspileViaRoslynForTesting(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions? options = null)
-    {
-        ArgumentNullException.ThrowIfNull(compilation);
-        options ??= new CudaTranspilationOptions();
-        ValidateOptions(options);
-        return TranspileUncached(
-            compilation,
-            options,
-            precomputedCompilerDiagnostics: null,
-            allowFastPath: false,
-            out _);
+        return TranspileUncached(compilation, options, compilerDiagnostics);
     }
 
     private static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(
@@ -501,25 +450,15 @@ public static class CudaTranspiler
             compilation,
             options,
             precomputedCompilerDiagnostics,
-            allowFastPath: true,
             out _);
 
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
         ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics,
-        bool allowFastPath,
         out bool hasMissingReferenceError)
     {
         hasMissingReferenceError = false;
-        if (allowFastPath &&
-            precomputedCompilerDiagnostics is null &&
-            options.Specializations.Count == 0 &&
-            !compilation.Options.CheckOverflow &&
-            FastPathTranspiler.TryTranspileCompilation(compilation, options) is { } fastResult)
-        {
-            return fastResult;
-        }
 
         var semanticModels = new Dictionary<SyntaxTree, SemanticModel>(compilation.SyntaxTrees.Length);
         var diagnostics = (precomputedCompilerDiagnostics ??
@@ -1024,9 +963,6 @@ public static class CudaTranspiler
 
     private static HashSet<string> CreateDefaultReferencePathSet() =>
         new(DefaultReferencePaths.Value, PathComparer);
-
-    private static bool ComputeDefaultReferencesIncludeFunctions() =>
-        FastPathTranspiler.HasFunctionsReferenceInPaths(DefaultReferencePaths.Value);
 
     private static byte[]? ComputeDefaultReferenceKeyBytes() =>
         CudaTranspilationCacheKey.TrySerializeReferencePaths(DefaultReferencePaths.Value, out var bytes)
