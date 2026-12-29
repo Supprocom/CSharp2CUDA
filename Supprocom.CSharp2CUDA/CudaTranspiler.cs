@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using Supprocom.CSharp2CUDA.FastPath;
 
 namespace Supprocom.CSharp2CUDA;
 
@@ -14,6 +15,7 @@ public static class CudaTranspiler
     private const int MaxCachedSyntaxTrees = 512;
     private const int MaxCachedBaseCompilations = 16;
     private const int ParallelParseThreshold = 4;
+    private const int ParallelDiagnosticsThreshold = 4;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
@@ -162,6 +164,13 @@ public static class CudaTranspiler
         ImmutableArray<string> extraReferencePaths,
         CudaTranspilationOptions options)
     {
+        if (ReferenceEquals(parseOptions, DefaultParseOptions) &&
+            options.Specializations.Count == 0 &&
+            FastPathTranspiler.TryTranspileSources(sources, options) is { } fastResult)
+        {
+            return (fastResult, ImmutableArray<SyntaxTree>.Empty);
+        }
+
         var trees = ParseCachedSourceInputs(sources, parseOptions);
         var minimalCompilation = CreateCompilationFromBundle(
             MinimalBundle.Value,
@@ -171,6 +180,7 @@ public static class CudaTranspiler
             minimalCompilation,
             options,
             precomputedCompilerDiagnostics: null,
+            allowFastPath: false,
             out var hasMissingReferenceError);
         if (hasMissingReferenceError)
         {
@@ -178,7 +188,12 @@ public static class CudaTranspiler
                 FullBundle.Value,
                 trees,
                 extraReferencePaths);
-            result = TranspileUncached(fullCompilation, options);
+            result = TranspileUncached(
+                fullCompilation,
+                options,
+                precomputedCompilerDiagnostics: null,
+                allowFastPath: false,
+                out _);
         }
         return (result, trees);
     }
@@ -332,6 +347,21 @@ public static class CudaTranspiler
         return TranspileUncached(compilation, options, compilerDiagnostics);
     }
 
+    internal static CudaTranspilationResult TranspileViaRoslynForTesting(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(compilation);
+        options ??= new CudaTranspilationOptions();
+        ValidateOptions(options);
+        return TranspileUncached(
+            compilation,
+            options,
+            precomputedCompilerDiagnostics: null,
+            allowFastPath: false,
+            out _);
+    }
+
     private static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(
         CSharpCompilation compilation,
         Dictionary<SyntaxTree, SemanticModel> semanticModels)
@@ -348,13 +378,36 @@ public static class CudaTranspiler
         if (AppendVisibleDiagnostics(compilation.GetDeclarationDiagnostics(), ref builder))
             return builder is null ? [] : builder.ToImmutable();
 
-        foreach (var tree in compilation.SyntaxTrees)
+        AppendMethodBodyDiagnostics(compilation, semanticModels, ref builder);
+        return builder is null ? [] : builder.ToImmutable();
+    }
+
+    private static void AppendMethodBodyDiagnostics(
+        CSharpCompilation compilation,
+        Dictionary<SyntaxTree, SemanticModel> semanticModels,
+        ref ImmutableArray<Diagnostic>.Builder? builder)
+    {
+        var syntaxTrees = compilation.SyntaxTrees;
+        if (syntaxTrees.Length < ParallelDiagnosticsThreshold)
         {
-            var model = GetSemanticModel(compilation, semanticModels, tree);
-            _ = AppendVisibleDiagnostics(model.GetMethodBodyDiagnostics(), ref builder);
+            foreach (var tree in syntaxTrees)
+            {
+                var model = GetSemanticModel(compilation, semanticModels, tree);
+                _ = AppendVisibleDiagnostics(model.GetMethodBodyDiagnostics(), ref builder);
+            }
+            return;
         }
 
-        return builder is null ? [] : builder.ToImmutable();
+        var models = new SemanticModel[syntaxTrees.Length];
+        for (var i = 0; i < syntaxTrees.Length; i++)
+            models[i] = GetSemanticModel(compilation, semanticModels, syntaxTrees[i]);
+
+        var perTreeDiagnostics = new ImmutableArray<Diagnostic>[syntaxTrees.Length];
+        _ = Parallel.For(0, syntaxTrees.Length, index =>
+            perTreeDiagnostics[index] = models[index].GetMethodBodyDiagnostics());
+
+        foreach (var treeDiagnostics in perTreeDiagnostics)
+            _ = AppendVisibleDiagnostics(treeDiagnostics, ref builder);
     }
 
     private static bool AppendVisibleDiagnostics(
@@ -418,15 +471,30 @@ public static class CudaTranspiler
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
         ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics = null) =>
-        TranspileUncached(compilation, options, precomputedCompilerDiagnostics, out _);
+        TranspileUncached(
+            compilation,
+            options,
+            precomputedCompilerDiagnostics,
+            allowFastPath: true,
+            out _);
 
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
         ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics,
+        bool allowFastPath,
         out bool hasMissingReferenceError)
     {
         hasMissingReferenceError = false;
+        if (allowFastPath &&
+            precomputedCompilerDiagnostics is null &&
+            options.Specializations.Count == 0 &&
+            !compilation.Options.CheckOverflow &&
+            FastPathTranspiler.TryTranspileCompilation(compilation, options) is { } fastResult)
+        {
+            return fastResult;
+        }
+
         var semanticModels = new Dictionary<SyntaxTree, SemanticModel>(compilation.SyntaxTrees.Length);
         var diagnostics = (precomputedCompilerDiagnostics ??
             GetVisibleCompilerDiagnostics(compilation, semanticModels)).ToBuilder();
