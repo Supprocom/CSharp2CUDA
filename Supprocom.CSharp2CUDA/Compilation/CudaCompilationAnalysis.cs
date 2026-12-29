@@ -15,7 +15,7 @@ internal sealed class CudaCompilationAnalysis
 {
     private const int MinSinglePassSyntaxTrees = 8;
     private const int MinChunkedTreeLength = 12_000;
-    private const int MediumChunkTreeLength = 36_000;
+    private const int MediumChunkTreeLength = 18_000;
     private const int LargeChunkTreeLength = 60_000;
     private const int SubstantiveTreeLength = 10_000;
     private const int MaxSubstantiveTreesForChunking = 3;
@@ -958,8 +958,7 @@ internal sealed class CudaCompilationAnalysis
         }
     }
 
-#pragma warning disable RS1036, RS1041, RS2000 // Internal-only CompilationWithAnalyzers collector; never shipped or registered as a compiler analyzer and never reports diagnostics.
-    [DiagnosticAnalyzer(LanguageNames.CSharp)]
+#pragma warning disable RS1001, RS1036, RS1041, RS2000 // Internal-only CompilationWithAnalyzers collector; intentionally omits [DiagnosticAnalyzer] so csc never instantiates it from build/compiler/Supprocom.CSharp2CUDA.dll.
     private sealed class OperationBlockCollectorAnalyzer(
         ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>> blocksBySymbol,
         ConcurrentDictionary<SyntaxNode, IOperation> rootOpsBySyntax,
@@ -973,7 +972,7 @@ internal sealed class CudaCompilationAnalysis
             defaultSeverity: DiagnosticSeverity.Hidden,
             isEnabledByDefault: true,
             customTags: [WellKnownDiagnosticTags.NotConfigurable]);
-#pragma warning restore RS1036, RS1041, RS2000
+#pragma warning restore RS1001, RS1036, RS1041, RS2000
 
         private static readonly ImmutableArray<DiagnosticDescriptor> SupportedDiagnosticsArray = [CollectorDescriptor];
 

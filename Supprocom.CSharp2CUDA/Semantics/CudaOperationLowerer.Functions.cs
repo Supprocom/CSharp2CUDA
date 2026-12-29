@@ -53,7 +53,7 @@ internal sealed partial class CudaOperationLowerer
         bool isFloatFtz)
     {
         var cache = functionsCallMethodCache ??=
-            new Dictionary<IMethodSymbol, FunctionsCallMethodInfo>(ReferenceEqualityComparer.Instance);
+            new Dictionary<IMethodSymbol, FunctionsCallMethodInfo>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(targetMethod, out var cached))
             return cached;
         var computed = ComputeFunctionsCallMethodInfo(targetMethod, callName, isFloatFtz);

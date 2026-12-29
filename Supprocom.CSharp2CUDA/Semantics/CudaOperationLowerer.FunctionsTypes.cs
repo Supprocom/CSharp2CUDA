@@ -33,7 +33,7 @@ internal sealed partial class CudaOperationLowerer
         {
             return;
         }
-        recordedFunctionsHeaderTypes ??= new HashSet<ITypeSymbol>(ReferenceEqualityComparer.Instance);
+        recordedFunctionsHeaderTypes ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
         if (recordedFunctionsHeaderTypes.Add(named))
             plan.RecordFunctionsTypeHeaders(named);
     }
@@ -71,7 +71,7 @@ internal sealed partial class CudaOperationLowerer
     private bool IsConstevalConstructor(IMethodSymbol constructor)
     {
         var cache = constevalCtorCache ??=
-            new Dictionary<IMethodSymbol, bool>(ReferenceEqualityComparer.Instance);
+            new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(constructor, out var cached))
             return cached;
         var isConsteval = CudaFunctionsMetadata.IsConstevalMethod(constructor);
