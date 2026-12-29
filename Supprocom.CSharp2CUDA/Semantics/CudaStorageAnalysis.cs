@@ -19,50 +19,133 @@ internal static class CudaStorageAnalysis
 
     private static readonly ConditionalWeakTable<INamedTypeSymbol, TypeNeverSetCache> NeverSetByType = new();
 
-    public static CudaStorage Classify(IOperation operation, CudaFunctionPlan function) => operation switch
+    public static CudaStorage Classify(IOperation operation, CudaFunctionPlan function)
     {
-        IParenthesizedOperation parenthesized => Classify(parenthesized.Operand, function),
-        // A cast that is written gives a value, also one to the same type.
-        IConversionOperation { Conversion.IsIdentity: true, IsImplicit: true } conversion =>
-            Classify(conversion.Operand, function),
-        ILocalReferenceOperation local => FromRefKind(local.Local.RefKind),
-        IParameterReferenceOperation parameter => FromRefKind(parameter.Parameter.RefKind),
-        IInstanceReferenceOperation instance => ClassifyInstance(instance, function),
-        IFieldReferenceOperation field => ClassifyField(field, function),
-        IArrayElementReferenceOperation { Indices: [not IRangeOperation] } => CudaStorage.Variable,
-        IImplicitIndexerReferenceOperation { Argument: not IRangeOperation, IndexerSymbol: IPropertySymbol indexer } =>
-            FromReturn(indexer.ReturnsByRef, indexer.ReturnsByRefReadonly),
-        IInlineArrayAccessOperation inlineArray => Classify(inlineArray.Instance, function),
-        IPropertyReferenceOperation property =>
-            FromReturn(property.Property.ReturnsByRef, property.Property.ReturnsByRefReadonly),
-        IInvocationOperation invocation =>
-            FromReturn(invocation.TargetMethod.ReturnsByRef, invocation.TargetMethod.ReturnsByRefReadonly),
-        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
-            Stricter(Classify(conditional.WhenTrue, function), Classify(whenFalse, function)),
-        ISimpleAssignmentOperation { IsRef: true } assignment => Classify(assignment.Target, function),
-        _ when IsPointerIndirection(operation) || IsPointerElement(operation) || IsPointerReceiver(operation) =>
-            CudaStorage.Variable,
-        _ => CudaStorage.Value
+        while (true)
+        {
+            switch (operation.Kind)
+            {
+                case OperationKind.Literal:
+                case OperationKind.DefaultValue:
+                case OperationKind.SizeOf:
+                case OperationKind.TypeOf:
+                case OperationKind.Binary:
+                case OperationKind.Unary:
+                    return CudaStorage.Value;
+                case OperationKind.Parenthesized:
+                    operation = ((IParenthesizedOperation)operation).Operand;
+                    continue;
+                // A cast that is written gives a value, also one to the same type.
+                case OperationKind.Conversion:
+                    if ((IConversionOperation)operation is { Conversion.IsIdentity: true, IsImplicit: true } conversion)
+                    {
+                        operation = conversion.Operand;
+                        continue;
+                    }
+                    return IsPointerIndirection(operation) ? CudaStorage.Variable : CudaStorage.Value;
+                case OperationKind.LocalReference:
+                    return FromRefKind(((ILocalReferenceOperation)operation).Local.RefKind);
+                case OperationKind.ParameterReference:
+                    return FromRefKind(((IParameterReferenceOperation)operation).Parameter.RefKind);
+                case OperationKind.InstanceReference:
+                    return ClassifyInstance((IInstanceReferenceOperation)operation, function);
+                case OperationKind.FieldReference:
+                    return ClassifyField((IFieldReferenceOperation)operation, function);
+                case OperationKind.InlineArrayAccess:
+                    operation = ((IInlineArrayAccessOperation)operation).Instance;
+                    continue;
+                case OperationKind.SimpleAssignment:
+                    if ((ISimpleAssignmentOperation)operation is { IsRef: true } assignment)
+                    {
+                        operation = assignment.Target;
+                        continue;
+                    }
+                    return CudaStorage.Value;
+                default:
+                    return ClassifyOther(operation, function);
+            }
+        }
+    }
+
+    private static CudaStorage ClassifyOther(IOperation operation, CudaFunctionPlan function) => operation.Kind switch
+    {
+        OperationKind.ArrayElementReference =>
+            ((IArrayElementReferenceOperation)operation).Indices is [{ Kind: not OperationKind.Range }]
+                ? CudaStorage.Variable
+                : CudaStorage.Value,
+        OperationKind.ImplicitIndexerReference =>
+            (IImplicitIndexerReferenceOperation)operation is { Argument.Kind: not OperationKind.Range, IndexerSymbol: IPropertySymbol indexer }
+                ? FromReturn(indexer.ReturnsByRef, indexer.ReturnsByRefReadonly)
+                : CudaStorage.Value,
+        OperationKind.PropertyReference =>
+            FromPropertyReturn(((IPropertyReferenceOperation)operation).Property),
+        OperationKind.Invocation =>
+            FromMethodReturn(((IInvocationOperation)operation).TargetMethod),
+        OperationKind.Conditional =>
+            (IConditionalOperation)operation is { IsRef: true, WhenFalse: { } whenFalse } conditional
+                ? Stricter(Classify(conditional.WhenTrue, function), Classify(whenFalse, function))
+                : CudaStorage.Value,
+        OperationKind.None =>
+            IsPointerIndirection(operation) ||
+            operation.Syntax.IsKind(SyntaxKind.ElementAccessExpression) ||
+            IsPointerReceiver(operation)
+                ? CudaStorage.Variable
+                : CudaStorage.Value,
+        _ => IsPointerIndirection(operation) ? CudaStorage.Variable : CudaStorage.Value
     };
 
     // True when C++ knows the variable as const, so that a pointer to it has to be declared as a pointer to const.
-    public static bool IsConstInCuda(IOperation operation, CudaFunctionPlan function) => operation switch
+    public static bool IsConstInCuda(IOperation operation, CudaFunctionPlan function)
     {
-        IParenthesizedOperation parenthesized => IsConstInCuda(parenthesized.Operand, function),
-        IConversionOperation { Conversion.IsIdentity: true } conversion => IsConstInCuda(conversion.Operand, function),
-        ILocalReferenceOperation local => FromRefKind(local.Local.RefKind) == CudaStorage.ReadOnlyVariable,
-        IParameterReferenceOperation parameter =>
-            FromRefKind(parameter.Parameter.RefKind) == CudaStorage.ReadOnlyVariable,
-        IInstanceReferenceOperation => function.HasInstance && function.IsReadOnlyInstance,
-        IFieldReferenceOperation { Instance: { Type.IsValueType: true } owner } field when !IsPointerMember(field) =>
-            IsConstInCuda(owner, function),
-        IInvocationOperation invocation => invocation.TargetMethod.ReturnsByRefReadonly,
-        IPropertyReferenceOperation property => property.Property.ReturnsByRefReadonly,
-        IImplicitIndexerReferenceOperation { IndexerSymbol: IPropertySymbol indexer } => indexer.ReturnsByRefReadonly,
-        IInlineArrayAccessOperation inlineArray => IsConstInCuda(inlineArray.Instance, function),
-        ISimpleAssignmentOperation { IsRef: true } assignment => IsConstInCuda(assignment.Target, function),
-        _ => false
-    };
+        while (true)
+        {
+            switch (operation.Kind)
+            {
+                case OperationKind.Parenthesized:
+                    operation = ((IParenthesizedOperation)operation).Operand;
+                    continue;
+                case OperationKind.Conversion:
+                    if ((IConversionOperation)operation is { Conversion.IsIdentity: true } conversion)
+                    {
+                        operation = conversion.Operand;
+                        continue;
+                    }
+                    return false;
+                case OperationKind.LocalReference:
+                    return FromRefKind(((ILocalReferenceOperation)operation).Local.RefKind) == CudaStorage.ReadOnlyVariable;
+                case OperationKind.ParameterReference:
+                    return FromRefKind(((IParameterReferenceOperation)operation).Parameter.RefKind) == CudaStorage.ReadOnlyVariable;
+                case OperationKind.InstanceReference:
+                    return function.HasInstance && function.IsReadOnlyInstance;
+                case OperationKind.FieldReference:
+                    var field = (IFieldReferenceOperation)operation;
+                    if (field.Instance is { Type.IsValueType: true } owner && !IsPointerMember(field))
+                    {
+                        operation = owner;
+                        continue;
+                    }
+                    return false;
+                case OperationKind.Invocation:
+                    return ((IInvocationOperation)operation).TargetMethod.ReturnsByRefReadonly;
+                case OperationKind.PropertyReference:
+                    return ((IPropertyReferenceOperation)operation).Property.ReturnsByRefReadonly;
+                case OperationKind.ImplicitIndexerReference:
+                    return ((IImplicitIndexerReferenceOperation)operation).IndexerSymbol is IPropertySymbol { ReturnsByRefReadonly: true };
+                case OperationKind.InlineArrayAccess:
+                    operation = ((IInlineArrayAccessOperation)operation).Instance;
+                    continue;
+                case OperationKind.SimpleAssignment:
+                    if ((ISimpleAssignmentOperation)operation is { IsRef: true } assignment)
+                    {
+                        operation = assignment.Target;
+                        continue;
+                    }
+                    return false;
+                default:
+                    return false;
+            }
+        }
+    }
 
     // The receiver that a member or accessor can write: a variable of a struct that C# hands over as it is.
     public static bool MayWriteReceiver(IOperation instance, IMethodSymbol member, CudaFunctionPlan function) =>
@@ -78,7 +161,7 @@ internal static class CudaStorageAnalysis
 
     // p->Member: Roslyn reports the instance as an implicit operation of the struct type whose only child is p.
     private static bool IsPointerReceiver(IOperation operation) =>
-        operation is { Kind: OperationKind.None, IsImplicit: true, ChildOperations.Count: 1 };
+        operation is { IsImplicit: true, ChildOperations.Count: 1 };
 
     public static bool IsPointerMember(IFieldReferenceOperation field) =>
         field.Syntax.IsKind(SyntaxKind.PointerMemberAccessExpression);
@@ -92,6 +175,12 @@ internal static class CudaStorageAnalysis
             return CudaStorage.ReadOnlyVariable;
         return byRef ? CudaStorage.Variable : CudaStorage.Value;
     }
+
+    private static CudaStorage FromPropertyReturn(IPropertySymbol property) =>
+        FromReturn(property.ReturnsByRef, property.ReturnsByRefReadonly);
+
+    private static CudaStorage FromMethodReturn(IMethodSymbol method) =>
+        FromReturn(method.ReturnsByRef, method.ReturnsByRefReadonly);
 
     private static CudaStorage Stricter(CudaStorage left, CudaStorage right)
     {
@@ -110,8 +199,12 @@ internal static class CudaStorageAnalysis
     // A static readonly struct without an initializer and without a static constructor holds its default for good.
     public static bool IsNeverSet(IFieldSymbol field)
     {
-        if (field is not { IsStatic: true, IsReadOnly: true, Type: { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } })
+        if (!field.IsStatic ||
+            !field.IsReadOnly ||
+            field.Type is not { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None })
+        {
             return false;
+        }
         var containingType = field.ContainingType;
         if (containingType is null)
             return false;
@@ -130,15 +223,16 @@ internal static class CudaStorageAnalysis
 
     private static CudaStorage ClassifyField(IFieldReferenceOperation field, CudaFunctionPlan function)
     {
-        if (field.Field.IsConst || IsNeverSet(field.Field))
+        var symbol = field.Field;
+        if (symbol.IsConst || (symbol.IsStatic && symbol.IsReadOnly && IsNeverSet(symbol)))
             return CudaStorage.Value;
         // A field of a class or behind a pointer stays where it is; a field of a struct is where the struct is.
         var holder = field.Instance is { Type.IsValueType: true } owner && !IsPointerMember(field)
             ? Classify(owner, function)
             : CudaStorage.Variable;
-        if (holder == CudaStorage.Value || !field.Field.IsReadOnly)
+        if (holder == CudaStorage.Value || !symbol.IsReadOnly)
             return holder;
-        var constructing = function.IsConstructor && !field.Field.IsStatic && field.Instance is IInstanceReferenceOperation;
+        var constructing = function.IsConstructor && !symbol.IsStatic && field.Instance?.Kind == OperationKind.InstanceReference;
         return constructing ? holder : CudaStorage.ReadOnlyVariable;
     }
 }

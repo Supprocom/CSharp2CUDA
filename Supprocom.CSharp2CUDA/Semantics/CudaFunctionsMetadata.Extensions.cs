@@ -90,7 +90,10 @@ internal static partial class CudaFunctionsMetadata
     {
         if (symbol is null)
             return null;
-        foreach (var attribute in symbol.GetAttributes())
+        var attributes = symbol.GetAttributes();
+        if (attributes.IsEmpty)
+            return null;
+        foreach (var attribute in attributes)
         {
             if (MatchesFunctionsType(attribute.AttributeClass, attributeTypeName))
                 return attribute;
@@ -102,8 +105,11 @@ internal static partial class CudaFunctionsMetadata
     {
         if (symbol is null)
             return [];
+        var attributes = symbol.GetAttributes();
+        if (attributes.IsEmpty)
+            return [];
         ImmutableArray<AttributeData>.Builder? builder = null;
-        foreach (var attribute in symbol.GetAttributes())
+        foreach (var attribute in attributes)
         {
             if (MatchesFunctionsType(attribute.AttributeClass, attributeTypeName))
                 (builder ??= ImmutableArray.CreateBuilder<AttributeData>()).Add(attribute);
@@ -165,6 +171,7 @@ internal static partial class CudaFunctionsMetadata
         "cuda::std::complex<__nv_bfloat16>";
 
     public static bool IsStdComplexFunction(string cudaName) =>
+        cudaName.StartsWith("cuda::std::", StringComparison.Ordinal) &&
         StdComplexHeaderFunctions.Contains(cudaName);
 
     public static bool IsSystemMemoryType(ITypeSymbol? type) =>
@@ -191,9 +198,11 @@ internal static partial class CudaFunctionsMetadata
     private static byte GetMethodParameterFlags(IMethodSymbol method)
     {
         var definition = method.OriginalDefinition;
-        return TryGetAssemblyCache(definition, out var cache)
-            ? cache.MethodParameterFlags.GetOrAdd(definition, ComputeMethodParameterFlags)
-            : ComputeMethodParameterFlags(definition);
+        if (!IsInFunctionsNamespace(definition.ContainingType) || !TryGetAssemblyCache(definition, out var cache))
+            return ComputeMethodParameterFlags(definition);
+        return cache.MethodParameterFlags.TryGetValue(definition, out var existing)
+            ? existing
+            : cache.MethodParameterFlags.GetOrAdd(definition, ComputeMethodParameterFlags);
     }
 
     private static byte ComputeMethodParameterFlags(IMethodSymbol method)
@@ -274,17 +283,17 @@ internal static partial class CudaFunctionsMetadata
 
     private static ParameterFlags GetParameterFlags(IParameterSymbol parameter)
     {
-        var definition = parameter.OriginalDefinition;
-        return TryGetAssemblyCache(definition, out var cache)
-            ? cache.ParameterFlags.GetOrAdd(definition, ComputeParameterFlags)
-            : ComputeParameterFlags(definition);
+        var attributes = parameter.OriginalDefinition.GetAttributes();
+        return attributes.IsEmpty
+            ? ParameterFlagsNone
+            : ComputeParameterFlags(attributes);
     }
 
-    private static ParameterFlags ComputeParameterFlags(IParameterSymbol parameter)
+    private static ParameterFlags ComputeParameterFlags(ImmutableArray<AttributeData> attributes)
     {
         var isCallerInfo = false;
         var isTemplateArgument = false;
-        foreach (var attribute in parameter.GetAttributes())
+        foreach (var attribute in attributes)
         {
             if (attribute.AttributeClass is not { ContainingType: null, Arity: 0 } attributeClass)
                 continue;
@@ -315,6 +324,8 @@ internal static partial class CudaFunctionsMetadata
     }
 
     public static bool IsComplexHeaderFunction(string cudaName) =>
+        (cudaName.StartsWith("cuC", StringComparison.Ordinal) ||
+         cudaName.StartsWith("make_cu", StringComparison.Ordinal)) &&
         ComplexHeaderFunctions.Contains(cudaName);
 
     public static bool IsAnyFunctionsLaunch(CudaCallKind kind) => kind is
@@ -456,15 +467,10 @@ internal static partial class CudaFunctionsMetadata
     {
         if (method is null)
             return false;
-        var definition = NormalizeMethodSymbol(method);
-        return TryGetAssemblyCache(definition, out var cache)
-            ? cache.ConstevalMethods.GetOrAdd(definition, ComputeIsConstevalMethod)
-            : ComputeIsConstevalMethod(definition);
-    }
-
-    private static bool ComputeIsConstevalMethod(IMethodSymbol method)
-    {
-        foreach (var attribute in method.GetAttributes())
+        var attributes = NormalizeMethodSymbol(method).GetAttributes();
+        if (attributes.IsEmpty)
+            return false;
+        foreach (var attribute in attributes)
         {
             if (MatchesFunctionsType(attribute.AttributeClass, "CudaConstevalAttribute"))
                 return true;
@@ -570,6 +576,8 @@ internal static partial class CudaFunctionsMetadata
 
     private static void CollectNamespaceHeaders(string cudaName, CudaEmissionPlan plan)
     {
+        if (!cudaName.Contains(':', StringComparison.Ordinal))
+            return;
         if (cudaName.StartsWith("cooperative_groups::", StringComparison.Ordinal))
             CollectCooperativeGroupsHeaders(cudaName, plan);
         if (IsBarrierHeaderName(cudaName))

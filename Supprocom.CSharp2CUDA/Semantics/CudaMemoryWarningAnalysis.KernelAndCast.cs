@@ -13,18 +13,33 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static void RecordThreadVaryingCandidate(IOperation node, ref List<ThreadVaryingCandidate>? candidates)
     {
-        switch (node)
+        switch (node.Kind)
         {
-            case IVariableDeclaratorOperation declarator when declarator.Initializer is { Value: { } init }:
-                candidates ??= [];
-                candidates.Add(new ThreadVaryingCandidate(declarator.Symbol, init));
+            case OperationKind.VariableDeclarator:
+                var declarator = (IVariableDeclaratorOperation)node;
+                if (declarator.Initializer is { Value: { } init } && !IsTrivialNonVaryingValue(init))
+                {
+                    candidates ??= [];
+                    candidates.Add(new ThreadVaryingCandidate(declarator.Symbol, init));
+                }
                 break;
-            case IAssignmentOperation assignment when UnwrapExpression(assignment.Target) is ILocalReferenceOperation target:
-                candidates ??= [];
-                candidates.Add(new ThreadVaryingCandidate(target.Local, assignment.Value));
+            case OperationKind.SimpleAssignment:
+            case OperationKind.CompoundAssignment:
+            case OperationKind.CoalesceAssignment:
+            case OperationKind.DeconstructionAssignment:
+                var assignment = (IAssignmentOperation)node;
+                if (!IsTrivialNonVaryingValue(assignment.Value) &&
+                    UnwrapExpression(assignment.Target) is ILocalReferenceOperation target)
+                {
+                    candidates ??= [];
+                    candidates.Add(new ThreadVaryingCandidate(target.Local, assignment.Value));
+                }
                 break;
         }
     }
+
+    private static bool IsTrivialNonVaryingValue(IOperation value) =>
+        IsTrivialNonVaryingKind(UnwrapExpression(value).Kind);
 
     private static void ResolveThreadVaryingLocals(
         List<ThreadVaryingCandidate> candidates,
@@ -34,24 +49,27 @@ internal sealed partial class CudaMemoryWarningAnalysis
         HashSet<ILocalSymbol>? varying = null;
         Queue<ILocalSymbol>? worklist = null;
         Dictionary<ILocalSymbol, List<ILocalSymbol>>? dependents = null;
-        var traversalStack = new Stack<IOperation>(16);
-        var candidateRefs = new List<ILocalSymbol>(8);
+        Stack<IOperation>? traversalStack = null;
+        List<ILocalSymbol>? candidateRefs = null;
 
         foreach (ref readonly var candidate in span)
         {
             if (varying is not null && varying.Contains(candidate.Target))
                 continue;
-            candidateRefs.Clear();
-            if (ScanCandidateValue(candidate.Value, candidate.Target, varying, traversalStack, candidateRefs))
+            var unwrapped = UnwrapExpression(candidate.Value);
+            if (unwrapped.Kind == OperationKind.LocalReference)
             {
-                varying ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-                if (varying.Add(candidate.Target))
-                {
-                    worklist ??= new Queue<ILocalSymbol>();
-                    worklist.Enqueue(candidate.Target);
-                }
+                if (ResolveSimpleLocalCandidate(((ILocalReferenceOperation)unwrapped).Local, candidate.Target, varying, ref dependents))
+                    MarkVaryingLocal(candidate.Target, ref varying, ref worklist);
+                continue;
             }
-            else if (candidateRefs.Count > 0)
+
+            candidateRefs?.Clear();
+            if (ScanCandidateValue(unwrapped, candidate.Target, varying, ref traversalStack, ref candidateRefs))
+            {
+                MarkVaryingLocal(candidate.Target, ref varying, ref worklist);
+            }
+            else if (candidateRefs is { Count: > 0 })
             {
                 dependents ??= new Dictionary<ILocalSymbol, List<ILocalSymbol>>(SymbolEqualityComparer.Default);
                 RecordDependencyEdges(dependents, candidateRefs, candidate.Target);
@@ -65,31 +83,146 @@ internal sealed partial class CudaMemoryWarningAnalysis
         shared.SetThreadVaryingLocals(varying);
     }
 
+    private static void MarkVaryingLocal(
+        ILocalSymbol target,
+        ref HashSet<ILocalSymbol>? varying,
+        ref Queue<ILocalSymbol>? worklist)
+    {
+        varying ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        if (varying.Add(target))
+        {
+            worklist ??= new Queue<ILocalSymbol>();
+            worklist.Enqueue(target);
+        }
+    }
+
+    private static bool ResolveSimpleLocalCandidate(
+        ILocalSymbol sourceLocal,
+        ILocalSymbol target,
+        HashSet<ILocalSymbol>? varying,
+        ref Dictionary<ILocalSymbol, List<ILocalSymbol>>? dependents)
+    {
+        if (varying is not null && varying.Contains(sourceLocal))
+            return true;
+        if (!SymbolEqualityComparer.Default.Equals(sourceLocal, target))
+        {
+            dependents ??= new Dictionary<ILocalSymbol, List<ILocalSymbol>>(SymbolEqualityComparer.Default);
+            if (!dependents.TryGetValue(sourceLocal, out var list))
+            {
+                list = [];
+                dependents[sourceLocal] = list;
+            }
+            list.Add(target);
+        }
+        return false;
+    }
+
     private static bool ScanCandidateValue(
         IOperation root,
         ILocalSymbol target,
         HashSet<ILocalSymbol>? varying,
-        Stack<IOperation> stack,
-        List<ILocalSymbol> referencedLocals)
+        ref Stack<IOperation>? stack,
+        ref List<ILocalSymbol>? referencedLocals)
     {
+        stack ??= new Stack<IOperation>(16);
         stack.Clear();
         stack.Push(root);
         while (stack.Count > 0)
         {
             var node = stack.Pop();
-            if (IsDirectThreadVaryingNode(node))
-                return true;
-            if (node is ILocalReferenceOperation localRef)
+            if (IsTrivialNonVaryingKind(node.Kind))
+                continue;
+            switch (node.Kind)
             {
-                if (varying is not null && varying.Contains(localRef.Local))
-                    return true;
-                if (!SymbolEqualityComparer.Default.Equals(localRef.Local, target))
-                    referencedLocals.Add(localRef.Local);
+                case OperationKind.LocalReference:
+                    var local = ((ILocalReferenceOperation)node).Local;
+                    if (varying is not null && varying.Contains(local))
+                        return true;
+                    if (!SymbolEqualityComparer.Default.Equals(local, target))
+                    {
+                        referencedLocals ??= new List<ILocalSymbol>(8);
+                        referencedLocals.Add(local);
+                    }
+                    continue;
+                case OperationKind.Conversion:
+                    stack.Push(((IConversionOperation)node).Operand);
+                    continue;
+                case OperationKind.Parenthesized:
+                    stack.Push(((IParenthesizedOperation)node).Operand);
+                    continue;
+                case OperationKind.Unary:
+                    stack.Push(((IUnaryOperation)node).Operand);
+                    continue;
+                case OperationKind.Binary:
+                    var binary = (IBinaryOperation)node;
+                    stack.Push(binary.LeftOperand);
+                    stack.Push(binary.RightOperand);
+                    continue;
+                case OperationKind.Argument:
+                    stack.Push(((IArgumentOperation)node).Value);
+                    continue;
+                default:
+                    if (ScanComplexCandidateNode(node, stack))
+                        return true;
+                    continue;
             }
-            foreach (var child in node.ChildOperations)
-                stack.Push(child);
         }
         return false;
+    }
+
+    private static bool IsTrivialNonVaryingKind(OperationKind kind) => kind switch
+    {
+        OperationKind.Literal or
+        OperationKind.ParameterReference or
+        OperationKind.InstanceReference or
+        OperationKind.DefaultValue or
+        OperationKind.SizeOf or
+        OperationKind.TypeOf or
+        OperationKind.NameOf or
+        OperationKind.Discard => true,
+        _ => false
+    };
+
+    private static bool ScanComplexCandidateNode(IOperation node, Stack<IOperation> stack)
+    {
+        switch (node.Kind)
+        {
+            case OperationKind.PropertyReference:
+                var property = (IPropertyReferenceOperation)node;
+                if (CudaEmissionPlan.IsThreadCoordinateMember(property.Property, property.Instance))
+                    return true;
+                if (property.Instance is not null)
+                    stack.Push(property.Instance);
+                foreach (var argument in property.Arguments)
+                    stack.Push(argument.Value);
+                return false;
+            case OperationKind.FieldReference:
+                var field = (IFieldReferenceOperation)node;
+                if (field.Instance is IPropertyReferenceOperation parent &&
+                    CudaEmissionPlan.IsThreadCoordinateProperty(parent.Property))
+                {
+                    return true;
+                }
+                if (field.Instance is not null)
+                    stack.Push(field.Instance);
+                return false;
+            case OperationKind.Invocation:
+                var invocation = (IInvocationOperation)node;
+                if (CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
+                    functionCall.Name is "__lane_id" or "__warp_id")
+                {
+                    return true;
+                }
+                if (invocation.Instance is not null)
+                    stack.Push(invocation.Instance);
+                foreach (var argument in invocation.Arguments)
+                    stack.Push(argument.Value);
+                return false;
+            default:
+                foreach (var child in node.ChildOperations)
+                    stack.Push(child);
+                return false;
+        }
     }
 
     private static void RecordDependencyEdges(
@@ -125,19 +258,6 @@ internal sealed partial class CudaMemoryWarningAnalysis
             }
         }
     }
-
-    private static bool IsDirectThreadVaryingNode(IOperation node) => node switch
-    {
-        IPropertyReferenceOperation property
-            when CudaEmissionPlan.IsThreadCoordinateMember(property.Property, property.Instance) => true,
-        IFieldReferenceOperation field
-            when field.Instance is IPropertyReferenceOperation parent &&
-                 CudaEmissionPlan.IsThreadCoordinateProperty(parent.Property) => true,
-        IInvocationOperation invocation
-            when CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
-                 functionCall.Name is "__lane_id" or "__warp_id" => true,
-        _ => false
-    };
 
     private static bool HasDefaultClause(ISwitchOperation switchOperation)
     {
@@ -216,95 +336,133 @@ internal sealed partial class CudaMemoryWarningAnalysis
     private bool IsGlobalOrSharedWriteTarget(IOperation target, FunctionState state)
     {
         var unwrapped = UnwrapExpression(target);
-        if (unwrapped is ILocalReferenceOperation localRef)
-            return state.IsSharedScalarLocal(localRef.Local);
-        if (CudaStorageAnalysis.IsPointerElement(unwrapped) &&
-            TryGetPointerElementBase(unwrapped, state, out var baseOp))
+        switch (unwrapped.Kind)
         {
-            return IsGlobalPointerSource(baseOp, state) || IsSharedSource(baseOp, state);
+            case OperationKind.LocalReference:
+                return state.IsSharedScalarLocal(((ILocalReferenceOperation)unwrapped).Local);
+            case OperationKind.ArrayElementReference:
+                var arrayRef = ((IArrayElementReferenceOperation)unwrapped).ArrayReference;
+                return IsGlobalPointerSource(arrayRef, state) || IsSharedSource(arrayRef, state);
+            case OperationKind.ImplicitIndexerReference:
+                return ((IImplicitIndexerReferenceOperation)unwrapped).Instance is { } indexerInstance &&
+                    (IsGlobalPointerSource(indexerInstance, state) || IsSharedSource(indexerInstance, state));
+            case OperationKind.PropertyReference:
+                return unwrapped is IPropertyReferenceOperation { Property.IsIndexer: true, Instance: { } propBase } &&
+                    (IsGlobalPointerSource(propBase, state) || IsSharedSource(propBase, state));
+            case OperationKind.FieldReference:
+                var field = (IFieldReferenceOperation)unwrapped;
+                if (field.Instance is not { } instance)
+                    return false;
+                return CudaStorageAnalysis.IsPointerMember(field)
+                    ? IsGlobalPointerSource(instance, state) || IsSharedSource(instance, state)
+                    : IsGlobalOrSharedWriteTarget(instance, state);
+            case OperationKind.Invocation:
+                return (state.Shared.Capabilities & FunctionCapabilities.Uninitialized) != FunctionCapabilities.None &&
+                    TryGetFunctionsSharedInfo(unwrapped, out _, out _);
+            case OperationKind.None:
+                if (CudaStorageAnalysis.IsPointerElement(unwrapped) &&
+                    TryGetPointerElementBase(unwrapped, state, out var baseOp))
+                {
+                    return IsGlobalPointerSource(baseOp, state) || IsSharedSource(baseOp, state);
+                }
+                return CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
+                    GetFirstChild(unwrapped) is { } operand &&
+                    (IsGlobalPointerSource(operand, state) || IsSharedSource(operand, state));
+            default:
+                return CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
+                    GetFirstChild(unwrapped) is { } fallbackOperand &&
+                    (IsGlobalPointerSource(fallbackOperand, state) || IsSharedSource(fallbackOperand, state));
         }
-        if (unwrapped is IArrayElementReferenceOperation arrayElement)
-            return IsGlobalPointerSource(arrayElement.ArrayReference, state) || IsSharedSource(arrayElement.ArrayReference, state);
-        if (unwrapped is IImplicitIndexerReferenceOperation { Instance: { } indexerInstance })
-            return IsGlobalPointerSource(indexerInstance, state) || IsSharedSource(indexerInstance, state);
-        if (unwrapped is IPropertyReferenceOperation { Property.IsIndexer: true, Instance: { } propBase })
-            return IsGlobalPointerSource(propBase, state) || IsSharedSource(propBase, state);
-        if (CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
-            GetFirstChild(unwrapped) is { } operand)
-        {
-            return IsGlobalPointerSource(operand, state) || IsSharedSource(operand, state);
-        }
-        if (unwrapped is IFieldReferenceOperation { Instance: { } instance } field)
-        {
-            return CudaStorageAnalysis.IsPointerMember(field)
-                ? IsGlobalPointerSource(instance, state) || IsSharedSource(instance, state)
-                : IsGlobalOrSharedWriteTarget(instance, state);
-        }
-        return TryGetFunctionsSharedInfo(unwrapped, out _, out _);
     }
 
     private static bool IsGlobalPointerSource(IOperation operation, FunctionState state)
     {
         var unwrapped = UnwrapExpression(operation);
-        return unwrapped switch
+        switch (unwrapped.Kind)
         {
-            IParameterReferenceOperation parameter =>
-                parameter.Parameter.Type is IPointerTypeSymbol ||
-                IsViewOrSpanType(parameter.Parameter.Type),
-            ILocalReferenceOperation localRef => state.IsGlobalLocal(localRef.Local),
-            IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary =>
-                IsGlobalPointerSource(binary.LeftOperand, state) || IsGlobalPointerSource(binary.RightOperand, state),
-            IFieldReferenceOperation { Instance: { } instance } field when !CudaStorageAnalysis.IsPointerMember(field) =>
-                IsGlobalPointerSource(instance, state),
-            IObjectCreationOperation creation when creation.Arguments.Length >= 1 && IsViewOrSpanType(creation.Type) =>
-                IsGlobalPointerSource(creation.Arguments[0].Value, state),
-            _ => false
-        };
+            case OperationKind.ParameterReference:
+                var paramType = ((IParameterReferenceOperation)unwrapped).Parameter.Type;
+                return paramType is IPointerTypeSymbol || IsViewOrSpanType(paramType);
+            case OperationKind.LocalReference:
+                return state.IsGlobalLocal(((ILocalReferenceOperation)unwrapped).Local);
+            case OperationKind.Binary:
+                var binary = (IBinaryOperation)unwrapped;
+                return binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract &&
+                    (IsGlobalPointerSource(binary.LeftOperand, state) || IsGlobalPointerSource(binary.RightOperand, state));
+            case OperationKind.FieldReference:
+                var field = (IFieldReferenceOperation)unwrapped;
+                return field.Instance is { } instance &&
+                    !CudaStorageAnalysis.IsPointerMember(field) &&
+                    IsGlobalPointerSource(instance, state);
+            case OperationKind.ObjectCreation:
+                var creation = (IObjectCreationOperation)unwrapped;
+                return creation.Arguments.Length >= 1 &&
+                    IsViewOrSpanType(creation.Type) &&
+                    IsGlobalPointerSource(creation.Arguments[0].Value, state);
+            default:
+                return false;
+        }
     }
 
     private static bool IsSharedSource(IOperation operation, FunctionState state)
     {
+        if ((state.Shared.Capabilities & FunctionCapabilities.Uninitialized) == FunctionCapabilities.None)
+            return false;
         var unwrapped = UnwrapExpression(operation);
-        return unwrapped switch
+        switch (unwrapped.Kind)
         {
-            ILocalReferenceOperation localRef =>
-                state.IsSharedLocal(localRef.Local) || state.IsSharedViewLocal(localRef.Local),
-            IInvocationOperation invocation => TryGetFunctionsSharedInfo(invocation, out _, out _),
-            IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary =>
-                IsSharedSource(binary.LeftOperand, state) || IsSharedSource(binary.RightOperand, state),
-            _ => false
-        };
+            case OperationKind.LocalReference:
+                var local = ((ILocalReferenceOperation)unwrapped).Local;
+                return state.IsSharedLocal(local) || state.IsSharedViewLocal(local);
+            case OperationKind.Invocation:
+                return TryGetFunctionsSharedInfo(unwrapped, out _, out _);
+            case OperationKind.Binary:
+                var binary = (IBinaryOperation)unwrapped;
+                return binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract &&
+                    (IsSharedSource(binary.LeftOperand, state) || IsSharedSource(binary.RightOperand, state));
+            default:
+                return false;
+        }
     }
 
     private bool IsAddressThreadVarying(IOperation target, FunctionState state)
     {
         var unwrapped = UnwrapExpression(target);
-        if (CudaStorageAnalysis.IsPointerElement(unwrapped) &&
-            TryGetPointerElementParts(unwrapped, state, out var baseOp, out var idxOp))
+        switch (unwrapped.Kind)
         {
-            return IsThreadVarying(baseOp, state) || IsThreadVarying(idxOp, state);
+            case OperationKind.None:
+                if (CudaStorageAnalysis.IsPointerElement(unwrapped) &&
+                    TryGetPointerElementParts(unwrapped, state, out var baseOp, out var idxOp))
+                {
+                    return IsThreadVarying(baseOp, state) || IsThreadVarying(idxOp, state);
+                }
+                return CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
+                    GetFirstChild(unwrapped) is { } operand &&
+                    IsThreadVarying(operand, state);
+            case OperationKind.ArrayElementReference:
+                var arrayElement = (IArrayElementReferenceOperation)unwrapped;
+                return IsThreadVarying(arrayElement.ArrayReference, state) ||
+                    HasThreadVaryingOperation(arrayElement.Indices, state);
+            case OperationKind.ImplicitIndexerReference:
+                var indexer = (IImplicitIndexerReferenceOperation)unwrapped;
+                return (indexer.Instance is not null && IsThreadVarying(indexer.Instance, state)) ||
+                    IsThreadVarying(indexer.Argument, state);
+            case OperationKind.PropertyReference:
+                return unwrapped is IPropertyReferenceOperation { Property.IsIndexer: true } propIndexer &&
+                    ((propIndexer.Instance is not null && IsThreadVarying(propIndexer.Instance, state)) ||
+                     HasThreadVaryingArgument(propIndexer.Arguments, state));
+            case OperationKind.FieldReference:
+                var field = (IFieldReferenceOperation)unwrapped;
+                if (field.Instance is not { } instance)
+                    return false;
+                return CudaStorageAnalysis.IsPointerMember(field)
+                    ? IsThreadVarying(instance, state)
+                    : IsAddressThreadVarying(instance, state);
+            default:
+                return CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
+                    GetFirstChild(unwrapped) is { } fallbackOperand &&
+                    IsThreadVarying(fallbackOperand, state);
         }
-        if (unwrapped is IArrayElementReferenceOperation arrayElement)
-            return IsThreadVarying(arrayElement.ArrayReference, state) ||
-                HasThreadVaryingOperation(arrayElement.Indices, state);
-        if (unwrapped is IImplicitIndexerReferenceOperation indexer)
-            return (indexer.Instance is not null && IsThreadVarying(indexer.Instance, state)) ||
-                IsThreadVarying(indexer.Argument, state);
-        if (unwrapped is IPropertyReferenceOperation { Property.IsIndexer: true } propIndexer)
-            return (propIndexer.Instance is not null && IsThreadVarying(propIndexer.Instance, state)) ||
-                HasThreadVaryingArgument(propIndexer.Arguments, state);
-        if (CudaStorageAnalysis.IsPointerIndirection(unwrapped) &&
-            GetFirstChild(unwrapped) is { } operand)
-        {
-            return IsThreadVarying(operand, state);
-        }
-        if (unwrapped is IFieldReferenceOperation { Instance: { } instance } field)
-        {
-            return CudaStorageAnalysis.IsPointerMember(field)
-                ? IsThreadVarying(instance, state)
-                : IsAddressThreadVarying(instance, state);
-        }
-        return false;
     }
 
     private static bool HasThreadVaryingOperation(ImmutableArray<IOperation> operations, FunctionState state)
@@ -329,43 +487,130 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static bool IsThreadVarying(IOperation operation, FunctionState state)
     {
-        if (IsDirectThreadVaryingNode(operation))
-            return true;
-        if (operation is ILocalReferenceOperation localRef &&
-            state.Shared.IsThreadVaryingLocal(localRef.Local))
+        if (IsTrivialNonVaryingKind(operation.Kind))
+            return false;
+        switch (operation.Kind)
         {
-            return true;
+            case OperationKind.LocalReference:
+                return state.Shared.IsThreadVaryingLocal(((ILocalReferenceOperation)operation).Local);
+            case OperationKind.Conversion:
+                return IsThreadVarying(((IConversionOperation)operation).Operand, state);
+            case OperationKind.Parenthesized:
+                return IsThreadVarying(((IParenthesizedOperation)operation).Operand, state);
+            case OperationKind.Unary:
+                return IsThreadVarying(((IUnaryOperation)operation).Operand, state);
+            case OperationKind.Binary:
+                var binary = (IBinaryOperation)operation;
+                return IsThreadVarying(binary.LeftOperand, state) || IsThreadVarying(binary.RightOperand, state);
+            case OperationKind.Argument:
+                return IsThreadVarying(((IArgumentOperation)operation).Value, state);
+            default:
+                return IsComplexThreadVarying(operation, state);
         }
-        foreach (var child in operation.ChildOperations)
+    }
+
+    private static bool IsComplexThreadVarying(IOperation operation, FunctionState state)
+    {
+        switch (operation.Kind)
         {
-            if (IsThreadVarying(child, state))
-                return true;
+            case OperationKind.PropertyReference:
+                var property = (IPropertyReferenceOperation)operation;
+                return CudaEmissionPlan.IsThreadCoordinateMember(property.Property, property.Instance) ||
+                    (property.Instance is not null && IsThreadVarying(property.Instance, state)) ||
+                    HasThreadVaryingArgument(property.Arguments, state);
+            case OperationKind.FieldReference:
+                var field = (IFieldReferenceOperation)operation;
+                if (field.Instance is IPropertyReferenceOperation parent &&
+                    CudaEmissionPlan.IsThreadCoordinateProperty(parent.Property))
+                {
+                    return true;
+                }
+                return field.Instance is not null && IsThreadVarying(field.Instance, state);
+            case OperationKind.Invocation:
+                var invocation = (IInvocationOperation)operation;
+                if (CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
+                    functionCall.Name is "__lane_id" or "__warp_id")
+                {
+                    return true;
+                }
+                return (invocation.Instance is not null && IsThreadVarying(invocation.Instance, state)) ||
+                    HasThreadVaryingArgument(invocation.Arguments, state);
+            default:
+                foreach (var child in operation.ChildOperations)
+                {
+                    if (IsThreadVarying(child, state))
+                        return true;
+                }
+                return false;
         }
-        return false;
     }
 
     private bool IsIntraBlockThreadVarying(IOperation operation, FunctionState state)
     {
-        switch (operation)
+        if (IsTrivialNonVaryingKind(operation.Kind))
+            return false;
+        switch (operation.Kind)
         {
-            case IPropertyReferenceOperation property
-                when CudaEmissionPlan.IsIntraBlockThreadMember(property.Property, property.Instance):
-                return true;
-            case IFieldReferenceOperation field
-                when field.Instance is IPropertyReferenceOperation parent &&
-                     CudaEmissionPlan.IsIntraBlockThreadProperty(parent.Property):
-                return true;
-            case ILocalReferenceOperation localRef
-                when IsLocalIntraBlockVarying(localRef.Local, state):
-                return true;
-            case IInvocationOperation invocation
-                when CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
-                     string.Equals(functionCall.Name, "__lane_id", StringComparison.Ordinal):
-                return true;
+            case OperationKind.LocalReference:
+                return IsLocalIntraBlockVarying(((ILocalReferenceOperation)operation).Local, state);
+            case OperationKind.Conversion:
+                return IsIntraBlockThreadVarying(((IConversionOperation)operation).Operand, state);
+            case OperationKind.Parenthesized:
+                return IsIntraBlockThreadVarying(((IParenthesizedOperation)operation).Operand, state);
+            case OperationKind.Unary:
+                return IsIntraBlockThreadVarying(((IUnaryOperation)operation).Operand, state);
+            case OperationKind.Binary:
+                var binary = (IBinaryOperation)operation;
+                return IsIntraBlockThreadVarying(binary.LeftOperand, state) ||
+                    IsIntraBlockThreadVarying(binary.RightOperand, state);
+            case OperationKind.Argument:
+                return IsIntraBlockThreadVarying(((IArgumentOperation)operation).Value, state);
+            default:
+                return IsComplexIntraBlockThreadVarying(operation, state);
         }
-        foreach (var child in operation.ChildOperations)
+    }
+
+    private bool IsComplexIntraBlockThreadVarying(IOperation operation, FunctionState state)
+    {
+        switch (operation.Kind)
         {
-            if (IsIntraBlockThreadVarying(child, state))
+            case OperationKind.PropertyReference:
+                var property = (IPropertyReferenceOperation)operation;
+                return CudaEmissionPlan.IsIntraBlockThreadMember(property.Property, property.Instance) ||
+                    (property.Instance is not null && IsIntraBlockThreadVarying(property.Instance, state)) ||
+                    HasIntraBlockVaryingArgument(property.Arguments, state);
+            case OperationKind.FieldReference:
+                var field = (IFieldReferenceOperation)operation;
+                if (field.Instance is IPropertyReferenceOperation parent &&
+                    CudaEmissionPlan.IsIntraBlockThreadProperty(parent.Property))
+                {
+                    return true;
+                }
+                return field.Instance is not null && IsIntraBlockThreadVarying(field.Instance, state);
+            case OperationKind.Invocation:
+                var invocation = (IInvocationOperation)operation;
+                if (CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
+                    string.Equals(functionCall.Name, "__lane_id", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+                return (invocation.Instance is not null && IsIntraBlockThreadVarying(invocation.Instance, state)) ||
+                    HasIntraBlockVaryingArgument(invocation.Arguments, state);
+            default:
+                foreach (var child in operation.ChildOperations)
+                {
+                    if (IsIntraBlockThreadVarying(child, state))
+                        return true;
+                }
+                return false;
+        }
+    }
+
+    private bool HasIntraBlockVaryingArgument(ImmutableArray<IArgumentOperation> arguments, FunctionState state)
+    {
+        foreach (var argument in arguments)
+        {
+            if (IsIntraBlockThreadVarying(argument.Value, state))
                 return true;
         }
         return false;
@@ -396,60 +641,83 @@ internal sealed partial class CudaMemoryWarningAnalysis
     private bool IsSingleThreadGuard(IOperation condition, FunctionState state)
     {
         var unwrapped = UnwrapExpression(condition);
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd } andOp)
-            return IsSingleThreadGuard(andOp.LeftOperand, state) || IsSingleThreadGuard(andOp.RightOperand, state);
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals } eq)
+        if (unwrapped.Kind != OperationKind.Binary)
+            return false;
+        var binary = (IBinaryOperation)unwrapped;
+        return binary.OperatorKind switch
         {
-            return (IsCanonicalSingleThreadIndex(eq.LeftOperand, state) && TryGetConstantInt(eq.RightOperand, out _)) ||
-                (IsCanonicalSingleThreadIndex(eq.RightOperand, state) && TryGetConstantInt(eq.LeftOperand, out _));
-        }
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan } lt)
-            return IsCanonicalSingleThreadIndex(lt.LeftOperand, state) && TryGetConstantInt(lt.RightOperand, out var bound) && bound == 1;
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThanOrEqual } le)
-            return IsCanonicalSingleThreadIndex(le.LeftOperand, state) && TryGetConstantInt(le.RightOperand, out var bound) && bound == 0;
-        return false;
+            BinaryOperatorKind.ConditionalAnd =>
+                IsSingleThreadGuard(binary.LeftOperand, state) || IsSingleThreadGuard(binary.RightOperand, state),
+            BinaryOperatorKind.Equals =>
+                (IsCanonicalSingleThreadIndex(binary.LeftOperand, state) && TryGetConstantInt(binary.RightOperand, out _)) ||
+                (IsCanonicalSingleThreadIndex(binary.RightOperand, state) && TryGetConstantInt(binary.LeftOperand, out _)),
+            BinaryOperatorKind.LessThan =>
+                IsCanonicalSingleThreadIndex(binary.LeftOperand, state) &&
+                TryGetConstantInt(binary.RightOperand, out var ltBound) &&
+                ltBound == 1,
+            BinaryOperatorKind.LessThanOrEqual =>
+                IsCanonicalSingleThreadIndex(binary.LeftOperand, state) &&
+                TryGetConstantInt(binary.RightOperand, out var leBound) &&
+                leBound == 0,
+            _ => false
+        };
     }
 
     private bool IsSingleThreadDisqualifyingGuard(IOperation condition, FunctionState state)
     {
         var unwrapped = UnwrapExpression(condition);
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalOr } orOp)
-            return IsSingleThreadDisqualifyingGuard(orOp.LeftOperand, state) || IsSingleThreadDisqualifyingGuard(orOp.RightOperand, state);
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.NotEquals } ne)
+        if (unwrapped.Kind == OperationKind.Binary)
         {
-            return (IsCanonicalSingleThreadIndex(ne.LeftOperand, state) && TryGetConstantInt(ne.RightOperand, out _)) ||
-                (IsCanonicalSingleThreadIndex(ne.RightOperand, state) && TryGetConstantInt(ne.LeftOperand, out _));
+            var binary = (IBinaryOperation)unwrapped;
+            return binary.OperatorKind switch
+            {
+                BinaryOperatorKind.ConditionalOr =>
+                    IsSingleThreadDisqualifyingGuard(binary.LeftOperand, state) ||
+                    IsSingleThreadDisqualifyingGuard(binary.RightOperand, state),
+                BinaryOperatorKind.NotEquals =>
+                    (IsCanonicalSingleThreadIndex(binary.LeftOperand, state) && TryGetConstantInt(binary.RightOperand, out _)) ||
+                    (IsCanonicalSingleThreadIndex(binary.RightOperand, state) && TryGetConstantInt(binary.LeftOperand, out _)),
+                BinaryOperatorKind.GreaterThan =>
+                    IsCanonicalSingleThreadIndex(binary.LeftOperand, state) &&
+                    TryGetConstantInt(binary.RightOperand, out var gtBound) &&
+                    gtBound == 0,
+                BinaryOperatorKind.GreaterThanOrEqual =>
+                    IsCanonicalSingleThreadIndex(binary.LeftOperand, state) &&
+                    TryGetConstantInt(binary.RightOperand, out var geBound) &&
+                    geBound == 1,
+                _ => false
+            };
         }
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.GreaterThan } gt)
-            return IsCanonicalSingleThreadIndex(gt.LeftOperand, state) && TryGetConstantInt(gt.RightOperand, out var bound) && bound == 0;
-        if (unwrapped is IBinaryOperation { OperatorKind: BinaryOperatorKind.GreaterThanOrEqual } ge)
-            return IsCanonicalSingleThreadIndex(ge.LeftOperand, state) && TryGetConstantInt(ge.RightOperand, out var bound) && bound == 1;
-        return unwrapped is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not } notOp &&
-            IsSingleThreadGuard(notOp.Operand, state);
+        return unwrapped.Kind == OperationKind.Unary &&
+            ((IUnaryOperation)unwrapped).OperatorKind == UnaryOperatorKind.Not &&
+            IsSingleThreadGuard(((IUnaryOperation)unwrapped).Operand, state);
     }
 
     private bool IsCanonicalSingleThreadIndex(IOperation operation, FunctionState state)
     {
         var unwrapped = UnwrapExpression(operation);
-        if (IsDirectIntraBlockThreadCoordinate(unwrapped))
-            return true;
-        if (unwrapped is ILocalReferenceOperation localRef)
-            return IsLocalCanonicalSingleThreadIndex(localRef.Local, state);
-        if (unwrapped is IBinaryOperation binary)
-            return IsCanonicalSingleThreadBinary(binary, state);
-        return false;
+        return unwrapped.Kind switch
+        {
+            OperationKind.LocalReference => IsLocalCanonicalSingleThreadIndex(((ILocalReferenceOperation)unwrapped).Local, state),
+            OperationKind.Binary => IsCanonicalSingleThreadBinary((IBinaryOperation)unwrapped, state),
+            OperationKind.PropertyReference or OperationKind.FieldReference or OperationKind.Invocation =>
+                IsDirectIntraBlockThreadCoordinate(unwrapped),
+            _ => false
+        };
     }
 
-    private static bool IsDirectIntraBlockThreadCoordinate(IOperation operation) => operation switch
+    private static bool IsDirectIntraBlockThreadCoordinate(IOperation operation) => operation.Kind switch
     {
-        IPropertyReferenceOperation property
-            when CudaEmissionPlan.IsIntraBlockThreadMember(property.Property, property.Instance) => true,
-        IFieldReferenceOperation field
-            when field.Instance is IPropertyReferenceOperation parent &&
-                 CudaEmissionPlan.IsIntraBlockThreadProperty(parent.Property) => true,
-        IInvocationOperation invocation
-            when CudaFunctionsMetadata.TryGetMethodCallPlan(invocation.TargetMethod, out var functionCall) &&
-                 string.Equals(functionCall.Name, "__lane_id", StringComparison.Ordinal) => true,
+        OperationKind.PropertyReference =>
+            CudaEmissionPlan.IsIntraBlockThreadMember(
+                ((IPropertyReferenceOperation)operation).Property,
+                ((IPropertyReferenceOperation)operation).Instance),
+        OperationKind.FieldReference =>
+            ((IFieldReferenceOperation)operation).Instance is IPropertyReferenceOperation parent &&
+            CudaEmissionPlan.IsIntraBlockThreadProperty(parent.Property),
+        OperationKind.Invocation =>
+            CudaFunctionsMetadata.TryGetMethodCallPlan(((IInvocationOperation)operation).TargetMethod, out var functionCall) &&
+            string.Equals(functionCall.Name, "__lane_id", StringComparison.Ordinal),
         _ => false
     };
 
@@ -490,6 +758,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
             {
                 var current = stack.Pop();
                 CollectMutatedLocalOperation(current, ref mutated);
+                if (IsLeafOperationKind(current.Kind))
+                    continue;
                 foreach (var child in current.ChildOperations)
                     stack.Push(child);
             }
@@ -501,26 +771,37 @@ internal sealed partial class CudaMemoryWarningAnalysis
 
     private static void CollectMutatedLocalOperation(IOperation operation, ref HashSet<ILocalSymbol>? mutated)
     {
-        switch (operation)
+        switch (operation.Kind)
         {
-            case IAssignmentOperation assignment:
-                AddMutatedLocalTarget(assignment.Target, ref mutated);
+            case OperationKind.SimpleAssignment:
+            case OperationKind.CompoundAssignment:
+            case OperationKind.CoalesceAssignment:
+            case OperationKind.DeconstructionAssignment:
+                AddMutatedLocalTarget(((IAssignmentOperation)operation).Target, ref mutated);
                 break;
-            case IIncrementOrDecrementOperation increment:
-                AddMutatedLocalTarget(increment.Target, ref mutated);
+            case OperationKind.Increment:
+            case OperationKind.Decrement:
+                AddMutatedLocalTarget(((IIncrementOrDecrementOperation)operation).Target, ref mutated);
                 break;
-            case IAddressOfOperation addressOf:
-                AddMutatedLocalTarget(addressOf.Reference, ref mutated);
+            case OperationKind.AddressOf:
+                AddMutatedLocalTarget(((IAddressOfOperation)operation).Reference, ref mutated);
                 break;
-            case IArgumentOperation argument
-                when argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out ||
-                     (argument.Syntax is ArgumentSyntax argSyntax &&
-                      argSyntax.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword):
-                AddMutatedLocalTarget(argument.Value, ref mutated);
+            case OperationKind.Argument:
+                var argument = (IArgumentOperation)operation;
+                if (argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out ||
+                    (argument.Syntax is ArgumentSyntax argSyntax &&
+                     argSyntax.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword))
+                {
+                    AddMutatedLocalTarget(argument.Value, ref mutated);
+                }
                 break;
-            case ILocalReferenceOperation localRef when IsRefExpressionOperand(localRef):
-                mutated ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-                _ = mutated.Add(localRef.Local);
+            case OperationKind.LocalReference:
+                var localRef = (ILocalReferenceOperation)operation;
+                if (IsRefExpressionOperand(localRef))
+                {
+                    mutated ??= new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+                    _ = mutated.Add(localRef.Local);
+                }
                 break;
         }
     }
@@ -629,21 +910,35 @@ internal sealed partial class CudaMemoryWarningAnalysis
             info.BaseAlignment));
     }
 
-    private AlignmentInfo? ResolvePointerAlignment(IOperation operation, FunctionState state) => operation switch
+    private AlignmentInfo? ResolvePointerAlignment(IOperation operation, FunctionState state)
     {
-        IParenthesizedOperation parenthesized => ResolvePointerAlignment(parenthesized.Operand, state),
-        IConversionOperation { Type: IPointerTypeSymbol } cast => ResolvePointerAlignment(cast.Operand, state),
-        IConversionOperation { Operand.Type: IPointerTypeSymbol } toInt => ResolvePointerAlignment(toInt.Operand, state),
-        ILocalReferenceOperation localRef => ResolveLocalAlignment(localRef.Local, state),
-        IParameterReferenceOperation paramRef
-            when paramRef.Parameter.Type is IPointerTypeSymbol paramPtr &&
-                 TryGetTypeLayout(paramPtr.PointedAtType, out _, out var paramAlign) =>
-            new AlignmentInfo(paramAlign, 0),
-        IAddressOfOperation address => ResolveAddressAlignment(address.Reference, state),
-        IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } binary =>
-            ResolveBinaryAlignment(binary, state),
-        _ => null
-    };
+        switch (operation.Kind)
+        {
+            case OperationKind.Parenthesized:
+                return ResolvePointerAlignment(((IParenthesizedOperation)operation).Operand, state);
+            case OperationKind.Conversion:
+                var conversion = (IConversionOperation)operation;
+                return conversion.Type is IPointerTypeSymbol || conversion.Operand.Type is IPointerTypeSymbol
+                    ? ResolvePointerAlignment(conversion.Operand, state)
+                    : null;
+            case OperationKind.LocalReference:
+                return ResolveLocalAlignment(((ILocalReferenceOperation)operation).Local, state);
+            case OperationKind.ParameterReference:
+                return ((IParameterReferenceOperation)operation).Parameter.Type is IPointerTypeSymbol paramPtr &&
+                    TryGetTypeLayout(paramPtr.PointedAtType, out _, out var paramAlign)
+                    ? new AlignmentInfo(paramAlign, 0)
+                    : null;
+            case OperationKind.AddressOf:
+                return ResolveAddressAlignment(((IAddressOfOperation)operation).Reference, state);
+            case OperationKind.Binary:
+                var binary = (IBinaryOperation)operation;
+                return binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract
+                    ? ResolveBinaryAlignment(binary, state)
+                    : null;
+            default:
+                return null;
+        }
+    }
 
     private AlignmentInfo? ResolveLocalAlignment(ILocalSymbol local, FunctionState state)
     {
@@ -709,7 +1004,16 @@ internal sealed partial class CudaMemoryWarningAnalysis
     {
         public FunctionState Clone()
         {
-            sharedMask = SharedAll;
+            if (populatedMask == 0)
+            {
+                return new FunctionState(Shared)
+                {
+                    IsThreadGuarded = IsThreadGuarded,
+                    ScopeDepth = ScopeDepth,
+                    currentScope = currentScope
+                };
+            }
+            sharedMask |= populatedMask;
             return new FunctionState(Shared)
             {
                 IsThreadGuarded = IsThreadGuarded,
@@ -728,7 +1032,8 @@ internal sealed partial class CudaMemoryWarningAnalysis
                 sharedScalarLocals = sharedScalarLocals,
                 sharedViewLocals = sharedViewLocals,
                 globalLocals = globalLocals,
-                sharedMask = SharedAll
+                sharedMask = populatedMask,
+                populatedMask = populatedMask
             };
         }
 
@@ -751,63 +1056,208 @@ internal sealed partial class CudaMemoryWarningAnalysis
             sharedViewLocals = other.sharedViewLocals;
             globalLocals = other.globalLocals;
             sharedMask = other.sharedMask;
-            other.sharedMask = SharedAll;
+            populatedMask = other.populatedMask;
+            other.sharedMask = other.populatedMask;
+        }
+
+        public void JoinWith(FunctionState other)
+        {
+            IsThreadGuarded = IsThreadGuarded && other.IsThreadGuarded;
+            ScopeDepth = Math.Min(ScopeDepth, other.ScopeDepth);
+            currentScope = JoinScopeFrames(currentScope, other.currentScope);
+            var unionMask = populatedMask | other.populatedMask;
+            if (unionMask == 0)
+                return;
+            JoinCollections(this, other, this, unionMask);
         }
 
         public static FunctionState Join(FunctionState left, FunctionState right)
         {
-            var leftShared = left.sharedMask;
-            var rightShared = right.sharedMask;
-            var joinedShared = 0;
             var joined = new FunctionState(left.Shared)
             {
                 IsThreadGuarded = left.IsThreadGuarded && right.IsThreadGuarded,
                 ScopeDepth = Math.Min(left.ScopeDepth, right.ScopeDepth),
-                currentScope = JoinScopeFrames(left.currentScope, right.currentScope),
-                knownLengths = IntersectEqual(
-                    left.knownLengths, right.knownLengths, SymbolEqualityComparer.Default,
-                    ref leftShared, ref rightShared, SharedKnownLengths, ref joinedShared),
-                alignments = IntersectEqual(
-                    left.alignments, right.alignments, SymbolEqualityComparer.Default,
-                    ref leftShared, ref rightShared, SharedAlignments, ref joinedShared),
-                aliases = IntersectEqual(
-                    left.aliases, right.aliases, SymbolEqualityComparer.Default,
-                    ref leftShared, ref rightShared, SharedAliases, ref joinedShared),
-                uninitializedKeys = UnionDictionary(
-                    left.uninitializedKeys, right.uninitializedKeys, null,
-                    ref leftShared, ref rightShared, SharedUninitializedKeys, ref joinedShared),
-                initializedKeys = IntersectSet(
-                    left.initializedKeys, right.initializedKeys,
-                    ref leftShared, ref rightShared, SharedInitializedKeys, ref joinedShared),
-                pendingBarrierInitKeys = IntersectSet(
-                    left.pendingBarrierInitKeys, right.pendingBarrierInitKeys,
-                    ref leftShared, ref rightShared, SharedPendingBarrierInitKeys, ref joinedShared),
-                pointsTo = UnionTargetSets(
-                    left.pointsTo, right.pointsTo,
-                    ref leftShared, ref rightShared, SharedPointsTo, ref joinedShared),
-                deadLocals = UnionSet(
-                    left.deadLocals, right.deadLocals,
-                    ref leftShared, ref rightShared, SharedDeadLocals, ref joinedShared),
-                danglingLocals = UnionDictionary(
-                    left.danglingLocals, right.danglingLocals, SymbolEqualityComparer.Default,
-                    ref leftShared, ref rightShared, SharedDanglingLocals, ref joinedShared),
-                sharedLocals = UnionSet(
-                    left.sharedLocals, right.sharedLocals,
-                    ref leftShared, ref rightShared, SharedSharedLocals, ref joinedShared),
-                sharedScalarLocals = UnionSet(
-                    left.sharedScalarLocals, right.sharedScalarLocals,
-                    ref leftShared, ref rightShared, SharedSharedScalarLocals, ref joinedShared),
-                sharedViewLocals = UnionSet(
-                    left.sharedViewLocals, right.sharedViewLocals,
-                    ref leftShared, ref rightShared, SharedSharedViewLocals, ref joinedShared),
-                globalLocals = UnionSet(
-                    left.globalLocals, right.globalLocals,
-                    ref leftShared, ref rightShared, SharedGlobalLocals, ref joinedShared),
-                sharedMask = joinedShared
+                currentScope = JoinScopeFrames(left.currentScope, right.currentScope)
             };
-            left.sharedMask = leftShared;
-            right.sharedMask = rightShared;
+            var unionMask = left.populatedMask | right.populatedMask;
+            if (unionMask != 0)
+                JoinCollections(left, right, joined, unionMask);
             return joined;
+        }
+
+        private static void JoinCollections(
+            FunctionState left,
+            FunctionState right,
+            FunctionState target,
+            int unionMask)
+        {
+            var leftShared = left.sharedMask;
+            var rightShared = right.sharedMask;
+            var joinedShared = 0;
+            var joinedPopulated = 0;
+
+            JoinPointerMaps(left, right, target, unionMask, ref leftShared, ref rightShared, ref joinedShared, ref joinedPopulated);
+            JoinInitializationMaps(left, right, target, unionMask, ref leftShared, ref rightShared, ref joinedShared, ref joinedPopulated);
+            JoinLifetimeMaps(left, right, target, unionMask, ref leftShared, ref rightShared, ref joinedShared, ref joinedPopulated);
+            JoinAddressSpaceSets(left, right, target, unionMask, ref leftShared, ref rightShared, ref joinedShared, ref joinedPopulated);
+
+            if (!ReferenceEquals(left, target))
+                left.sharedMask = leftShared;
+            right.sharedMask = rightShared;
+            target.sharedMask = joinedShared;
+            target.populatedMask = joinedPopulated;
+        }
+
+        private static void JoinPointerMaps(
+            FunctionState left,
+            FunctionState right,
+            FunctionState target,
+            int unionMask,
+            ref int leftShared,
+            ref int rightShared,
+            ref int joinedShared,
+            ref int joinedPopulated)
+        {
+            if ((unionMask & SharedKnownLengths) != 0)
+            {
+                target.knownLengths = IntersectEqual(
+                    left.knownLengths, right.knownLengths, SymbolEqualityComparer.Default,
+                    ref leftShared, ref rightShared, SharedKnownLengths, ref joinedShared);
+                if (target.knownLengths is not null)
+                    joinedPopulated |= SharedKnownLengths;
+            }
+            if ((unionMask & SharedAlignments) != 0)
+            {
+                target.alignments = IntersectEqual(
+                    left.alignments, right.alignments, SymbolEqualityComparer.Default,
+                    ref leftShared, ref rightShared, SharedAlignments, ref joinedShared);
+                if (target.alignments is not null)
+                    joinedPopulated |= SharedAlignments;
+            }
+            if ((unionMask & SharedAliases) != 0)
+            {
+                target.aliases = IntersectEqual(
+                    left.aliases, right.aliases, SymbolEqualityComparer.Default,
+                    ref leftShared, ref rightShared, SharedAliases, ref joinedShared);
+                if (target.aliases is not null)
+                    joinedPopulated |= SharedAliases;
+            }
+        }
+
+        private static void JoinInitializationMaps(
+            FunctionState left,
+            FunctionState right,
+            FunctionState target,
+            int unionMask,
+            ref int leftShared,
+            ref int rightShared,
+            ref int joinedShared,
+            ref int joinedPopulated)
+        {
+            if ((unionMask & SharedUninitializedKeys) != 0)
+            {
+                target.uninitializedKeys = UnionDictionary(
+                    left.uninitializedKeys, right.uninitializedKeys, null,
+                    ref leftShared, ref rightShared, SharedUninitializedKeys, ref joinedShared);
+                if (target.uninitializedKeys is not null)
+                    joinedPopulated |= SharedUninitializedKeys;
+            }
+            if ((unionMask & SharedInitializedKeys) != 0)
+            {
+                target.initializedKeys = IntersectSet(
+                    left.initializedKeys, right.initializedKeys,
+                    ref leftShared, ref rightShared, SharedInitializedKeys, ref joinedShared);
+                if (target.initializedKeys is not null)
+                    joinedPopulated |= SharedInitializedKeys;
+            }
+            if ((unionMask & SharedPendingBarrierInitKeys) != 0)
+            {
+                target.pendingBarrierInitKeys = IntersectSet(
+                    left.pendingBarrierInitKeys, right.pendingBarrierInitKeys,
+                    ref leftShared, ref rightShared, SharedPendingBarrierInitKeys, ref joinedShared);
+                if (target.pendingBarrierInitKeys is not null)
+                    joinedPopulated |= SharedPendingBarrierInitKeys;
+            }
+        }
+
+        private static void JoinLifetimeMaps(
+            FunctionState left,
+            FunctionState right,
+            FunctionState target,
+            int unionMask,
+            ref int leftShared,
+            ref int rightShared,
+            ref int joinedShared,
+            ref int joinedPopulated)
+        {
+            if ((unionMask & SharedPointsTo) != 0)
+            {
+                target.pointsTo = UnionTargetSets(
+                    left.pointsTo, right.pointsTo,
+                    ref leftShared, ref rightShared, SharedPointsTo, ref joinedShared);
+                if (target.pointsTo is not null)
+                    joinedPopulated |= SharedPointsTo;
+            }
+            if ((unionMask & SharedDeadLocals) != 0)
+            {
+                target.deadLocals = UnionSet(
+                    left.deadLocals, right.deadLocals,
+                    ref leftShared, ref rightShared, SharedDeadLocals, ref joinedShared);
+                if (target.deadLocals is not null)
+                    joinedPopulated |= SharedDeadLocals;
+            }
+            if ((unionMask & SharedDanglingLocals) != 0)
+            {
+                target.danglingLocals = UnionDictionary(
+                    left.danglingLocals, right.danglingLocals, SymbolEqualityComparer.Default,
+                    ref leftShared, ref rightShared, SharedDanglingLocals, ref joinedShared);
+                if (target.danglingLocals is not null)
+                    joinedPopulated |= SharedDanglingLocals;
+            }
+        }
+
+        private static void JoinAddressSpaceSets(
+            FunctionState left,
+            FunctionState right,
+            FunctionState target,
+            int unionMask,
+            ref int leftShared,
+            ref int rightShared,
+            ref int joinedShared,
+            ref int joinedPopulated)
+        {
+            if ((unionMask & SharedSharedLocals) != 0)
+            {
+                target.sharedLocals = UnionSet(
+                    left.sharedLocals, right.sharedLocals,
+                    ref leftShared, ref rightShared, SharedSharedLocals, ref joinedShared);
+                if (target.sharedLocals is not null)
+                    joinedPopulated |= SharedSharedLocals;
+            }
+            if ((unionMask & SharedSharedScalarLocals) != 0)
+            {
+                target.sharedScalarLocals = UnionSet(
+                    left.sharedScalarLocals, right.sharedScalarLocals,
+                    ref leftShared, ref rightShared, SharedSharedScalarLocals, ref joinedShared);
+                if (target.sharedScalarLocals is not null)
+                    joinedPopulated |= SharedSharedScalarLocals;
+            }
+            if ((unionMask & SharedSharedViewLocals) != 0)
+            {
+                target.sharedViewLocals = UnionSet(
+                    left.sharedViewLocals, right.sharedViewLocals,
+                    ref leftShared, ref rightShared, SharedSharedViewLocals, ref joinedShared);
+                if (target.sharedViewLocals is not null)
+                    joinedPopulated |= SharedSharedViewLocals;
+            }
+            if ((unionMask & SharedGlobalLocals) != 0)
+            {
+                target.globalLocals = UnionSet(
+                    left.globalLocals, right.globalLocals,
+                    ref leftShared, ref rightShared, SharedGlobalLocals, ref joinedShared);
+                if (target.globalLocals is not null)
+                    joinedPopulated |= SharedGlobalLocals;
+            }
         }
 
         private static ScopeFrame? JoinScopeFrames(ScopeFrame? left, ScopeFrame? right)

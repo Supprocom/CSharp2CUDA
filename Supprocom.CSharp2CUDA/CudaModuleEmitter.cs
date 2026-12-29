@@ -1,7 +1,8 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Emission;
 using Supprocom.CSharp2CUDA.Semantics;
@@ -12,77 +13,102 @@ internal sealed class CudaModuleEmitter(
     CudaEmissionPlan plan,
     CudaTranspilationOptions options)
 {
-    private static readonly string NormalizedFloatingPointConfigurationGuard =
-        NormalizeNewLines(FloatingPointConfigurationGuard);
-    private static readonly string NormalizedIntegerSemantics =
-        NormalizeNewLines(IntegerSemantics);
-    private static readonly string NormalizedTupleTypes =
-        NormalizeNewLines(TupleTypes);
-    private static readonly string NormalizedArrayViewTypes =
-        NormalizeNewLines(ArrayViewTypes);
-    private static readonly string NormalizedInlineArrayIndex =
-        NormalizeNewLines(InlineArrayIndex);
-    private static readonly string NormalizedArrayRowHelper =
-        NormalizeNewLines(ArrayRowHelper);
-    private static readonly string NormalizedOffsetOfMacro =
-        NormalizeNewLines(OffsetOfMacro);
-    private static readonly string NormalizedVolatileMappedMemoryIntrinsics =
-        NormalizeNewLines(VolatileMappedMemoryIntrinsics);
-    private static readonly string NormalizedGlobalTimerIntrinsic =
-        NormalizeNewLines(GlobalTimerIntrinsic);
-    private static readonly (string Name, string Source)[] NormalizedMathHelpers =
-    [
-        ("is_negative", NormalizeNewLines(IsNegativeHelpers)),
-        ("is_normal", NormalizeNewLines(IsNormalHelpers)),
-        ("scale_b", NormalizeNewLines(ScaleBHelpers)),
-        ("ieee_remainder", NormalizeNewLines(IeeeRemainderHelpers)),
-        ("ilogb", NormalizeNewLines(ILogBHelpers))
-    ];
+    private static string? normalizedFloatingPointConfigurationGuard;
+    private static string? normalizedIntegerSemantics;
+    private static string? normalizedTupleTypes;
+    private static string? normalizedArrayViewTypes;
+    private static string? normalizedInlineArrayIndex;
+    private static string? normalizedArrayRowHelper;
+    private static string? normalizedOffsetOfMacro;
+    private static string? normalizedVolatileMappedMemoryIntrinsics;
+    private static string? normalizedGlobalTimerIntrinsic;
+    private static string? normalizedIsNegativeHelpers;
+    private static string? normalizedIsNormalHelpers;
+    private static string? normalizedScaleBHelpers;
+    private static string? normalizedIeeeRemainderHelpers;
+    private static string? normalizedILogBHelpers;
+    private static (string Name, string Source)[]? normalizedMathHelpers;
 
-    private readonly CudaSourcePathMapper sourceMapper = new(options.SourceRoot);
-    private readonly Dictionary<CudaFunctionPlan, CudaFunctionSignature> signatures =
-        new(ReferenceEqualityComparer.Instance);
-    private readonly StringBuilder scratch = new(512);
+    private readonly CudaSourcePathMapper? sourceMapper = options.EmitLineDirectives
+        ? new CudaSourcePathMapper(options.SourceRoot)
+        : null;
 
-    internal static string GetFloatingPointConfigurationGuard() => NormalizedFloatingPointConfigurationGuard;
+    internal static string GetFloatingPointConfigurationGuard() =>
+        normalizedFloatingPointConfigurationGuard ??= NormalizeNewLines(FloatingPointConfigurationGuard);
 
-    internal static string GetIntegerSemantics() => NormalizedIntegerSemantics;
+    internal static string GetIntegerSemantics() =>
+        normalizedIntegerSemantics ??= NormalizeNewLines(IntegerSemantics);
 
-    internal static string GetArrayViewTypes() => NormalizedArrayViewTypes;
+    internal static string GetArrayViewTypes() =>
+        normalizedArrayViewTypes ??= NormalizeNewLines(ArrayViewTypes);
 
-    internal static string GetOffsetOfMacro() => NormalizedOffsetOfMacro;
+    internal static string GetOffsetOfMacro() =>
+        normalizedOffsetOfMacro ??= NormalizeNewLines(OffsetOfMacro);
 
-    internal static (string Name, string Source)[] GetMathHelpers() => NormalizedMathHelpers;
+    internal static (string Name, string Source)[] GetMathHelpers() =>
+        normalizedMathHelpers ??=
+        [
+            ("is_negative", normalizedIsNegativeHelpers ??= NormalizeNewLines(IsNegativeHelpers)),
+            ("is_normal", normalizedIsNormalHelpers ??= NormalizeNewLines(IsNormalHelpers)),
+            ("scale_b", normalizedScaleBHelpers ??= NormalizeNewLines(ScaleBHelpers)),
+            ("ieee_remainder", normalizedIeeeRemainderHelpers ??= NormalizeNewLines(IeeeRemainderHelpers)),
+            ("ilogb", normalizedILogBHelpers ??= NormalizeNewLines(ILogBHelpers))
+        ];
 
     public CudaModuleEmission Emit()
     {
         var usesArrayViews = plan.UsesArrayViews;
         var structures = CollectEmittedStructs();
         var (functions, prototypes, entryPoints) = CollectEmittedFunctions();
-        var sections = new List<EmittedSection>(
-            CalculateSectionCapacity(structures.Length, prototypes.Length, functions.Length));
-
-        foreach (var constant in plan.ConstantArrays)
+        var sectionCount = CalculateSectionCapacity(structures.Length, prototypes.Length, functions.Length);
+        EmittedSection[] sections = sectionCount == 0 ? [] : new EmittedSection[sectionCount];
+        var sectionIndex = 0;
+        var writer = new PooledSectionWriter();
+        List<CudaCppBodyEmitter>? bodyEmitters = null;
+        try
         {
-            AddSection(
+            EmitModuleDeclarations(writer, sections, ref sectionIndex, structures, ref usesArrayViews);
+            var functionHeaders = EmitPrototypesAndHeaders(
+                writer,
                 sections,
-                CreateMappedSection(EmitConstantArray(constant), constant.Declaration.GetLocation()),
+                ref sectionIndex,
+                prototypes,
+                functions.Length,
                 ref usesArrayViews);
-        }
-        AddBakedParameterArraySections(sections, ref usesArrayViews);
-        if (structures.Length > 0)
-            AddSection(sections, EmitStructForwardDeclarations(structures), ref usesArrayViews);
-        foreach (var structure in structures)
-            AddSection(sections, EmitMappedStruct(structure), ref usesArrayViews);
-        foreach (var variable in plan.DeviceVariables)
-            AddSection(sections, EmitMappedDeviceVariable(variable), ref usesArrayViews);
-        var functionHeaders = EmitPrototypesAndHeaders(sections, prototypes, functions.Length, ref usesArrayViews);
-        EmitFunctions(sections, functions, functionHeaders, ref usesArrayViews);
+            EmitFunctions(sections, sectionIndex, functions, functionHeaders, ref usesArrayViews, out bodyEmitters);
 
-        // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
-        var preamble = BuildPreamble(functions, structures, usesArrayViews);
-        var source = JoinSections(preamble, sections);
-        return new CudaModuleEmission(source, entryPoints);
+            // Lowering the bodies records which helpers they use, so the helpers are chosen last and placed first.
+            var preamble = BuildPreamble(functions, structures, usesArrayViews);
+            var source = JoinSections(preamble, sections);
+            return new CudaModuleEmission(source, entryPoints);
+        }
+        finally
+        {
+            writer.Release();
+            if (bodyEmitters is not null)
+            {
+                foreach (ref readonly var bodyEmitter in CollectionsMarshal.AsSpan(bodyEmitters))
+                    bodyEmitter.Release();
+            }
+        }
+    }
+
+    private void EmitModuleDeclarations(
+        PooledSectionWriter writer,
+        EmittedSection[] sections,
+        ref int sectionIndex,
+        CudaStructPlan[] structures,
+        ref bool usesArrayViews)
+    {
+        foreach (var constant in plan.ConstantArrays)
+            EmitConstantArraySection(writer, constant, sections, ref sectionIndex, ref usesArrayViews);
+        AddBakedParameterArraySections(writer, sections, ref sectionIndex, ref usesArrayViews);
+        if (structures.Length > 0)
+            AddSection(sections, ref sectionIndex, EmitStructForwardDeclarations(writer, structures), '\0', ref usesArrayViews);
+        foreach (var structure in structures)
+            AddSection(sections, ref sectionIndex, EmitMappedStruct(writer, structure), '\0', ref usesArrayViews);
+        foreach (var variable in plan.DeviceVariables)
+            AddSection(sections, ref sectionIndex, EmitMappedDeviceVariable(writer, variable), '\0', ref usesArrayViews);
     }
 
     private CudaStructPlan[] CollectEmittedStructs()
@@ -126,12 +152,14 @@ internal sealed class CudaModuleEmitter(
                 entryPointCount++;
         }
 
-        var entryPoints = BuildEntryPoints(entryPointCount);
-        if (prototypeCount == 0)
-            return ([], [], entryPoints);
+        if (prototypeCount == 0 && entryPointCount == 0)
+            return ([], [], []);
 
         CudaFunctionPlan[] functions = functionCount == 0 ? [] : new CudaFunctionPlan[functionCount];
-        var prototypes = new CudaFunctionPlan[prototypeCount];
+        CudaFunctionPlan[] prototypes = prototypeCount == 0 ? [] : new CudaFunctionPlan[prototypeCount];
+        var entryPointsBuilder = entryPointCount == 0
+            ? null
+            : ImmutableArray.CreateBuilder<CudaEntryPoint>(entryPointCount);
         var functionIndex = 0;
         var prototypeIndex = 0;
         foreach (var function in plan.Functions)
@@ -145,21 +173,13 @@ internal sealed class CudaModuleEmitter(
             {
                 prototypes[prototypeIndex++] = function;
             }
+            if (entryPointsBuilder is not null && function.Kind == CudaFunctionKind.Global)
+                entryPointsBuilder.Add(new CudaEntryPoint(GetManagedName(function), function.EmittedName));
         }
+        ImmutableArray<CudaEntryPoint> entryPoints = entryPointsBuilder is null
+            ? []
+            : entryPointsBuilder.MoveToImmutable();
         return (functions, prototypes, entryPoints);
-    }
-
-    private ImmutableArray<CudaEntryPoint> BuildEntryPoints(int count)
-    {
-        if (count == 0)
-            return [];
-        var builder = ImmutableArray.CreateBuilder<CudaEntryPoint>(count);
-        foreach (var function in plan.Functions)
-        {
-            if (function.Kind == CudaFunctionKind.Global)
-                builder.Add(new CudaEntryPoint(GetManagedName(function), function.EmittedName));
-        }
-        return builder.MoveToImmutable();
     }
 
     private int CalculateSectionCapacity(int structureCount, int prototypeCount, int functionCount)
@@ -188,8 +208,8 @@ internal sealed class CudaModuleEmitter(
         if (functions.Length > 0)
         {
             if (options.RequireExactMathOptions)
-                preamble.Add(NormalizedFloatingPointConfigurationGuard);
-            preamble.Add(NormalizedIntegerSemantics);
+                preamble.Add(GetFloatingPointConfigurationGuard());
+            preamble.Add(GetIntegerSemantics());
         }
         var floatFtzHelpers = plan.FloatFtzHelpers;
         if (floatFtzHelpers.Count > 0)
@@ -200,20 +220,20 @@ internal sealed class CudaModuleEmitter(
         }
         AddMathHelpers(preamble);
         if (plan.UsesTupleTypes)
-            preamble.Add(NormalizedTupleTypes);
+            preamble.Add(normalizedTupleTypes ??= NormalizeNewLines(TupleTypes));
         // A local array names its view type without formatting an array or span type.
         if (plan.UsesArrayViews || usesArrayViews)
-            preamble.Add(NormalizedArrayViewTypes);
+            preamble.Add(GetArrayViewTypes());
         if (plan.UsesInlineArrayIndex)
-            preamble.Add(NormalizedInlineArrayIndex);
+            preamble.Add(normalizedInlineArrayIndex ??= NormalizeNewLines(InlineArrayIndex));
         if (plan.UsesArrayRows)
-            preamble.Add(NormalizedArrayRowHelper);
+            preamble.Add(normalizedArrayRowHelper ??= NormalizeNewLines(ArrayRowHelper));
         if (AnyStructEmitsOffsetAssertions(structures))
-            preamble.Add(NormalizedOffsetOfMacro);
+            preamble.Add(GetOffsetOfMacro());
         if (plan.UsesVolatileMappedMemory)
-            preamble.Add(NormalizedVolatileMappedMemoryIntrinsics);
+            preamble.Add(normalizedVolatileMappedMemoryIntrinsics ??= NormalizeNewLines(VolatileMappedMemoryIntrinsics));
         if (plan.UsesGlobalTimer)
-            preamble.Add(NormalizedGlobalTimerIntrinsic);
+            preamble.Add(normalizedGlobalTimerIntrinsic ??= NormalizeNewLines(GlobalTimerIntrinsic));
         return preamble;
     }
 
@@ -234,11 +254,16 @@ internal sealed class CudaModuleEmitter(
     private void AddMathHelpers(List<string> helpers)
     {
         // A helper comes after the helpers it calls.
-        foreach (var (name, source) in NormalizedMathHelpers)
-        {
-            if (plan.UsesDotNetHelper(name))
-                helpers.Add(source);
-        }
+        if (plan.UsesDotNetHelper("is_negative"))
+            helpers.Add(normalizedIsNegativeHelpers ??= NormalizeNewLines(IsNegativeHelpers));
+        if (plan.UsesDotNetHelper("is_normal"))
+            helpers.Add(normalizedIsNormalHelpers ??= NormalizeNewLines(IsNormalHelpers));
+        if (plan.UsesDotNetHelper("scale_b"))
+            helpers.Add(normalizedScaleBHelpers ??= NormalizeNewLines(ScaleBHelpers));
+        if (plan.UsesDotNetHelper("ieee_remainder"))
+            helpers.Add(normalizedIeeeRemainderHelpers ??= NormalizeNewLines(IeeeRemainderHelpers));
+        if (plan.UsesDotNetHelper("ilogb"))
+            helpers.Add(normalizedILogBHelpers ??= NormalizeNewLines(ILogBHelpers));
     }
 
     private bool AnyStructEmitsOffsetAssertions(CudaStructPlan[] structures)
@@ -251,129 +276,129 @@ internal sealed class CudaModuleEmitter(
         return false;
     }
 
-    private void AddBakedParameterArraySections(
-        List<EmittedSection> sections,
+    private void EmitConstantArraySection(
+        PooledSectionWriter writer,
+        CudaConstantArrayPlan constant,
+        EmittedSection[] sections,
+        ref int sectionIndex,
         ref bool usesArrayViews)
     {
-        foreach (var parameter in plan.Parameters)
-        {
-            if (parameter.IsArray)
-            {
-                AddSection(
-                    sections,
-                    CreateMappedSection(
-                        EmitConstantArrayText(
-                            parameter.ElementCType!,
-                            parameter.CudaName,
-                            parameter.ArrayLength,
-                            parameter.BakedLiteral!,
-                            isDeviceMemory: false),
-                        parameter.Declaration.GetLocation()),
-                    ref usesArrayViews);
-            }
-        }
-    }
-
-    private void AddSection(
-        List<EmittedSection> sections,
-        string text,
-        ref bool usesArrayViews)
-    {
-        if (!usesArrayViews && !plan.UsesArrayViews &&
-            text.Contains("array_view<", StringComparison.Ordinal))
-        {
-            usesArrayViews = true;
-        }
-        sections.Add(new EmittedSection(text, null));
-    }
-
-    private static string GetManagedName(CudaFunctionPlan function) =>
-        function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
-
-    private static string EmitConstantArray(CudaConstantArrayPlan constant) =>
-        EmitConstantArrayText(
+        writer.BeginSection();
+        AppendLineDirectivePrefix(writer, constant.Declaration.GetLocation());
+        WriteConstantArrayText(
+            writer,
             constant.ElementCType,
             constant.EmittedName,
             constant.Values.Length,
             CudaEmissionPlan.FormatConstantList(constant.Values, constant.ElementType),
             constant.IsDeviceMemory);
+        AddSection(sections, ref sectionIndex, writer.EndSection(), '\0', ref usesArrayViews);
+    }
 
-    private static string EmitConstantArrayText(
+    private void AddBakedParameterArraySections(
+        PooledSectionWriter writer,
+        EmittedSection[] sections,
+        ref int sectionIndex,
+        ref bool usesArrayViews)
+    {
+        foreach (var parameter in plan.Parameters)
+        {
+            if (!parameter.IsArray)
+                continue;
+            writer.BeginSection();
+            AppendLineDirectivePrefix(writer, parameter.Declaration.GetLocation());
+            WriteConstantArrayText(
+                writer,
+                parameter.ElementCType!,
+                parameter.CudaName,
+                parameter.ArrayLength,
+                parameter.BakedLiteral!,
+                isDeviceMemory: false);
+            AddSection(sections, ref sectionIndex, writer.EndSection(), '\0', ref usesArrayViews);
+        }
+    }
+
+    private void AddSection(
+        EmittedSection[] sections,
+        ref int sectionIndex,
+        ReadOnlyMemory<char> text,
+        char suffix,
+        ref bool usesArrayViews)
+    {
+        if (!usesArrayViews && !plan.UsesArrayViews &&
+            text.Span.Contains("array_view<".AsSpan(), StringComparison.Ordinal))
+        {
+            usesArrayViews = true;
+        }
+        sections[sectionIndex++] = new EmittedSection(text, suffix, ReadOnlyMemory<char>.Empty);
+    }
+
+    private static string GetManagedName(CudaFunctionPlan function) =>
+        function.Symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+
+    private static void WriteConstantArrayText(
+        PooledSectionWriter output,
         string elementType,
         string name,
         int length,
         string list,
         bool isDeviceMemory)
     {
-        var prefix = isDeviceMemory ? "__device__ " : "__device__ __constant__ ";
-        var lengthText = length.ToString(CultureInfo.InvariantCulture);
-        var totalLength = prefix.Length + elementType.Length + 1 + name.Length + 1 + lengthText.Length + 4 + list.Length + 1;
-        return string.Create(
-            totalLength,
-            (prefix, elementType, name, lengthText, list),
-            static (destination, state) =>
-            {
-                var offset = 0;
-                Copy(state.prefix, destination, ref offset);
-                Copy(state.elementType, destination, ref offset);
-                destination[offset++] = ' ';
-                Copy(state.name, destination, ref offset);
-                destination[offset++] = '[';
-                Copy(state.lengthText, destination, ref offset);
-                Copy("] = ", destination, ref offset);
-                Copy(state.list, destination, ref offset);
-                destination[offset] = ';';
-            });
+        output.Append(isDeviceMemory ? "__device__ " : "__device__ __constant__ ");
+        output.Append(elementType);
+        output.Append(' ');
+        output.Append(name);
+        output.Append('[');
+        output.AppendInt(length);
+        output.Append("] = ");
+        output.Append(list);
+        output.Append(';');
     }
 
-    private static string EmitStructForwardDeclarations(CudaStructPlan[] structures)
+    private static ReadOnlyMemory<char> EmitStructForwardDeclarations(
+        PooledSectionWriter output,
+        CudaStructPlan[] structures)
     {
-        var totalLength = structures.Length - 1;
-        foreach (var structure in structures)
+        output.BeginSection();
+        for (var index = 0; index < structures.Length; index++)
         {
-            totalLength += (CudaEmissionPlan.IsUnionStruct(structure) ? 6 : 7) +
-                structure.EmittedName.Length + 1;
+            if (index > 0)
+                output.Append('\n');
+            var structure = structures[index];
+            output.Append(CudaEmissionPlan.IsUnionStruct(structure) ? "union " : "struct ");
+            output.Append(structure.EmittedName);
+            output.Append(';');
         }
-        return string.Create(totalLength, structures, static (destination, items) =>
-        {
-            var offset = 0;
-            for (var index = 0; index < items.Length; index++)
-            {
-                if (index > 0)
-                    destination[offset++] = '\n';
-                var structure = items[index];
-                Copy(CudaEmissionPlan.IsUnionStruct(structure) ? "union " : "struct ", destination, ref offset);
-                Copy(structure.EmittedName, destination, ref offset);
-                destination[offset++] = ';';
-            }
-        });
+        return output.EndSection();
     }
 
-    private string EmitMappedStruct(CudaStructPlan structure)
+    private ReadOnlyMemory<char> EmitMappedStruct(
+        PooledSectionWriter output,
+        CudaStructPlan structure)
     {
-        var output = scratch;
-        output.Clear();
+        output.BeginSection();
         AppendLineDirectivePrefix(output, structure.Syntax.GetLocation());
         if (structure.Layout is { Pack: not 8 } packedLayout)
         {
             output.Append("#pragma pack(push, ");
-            AppendInt(output, packedLayout.Pack);
+            output.AppendInt(packedLayout.Pack);
             output.Append(")\n");
         }
         output.Append(CudaEmissionPlan.IsUnionStruct(structure) ? "union " : "struct ");
         if (plan.TryGetFunctionsStructAlign(structure, out var cudaAlign))
         {
             output.Append("__align__(");
-            AppendInt(output, cudaAlign);
+            output.AppendInt(cudaAlign);
             output.Append(") ");
         }
         else if (structure.Layout is { IsExplicit: true } explicitLayout)
         {
             output.Append("alignas(");
-            AppendInt(output, explicitLayout.Alignment);
+            output.AppendInt(explicitLayout.Alignment);
             output.Append(") ");
         }
-        output.Append(structure.EmittedName).Append("\n{\n");
+        output.Append(structure.EmittedName);
+        output.Append("\n{\n");
         EmitStructMembers(output, structure);
         output.Append("};");
         if (structure.Layout is { Pack: not 8 })
@@ -383,15 +408,15 @@ internal sealed class CudaModuleEmitter(
         {
             EmitStructLayoutAssertions(output, structure, layout);
         }
-        return output.ToString();
+        return output.EndSection();
     }
 
-    private void EmitStructMembers(StringBuilder output, CudaStructPlan structure)
+    private void EmitStructMembers(PooledSectionWriter output, CudaStructPlan structure)
     {
         if (structure.Layout is { IsExplicit: true } rawLayout && !CudaEmissionPlan.IsUnionStruct(structure))
         {
             output.Append("    unsigned char csharp2cuda_storage[");
-            AppendInt(output, rawLayout.Size);
+            output.AppendInt(rawLayout.Size);
             output.Append("];\n");
             return;
         }
@@ -400,13 +425,13 @@ internal sealed class CudaModuleEmitter(
             output.Append("    ");
             if (plan.HasNoUniqueAddress(member.Symbol))
                 output.Append("[[no_unique_address]] ");
-            output.Append(plan.FormatType(member.ElementType, false, member.TypeLocation))
-                .Append(' ')
-                .Append(plan.GetIdentifier(member.Symbol));
+            output.Append(plan.FormatType(member.ElementType, false, member.TypeLocation));
+            output.Append(' ');
+            output.Append(plan.GetIdentifier(member.Symbol));
             if (member.InlineArrayLength > 0)
             {
                 output.Append('[');
-                AppendInt(output, member.InlineArrayLength);
+                output.AppendInt(member.InlineArrayLength);
                 output.Append(']');
             }
             output.Append(";\n");
@@ -418,88 +443,82 @@ internal sealed class CudaModuleEmitter(
         (plan.HasInlineArrayLayout(structure) || plan.RequiresAbiLayout(structure));
 
     private void EmitStructLayoutAssertions(
-        StringBuilder output,
+        PooledSectionWriter output,
         CudaStructPlan structure,
         CudaStructLayout layout)
     {
-        output.Append("\nstatic_assert(sizeof(")
-            .Append(structure.EmittedName)
-            .Append(") == ");
-        AppendInt(output, layout.Size);
-        output.Append(", \"CUDA structure size mismatch\");\nstatic_assert(alignof(")
-            .Append(structure.EmittedName)
-            .Append(") == ");
-        AppendInt(output, layout.Alignment);
+        output.Append("\nstatic_assert(sizeof(");
+        output.Append(structure.EmittedName);
+        output.Append(") == ");
+        output.AppendInt(layout.Size);
+        output.Append(", \"CUDA structure size mismatch\");\nstatic_assert(alignof(");
+        output.Append(structure.EmittedName);
+        output.Append(") == ");
+        output.AppendInt(layout.Alignment);
         output.Append(", \"CUDA structure alignment mismatch\");\n");
         if (layout.IsExplicit)
             return;
         foreach (var field in layout.Fields)
         {
-            output.Append("static_assert(CSHARP2CUDA_OFFSETOF(")
-                .Append(structure.EmittedName)
-                .Append(", ")
-                .Append(plan.GetIdentifier(field.Member.Symbol))
-                .Append(") == ");
-            AppendInt(output, field.Offset);
+            output.Append("static_assert(CSHARP2CUDA_OFFSETOF(");
+            output.Append(structure.EmittedName);
+            output.Append(", ");
+            output.Append(plan.GetIdentifier(field.Member.Symbol));
+            output.Append(") == ");
+            output.AppendInt(field.Offset);
             output.Append(", \"CUDA structure field offset mismatch\");\n");
         }
     }
 
-    private string[] EmitPrototypesAndHeaders(
-        List<EmittedSection> sections,
+    private ReadOnlyMemory<char>[] EmitPrototypesAndHeaders(
+        PooledSectionWriter writer,
+        EmittedSection[] sections,
+        ref int sectionIndex,
         CudaFunctionPlan[] prototypes,
         int functionCount,
         ref bool usesArrayViews)
     {
         if (prototypes.Length == 0)
             return [];
-        var headers = new string[functionCount];
+        ReadOnlyMemory<char>[] headers = functionCount == 0 ? [] : new ReadOnlyMemory<char>[functionCount];
         var functionIndex = 0;
         foreach (var function in prototypes)
         {
-            var (prototype, header) = EmitFunctionPrototypeAndHeader(
-                function,
-                includeHeader: !function.IsExternal);
-            AddSection(sections, prototype, ref usesArrayViews);
-            if (header is not null)
-                headers[functionIndex++] = header;
+            writer.BeginSection();
+            AppendLineDirectivePrefix(writer, function.Syntax.GetLocation());
+            EmitFunctionHeader(writer, function);
+            var headerSlice = writer.EndSection();
+            AddSection(sections, ref sectionIndex, headerSlice, ';', ref usesArrayViews);
+            if (!function.IsExternal)
+                headers[functionIndex++] = headerSlice;
         }
         return headers;
     }
 
-    private (string Prototype, string? Header) EmitFunctionPrototypeAndHeader(
-        CudaFunctionPlan function,
-        bool includeHeader)
-    {
-        var output = scratch;
-        output.Clear();
-        AppendLineDirectivePrefix(output, function.Syntax.GetLocation());
-        EmitFunctionHeader(output, function);
-        output.Append(';');
-        var prototype = output.ToString();
-        if (!includeHeader)
-            return (prototype, null);
-        output[^1] = '\n';
-        return (prototype, output.ToString());
-    }
-
     private void EmitFunctions(
-        List<EmittedSection> sections,
+        EmittedSection[] sections,
+        int baseSectionIndex,
         CudaFunctionPlan[] functions,
-        string[] headers,
-        ref bool usesArrayViews)
+        ReadOnlyMemory<char>[] headers,
+        ref bool usesArrayViews,
+        out List<CudaCppBodyEmitter>? bodyEmitters)
     {
         if (functions.Length == 0)
+        {
+            bodyEmitters = null;
             return;
+        }
         if (functions.Length < 4)
         {
-            EmitFunctionsSequential(sections, functions, headers, ref usesArrayViews);
+            EmitFunctionsSequential(sections, baseSectionIndex, functions, headers, ref usesArrayViews, out bodyEmitters);
             return;
         }
 
         var needArrayViewScan = !usesArrayViews && !plan.UsesArrayViews;
         var foundArrayViews = false;
-        var emittedSections = new EmittedSection[functions.Length];
+        var emitters = new List<CudaCppBodyEmitter>();
+        bodyEmitters = emitters;
+        var emittersLock = new Lock();
         Parallel.For(
             0,
             functions.Length,
@@ -509,59 +528,66 @@ internal sealed class CudaModuleEmitter(
                 var body = functions[index].Body;
                 if (body is null)
                 {
-                    emittedSections[index] = new EmittedSection(headers[index], null);
+                    sections[baseSectionIndex + index] = new EmittedSection(
+                        headers[index],
+                        '\n',
+                        ReadOnlyMemory<char>.Empty);
                     return bodyEmitter;
                 }
                 var checkArrayViews = needArrayViewScan && !Volatile.Read(ref foundArrayViews);
                 var emission = bodyEmitter.Emit(body, checkArrayViews);
                 if (emission.UsesArrayViews)
                     Volatile.Write(ref foundArrayViews, true);
-                emittedSections[index] = new EmittedSection(
+                sections[baseSectionIndex + index] = new EmittedSection(
                     headers[index],
-                    emission.Source.Length == 0 ? null : emission.Source);
+                    '\n',
+                    emission.Source);
                 return bodyEmitter;
             },
-            static bodyEmitter => bodyEmitter.Release());
+            bodyEmitter =>
+            {
+                lock (emittersLock)
+                    emitters.Add(bodyEmitter);
+            });
         if (foundArrayViews)
             usesArrayViews = true;
-        sections.AddRange(emittedSections);
     }
 
     private void EmitFunctionsSequential(
-        List<EmittedSection> sections,
+        EmittedSection[] sections,
+        int baseSectionIndex,
         CudaFunctionPlan[] functions,
-        string[] headers,
-        ref bool usesArrayViews)
+        ReadOnlyMemory<char>[] headers,
+        ref bool usesArrayViews,
+        out List<CudaCppBodyEmitter>? bodyEmitters)
     {
         var bodyEmitter = new CudaCppBodyEmitter(sourceMapper, options.EmitLineDirectives);
-        try
+        bodyEmitters = [bodyEmitter];
+        for (var index = 0; index < functions.Length; index++)
         {
-            for (var index = 0; index < functions.Length; index++)
+            var body = functions[index].Body;
+            if (body is null)
             {
-                var body = functions[index].Body;
-                if (body is null)
-                {
-                    sections.Add(new EmittedSection(headers[index], null));
-                    continue;
-                }
-                var checkArrayViews = !usesArrayViews && !plan.UsesArrayViews;
-                var emission = bodyEmitter.Emit(body, checkArrayViews);
-                if (emission.UsesArrayViews)
-                    usesArrayViews = true;
-                sections.Add(new EmittedSection(
+                sections[baseSectionIndex + index] = new EmittedSection(
                     headers[index],
-                    emission.Source.Length == 0 ? null : emission.Source));
+                    '\n',
+                    ReadOnlyMemory<char>.Empty);
+                continue;
             }
-        }
-        finally
-        {
-            bodyEmitter.Release();
+            var checkArrayViews = !usesArrayViews && !plan.UsesArrayViews;
+            var emission = bodyEmitter.Emit(body, checkArrayViews);
+            if (emission.UsesArrayViews)
+                usesArrayViews = true;
+            sections[baseSectionIndex + index] = new EmittedSection(
+                headers[index],
+                '\n',
+                emission.Source);
         }
     }
 
-    private static string JoinSections(List<string> preamble, List<EmittedSection> sections)
+    private static string JoinSections(List<string> preamble, EmittedSection[] sections)
     {
-        var totalCount = preamble.Count + sections.Count;
+        var totalCount = preamble.Count + sections.Length;
         if (totalCount == 0)
             return string.Empty;
 
@@ -569,11 +595,11 @@ internal sealed class CudaModuleEmitter(
         var totalLength = separatorLength * (totalCount - 1);
         foreach (ref readonly var item in CollectionsMarshal.AsSpan(preamble))
             totalLength += item.Length;
-        foreach (ref readonly var section in CollectionsMarshal.AsSpan(sections))
+        foreach (ref readonly var section in sections.AsSpan())
         {
-            totalLength += section.First.Length;
-            if (section.Second is { } second)
-                totalLength += second.Length;
+            totalLength += section.First.Length + section.Second.Length;
+            if (section.FirstSuffix != '\0')
+                totalLength++;
         }
 
         return string.Create(totalLength, (preamble, sections), static (destination, state) =>
@@ -591,18 +617,25 @@ internal sealed class CudaModuleEmitter(
                 offset += item.Length;
                 hasWritten = true;
             }
-            foreach (ref readonly var section in CollectionsMarshal.AsSpan(state.sections))
+            foreach (ref readonly var section in state.sections.AsSpan())
             {
                 if (hasWritten)
                 {
                     destination[offset++] = '\n';
                     destination[offset++] = '\n';
                 }
-                section.First.AsSpan().CopyTo(destination[offset..]);
-                offset += section.First.Length;
-                if (section.Second is { } second)
+                var first = section.First;
+                if (!first.IsEmpty)
                 {
-                    second.AsSpan().CopyTo(destination[offset..]);
+                    first.Span.CopyTo(destination[offset..]);
+                    offset += first.Length;
+                }
+                if (section.FirstSuffix != '\0')
+                    destination[offset++] = section.FirstSuffix;
+                var second = section.Second;
+                if (!second.IsEmpty)
+                {
+                    second.Span.CopyTo(destination[offset..]);
                     offset += second.Length;
                 }
                 hasWritten = true;
@@ -610,10 +643,11 @@ internal sealed class CudaModuleEmitter(
         });
     }
 
-    private string EmitMappedDeviceVariable(CudaDeviceVariablePlan variable)
+    private ReadOnlyMemory<char> EmitMappedDeviceVariable(
+        PooledSectionWriter output,
+        CudaDeviceVariablePlan variable)
     {
-        var output = scratch;
-        output.Clear();
+        output.BeginSection();
         AppendLineDirectivePrefix(output, variable.Declaration.GetLocation());
         var qualifier = variable.Kind switch
         {
@@ -622,70 +656,150 @@ internal sealed class CudaModuleEmitter(
             CudaDeviceVariableKind.TileMemory => "__tile__",
             _ => "__device__ __constant__"
         };
-        output.Append(qualifier)
-            .Append(' ')
-            .Append(variable.CudaType)
-            .Append(' ')
-            .Append(variable.EmittedName);
+        output.Append(qualifier);
+        output.Append(' ');
+        output.Append(variable.CudaType);
+        output.Append(' ');
+        output.Append(variable.EmittedName);
         if (variable.IsArray)
         {
             output.Append('[');
-            AppendInt(output, variable.ArrayLength);
+            output.AppendInt(variable.ArrayLength);
             output.Append(']');
         }
         if (variable.InitializerLiteral is { } literal)
-            output.Append(" = ").Append(literal);
+        {
+            output.Append(" = ");
+            output.Append(literal);
+        }
         output.Append(';');
-        return output.ToString();
+        return output.EndSection();
     }
 
-    private void EmitFunctionHeader(StringBuilder output, CudaFunctionPlan function)
+    private void EmitFunctionHeader(PooledSectionWriter output, CudaFunctionPlan function)
     {
         var templateOrdinals = plan.GetTemplateParameterOrdinals(function);
         EmitFunctionPragmas(output, function);
         EmitTemplateParameterList(output, function, templateOrdinals);
         EmitFunctionKindQualifiers(output, function);
-
-        var signature = GetSignature(function);
-        output.Append(signature.ReturnType).Append(' ');
+        EmitFunctionReturnType(output, function);
         EmitKernelLaunchQualifiers(output, function);
-        output.Append(function.EmittedName).Append('(');
-        var parameterOffset = function.HasInstance ? 1 : 0;
-        var symbolParameters = function.Symbol.Parameters;
-        var symbolParamIndex = 0;
-        for (var index = 0; index < signature.Parameters.Length; index++)
-        {
-            WriteParameterStart(output, signature.Multiline, index > 0);
-            IParameterSymbol? parameter = null;
-            if (index >= parameterOffset)
-            {
-                while (symbolParamIndex < symbolParameters.Length &&
-                    !templateOrdinals.IsEmpty &&
-                    templateOrdinals.Contains(symbolParameters[symbolParamIndex].Ordinal))
-                {
-                    symbolParamIndex++;
-                }
-                if (symbolParamIndex < symbolParameters.Length)
-                    parameter = symbolParameters[symbolParamIndex++];
-            }
-            var isGridConstant = parameter is not null && plan.IsGridConstantParameter(function, parameter);
-            var isPointer = parameter?.Type is IPointerTypeSymbol;
-            if (isGridConstant && !isPointer)
-                output.Append("const __grid_constant__ ");
-            output.Append(signature.Parameters[index].CudaType);
-            if (isGridConstant && isPointer)
-                output.Append(" const __grid_constant__");
-            if (isPointer &&
-                plan.HasAttribute(parameter!, CudaEmissionPlan.RestrictAttributeName))
-            {
-                output.Append(" __restrict__");
-            }
-            output.Append(' ').Append(signature.Parameters[index].Name);
-        }
+        output.Append(function.EmittedName);
+        output.Append('(');
+        EmitFunctionParameters(output, function, templateOrdinals);
         output.Append(')');
     }
 
-    private static void EmitFunctionKindQualifiers(StringBuilder output, CudaFunctionPlan function)
+    private void EmitFunctionReturnType(PooledSectionWriter output, CudaFunctionPlan function)
+    {
+        var returnType = plan.FormatType(
+            function.IsConstructor
+                ? function.Symbol.ContainingType
+                : function.Symbol.ReturnType,
+            false,
+            function.Syntax.ReturnType?.GetLocation() ??
+                function.Syntax.Identifier.GetLocation());
+        if (!function.IsConstructor &&
+            (function.Symbol.ReturnsByRef || function.Symbol.ReturnsByRefReadonly))
+        {
+            if (function.Symbol.ReturnsByRefReadonly)
+                output.Append("const ");
+            output.Append(returnType);
+            output.Append("* ");
+            return;
+        }
+        output.Append(returnType);
+        output.Append(' ');
+    }
+
+    private void EmitFunctionParameters(
+        PooledSectionWriter output,
+        CudaFunctionPlan function,
+        ImmutableArray<int> templateOrdinals)
+    {
+        var syntaxParameters = function.Syntax.ParameterList;
+        var syntaxParamCount = syntaxParameters.Parameters.Count;
+        if (!function.HasInstance && syntaxParamCount == 0 && function.Captures.IsEmpty)
+            return;
+
+        var multiline = IsMultilineParameterList(syntaxParameters);
+        var hasPrevious = false;
+        if (function.HasInstance)
+        {
+            WriteParameterStart(output, multiline, hasPrevious: false);
+            if (function.IsReadOnlyInstance)
+                output.Append("const ");
+            output.Append(plan.FormatType(
+                function.Symbol.ContainingType,
+                false,
+                function.Syntax.Identifier.GetLocation()));
+            output.Append("* csharp2cuda_this");
+            hasPrevious = true;
+        }
+
+        var symbolParameters = function.Symbol.Parameters;
+        var hasTemplateOrdinals = !templateOrdinals.IsEmpty;
+        for (var index = 0; index < syntaxParamCount; index++)
+        {
+            if (hasTemplateOrdinals && templateOrdinals.Contains(index))
+                continue;
+            WriteParameterStart(output, multiline, hasPrevious);
+            EmitRegularParameter(output, function, symbolParameters[index], index);
+            hasPrevious = true;
+        }
+
+        EmitCapturedParameters(output, function, multiline, hasPrevious);
+    }
+
+    private void EmitRegularParameter(
+        PooledSectionWriter output,
+        CudaFunctionPlan function,
+        IParameterSymbol parameter,
+        int index)
+    {
+        var isGridConstant = plan.IsGridConstantParameter(function, parameter);
+        var isPointer = parameter.Type is IPointerTypeSymbol;
+        if (isGridConstant && !isPointer)
+            output.Append("const __grid_constant__ ");
+        output.Append(plan.FormatParameterType(function, index));
+        if (isGridConstant && isPointer)
+            output.Append(" const __grid_constant__");
+        if (isPointer &&
+            plan.HasAttribute(parameter, CudaEmissionPlan.RestrictAttributeName))
+        {
+            output.Append(" __restrict__");
+        }
+        output.Append(' ');
+        output.Append(plan.GetIdentifier(parameter));
+    }
+
+    private void EmitCapturedParameters(
+        PooledSectionWriter output,
+        CudaFunctionPlan function,
+        bool multiline,
+        bool hasPrevious)
+    {
+        foreach (var capture in function.Captures)
+        {
+            WriteParameterStart(output, multiline, hasPrevious);
+            if (capture.ByReference && capture.IsReadOnly)
+                output.Append("const ");
+            var captureLocation = !capture.Symbol.Locations.IsDefaultOrEmpty
+                ? capture.Symbol.Locations[0]
+                : function.Syntax.GetLocation();
+            output.Append(plan.FormatType(
+                capture.Type,
+                plan.IsArrayViewType(capture.Type) && !capture.IsWritableView,
+                captureLocation));
+            if (capture.ByReference)
+                output.Append('*');
+            output.Append(' ');
+            output.Append(capture.EmittedName);
+            hasPrevious = true;
+        }
+    }
+
+    private static void EmitFunctionKindQualifiers(PooledSectionWriter output, CudaFunctionPlan function)
     {
         if (function.Kind == CudaFunctionKind.Device)
         {
@@ -711,39 +825,39 @@ internal sealed class CudaModuleEmitter(
         }
         if (function.ExternC)
         {
-            output.Append("extern \"C\"")
-                .Append(function.CutileHints.IsEmpty ? ' ' : '\n');
+            output.Append("extern \"C\"");
+            output.Append(function.CutileHints.IsEmpty ? ' ' : '\n');
         }
         EmitCutileHints(output, function);
         output.Append(function.IsTile ? "__tile_global__ " : "__global__ ");
     }
 
-    private static void EmitCutileHints(StringBuilder output, CudaFunctionPlan function)
+    private static void EmitCutileHints(PooledSectionWriter output, CudaFunctionPlan function)
     {
         for (var index = 0; index < function.CutileHints.Length; index++)
         {
             var hint = function.CutileHints[index];
             output.Append("[[cutile::hint(");
-            AppendInt(output, hint.Arch);
+            output.AppendInt(hint.Arch);
             if (hint.NumCtaInCga != 0)
             {
                 output.Append(", num_cta_in_cga=");
-                AppendInt(output, hint.NumCtaInCga);
+                output.AppendInt(hint.NumCtaInCga);
             }
             if (hint.Occupancy != 0)
             {
                 output.Append(", occupancy=");
-                AppendInt(output, hint.Occupancy);
+                output.AppendInt(hint.Occupancy);
             }
             if (hint.NumWorkerWarpsPerCta != 0)
             {
                 output.Append(", num_worker_warps_per_cta=");
-                AppendInt(output, hint.NumWorkerWarpsPerCta);
+                output.AppendInt(hint.NumWorkerWarpsPerCta);
             }
             if (hint.Latency != 0)
             {
                 output.Append(", latency=");
-                AppendInt(output, hint.Latency);
+                output.AppendInt(hint.Latency);
             }
             if (hint.HasAllowTma)
                 output.Append(hint.AllowTma ? ", allow_tma=true" : ", allow_tma=false");
@@ -752,7 +866,7 @@ internal sealed class CudaModuleEmitter(
     }
 
     private void EmitTemplateParameterList(
-        StringBuilder output,
+        PooledSectionWriter output,
         CudaFunctionPlan function,
         ImmutableArray<int> ordinals)
     {
@@ -768,14 +882,14 @@ internal sealed class CudaModuleEmitter(
                 parameter.Type,
                 false,
                 function.Syntax.ParameterList.Parameters[parameter.Ordinal].Type?.GetLocation() ??
-                    function.Syntax.Identifier.GetLocation()))
-                .Append(' ')
-                .Append(plan.GetIdentifier(parameter));
+                    function.Syntax.Identifier.GetLocation()));
+            output.Append(' ');
+            output.Append(plan.GetIdentifier(parameter));
         }
         output.Append(">\n");
     }
 
-    private static void EmitFunctionPragmas(StringBuilder output, CudaFunctionPlan function)
+    private static void EmitFunctionPragmas(PooledSectionWriter output, CudaFunctionPlan function)
     {
         if (function.NvAbi is { } nvAbi)
         {
@@ -783,13 +897,13 @@ internal sealed class CudaModuleEmitter(
             if (nvAbi.PreserveData is { } preserveData)
             {
                 output.Append(" preserve_n_data(");
-                AppendInt(output, preserveData);
+                output.AppendInt(preserveData);
                 output.Append(')');
             }
             if (nvAbi.PreserveControl is { } preserveControl)
             {
                 output.Append(" preserve_n_control(");
-                AppendInt(output, preserveControl);
+                output.AppendInt(preserveControl);
                 output.Append(')');
             }
             output.Append('\n');
@@ -798,7 +912,7 @@ internal sealed class CudaModuleEmitter(
             output.Append("#pragma nv_mma_throughput\n");
     }
 
-    private static void EmitKernelLaunchQualifiers(StringBuilder output, CudaFunctionPlan function)
+    private static void EmitKernelLaunchQualifiers(PooledSectionWriter output, CudaFunctionPlan function)
     {
         if (!function.LaunchBounds.IsEmpty)
         {
@@ -807,14 +921,14 @@ internal sealed class CudaModuleEmitter(
             {
                 if (index > 0)
                     output.Append(", ");
-                AppendInt(output, function.LaunchBounds[index]);
+                output.AppendInt(function.LaunchBounds[index]);
             }
             output.Append(") ");
         }
         else if (function.MaxRegisters is { } registers)
         {
             output.Append("__maxnreg__(");
-            AppendInt(output, registers);
+            output.AppendInt(registers);
             output.Append(") ");
         }
         if (function.ClusterDims is { } dims)
@@ -826,57 +940,25 @@ internal sealed class CudaModuleEmitter(
             else
             {
                 output.Append("__cluster_dims__(");
-                AppendUInt(output, dims.X);
+                output.AppendUInt(dims.X);
                 output.Append(", ");
-                AppendUInt(output, dims.Y);
+                output.AppendUInt(dims.Y);
                 output.Append(", ");
-                AppendUInt(output, dims.Z);
+                output.AppendUInt(dims.Z);
                 output.Append(") ");
             }
         }
     }
 
-    // The single place that formats a function's return type and parameters. The prototype, the
-    // definition header and the manifest all read this, so they cannot disagree.
-    private CudaFunctionSignature GetSignature(CudaFunctionPlan function)
-    {
-        if (signatures.TryGetValue(function, out var cached))
-            return cached;
-
-        var returnType = plan.FormatType(
-            function.IsConstructor
-                ? function.Symbol.ContainingType
-                : function.Symbol.ReturnType,
-            false,
-            function.Syntax.ReturnType?.GetLocation() ??
-                function.Syntax.Identifier.GetLocation());
-        if (!function.IsConstructor &&
-            (function.Symbol.ReturnsByRef || function.Symbol.ReturnsByRefReadonly))
-        {
-            returnType = (function.Symbol.ReturnsByRefReadonly ? "const " : string.Empty) +
-                returnType + "*";
-        }
-
-        var syntaxParameters = function.Syntax.ParameterList;
-        var multiline = IsMultilineParameterList(syntaxParameters);
-
-        var parameterCapacity = (function.HasInstance ? 1 : 0) +
-            syntaxParameters.Parameters.Count +
-            function.Captures.Length;
-        var parameters = ImmutableArray.CreateBuilder<(string CudaType, string Name)>(parameterCapacity);
-        AddSignatureParameters(function, syntaxParameters, parameters);
-        var signature = new CudaFunctionSignature(returnType, parameters.ToImmutable(), multiline);
-        signatures.Add(function, signature);
-        return signature;
-    }
-
     private static bool IsMultilineParameterList(
         Microsoft.CodeAnalysis.CSharp.Syntax.ParameterListSyntax syntaxParameters)
     {
+        var span = syntaxParameters.Span;
+        if (span.Length < 3)
+            return false;
         if (syntaxParameters.SyntaxTree is { } tree)
         {
             var text = tree.GetText();
-            var span = syntaxParameters.Span;
             var end = span.End;
             for (var index = span.Start; index < end; index++)
             {
@@ -891,42 +973,7 @@ internal sealed class CudaModuleEmitter(
             parameterText.Contains('\r', StringComparison.Ordinal);
     }
 
-    private void AddSignatureParameters(
-        CudaFunctionPlan function,
-        Microsoft.CodeAnalysis.CSharp.Syntax.ParameterListSyntax syntaxParameters,
-        ImmutableArray<(string CudaType, string Name)>.Builder parameters)
-    {
-        if (function.HasInstance)
-        {
-            var instanceType = (function.IsReadOnlyInstance ? "const " : string.Empty) +
-                plan.FormatType(
-                    function.Symbol.ContainingType,
-                    false,
-                    function.Syntax.Identifier.GetLocation()) + "*";
-            parameters.Add((instanceType, "csharp2cuda_this"));
-        }
-        var templateOrdinals = plan.GetTemplateParameterOrdinals(function);
-        for (var index = 0; index < syntaxParameters.Parameters.Count; index++)
-        {
-            if (templateOrdinals.Contains(index))
-                continue;
-            parameters.Add((
-                plan.FormatParameterType(function, index),
-                plan.GetIdentifier(function.Symbol.Parameters[index])));
-        }
-        foreach (var capture in function.Captures)
-        {
-            var captureType = (capture.ByReference && capture.IsReadOnly ? "const " : string.Empty) +
-                plan.FormatType(
-                    capture.Type,
-                    plan.IsArrayViewType(capture.Type) && !capture.IsWritableView,
-                    capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation()) +
-                (capture.ByReference ? "*" : string.Empty);
-            parameters.Add((captureType, capture.EmittedName));
-        }
-    }
-
-    private static void WriteParameterStart(StringBuilder output, bool multiline, bool hasPrevious)
+    private static void WriteParameterStart(PooledSectionWriter output, bool multiline, bool hasPrevious)
     {
         if (hasPrevious)
             output.Append(',');
@@ -936,64 +983,17 @@ internal sealed class CudaModuleEmitter(
             output.Append(' ');
     }
 
-    private void AppendLineDirectivePrefix(StringBuilder output, Location location)
+    private void AppendLineDirectivePrefix(PooledSectionWriter output, Location location)
     {
-        if (!options.EmitLineDirectives)
+        if (sourceMapper is null)
             return;
         if (sourceMapper.Map(location) is not { } mapped)
             return;
         output.Append("#line ");
-        AppendInt(output, mapped.SourceLine);
-        output.Append(" \"")
-            .Append(mapped.EscapedSourcePath)
-            .Append("\"\n");
-    }
-
-    private string CreateMappedSection(string source, Location location)
-    {
-        if (!options.EmitLineDirectives)
-            return source;
-
-        if (sourceMapper.Map(location) is not { } mapped)
-            return source;
-
-        var lineText = mapped.SourceLine.ToString(CultureInfo.InvariantCulture);
-        var totalLength = 6 + lineText.Length + 2 + mapped.EscapedSourcePath.Length + 2 + source.Length;
-        return string.Create(
-            totalLength,
-            (lineText, mapped.EscapedSourcePath, source),
-            static (destination, state) =>
-            {
-                var offset = 0;
-                Copy("#line ", destination, ref offset);
-                Copy(state.lineText, destination, ref offset);
-                destination[offset++] = ' ';
-                destination[offset++] = '"';
-                Copy(state.EscapedSourcePath, destination, ref offset);
-                destination[offset++] = '"';
-                destination[offset++] = '\n';
-                Copy(state.source, destination, ref offset);
-            });
-    }
-
-    private static void AppendInt(StringBuilder target, int value)
-    {
-        Span<char> buffer = stackalloc char[11];
-        if (value.TryFormat(buffer, out var written, default, CultureInfo.InvariantCulture))
-            target.Append(buffer[..written]);
-    }
-
-    private static void AppendUInt(StringBuilder target, uint value)
-    {
-        Span<char> buffer = stackalloc char[10];
-        if (value.TryFormat(buffer, out var written, default, CultureInfo.InvariantCulture))
-            target.Append(buffer[..written]);
-    }
-
-    private static void Copy(string source, Span<char> destination, ref int offset)
-    {
-        source.AsSpan().CopyTo(destination[offset..]);
-        offset += source.Length;
+        output.AppendInt(mapped.SourceLine);
+        output.Append(" \"");
+        output.Append(mapped.EscapedSourcePath);
+        output.Append("\"\n");
     }
 
     private static string NormalizeNewLines(string text)
@@ -1032,7 +1032,123 @@ internal sealed class CudaModuleEmitter(
         });
     }
 
-    private readonly record struct EmittedSection(string First, string? Second);
+    private readonly record struct EmittedSection(
+        ReadOnlyMemory<char> First,
+        char FirstSuffix,
+        ReadOnlyMemory<char> Second);
+
+    private sealed class PooledSectionWriter
+    {
+        private const int InitialChunkSize = 16384;
+        private const int MaxChunkSize = 524288;
+        private char[] buffer = [];
+        private int offset;
+        private int sectionStart;
+        private List<char[]>? retiredChunks;
+
+        public void BeginSection()
+        {
+            if (buffer.Length == 0)
+                buffer = ArrayPool<char>.Shared.Rent(InitialChunkSize);
+            sectionStart = offset;
+        }
+
+        public ReadOnlyMemory<char> EndSection()
+        {
+            var length = offset - sectionStart;
+            return length == 0 ? ReadOnlyMemory<char>.Empty : buffer.AsMemory(sectionStart, length);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Append(char value)
+        {
+            if (offset == buffer.Length)
+                Grow(1);
+            buffer[offset++] = value;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Append(ReadOnlySpan<char> value)
+        {
+            if (value.IsEmpty)
+                return;
+            if (value.Length > buffer.Length - offset)
+                Grow(value.Length);
+            value.CopyTo(buffer.AsSpan(offset));
+            offset += value.Length;
+        }
+
+        public void AppendInt(int value)
+        {
+            if (11 > buffer.Length - offset)
+                Grow(11);
+            if (value.TryFormat(buffer.AsSpan(offset), out var written, default, CultureInfo.InvariantCulture))
+                offset += written;
+        }
+
+        public void AppendUInt(uint value)
+        {
+            if (10 > buffer.Length - offset)
+                Grow(10);
+            if (value.TryFormat(buffer.AsSpan(offset), out var written, default, CultureInfo.InvariantCulture))
+                offset += written;
+        }
+
+        public void Release()
+        {
+            if (buffer.Length > 0)
+            {
+                ArrayPool<char>.Shared.Return(buffer);
+                buffer = [];
+            }
+            if (retiredChunks is not null)
+            {
+                foreach (ref readonly var chunk in CollectionsMarshal.AsSpan(retiredChunks))
+                    ArrayPool<char>.Shared.Return(chunk);
+                retiredChunks.Clear();
+            }
+            offset = 0;
+            sectionStart = 0;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void Grow(int additional)
+        {
+            var currentLength = offset - sectionStart;
+            var needed = checked(currentLength + additional);
+            int targetSize;
+            if (sectionStart == 0)
+            {
+                targetSize = buffer.Length <= int.MaxValue / 2
+                    ? Math.Max(needed, Math.Max(InitialChunkSize, buffer.Length * 2))
+                    : needed;
+            }
+            else
+            {
+                var nextChunk = buffer.Length <= MaxChunkSize / 2
+                    ? Math.Max(InitialChunkSize, buffer.Length * 2)
+                    : MaxChunkSize;
+                targetSize = Math.Max(needed, nextChunk);
+            }
+
+            var next = ArrayPool<char>.Shared.Rent(targetSize);
+            if (currentLength > 0)
+                buffer.AsSpan(sectionStart, currentLength).CopyTo(next.AsSpan());
+            if (sectionStart == 0)
+            {
+                if (buffer.Length > 0)
+                    ArrayPool<char>.Shared.Return(buffer);
+            }
+            else
+            {
+                retiredChunks ??= [];
+                retiredChunks.Add(buffer);
+            }
+            buffer = next;
+            offset = currentLength;
+            sectionStart = 0;
+        }
+    }
 
     private const string ArrayRowHelper = """
         template<typename T, int N>

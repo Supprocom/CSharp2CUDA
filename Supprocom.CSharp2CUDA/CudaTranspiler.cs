@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -51,6 +54,7 @@ public static class CudaTranspiler
         "System.Numerics",
         "System.Text.RegularExpressions",
         "System.Private.Uri",
+        "Supprocom.CSharp2CUDA.Functions",
         "netstandard",
         "mscorlib"
     };
@@ -163,7 +167,18 @@ public static class CudaTranspiler
         ImmutableArray<string> extraReferencePaths,
         CudaTranspilationOptions options)
     {
-        var trees = ParseCachedSourceInputs(sources, parseOptions);
+        ImmutableArray<SyntaxTree> trees = [];
+        if (!MinimalBundle.IsValueCreated)
+        {
+            Parallel.Invoke(
+                () => trees = ParseCachedSourceInputs(sources, parseOptions),
+                static () => _ = MinimalBundle.Value);
+        }
+        else
+        {
+            trees = ParseCachedSourceInputs(sources, parseOptions);
+        }
+
         var minimalCompilation = CreateCompilationFromBundle(
             MinimalBundle.Value,
             trees,
@@ -235,10 +250,14 @@ public static class CudaTranspiler
             return bundle.BaseCompilation.AddSyntaxTrees(syntaxTrees);
 
         var addedReferences = ImmutableArray.CreateBuilder<MetadataReference>();
+        var addedReferenceKeys = ImmutableArray.CreateBuilder<ReferenceFileKey>();
         foreach (var path in extraReferencePaths)
         {
             if (!bundle.ReferencePathSet.Contains(path))
-                addedReferences.Add(GetCachedReference(path));
+            {
+                addedReferences.Add(GetCachedReference(path, out var referenceKey));
+                addedReferenceKeys.Add(referenceKey);
+            }
         }
 
         if (addedReferences.Count == 0)
@@ -246,24 +265,48 @@ public static class CudaTranspiler
 
         var baseCompilation = GetOrCreateExtendedBaseCompilation(
             bundle,
-            addedReferences.ToImmutable());
+            addedReferences.ToImmutable(),
+            addedReferenceKeys.ToImmutable());
         return baseCompilation.AddSyntaxTrees(syntaxTrees);
     }
 
     private static CSharpCompilation GetOrCreateExtendedBaseCompilation(
         DefaultCompilationBundle bundle,
-        ImmutableArray<MetadataReference> addedReferences)
+        ImmutableArray<MetadataReference> addedReferences,
+        ImmutableArray<ReferenceFileKey> addedReferenceKeys)
     {
-        if (CudaTranspilationCacheKey.TryComputeReferencesKey(addedReferences, out var addedKey))
+        var key = new BaseCompilationKey(
+            bundle.Kind,
+            BuildAddedReferencesKey(addedReferenceKeys));
+        if (BaseCompilationCache.TryGet(key, out var cached))
+            return cached;
+        var created = bundle.BaseCompilation.AddReferences(addedReferences);
+        BaseCompilationCache.Set(key, created);
+        return created;
+    }
+
+    private static string BuildAddedReferencesKey(ImmutableArray<ReferenceFileKey> referenceKeys)
+    {
+        if (referenceKeys.Length == 1)
         {
-            var key = new BaseCompilationKey(bundle.Kind, addedKey);
-            if (BaseCompilationCache.TryGet(key, out var cached))
-                return cached;
-            var created = bundle.BaseCompilation.AddReferences(addedReferences);
-            BaseCompilationCache.Set(key, created);
-            return created;
+            var single = referenceKeys[0];
+            return string.Create(
+                CultureInfo.InvariantCulture,
+                $"{single.Path}\0{single.Length}\0{single.LastWriteTimeUtcTicks}");
         }
-        return bundle.BaseCompilation.AddReferences(addedReferences);
+
+        var builder = new StringBuilder();
+        foreach (var key in referenceKeys)
+        {
+            _ = builder
+                .Append(key.Path)
+                .Append('\0')
+                .Append(key.Length.ToString(CultureInfo.InvariantCulture))
+                .Append('\0')
+                .Append(key.LastWriteTimeUtcTicks.ToString(CultureInfo.InvariantCulture))
+                .Append('\n');
+        }
+        return builder.ToString();
     }
 
     private static List<string> ResolveSourcePaths(IEnumerable<string> sourcePaths)
@@ -311,6 +354,11 @@ public static class CudaTranspiler
         options ??= new CudaTranspilationOptions();
         ValidateOptions(options);
 
+        var cache = options.Cache ?? CudaTranspilationCache.Default;
+        var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
+        if (!cacheEnabled)
+            return TranspileUncached(compilation, options, precomputedAnalysis: null);
+
         CudaCompilationAnalysis? precomputedAnalysis = null;
         if (compilation.Options.SyntaxTreeOptionsProvider is not null)
         {
@@ -320,10 +368,7 @@ public static class CudaTranspiler
             precomputedAnalysis = analysis;
         }
 
-        var cache = options.Cache ?? CudaTranspilationCache.Default;
-        var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
-        if (cacheEnabled &&
-            CudaTranspilationCacheKey.TryCompute(compilation, options, out var cacheKey))
+        if (CudaTranspilationCacheKey.TryCompute(compilation, options, out var cacheKey))
         {
             var result = cache.GetOrCompute(
                 cacheKey,
@@ -366,9 +411,38 @@ public static class CudaTranspiler
         CudaCompilationAnalysis? precomputedAnalysis,
         out bool hasMissingReferenceError)
     {
-        hasMissingReferenceError = false;
+        if (precomputedAnalysis is not null)
+            return TranspileWithPrecomputedAnalysis(compilation, options, precomputedAnalysis, out hasMissingReferenceError);
 
-        var analysis = precomputedAnalysis ?? CudaCompilationAnalysis.Analyze(compilation);
+        var parseDiagnostics = CudaCompilationAnalysis.GetVisibleParseDiagnostics(
+            compilation,
+            out var hasParseErrors,
+            out var hasMissingReferenceParseError);
+        if (hasParseErrors)
+        {
+            hasMissingReferenceError = hasMissingReferenceParseError;
+            return CreateEarlyErrorResult(parseDiagnostics, compilation.Options.CheckOverflow);
+        }
+
+        if (compilation.Options.CheckOverflow)
+        {
+            var compilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
+                compilation,
+                out _,
+                out hasMissingReferenceError);
+            return CreateEarlyErrorResult(compilerDiagnostics, appendCheckedOverflow: true);
+        }
+
+        return TranspileConcurrently(compilation, options, out hasMissingReferenceError);
+    }
+
+    private static CudaTranspilationResult TranspileWithPrecomputedAnalysis(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options,
+        CudaCompilationAnalysis analysis,
+        out bool hasMissingReferenceError)
+    {
+        hasMissingReferenceError = false;
         var diagnostics = analysis.VisibleCompilerDiagnostics.ToBuilder();
         if (compilation.Options.CheckOverflow)
         {
@@ -382,25 +456,125 @@ public static class CudaTranspiler
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
         }
 
-        var analyzedCompilation = analysis.Compilation;
-        var attribute = analyzedCompilation.GetTypeByMetadataName(TranspileAttributeName);
+        return RunTranspilationPipeline(analysis.Compilation, options, analysis, diagnostics);
+    }
+
+    private static CudaTranspilationResult CreateEarlyErrorResult(
+        ImmutableArray<Diagnostic> compilerDiagnostics,
+        bool appendCheckedOverflow)
+    {
+        if (!appendCheckedOverflow)
+            return new CudaTranspilationResult(string.Empty, compilerDiagnostics);
+
+        var diagnostics = compilerDiagnostics.Add(Diagnostic.Create(
+            CudaDiagnostics.CheckedOverflowCompilation,
+            Location.None));
+        return new CudaTranspilationResult(string.Empty, diagnostics);
+    }
+
+    private static CudaTranspilationResult TranspileConcurrently(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options,
+        out bool hasMissingReferenceError)
+    {
+        hasMissingReferenceError = false;
+        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(compilation);
+
+        ImmutableArray<Diagnostic> visibleCompilerDiagnostics = [];
+        var hasCompilerErrors = false;
+        var compilerMissingReference = false;
+        CudaTranspilationResult? transpilerResult = null;
+        Exception? transpilerException = null;
+
+        Parallel.Invoke(
+            () => visibleCompilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
+                compilation,
+                out hasCompilerErrors,
+                out compilerMissingReference),
+            () =>
+            {
+                try
+                {
+                    var c2cDiagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
+                    transpilerResult = RunTranspilationPipeline(
+                        compilation,
+                        options,
+                        modelAnalysis,
+                        c2cDiagnostics);
+                }
+#pragma warning disable CA1031 // Speculative transpilation runs concurrently with Roslyn diagnostics; errors are discarded when compiler errors exist and rethrown otherwise.
+                catch (Exception ex)
+                {
+                    transpilerException = ex;
+                }
+#pragma warning restore CA1031
+            });
+
+        if (hasCompilerErrors)
+        {
+            hasMissingReferenceError = compilerMissingReference;
+            return new CudaTranspilationResult(string.Empty, visibleCompilerDiagnostics);
+        }
+
+        if (Volatile.Read(ref transpilerException) is { } capturedException)
+            ExceptionDispatchInfo.Capture(capturedException).Throw();
+
+        return MergeCompilerDiagnostics(visibleCompilerDiagnostics, transpilerResult!);
+    }
+
+    private static CudaTranspilationResult RunTranspilationPipeline(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options,
+        CudaCompilationAnalysis analysis,
+        ImmutableArray<Diagnostic>.Builder diagnostics)
+    {
+        var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
         var markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
-            analyzedCompilation,
+            compilation,
             attribute,
             validateInvalidTargets: true,
             diagnostics,
             compilationAnalysis: analysis);
-        if (TryHandleMarkedMethods(analyzedCompilation, markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
+        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
             return markedResult;
         var selection = FindTranslationUnits(
-            analyzedCompilation,
+            compilation,
             attribute,
             options.TranspileAttributedClassesOnly,
             analysis,
             diagnostics);
         if (selection.Units.Count == 0)
             return EmptyUnitsResult(options, diagnostics);
-        return EmitClassUnits(analyzedCompilation, selection, options, diagnostics, analysis);
+        return EmitClassUnits(compilation, selection, options, diagnostics, analysis);
+    }
+
+    private static CudaTranspilationResult MergeCompilerDiagnostics(
+        ImmutableArray<Diagnostic> visibleCompilerDiagnostics,
+        CudaTranspilationResult transpilerResult)
+    {
+        if (visibleCompilerDiagnostics.IsEmpty)
+            return transpilerResult;
+
+        var c2cDiagnostics = transpilerResult.Diagnostics;
+        ImmutableArray<Diagnostic> mergedDiagnostics;
+        if (c2cDiagnostics.IsEmpty)
+        {
+            mergedDiagnostics = visibleCompilerDiagnostics;
+        }
+        else
+        {
+            var merged = ImmutableArray.CreateBuilder<Diagnostic>(
+                visibleCompilerDiagnostics.Length + c2cDiagnostics.Length);
+            merged.AddRange(visibleCompilerDiagnostics);
+            merged.AddRange(c2cDiagnostics);
+            mergedDiagnostics = merged.MoveToImmutable();
+        }
+
+        return new CudaTranspilationResult(
+            transpilerResult.Source,
+            mergedDiagnostics,
+            requestedOutputPath: transpilerResult.RequestedOutputPath,
+            entryPoints: transpilerResult.EntryPoints);
     }
 
     private static CudaTranspilationResult EmptyUnitsResult(
@@ -905,30 +1079,42 @@ public static class CudaTranspiler
             baseCompilation);
     }
 
-    private static MetadataReference GetCachedReference(string fullPath)
+    private static MetadataReference GetCachedReference(string fullPath) =>
+        GetCachedReference(fullPath, out _);
+
+    private static MetadataReference GetCachedReference(string fullPath, out ReferenceFileKey fileKey)
     {
         if (ImmutableReferenceCache.TryGetValue(fullPath, out var immutableCached))
+        {
+            fileKey = new ReferenceFileKey(fullPath, Length: -1, LastWriteTimeUtcTicks: 0);
             return immutableCached;
+        }
 
         fullPath = Path.GetFullPath(fullPath);
         if (ImmutableReferenceCache.TryGetValue(fullPath, out immutableCached))
+        {
+            fileKey = new ReferenceFileKey(fullPath, Length: -1, LastWriteTimeUtcTicks: 0);
             return immutableCached;
+        }
 
         if (CudaTranspilationCacheKey.IsImmutableReferencePath(fullPath))
+        {
+            fileKey = new ReferenceFileKey(fullPath, Length: -1, LastWriteTimeUtcTicks: 0);
             return ImmutableReferenceCache.GetOrAdd(fullPath, CreateMetadataReferenceFromFile);
+        }
 
         var info = new FileInfo(fullPath);
         if (!info.Exists)
             throw new FileNotFoundException("The metadata reference does not exist.", fullPath);
 
-        var key = new ReferenceFileKey(fullPath, info.Length, info.LastWriteTimeUtc.Ticks);
-        if (ReferenceCache.TryGetValue(key, out var cached))
+        fileKey = new ReferenceFileKey(fullPath, info.Length, info.LastWriteTimeUtc.Ticks);
+        if (ReferenceCache.TryGetValue(fileKey, out var cached))
             return cached;
 
         var created = MetadataReference.CreateFromFile(fullPath);
         if (ReferenceCache.Count >= MaxCachedReferences)
             ReferenceCache.Clear();
-        return ReferenceCache.GetOrAdd(key, created);
+        return ReferenceCache.GetOrAdd(fileKey, created);
     }
 
     private static MetadataReference CreateMetadataReferenceFromFile(string fullPath)

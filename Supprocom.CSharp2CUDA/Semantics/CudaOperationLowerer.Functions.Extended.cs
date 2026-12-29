@@ -4,16 +4,15 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Compilation;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed partial class CudaOperationLowerer
 {
-    private readonly Dictionary<ILocalSymbol, string> functionsPipelineStateTypes =
-        new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<ILocalSymbol, string> functionsTemplateLocalTypes =
-        new(SymbolEqualityComparer.Default);
-    private readonly HashSet<SyntaxNode> reportedInvalidTemplateCreations = [];
+    private Dictionary<ILocalSymbol, string>? functionsPipelineStateTypes;
+    private Dictionary<ILocalSymbol, string>? functionsTemplateLocalTypes;
+    private HashSet<SyntaxNode>? reportedInvalidTemplateCreations;
 
     private string LowerFunctionsStringArgument(IOperation operation, string callName)
     {
@@ -33,38 +32,51 @@ internal sealed partial class CudaOperationLowerer
     {
         var builder = new StringBuilder(text.Length + 2);
         builder.Append('"');
-        foreach (var value in Encoding.UTF8.GetBytes(text))
+        if (Ascii.IsValid(text.AsSpan()))
         {
-            switch (value)
-            {
-                case (byte)'\\':
-                    builder.Append("\\\\");
-                    break;
-                case (byte)'"':
-                    builder.Append("\\\"");
-                    break;
-                case (byte)'\n':
-                    builder.Append("\\n");
-                    break;
-                case (byte)'\r':
-                    builder.Append("\\r");
-                    break;
-                case (byte)'\t':
-                    builder.Append("\\t");
-                    break;
-                case < 0x20:
-                case 0x7f:
-                case >= 0x80:
-                    builder.Append('\\');
-                    builder.Append(Convert.ToString(value, 8).PadLeft(3, '0'));
-                    break;
-                default:
-                    builder.Append((char)value);
-                    break;
-            }
+            foreach (var ch in text)
+                AppendCudaEscapedByte(builder, (byte)ch);
+        }
+        else
+        {
+            foreach (var value in Encoding.UTF8.GetBytes(text))
+                AppendCudaEscapedByte(builder, value);
         }
         builder.Append('"');
         return builder.ToString();
+    }
+
+    private static void AppendCudaEscapedByte(StringBuilder builder, byte value)
+    {
+        switch (value)
+        {
+            case (byte)'\\':
+                builder.Append("\\\\");
+                break;
+            case (byte)'"':
+                builder.Append("\\\"");
+                break;
+            case (byte)'\n':
+                builder.Append("\\n");
+                break;
+            case (byte)'\r':
+                builder.Append("\\r");
+                break;
+            case (byte)'\t':
+                builder.Append("\\t");
+                break;
+            case < 0x20:
+            case 0x7f:
+            case >= 0x80:
+                builder.Append('\\')
+                    .Append((char)('0' + ((value >> 6) & 7)))
+                    .Append((char)('0' + ((value >> 3) & 7)))
+                    .Append((char)('0' + (value & 7)));
+                break;
+            default:
+                builder.Append((char)value);
+                break;
+        }
     }
 
     private void ExpandFunctionsParamsArgument(
@@ -152,9 +164,9 @@ internal sealed partial class CudaOperationLowerer
             }
             foreach (var capture in helper.Captures)
                 callArgs.Add(LowerFunctionsCaptureArgument(capture));
-            var helperCall = $"{helper.EmittedName}({string.Join(", ", callArgs)})";
+            var helperCall = $"{helper.EmittedName}({JoinArguments(callArgs)})";
             var body = anonymous.Symbol.ReturnsVoid ? $"{helperCall};" : $"return {helperCall};";
-            return $"[&]({string.Join(", ", paramDecls)}) {{ {body} }}";
+            return $"[&]({JoinArguments(paramDecls)}) {{ {body} }}";
         }
         ReportUnsupported(operation.Syntax);
         return "csharp2cuda_invalid";
@@ -240,7 +252,8 @@ internal sealed partial class CudaOperationLowerer
             IsNonFiniteOrNegativeZero(value))
         {
             var diagnosticKey = argument?.Syntax ?? fallbackKey;
-            if (diagnosticKey is null || reportedInvalidTemplateCreations.Add(diagnosticKey))
+            if (diagnosticKey is null ||
+                (reportedInvalidTemplateCreations ??= new HashSet<SyntaxNode>(SyntaxNodeReferenceComparer.Instance)).Add(diagnosticKey))
             {
                 diagnostics.Add(Diagnostic.Create(
                     CudaDiagnostics.InvalidTemplateArgument,
@@ -318,7 +331,7 @@ internal sealed partial class CudaOperationLowerer
             return $"cuda::pipeline_shared_state<cuda::thread_scope_block, {stages}>";
         }
         valid = false;
-        if (reportedInvalidTemplateCreations.Add(creation.Syntax))
+        if ((reportedInvalidTemplateCreations ??= new HashSet<SyntaxNode>(SyntaxNodeReferenceComparer.Instance)).Add(creation.Syntax))
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.InvalidTemplateArgument,
@@ -373,11 +386,11 @@ internal sealed partial class CudaOperationLowerer
         ImmutableArray<CudaStatementIr>.Builder? prefix = null;
         var configList = LowerLaunchConfig(ordered, kernelOrdinal, isClusterLaunch, ref prefix);
         var launchArgs = LowerLaunchArguments(target, callInvocation, ref prefix);
-        var config = string.Join(", ", configList);
+        var config = JoinArguments(configList);
         return new CudaExpressionIr(
             FinishFunctionsPrefix(prefix),
             new CudaValueIr(
-                $"{target.EmittedName}<<<{config}>>>({string.Join(", ", launchArgs)})",
+                $"{target.EmittedName}<<<{config}>>>({JoinArguments(launchArgs)})",
                 invocation.Type,
                 CudaEffectIr.Call,
                 false,
@@ -433,9 +446,9 @@ internal sealed partial class CudaOperationLowerer
         IInvocationOperation? callInvocation,
         ref ImmutableArray<CudaStatementIr>.Builder? prefix)
     {
-        var launchArgs = new List<string>();
         if (callInvocation is null)
-            return launchArgs;
+            return EmptyArguments;
+        var launchArgs = new List<string>(target.Symbol.Parameters.Length);
         var launchOrdered = OrderArgumentsBySpan(callInvocation.Arguments);
         var argSlots = new string?[target.Symbol.Parameters.Length];
         foreach (var argument in launchOrdered)
@@ -603,6 +616,14 @@ internal sealed partial class CudaOperationLowerer
         ImmutableArray<IArgumentOperation> arguments,
         bool excludeDefaultValues = false)
     {
+        if (arguments.IsEmpty)
+            return [];
+        if (arguments.Length == 1)
+        {
+            return excludeDefaultValues && arguments[0].ArgumentKind == ArgumentKind.DefaultValue
+                ? []
+                : arguments;
+        }
         var count = 0;
         var isSorted = true;
         var previousSpan = int.MinValue;
@@ -642,6 +663,8 @@ internal sealed partial class CudaOperationLowerer
     private static ImmutableArray<IArgumentOperation> OrderArgumentsByOrdinal(
         ImmutableArray<IArgumentOperation> arguments)
     {
+        if (arguments.Length <= 1)
+            return arguments;
         var isSorted = true;
         var previousOrdinal = int.MinValue;
         foreach (var argument in arguments)

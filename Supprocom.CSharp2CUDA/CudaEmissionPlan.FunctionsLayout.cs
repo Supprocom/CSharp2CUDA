@@ -24,23 +24,43 @@ internal sealed partial class CudaEmissionPlan
         new(SymbolEqualityComparer.Default);
     private readonly ConcurrentDictionary<IMethodSymbol, ImmutableArray<int>> templateParameterOrdinals =
         new(SymbolEqualityComparer.Default);
+    private volatile bool hasTemplateParameterOrdinals;
 
-    public bool TryGetFunctionsStructAlign(CudaStructPlan structure, out int bytes) =>
-        functionsStructAlignments.TryGetValue(structure.Symbol, out bytes);
+    public bool TryGetFunctionsStructAlign(CudaStructPlan structure, out int bytes)
+    {
+        if (functionsStructAlignments.Count == 0)
+        {
+            bytes = 0;
+            return false;
+        }
+        return functionsStructAlignments.TryGetValue(structure.Symbol, out bytes);
+    }
 
     public bool HasNoUniqueAddress(ISymbol symbol) =>
-        noUniqueAddressFields.Contains(symbol);
+        noUniqueAddressFields.Count != 0 && noUniqueAddressFields.Contains(symbol);
 
-    public bool HasFunctionsLayoutAttribute(CudaStructPlan structure) =>
-        HasAttribute(structure.Symbol, FunctionsAlignAttributeName) ||
-        structure.Fields.Any(field => HasNoUniqueAddress(field.Symbol));
+    public bool HasFunctionsLayoutAttribute(CudaStructPlan structure)
+    {
+        if (CudaFunctionsMetadata.TryGetFunctionsAttribute(structure.Symbol, "CudaAlignAttribute") is not null)
+            return true;
+        if (noUniqueAddressFields.Count == 0)
+            return false;
+        foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
+        {
+            if (noUniqueAddressFields.Contains(field.Symbol))
+                return true;
+        }
+        return false;
+    }
 
     public ImmutableArray<int> GetTemplateParameterOrdinals(CudaFunctionPlan function) =>
+        hasTemplateParameterOrdinals &&
         templateParameterOrdinals.TryGetValue(function.Symbol, out var ordinals)
             ? ordinals
             : [];
 
     public bool IsTemplateArgumentParameter(CudaFunctionPlan function, IParameterSymbol parameter) =>
+        hasTemplateParameterOrdinals &&
         templateParameterOrdinals.TryGetValue(function.Symbol, out var ordinals) &&
         ordinals.Contains(parameter.Ordinal);
 
@@ -48,9 +68,12 @@ internal sealed partial class CudaEmissionPlan
     {
         if (nonTemplateIndex < 0)
             return null;
+        var parameters = function.Symbol.Parameters;
         var ordinals = GetTemplateParameterOrdinals(function);
+        if (ordinals.IsEmpty)
+            return nonTemplateIndex < parameters.Length ? parameters[nonTemplateIndex] : null;
         var seen = 0;
-        foreach (var parameter in function.Symbol.Parameters)
+        foreach (var parameter in parameters)
         {
             if (ordinals.Contains(parameter.Ordinal))
                 continue;
@@ -69,7 +92,7 @@ internal sealed partial class CudaEmissionPlan
 
     private void ValidateFunctionsStructAlign(CudaStructPlan structure)
     {
-        var attribute = GetAttribute(structure.Symbol, FunctionsAlignAttributeName);
+        var attribute = CudaFunctionsMetadata.TryGetFunctionsAttribute(structure.Symbol, "CudaAlignAttribute");
         if (attribute is null)
             return;
 
@@ -117,6 +140,7 @@ internal sealed partial class CudaEmissionPlan
 
         var existing = GetTemplateParameterOrdinals(function);
         templateParameterOrdinals[function.Symbol] = existing.Add(parameter.Ordinal);
+        hasTemplateParameterOrdinals = true;
     }
 
     private bool IsSupportedTemplateParameterType(ITypeSymbol type)
@@ -151,8 +175,12 @@ internal sealed partial class CudaEmissionPlan
             {
                 return false;
             }
-            return structure.StorageMembers.All(member =>
-                member.InlineArrayLength == 0 && IsSupportedTemplateParameterType(member.ElementType));
+            foreach (var member in structure.StorageMembers)
+            {
+                if (member.InlineArrayLength != 0 || !IsSupportedTemplateParameterType(member.ElementType))
+                    return false;
+            }
+            return true;
         }
         return false;
     }

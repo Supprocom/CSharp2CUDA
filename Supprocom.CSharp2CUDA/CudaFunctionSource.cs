@@ -22,6 +22,7 @@ internal sealed class CudaFunctionSource
         bool HasUserGoto = false);
 
     private const int InitialOperationCapacity = 32;
+    private const int MaxInitialOperationCapacity = 4096;
     private static readonly Dictionary<SyntaxNode, IOperation> EmptySyntaxOperations =
         new(SyntaxNodeReferenceComparer.Instance);
 
@@ -33,6 +34,7 @@ internal sealed class CudaFunctionSource
         ImmutableArray<IOperation> bodyOperations,
         ImmutableArray<IInvocationOperation> callSites,
         ImmutableArray<IOperation> localDeclarations,
+        ImmutableArray<ITypeSymbol> nonPrimitiveTypes,
         Dictionary<SyntaxNode, IOperation> syntaxOperations,
         OperationFeatures features)
     {
@@ -43,6 +45,7 @@ internal sealed class CudaFunctionSource
         public ImmutableArray<IOperation> BodyOperations { get; } = bodyOperations;
         public ImmutableArray<IInvocationOperation> CallSites { get; } = callSites;
         public ImmutableArray<IOperation> LocalDeclarations { get; } = localDeclarations;
+        public ImmutableArray<ITypeSymbol> NonPrimitiveTypes { get; } = nonPrimitiveTypes;
         public Dictionary<SyntaxNode, IOperation> SyntaxOperations { get; } = syntaxOperations;
         public OperationFeatures Features { get; } = features;
     }
@@ -193,6 +196,9 @@ internal sealed class CudaFunctionSource
     public ImmutableArray<IOperation> GetLocalDeclarationOperations(SemanticModel model) =>
         GetOperationData(model).LocalDeclarations;
 
+    public ImmutableArray<ITypeSymbol> GetNonPrimitiveTypes(SemanticModel model) =>
+        GetOperationData(model).NonPrimitiveTypes;
+
     public void AttachPreboundOperations(
         SemanticModel model,
         IOperation? rootMemberOperation,
@@ -281,8 +287,17 @@ internal sealed class CudaFunctionSource
             [],
             [],
             [],
+            [],
             EmptySyntaxOperations,
             new OperationFeatures(false, false, false, false, false, false));
+
+    private static int EstimateOperationCapacity(SyntaxNode[] roots)
+    {
+        var totalSpanChars = 0;
+        foreach (var root in roots)
+            totalSpanChars += root.Span.Length;
+        return Math.Clamp((totalSpanChars / 18) + 16, InitialOperationCapacity, MaxInitialOperationCapacity);
+    }
 
     private CachedOperationData CollectOperationData(
         SemanticModel model,
@@ -295,7 +310,7 @@ internal sealed class CudaFunctionSource
             return CreateEmptyOperationData(model, resolvedRootMember);
 
         var bodySyntax = (SyntaxNode?)Body ?? OperationBodyExpression;
-        var state = OperationWalkState.Create();
+        var state = OperationWalkState.Create(EstimateOperationCapacity(roots));
         IOperation? bodyRoot = null;
         ImmutableArray<IOperation> bodyOps = [];
         var bodySharesAll = false;
@@ -517,16 +532,19 @@ internal sealed class CudaFunctionSource
         public ImmutableArray<IOperation>.Builder AllOps;
         public ImmutableArray<IInvocationOperation>.Builder? CallSites;
         public ImmutableArray<IOperation>.Builder? LocalDeclarations;
+        public ImmutableArray<ITypeSymbol>.Builder? NonPrimitiveTypes;
+        public HashSet<ITypeSymbol>? NonPrimitiveTypeSet;
+        public ITypeSymbol? LastNonPrimitiveType;
         public Dictionary<SyntaxNode, IOperation> SyntaxOperations;
         public Stack<IOperation> Stack;
         public List<IOperation>? Children;
         public FeatureFlags Flags;
 
-        public static OperationWalkState Create() => new()
+        public static OperationWalkState Create(int estimatedCapacity) => new()
         {
-            AllOps = ImmutableArray.CreateBuilder<IOperation>(InitialOperationCapacity),
-            SyntaxOperations = new(InitialOperationCapacity, SyntaxNodeReferenceComparer.Instance),
-            Stack = new(InitialOperationCapacity)
+            AllOps = ImmutableArray.CreateBuilder<IOperation>(estimatedCapacity),
+            SyntaxOperations = new(estimatedCapacity, SyntaxNodeReferenceComparer.Instance),
+            Stack = new(estimatedCapacity)
         };
 
         public void AddCallSite(IInvocationOperation invocation)
@@ -541,6 +559,19 @@ internal sealed class CudaFunctionSource
             LocalDeclarations.Add(operation);
         }
 
+        public void AddNonPrimitiveType(ITypeSymbol type)
+        {
+            if (ReferenceEquals(LastNonPrimitiveType, type))
+                return;
+            LastNonPrimitiveType = type;
+            NonPrimitiveTypeSet ??= new HashSet<ITypeSymbol>(SymbolEqualityComparer.Default);
+            if (NonPrimitiveTypeSet.Add(type))
+            {
+                NonPrimitiveTypes ??= ImmutableArray.CreateBuilder<ITypeSymbol>();
+                NonPrimitiveTypes.Add(type);
+            }
+        }
+
         public readonly CachedOperationData Build(
             SemanticModel model,
             IOperation? rootMemberOperation,
@@ -549,7 +580,9 @@ internal sealed class CudaFunctionSource
             bool bodySharesAll,
             bool hasAllRootOperations)
         {
-            var allImmutable = AllOps.ToImmutable();
+            var allImmutable = AllOps.Count == AllOps.Capacity
+                ? AllOps.MoveToImmutable()
+                : AllOps.ToImmutable();
             if (bodySharesAll)
                 bodyOps = allImmutable;
 
@@ -568,6 +601,7 @@ internal sealed class CudaFunctionSource
                 bodyOps,
                 CallSites is not null ? CallSites.ToImmutable() : [],
                 LocalDeclarations is not null ? LocalDeclarations.ToImmutable() : [],
+                NonPrimitiveTypes is not null ? NonPrimitiveTypes.ToImmutable() : [],
                 SyntaxOperations,
                 features);
         }
@@ -598,15 +632,250 @@ internal sealed class CudaFunctionSource
             allOps.Add(current);
             if (!current.IsImplicit)
                 syntaxOps.TryAdd(current.Syntax, current);
-            ClassifyOperation(current, ref state);
-            if (current.Kind is OperationKind.LocalFunction or OperationKind.AnonymousFunction)
+            if (current.Type is { } opType && !IsPrimitiveNonGenericType(opType))
+                state.AddNonPrimitiveType(opType);
+            var kind = current.Kind;
+            ClassifyOperation(current, kind, ref state);
+            if (kind is OperationKind.LocalFunction or OperationKind.AnonymousFunction)
                 continue;
 
-            PushChildrenReversed(current, stack, ref state.Children);
+            PushChildrenReversed(current, kind, stack, ref state.Children);
         }
     }
 
+    private static bool IsPrimitiveNonGenericType(ITypeSymbol type) =>
+        type.SpecialType is
+            SpecialType.System_Void or
+            SpecialType.System_Boolean or
+            SpecialType.System_Char or
+            SpecialType.System_SByte or
+            SpecialType.System_Byte or
+            SpecialType.System_Int16 or
+            SpecialType.System_UInt16 or
+            SpecialType.System_Int32 or
+            SpecialType.System_UInt32 or
+            SpecialType.System_Int64 or
+            SpecialType.System_UInt64 or
+            SpecialType.System_Single or
+            SpecialType.System_Double or
+            SpecialType.System_Decimal or
+            SpecialType.System_String or
+            SpecialType.System_Object or
+            SpecialType.System_IntPtr or
+            SpecialType.System_UIntPtr;
+
+    private static bool IsLeafOperation(OperationKind kind) =>
+        kind is
+            OperationKind.Literal or
+            OperationKind.LocalReference or
+            OperationKind.ParameterReference or
+            OperationKind.InstanceReference or
+            OperationKind.DefaultValue or
+            OperationKind.SizeOf or
+            OperationKind.TypeOf or
+            OperationKind.Branch or
+            OperationKind.Empty or
+            OperationKind.FlowCaptureReference or
+            OperationKind.OmittedArgument or
+            OperationKind.Discard or
+            OperationKind.ConditionalAccessInstance or
+            OperationKind.Utf8String;
+
     private static void PushChildrenReversed(
+        IOperation current,
+        OperationKind kind,
+        Stack<IOperation> stack,
+        ref List<IOperation>? children)
+    {
+        if (IsLeafOperation(kind))
+            return;
+        if (TryPushFastChildrenReversed(current, kind, stack))
+            return;
+        PushChildrenReversedFallback(current, stack, ref children);
+    }
+
+    private static bool TryPushFastChildrenReversed(
+        IOperation current,
+        OperationKind kind,
+        Stack<IOperation> stack)
+    {
+        switch (kind)
+        {
+            case OperationKind.Binary:
+                PushBinaryChildrenReversed((IBinaryOperation)current, stack);
+                return true;
+            case OperationKind.Unary:
+                stack.Push(((IUnaryOperation)current).Operand);
+                return true;
+            case OperationKind.Conversion:
+                stack.Push(((IConversionOperation)current).Operand);
+                return true;
+            case OperationKind.Argument:
+                stack.Push(((IArgumentOperation)current).Value);
+                return true;
+            case OperationKind.FieldReference:
+                if (((IFieldReferenceOperation)current).Instance is { } fieldInstance)
+                    stack.Push(fieldInstance);
+                return true;
+            case OperationKind.SimpleAssignment:
+                PushSimpleAssignmentChildrenReversed((ISimpleAssignmentOperation)current, stack);
+                return true;
+            case OperationKind.ExpressionStatement:
+                stack.Push(((IExpressionStatementOperation)current).Operation);
+                return true;
+            case OperationKind.Return:
+                if (((IReturnOperation)current).ReturnedValue is { } returnedValue)
+                    stack.Push(returnedValue);
+                return true;
+            case OperationKind.Block:
+                PushReversed(((IBlockOperation)current).Operations, stack);
+                return true;
+            case OperationKind.Invocation:
+                PushInvocationChildrenReversed((IInvocationOperation)current, stack);
+                return true;
+            case OperationKind.ArrayElementReference:
+                PushArrayElementChildrenReversed((IArrayElementReferenceOperation)current, stack);
+                return true;
+            case OperationKind.PropertyReference:
+                PushPropertyChildrenReversed((IPropertyReferenceOperation)current, stack);
+                return true;
+            case OperationKind.Conditional:
+                PushConditionalChildrenReversed((IConditionalOperation)current, stack);
+                return true;
+            default:
+                return TryPushSecondaryChildrenReversed(current, kind, stack);
+        }
+    }
+
+    private static bool TryPushSecondaryChildrenReversed(
+        IOperation current,
+        OperationKind kind,
+        Stack<IOperation> stack)
+    {
+        switch (kind)
+        {
+            case OperationKind.Increment:
+            case OperationKind.Decrement:
+                stack.Push(((IIncrementOrDecrementOperation)current).Target);
+                return true;
+            case OperationKind.Parenthesized:
+                stack.Push(((IParenthesizedOperation)current).Operand);
+                return true;
+            case OperationKind.NameOf:
+                stack.Push(((INameOfOperation)current).Argument);
+                return true;
+            case OperationKind.AddressOf:
+                stack.Push(((IAddressOfOperation)current).Reference);
+                return true;
+            case OperationKind.VariableInitializer:
+                stack.Push(((IVariableInitializerOperation)current).Value);
+                return true;
+            case OperationKind.VariableDeclarationGroup:
+                PushReversed(((IVariableDeclarationGroupOperation)current).Declarations, stack);
+                return true;
+            case OperationKind.VariableDeclaration:
+                return TryPushVariableDeclarationChildrenReversed((IVariableDeclarationOperation)current, stack);
+            case OperationKind.VariableDeclarator:
+                return TryPushVariableDeclaratorChildrenReversed((IVariableDeclaratorOperation)current, stack);
+            case OperationKind.MethodReference:
+                if (((IMethodReferenceOperation)current).Instance is { } methodInstance)
+                    stack.Push(methodInstance);
+                return true;
+            case OperationKind.Labeled:
+                if (((ILabeledOperation)current).Operation is { } labeledOperation)
+                    stack.Push(labeledOperation);
+                return true;
+            case OperationKind.YieldReturn:
+            case OperationKind.YieldBreak:
+                if (((IReturnOperation)current).ReturnedValue is { } yieldValue)
+                    stack.Push(yieldValue);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static void PushBinaryChildrenReversed(IBinaryOperation binary, Stack<IOperation> stack)
+    {
+        stack.Push(binary.RightOperand);
+        stack.Push(binary.LeftOperand);
+    }
+
+    private static void PushSimpleAssignmentChildrenReversed(
+        ISimpleAssignmentOperation assignment,
+        Stack<IOperation> stack)
+    {
+        stack.Push(assignment.Value);
+        stack.Push(assignment.Target);
+    }
+
+    private static void PushInvocationChildrenReversed(
+        IInvocationOperation invocation,
+        Stack<IOperation> stack)
+    {
+        PushReversed(invocation.Arguments, stack);
+        if (invocation.Instance is { } instance)
+            stack.Push(instance);
+    }
+
+    private static void PushArrayElementChildrenReversed(
+        IArrayElementReferenceOperation arrayElement,
+        Stack<IOperation> stack)
+    {
+        PushReversed(arrayElement.Indices, stack);
+        stack.Push(arrayElement.ArrayReference);
+    }
+
+    private static void PushPropertyChildrenReversed(
+        IPropertyReferenceOperation property,
+        Stack<IOperation> stack)
+    {
+        PushReversed(property.Arguments, stack);
+        if (property.Instance is { } instance)
+            stack.Push(instance);
+    }
+
+    private static void PushConditionalChildrenReversed(
+        IConditionalOperation conditional,
+        Stack<IOperation> stack)
+    {
+        if (conditional.WhenFalse is { } whenFalse)
+            stack.Push(whenFalse);
+        stack.Push(conditional.WhenTrue);
+        stack.Push(conditional.Condition);
+    }
+
+    private static bool TryPushVariableDeclarationChildrenReversed(
+        IVariableDeclarationOperation declaration,
+        Stack<IOperation> stack)
+    {
+        if (declaration.Initializer is not null || !declaration.IgnoredDimensions.IsDefaultOrEmpty)
+            return false;
+        PushReversed(declaration.Declarators, stack);
+        return true;
+    }
+
+    private static bool TryPushVariableDeclaratorChildrenReversed(
+        IVariableDeclaratorOperation declarator,
+        Stack<IOperation> stack)
+    {
+        if (!declarator.IgnoredArguments.IsDefaultOrEmpty)
+            return false;
+        if (declarator.Initializer is { } initializer)
+            stack.Push(initializer);
+        return true;
+    }
+
+    private static void PushReversed<T>(ImmutableArray<T> items, Stack<IOperation> stack)
+        where T : IOperation
+    {
+        if (items.IsDefaultOrEmpty)
+            return;
+        for (var index = items.Length - 1; index >= 0; index--)
+            stack.Push(items[index]);
+    }
+
+    private static void PushChildrenReversedFallback(
         IOperation current,
         Stack<IOperation> stack,
         ref List<IOperation>? children)
@@ -652,9 +921,12 @@ internal sealed class CudaFunctionSource
         children.Clear();
     }
 
-    private static void ClassifyOperation(IOperation operation, ref OperationWalkState state)
+    private static void ClassifyOperation(
+        IOperation operation,
+        OperationKind kind,
+        ref OperationWalkState state)
     {
-        switch (operation.Kind)
+        switch (kind)
         {
             case OperationKind.Invocation:
                 state.AddCallSite((IInvocationOperation)operation);
@@ -664,7 +936,7 @@ internal sealed class CudaFunctionSource
                 ClassifyRangeAccess(operation, ref state.Flags);
                 break;
             case OperationKind.Argument:
-                if (IsExpandedParamsArgument(operation))
+                if (IsExpandedParamsArgument((IArgumentOperation)operation))
                     state.Flags.HasExpandedParams = true;
                 break;
             case OperationKind.ArrayCreation:
@@ -708,9 +980,9 @@ internal sealed class CudaFunctionSource
         }
     }
 
-    private static bool IsExpandedParamsArgument(IOperation operation) =>
-        operation is IArgumentOperation { ArgumentKind: ArgumentKind.ParamArray or ArgumentKind.ParamCollection } expanded &&
-        expanded.Value is IArrayCreationOperation { Initializer.ElementValues.Length: > 0 } or
+    private static bool IsExpandedParamsArgument(IArgumentOperation argument) =>
+        argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection &&
+        argument.Value is IArrayCreationOperation { Initializer.ElementValues.Length: > 0 } or
             ICollectionExpressionOperation { Elements.Length: > 0 };
 
     private static void ClassifyRangeAccess(IOperation operation, ref FeatureFlags flags)

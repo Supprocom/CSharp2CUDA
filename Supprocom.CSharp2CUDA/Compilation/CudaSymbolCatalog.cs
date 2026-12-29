@@ -90,6 +90,11 @@ internal sealed class CudaSymbolCatalog
     private CoreSymbolStore? localCoreStore;
     private PackageSymbolStore? localPackageStore;
     private object? cachedMemoryAssembly;
+    private INamedTypeSymbol? cachedCudaType;
+    private INamedTypeSymbol? cachedSpanType;
+    private INamedTypeSymbol? cachedReadOnlySpanType;
+    private INamedTypeSymbol? cachedIndexType;
+    private INamedTypeSymbol? cachedMemoryExtensionsType;
 
     public CudaSymbolCatalog(CSharpCompilation compilation)
     {
@@ -118,31 +123,43 @@ internal sealed class CudaSymbolCatalog
     public INamedTypeSymbol? MethodImplAttributeType => ResolveCoreType(CoreTypeSlot.MethodImplAttribute);
 
     public bool IsCudaType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Arity: 0, Name: "Cuda" } named &&
-        IsType(named, CudaType);
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Arity: 0, ContainingType: null, Name: "Cuda" } named &&
+        IsPackageNamespace(named.ContainingNamespace) &&
+        IsNamedType(named, Volatile.Read(ref cachedCudaType) ?? CacheType(ref cachedCudaType, CudaType));
 
     public bool IsSpanType(ITypeSymbol? type, out bool readOnly)
     {
         readOnly = false;
-        if (type is not INamedTypeSymbol { Arity: 1 } named)
+        if (type is not INamedTypeSymbol { Arity: 1, SpecialType: SpecialType.None, ContainingType: null } named)
             return false;
-        if (string.Equals(named.Name, "Span", StringComparison.Ordinal))
-            return IsType(named, SpanType);
-        if (string.Equals(named.Name, "ReadOnlySpan", StringComparison.Ordinal))
+        var name = named.Name;
+        if (string.Equals(name, "Span", StringComparison.Ordinal))
         {
-            readOnly = IsType(named, ReadOnlySpanType);
+            return IsSystemNamespace(named.ContainingNamespace) &&
+                IsNamedType(named, Volatile.Read(ref cachedSpanType) ?? CacheType(ref cachedSpanType, SpanType));
+        }
+        if (string.Equals(name, "ReadOnlySpan", StringComparison.Ordinal))
+        {
+            readOnly = IsSystemNamespace(named.ContainingNamespace) &&
+                IsNamedType(
+                    named,
+                    Volatile.Read(ref cachedReadOnlySpanType) ?? CacheType(ref cachedReadOnlySpanType, ReadOnlySpanType));
             return readOnly;
         }
         return false;
     }
 
     public bool IsMemoryExtensionsType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Arity: 0, Name: "MemoryExtensions" } named &&
-        IsType(named, MemoryExtensionsType);
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Arity: 0, ContainingType: null, Name: "MemoryExtensions" } named &&
+        IsSystemNamespace(named.ContainingNamespace) &&
+        IsNamedType(
+            named,
+            Volatile.Read(ref cachedMemoryExtensionsType) ?? CacheType(ref cachedMemoryExtensionsType, MemoryExtensionsType));
 
     public bool IsIndexType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { Arity: 0, Name: "Index" } named &&
-        IsType(named, IndexType);
+        type is INamedTypeSymbol { SpecialType: SpecialType.None, Arity: 0, ContainingType: null, Name: "Index" } named &&
+        IsSystemNamespace(named.ContainingNamespace) &&
+        IsNamedType(named, Volatile.Read(ref cachedIndexType) ?? CacheType(ref cachedIndexType, IndexType));
 
     public bool TryGetRuntimeMethod(IMethodSymbol method, out string name) =>
         runtimeMethods.TryGetValue(method, out name);
@@ -158,45 +175,73 @@ internal sealed class CudaSymbolCatalog
         var attributes = symbol.GetAttributes();
         if (attributes.IsDefaultOrEmpty)
             return null;
-        if (IsFunctionsLayoutAttribute(metadataName))
-            return CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, metadataName);
-        if (string.Equals(metadataName, CudaEmissionPlan.MethodImplAttributeName, StringComparison.Ordinal))
-            return FindCoreAttribute(attributes, "MethodImplAttribute", CoreTypeSlot.MethodImplAttribute);
+        if (GetFunctionsLayoutAttributeShortName(metadataName) is { } functionsShortName)
+            return FindFunctionsAttribute(attributes, functionsShortName);
         if (GetPackageAttributeInfo(metadataName) is { } packageAttribute)
             return FindPackageAttribute(attributes, packageAttribute.ShortName, packageAttribute.Slot);
-        return null;
+        return metadataName switch
+        {
+            CudaEmissionPlan.MethodImplAttributeName =>
+                FindCoreAttribute(attributes, "MethodImplAttribute", CoreTypeSlot.MethodImplAttribute),
+            CudaEmissionPlan.InlineArrayStructAttributeName =>
+                FindCoreAttribute(attributes, "InlineArrayAttribute", CoreTypeSlot.InlineArrayAttribute),
+            CudaEmissionPlan.StructLayoutAttributeName =>
+                FindCoreAttribute(attributes, "StructLayoutAttribute", CoreTypeSlot.StructLayoutAttribute),
+            CudaEmissionPlan.FieldOffsetAttributeName =>
+                FindCoreAttribute(attributes, "FieldOffsetAttribute", CoreTypeSlot.FieldOffsetAttribute),
+            _ => CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, metadataName)
+        };
     }
 
     public bool IsAttributeType(ITypeSymbol? type, string metadataName)
     {
-        if (type is null)
+        if (type is not INamedTypeSymbol { Arity: 0, ContainingType: null } named)
             return false;
         if (GetPackageAttributeInfo(metadataName) is { } packageAttribute)
         {
-            return string.Equals(type.MetadataName, packageAttribute.ShortName, StringComparison.Ordinal) &&
-                IsType(type, ResolvePackageType(packageAttribute.Slot));
+            return string.Equals(named.Name, packageAttribute.ShortName, StringComparison.Ordinal) &&
+                IsPackageNamespace(named.ContainingNamespace) &&
+                IsNamedType(named, ResolvePackageType(packageAttribute.Slot));
         }
         return metadataName switch
         {
             "System.Runtime.InteropServices.StructLayoutAttribute" =>
-                string.Equals(type.MetadataName, "StructLayoutAttribute", StringComparison.Ordinal) &&
-                IsType(type, StructLayoutAttributeType),
+                string.Equals(named.Name, "StructLayoutAttribute", StringComparison.Ordinal) &&
+                IsSystemInteropServicesNamespace(named.ContainingNamespace) &&
+                IsNamedType(named, StructLayoutAttributeType),
             "System.Runtime.InteropServices.FieldOffsetAttribute" =>
-                string.Equals(type.MetadataName, "FieldOffsetAttribute", StringComparison.Ordinal) &&
-                IsType(type, FieldOffsetAttributeType),
+                string.Equals(named.Name, "FieldOffsetAttribute", StringComparison.Ordinal) &&
+                IsSystemInteropServicesNamespace(named.ContainingNamespace) &&
+                IsNamedType(named, FieldOffsetAttributeType),
             CudaEmissionPlan.InlineArrayStructAttributeName =>
-                string.Equals(type.MetadataName, "InlineArrayAttribute", StringComparison.Ordinal) &&
-                IsType(type, InlineArrayStructAttributeType),
+                string.Equals(named.Name, "InlineArrayAttribute", StringComparison.Ordinal) &&
+                IsSystemCompilerServicesNamespace(named.ContainingNamespace) &&
+                IsNamedType(named, InlineArrayStructAttributeType),
             CudaEmissionPlan.MethodImplAttributeName =>
-                string.Equals(type.MetadataName, "MethodImplAttribute", StringComparison.Ordinal) &&
-                IsType(type, MethodImplAttributeType),
-            CudaEmissionPlan.FunctionsAlignAttributeName => MatchesAttributeFullName(type, "CudaAlignAttribute", metadataName),
-            CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName => MatchesAttributeFullName(type, "CudaNoUniqueAddressAttribute", metadataName),
-            CudaEmissionPlan.FunctionsTemplateArgumentAttributeName => MatchesAttributeFullName(type, "CudaTemplateArgumentAttribute", metadataName),
-            CudaFunctionQualifiers.ClusterDimsAttributeName => MatchesAttributeFullName(type, "ClusterDimsAttribute", metadataName),
-            CudaFunctionQualifiers.CutileHintAttributeName => MatchesAttributeFullName(type, "CutileHintAttribute", metadataName),
-            "System.ObsoleteAttribute" => MatchesAttributeFullName(type, "ObsoleteAttribute", metadataName),
-            "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute" => MatchesAttributeFullName(type, "SuppressMessageAttribute", metadataName),
+                string.Equals(named.Name, "MethodImplAttribute", StringComparison.Ordinal) &&
+                IsSystemCompilerServicesNamespace(named.ContainingNamespace) &&
+                IsNamedType(named, MethodImplAttributeType),
+            CudaEmissionPlan.FunctionsAlignAttributeName =>
+                string.Equals(named.Name, "CudaAlignAttribute", StringComparison.Ordinal) &&
+                IsFunctionsNamespace(named.ContainingNamespace),
+            CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName =>
+                string.Equals(named.Name, "CudaNoUniqueAddressAttribute", StringComparison.Ordinal) &&
+                IsFunctionsNamespace(named.ContainingNamespace),
+            CudaEmissionPlan.FunctionsTemplateArgumentAttributeName =>
+                string.Equals(named.Name, "CudaTemplateArgumentAttribute", StringComparison.Ordinal) &&
+                IsFunctionsNamespace(named.ContainingNamespace),
+            CudaFunctionQualifiers.ClusterDimsAttributeName =>
+                string.Equals(named.Name, "ClusterDimsAttribute", StringComparison.Ordinal) &&
+                IsFunctionsNamespace(named.ContainingNamespace),
+            CudaFunctionQualifiers.CutileHintAttributeName =>
+                string.Equals(named.Name, "CutileHintAttribute", StringComparison.Ordinal) &&
+                IsFunctionsNamespace(named.ContainingNamespace),
+            "System.ObsoleteAttribute" =>
+                string.Equals(named.Name, "ObsoleteAttribute", StringComparison.Ordinal) &&
+                IsSystemNamespace(named.ContainingNamespace),
+            "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute" =>
+                string.Equals(named.Name, "SuppressMessageAttribute", StringComparison.Ordinal) &&
+                IsSystemDiagnosticsCodeAnalysisNamespace(named.ContainingNamespace),
             _ => false
         };
     }
@@ -227,8 +272,9 @@ internal sealed class CudaSymbolCatalog
         var resolved = false;
         foreach (var attribute in attributes)
         {
-            if (attribute.AttributeClass is not { } attrClass ||
-                !string.Equals(attrClass.MetadataName, shortName, StringComparison.Ordinal))
+            if (attribute.AttributeClass is not { Arity: 0, ContainingType: null } attrClass ||
+                !string.Equals(attrClass.Name, shortName, StringComparison.Ordinal) ||
+                !IsCoreAttributeNamespace(attrClass.ContainingNamespace, slot))
             {
                 continue;
             }
@@ -237,7 +283,7 @@ internal sealed class CudaSymbolCatalog
                 expected = ResolveCoreType(slot);
                 resolved = true;
             }
-            if (IsType(attrClass, expected))
+            if (IsNamedType(attrClass, expected))
                 return attribute;
         }
         return null;
@@ -252,8 +298,9 @@ internal sealed class CudaSymbolCatalog
         var resolved = false;
         foreach (var attribute in attributes)
         {
-            if (attribute.AttributeClass is not { } attrClass ||
-                !string.Equals(attrClass.MetadataName, shortName, StringComparison.Ordinal))
+            if (attribute.AttributeClass is not { Arity: 0, ContainingType: null } attrClass ||
+                !string.Equals(attrClass.Name, shortName, StringComparison.Ordinal) ||
+                !IsPackageNamespace(attrClass.ContainingNamespace))
             {
                 continue;
             }
@@ -262,8 +309,24 @@ internal sealed class CudaSymbolCatalog
                 expected = ResolvePackageType(slot);
                 resolved = true;
             }
-            if (IsType(attrClass, expected))
+            if (IsNamedType(attrClass, expected))
                 return attribute;
+        }
+        return null;
+    }
+
+    private static AttributeData? FindFunctionsAttribute(
+        ImmutableArray<AttributeData> attributes,
+        string shortName)
+    {
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeClass is { Arity: 0, ContainingType: null } attrClass &&
+                string.Equals(attrClass.Name, shortName, StringComparison.Ordinal) &&
+                IsFunctionsNamespace(attrClass.ContainingNamespace))
+            {
+                return attribute;
+            }
         }
         return null;
     }
@@ -524,43 +587,101 @@ internal sealed class CudaSymbolCatalog
             _ => null
         };
 
-    private static RuntimeMethodBucket? GetRuntimeMethodBucketId(string typeName) => typeName switch
-    {
-        "Math" => RuntimeMethodBucket.Math,
-        "MathF" => RuntimeMethodBucket.MathF,
-        "Double" => RuntimeMethodBucket.Double,
-        "Single" => RuntimeMethodBucket.Single,
-        "BitConverter" => RuntimeMethodBucket.BitConverter,
-        "BitOperations" => RuntimeMethodBucket.BitOperations,
-        _ => null
-    };
+    private static RuntimeMethodBucket? GetRuntimeMethodBucketId(INamedTypeSymbol containingType) =>
+        containingType.SpecialType switch
+        {
+            SpecialType.System_Double => RuntimeMethodBucket.Double,
+            SpecialType.System_Single => RuntimeMethodBucket.Single,
+            SpecialType.None => containingType.Name switch
+            {
+                "Math" when IsSystemNamespace(containingType.ContainingNamespace) => RuntimeMethodBucket.Math,
+                "MathF" when IsSystemNamespace(containingType.ContainingNamespace) => RuntimeMethodBucket.MathF,
+                "BitConverter" when IsSystemNamespace(containingType.ContainingNamespace) => RuntimeMethodBucket.BitConverter,
+                "BitOperations" when IsSystemNumericsNamespace(containingType.ContainingNamespace) => RuntimeMethodBucket.BitOperations,
+                "Double" when IsSystemNamespace(containingType.ContainingNamespace) => RuntimeMethodBucket.Double,
+                "Single" when IsSystemNamespace(containingType.ContainingNamespace) => RuntimeMethodBucket.Single,
+                _ => null
+            },
+            _ => null
+        };
 
-    private static RefusedMethodBucket? GetRefusedMethodBucketId(string typeName) => typeName switch
-    {
-        "Math" => RefusedMethodBucket.Math,
-        "Double" => RefusedMethodBucket.Double,
-        "MathF" => RefusedMethodBucket.MathF,
-        "Single" => RefusedMethodBucket.Single,
-        _ => null
-    };
+    private static bool IsPotentialRuntimeMethodName(RuntimeMethodBucket bucket, string methodName) =>
+        bucket switch
+        {
+            RuntimeMethodBucket.Math => methodName is
+                "Abs" or "Sign" or "Min" or "Max" or "Clamp" or
+                "Ceiling" or "CopySign" or "Floor" or "FusedMultiplyAdd" or
+                "IEEERemainder" or "ILogB" or "Round" or "ScaleB" or "Sqrt" or "Truncate",
+            RuntimeMethodBucket.MathF => methodName is
+                "Abs" or "Ceiling" or "CopySign" or "Floor" or "FusedMultiplyAdd" or
+                "IEEERemainder" or "ILogB" or "Max" or "Min" or "Round" or
+                "ScaleB" or "Sign" or "Sqrt" or "Truncate",
+            RuntimeMethodBucket.Double or RuntimeMethodBucket.Single => methodName is
+                "IsFinite" or "IsInfinity" or "IsNaN",
+            RuntimeMethodBucket.BitConverter => methodName is
+                "DoubleToInt64Bits" or "Int64BitsToDouble" or
+                "SingleToInt32Bits" or "Int32BitsToSingle" or
+                "SingleToUInt32Bits" or "UInt32BitsToSingle",
+            RuntimeMethodBucket.BitOperations => methodName is
+                "LeadingZeroCount" or "PopCount" or "TrailingZeroCount" or
+                "RotateLeft" or "RotateRight" or "Log2" or "IsPow2" or "RoundUpToPowerOf2",
+            _ => false
+        };
 
-    private static RuntimeFieldBucket? GetRuntimeFieldBucketId(string typeName) => typeName switch
-    {
-        "Math" => RuntimeFieldBucket.Math,
-        "MathF" => RuntimeFieldBucket.MathF,
-        "Double" => RuntimeFieldBucket.Double,
-        "Single" => RuntimeFieldBucket.Single,
-        "SByte" => RuntimeFieldBucket.SByte,
-        "Byte" => RuntimeFieldBucket.Byte,
-        "Int16" => RuntimeFieldBucket.Int16,
-        "UInt16" => RuntimeFieldBucket.UInt16,
-        "Char" => RuntimeFieldBucket.Char,
-        "Int32" => RuntimeFieldBucket.Int32,
-        "UInt32" => RuntimeFieldBucket.UInt32,
-        "Int64" => RuntimeFieldBucket.Int64,
-        "UInt64" => RuntimeFieldBucket.UInt64,
-        _ => null
-    };
+    private static RefusedMethodBucket? GetRefusedMethodBucketId(INamedTypeSymbol containingType) =>
+        containingType.SpecialType switch
+        {
+            SpecialType.System_Double => RefusedMethodBucket.Double,
+            SpecialType.System_Single => RefusedMethodBucket.Single,
+            SpecialType.None => containingType.Name switch
+            {
+                "Math" when IsSystemNamespace(containingType.ContainingNamespace) => RefusedMethodBucket.Math,
+                "MathF" when IsSystemNamespace(containingType.ContainingNamespace) => RefusedMethodBucket.MathF,
+                "Double" when IsSystemNamespace(containingType.ContainingNamespace) => RefusedMethodBucket.Double,
+                "Single" when IsSystemNamespace(containingType.ContainingNamespace) => RefusedMethodBucket.Single,
+                _ => null
+            },
+            _ => null
+        };
+
+    private static RuntimeFieldBucket? GetRuntimeFieldBucketId(INamedTypeSymbol containingType) =>
+        containingType.SpecialType switch
+        {
+            SpecialType.System_Double => RuntimeFieldBucket.Double,
+            SpecialType.System_Single => RuntimeFieldBucket.Single,
+            SpecialType.System_SByte => RuntimeFieldBucket.SByte,
+            SpecialType.System_Byte => RuntimeFieldBucket.Byte,
+            SpecialType.System_Int16 => RuntimeFieldBucket.Int16,
+            SpecialType.System_UInt16 => RuntimeFieldBucket.UInt16,
+            SpecialType.System_Char => RuntimeFieldBucket.Char,
+            SpecialType.System_Int32 => RuntimeFieldBucket.Int32,
+            SpecialType.System_UInt32 => RuntimeFieldBucket.UInt32,
+            SpecialType.System_Int64 => RuntimeFieldBucket.Int64,
+            SpecialType.System_UInt64 => RuntimeFieldBucket.UInt64,
+            SpecialType.None => GetNamedRuntimeFieldBucketId(containingType),
+            _ => null
+        };
+
+    private static RuntimeFieldBucket? GetNamedRuntimeFieldBucketId(INamedTypeSymbol containingType) =>
+        IsSystemNamespace(containingType.ContainingNamespace)
+            ? containingType.Name switch
+            {
+                "Math" => RuntimeFieldBucket.Math,
+                "MathF" => RuntimeFieldBucket.MathF,
+                "Double" => RuntimeFieldBucket.Double,
+                "Single" => RuntimeFieldBucket.Single,
+                "SByte" => RuntimeFieldBucket.SByte,
+                "Byte" => RuntimeFieldBucket.Byte,
+                "Int16" => RuntimeFieldBucket.Int16,
+                "UInt16" => RuntimeFieldBucket.UInt16,
+                "Char" => RuntimeFieldBucket.Char,
+                "Int32" => RuntimeFieldBucket.Int32,
+                "UInt32" => RuntimeFieldBucket.UInt32,
+                "Int64" => RuntimeFieldBucket.Int64,
+                "UInt64" => RuntimeFieldBucket.UInt64,
+                _ => null
+            }
+            : null;
 
     private static bool IsRefusedMathMethodName(string methodName) =>
         methodName is
@@ -1114,19 +1235,107 @@ internal sealed class CudaSymbolCatalog
     private static InvalidOperationException CreateDuplicateOverloadException(INamedTypeSymbol type, string name) =>
         new($"More than one matching overload found for '{type.ToDisplayString()}.{name}'.");
 
-    private static bool MatchesAttributeFullName(ITypeSymbol type, string shortName, string metadataName) =>
-        string.Equals(type.MetadataName, shortName, StringComparison.Ordinal) &&
-        CudaFunctionQualifiers.MatchesFullName(type, metadataName);
+    private static string? GetFunctionsLayoutAttributeShortName(string metadataName) => metadataName switch
+    {
+        CudaEmissionPlan.FunctionsAlignAttributeName => "CudaAlignAttribute",
+        CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName => "CudaNoUniqueAddressAttribute",
+        CudaEmissionPlan.FunctionsTemplateArgumentAttributeName => "CudaTemplateArgumentAttribute",
+        _ => null
+    };
 
-    private static bool IsFunctionsLayoutAttribute(string metadataName) =>
-        string.Equals(metadataName, CudaEmissionPlan.FunctionsAlignAttributeName, StringComparison.Ordinal) ||
-        string.Equals(metadataName, CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName, StringComparison.Ordinal) ||
-        string.Equals(metadataName, CudaEmissionPlan.FunctionsTemplateArgumentAttributeName, StringComparison.Ordinal);
+    private static INamedTypeSymbol? CacheType(ref INamedTypeSymbol? slot, INamedTypeSymbol? resolved)
+    {
+        if (resolved is not null)
+            Volatile.Write(ref slot, resolved);
+        return resolved;
+    }
 
-    private static bool IsType(ITypeSymbol? candidate, INamedTypeSymbol? expected) =>
-        candidate is INamedTypeSymbol named &&
-        expected is not null &&
-        SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, expected);
+    private static bool IsNamedType(INamedTypeSymbol candidate, INamedTypeSymbol? expected)
+    {
+        if (expected is null)
+            return false;
+        var original = candidate.OriginalDefinition;
+        return ReferenceEquals(original, expected) ||
+            SymbolEqualityComparer.Default.Equals(original, expected);
+    }
+
+    private static bool IsCoreAttributeNamespace(INamespaceSymbol? ns, CoreTypeSlot slot) => slot switch
+    {
+        CoreTypeSlot.StructLayoutAttribute or CoreTypeSlot.FieldOffsetAttribute =>
+            IsSystemInteropServicesNamespace(ns),
+        CoreTypeSlot.InlineArrayAttribute or CoreTypeSlot.MethodImplAttribute =>
+            IsSystemCompilerServicesNamespace(ns),
+        _ => false
+    };
+
+    private static bool IsSystemNamespace(INamespaceSymbol? ns) =>
+        ns is { Name: "System", ContainingNamespace.IsGlobalNamespace: true };
+
+    private static bool IsSystemNumericsNamespace(INamespaceSymbol? ns) =>
+        ns is { Name: "Numerics", ContainingNamespace: { Name: "System", ContainingNamespace.IsGlobalNamespace: true } };
+
+    private static bool IsSystemInteropServicesNamespace(INamespaceSymbol? ns) =>
+        ns is
+        {
+            Name: "InteropServices",
+            ContainingNamespace:
+            {
+                Name: "Runtime",
+                ContainingNamespace:
+                {
+                    Name: "System",
+                    ContainingNamespace.IsGlobalNamespace: true
+                }
+            }
+        };
+
+    private static bool IsSystemCompilerServicesNamespace(INamespaceSymbol? ns) =>
+        ns is
+        {
+            Name: "CompilerServices",
+            ContainingNamespace:
+            {
+                Name: "Runtime",
+                ContainingNamespace:
+                {
+                    Name: "System",
+                    ContainingNamespace.IsGlobalNamespace: true
+                }
+            }
+        };
+
+    private static bool IsSystemDiagnosticsCodeAnalysisNamespace(INamespaceSymbol? ns) =>
+        ns is
+        {
+            Name: "CodeAnalysis",
+            ContainingNamespace:
+            {
+                Name: "Diagnostics",
+                ContainingNamespace:
+                {
+                    Name: "System",
+                    ContainingNamespace.IsGlobalNamespace: true
+                }
+            }
+        };
+
+    private static bool IsPackageNamespace(INamespaceSymbol? ns) =>
+        ns is { Name: "CSharp2CUDA", ContainingNamespace: { Name: "Supprocom", ContainingNamespace.IsGlobalNamespace: true } };
+
+    private static bool IsFunctionsNamespace(INamespaceSymbol? ns) =>
+        ns is
+        {
+            Name: "Functions",
+            ContainingNamespace:
+            {
+                Name: "CSharp2CUDA",
+                ContainingNamespace:
+                {
+                    Name: "Supprocom",
+                    ContainingNamespace.IsGlobalNamespace: true
+                }
+            }
+        };
 
     private enum CoreTypeSlot
     {
@@ -1476,8 +1685,11 @@ internal sealed class CudaSymbolCatalog
         {
             if (method.IsStatic &&
                 method.Arity == 0 &&
-                method.ContainingType is { Arity: 0 } containingType &&
-                GetRuntimeMethodBucketId(containingType.Name) is { } bucketId)
+                method.MethodKind == MethodKind.Ordinary &&
+                method.Parameters.Length is >= 1 and <= 3 &&
+                method.ContainingType is { Arity: 0, ContainingType: null } containingType &&
+                GetRuntimeMethodBucketId(containingType) is { } bucketId &&
+                IsPotentialRuntimeMethodName(bucketId, method.Name))
             {
                 var bucket = owner.GetRuntimeMethodBucket(bucketId);
                 if (bucket is not null && bucket.TryGetValue(method.OriginalDefinition, out var mapped))
@@ -1501,10 +1713,11 @@ internal sealed class CudaSymbolCatalog
         {
             if (method.IsStatic &&
                 method.Arity == 0 &&
+                method.MethodKind == MethodKind.Ordinary &&
                 method.Parameters.Length is 1 or 2 &&
-                method.ContainingType is { Arity: 0 } containingType &&
-                IsRefusedMathMethodName(method.Name) &&
-                GetRefusedMethodBucketId(containingType.Name) is { } bucketId)
+                method.ContainingType is { Arity: 0, ContainingType: null } containingType &&
+                GetRefusedMethodBucketId(containingType) is { } bucketId &&
+                IsRefusedMathMethodName(method.Name))
             {
                 var bucket = owner.GetRefusedMethodBucket(bucketId);
                 if (bucket is not null && bucket.TryGetValue(method.OriginalDefinition, out var found))
@@ -1528,9 +1741,9 @@ internal sealed class CudaSymbolCatalog
         {
             if (field.IsStatic &&
                 field.HasConstantValue &&
-                field.ContainingType is { Arity: 0 } containingType &&
-                IsRuntimeFieldName(field.Name) &&
-                GetRuntimeFieldBucketId(containingType.Name) is { } bucketId)
+                field.ContainingType is { Arity: 0, ContainingType: null } containingType &&
+                GetRuntimeFieldBucketId(containingType) is { } bucketId &&
+                IsRuntimeFieldName(field.Name))
             {
                 var bucket = owner.GetRuntimeFieldBucket(bucketId);
                 if (bucket is not null && bucket.TryGetValue(field.OriginalDefinition, out code))

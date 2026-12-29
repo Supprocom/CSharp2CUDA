@@ -20,13 +20,7 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         if (location == Location.None || !location.IsInSource || location.SourceTree is not { } tree)
             return null;
 
-        if (!treeCache.TryGetValue(tree, out var entry))
-        {
-            entry = treeCache.GetOrAdd(
-                tree,
-                static (syntaxTree, mapper) => mapper.CreateTreeEntry(syntaxTree),
-                this);
-        }
+        var entry = GetTreeEntry(tree);
         if (!entry.HasLineMappings)
         {
             if (entry.EscapedPath is not { } escapedPath || entry.Lines is not { } lines)
@@ -48,6 +42,33 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
         return new CudaMappedLocation(
             span.StartLinePosition.Line + 1,
             mappedPath);
+    }
+
+    public bool TryGetSimpleTree(
+        SyntaxTree tree,
+        out TextLineCollection? lines,
+        out string? escapedPath)
+    {
+        var entry = GetTreeEntry(tree);
+        if (!entry.HasLineMappings)
+        {
+            lines = entry.Lines;
+            escapedPath = entry.EscapedPath;
+            return true;
+        }
+        lines = null;
+        escapedPath = null;
+        return false;
+    }
+
+    private TreeEntry GetTreeEntry(SyntaxTree tree)
+    {
+        if (treeCache.TryGetValue(tree, out var entry))
+            return entry;
+        return treeCache.GetOrAdd(
+            tree,
+            static (syntaxTree, mapper) => mapper.CreateTreeEntry(syntaxTree),
+            this);
     }
 
     public static string EscapeDirectivePath(string path)

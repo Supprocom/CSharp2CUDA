@@ -14,7 +14,7 @@ internal sealed class CudaLayoutEngine(
 {
     private readonly ConcurrentDictionary<INamedTypeSymbol, CudaStructLayout> layouts =
         new(SymbolEqualityComparer.Default);
-    private readonly ConcurrentDictionary<ITypeSymbol, (int Size, int Alignment)> typeLayouts =
+    private readonly ConcurrentDictionary<INamedTypeSymbol, (int Size, int Alignment)> typeLayouts =
         new(SymbolEqualityComparer.Default);
     private readonly ConcurrentDictionary<ITypeSymbol, bool> emptyStructs =
         new(SymbolEqualityComparer.Default);
@@ -250,30 +250,24 @@ internal sealed class CudaLayoutEngine(
         out int alignment,
         out string reason)
     {
-        if (typeLayouts.TryGetValue(type, out var cached))
+        var specialType = type.SpecialType;
+        if (specialType != SpecialType.None)
         {
-            size = cached.Size;
-            alignment = cached.Alignment;
-            reason = string.Empty;
-            return true;
-        }
-        if (!TryComputeTypeLayout(type, active, out size, out alignment, out reason))
+            if (TryGetSpecialTypeLayout(specialType, out size, out alignment))
+            {
+                reason = string.Empty;
+                return true;
+            }
+            if (type.IsNativeIntegerType &&
+                specialType is SpecialType.System_IntPtr or SpecialType.System_UIntPtr)
+            {
+                size = alignment = 8;
+                reason = string.Empty;
+                return true;
+            }
+            size = alignment = 0;
+            reason = "uses an unsupported field type";
             return false;
-        typeLayouts.TryAdd(type, (size, alignment));
-        return true;
-    }
-
-    private bool TryComputeTypeLayout(
-        ITypeSymbol type,
-        HashSet<INamedTypeSymbol>? active,
-        out int size,
-        out int alignment,
-        out string reason)
-    {
-        if (TryGetFunctionsScalarLayout(type, out size, out alignment))
-        {
-            reason = string.Empty;
-            return true;
         }
         if (type is IPointerTypeSymbol)
         {
@@ -281,20 +275,61 @@ internal sealed class CudaLayoutEngine(
             reason = string.Empty;
             return true;
         }
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Enum } enumeration &&
-            enumeration.EnumUnderlyingType is not null)
+        if (type is not INamedTypeSymbol named)
         {
-            return TryGetTypeLayoutCore(enumeration.EnumUnderlyingType, active, out size, out alignment, out reason);
+            size = alignment = 0;
+            reason = "uses an unsupported field type";
+            return false;
         }
-
-        if (TryGetSpecialTypeLayout(type.SpecialType, out size, out alignment))
+        if (named.TypeKind == TypeKind.Enum &&
+            named.EnumUnderlyingType is { } underlying &&
+            TryGetSpecialTypeLayout(underlying.SpecialType, out size, out alignment))
         {
             reason = string.Empty;
             return true;
         }
+        if (named.TypeKind != TypeKind.Struct)
+        {
+            size = alignment = 0;
+            reason = "uses an unsupported field type";
+            return false;
+        }
+        return TryGetNamedStructLayout(named, active, out size, out alignment, out reason);
+    }
 
-        if (type is INamedTypeSymbol named &&
-            structures.TryGetValue(named, out var nested) &&
+    private bool TryGetNamedStructLayout(
+        INamedTypeSymbol named,
+        HashSet<INamedTypeSymbol>? active,
+        out int size,
+        out int alignment,
+        out string reason)
+    {
+        if (typeLayouts.TryGetValue(named, out var cached))
+        {
+            size = cached.Size;
+            alignment = cached.Alignment;
+            reason = string.Empty;
+            return true;
+        }
+        if (!TryComputeNamedStructLayout(named, active, out size, out alignment, out reason))
+            return false;
+        typeLayouts.TryAdd(named, (size, alignment));
+        return true;
+    }
+
+    private bool TryComputeNamedStructLayout(
+        INamedTypeSymbol named,
+        HashSet<INamedTypeSymbol>? active,
+        out int size,
+        out int alignment,
+        out string reason)
+    {
+        if (TryGetFunctionsStructScalarLayout(named, out size, out alignment))
+        {
+            reason = string.Empty;
+            return true;
+        }
+        if (structures.TryGetValue(named, out var nested) &&
             TryGetLayoutCore(nested, active, out var nestedLayout, out reason))
         {
             size = nestedLayout.Size;
@@ -328,23 +363,23 @@ internal sealed class CudaLayoutEngine(
         return size != 0;
     }
 
-    private static bool TryGetFunctionsScalarLayout(ITypeSymbol type, out int size, out int alignment)
+    private static bool TryGetFunctionsStructScalarLayout(
+        INamedTypeSymbol named,
+        out int size,
+        out int alignment)
     {
-        if (CudaFunctionsMetadata.IsNativeInt(type) ||
-            CudaFunctionsMetadata.IsNativeUInt(type) ||
-            CudaFunctionsMetadata.IsCLongOrCULong(type))
+        if (CudaFunctionsMetadata.IsCLongOrCULong(named))
         {
             size = alignment = 8;
             return true;
         }
-        if (CudaFunctionsMetadata.IsHalf(type))
+        if (CudaFunctionsMetadata.IsHalf(named))
         {
             size = alignment = 2;
             return true;
         }
-        if (type is INamedTypeSymbol { TypeKind: TypeKind.Struct } functionsNamed &&
-            CudaFunctionsMetadata.IsInFunctionsNamespace(functionsNamed) &&
-            CudaFunctionsMetadata.TryGetCudaName(functionsNamed, out var cudaName) &&
+        if (CudaFunctionsMetadata.IsInFunctionsNamespace(named) &&
+            CudaFunctionsMetadata.TryGetCudaName(named, out var cudaName) &&
             string.Equals(cudaName, "wchar_t", StringComparison.Ordinal))
         {
             size = alignment = 4;
@@ -371,6 +406,7 @@ internal sealed class CudaLayoutEngine(
 
     private bool IsNoUniqueEmpty(CudaStorageMember field) =>
         field.InlineArrayLength == 0 &&
+        field.ElementType is INamedTypeSymbol { TypeKind: TypeKind.Struct, SpecialType: SpecialType.None } &&
         HasNoUniqueAddressAttribute(field.Symbol) &&
         IsEmptyStruct(field.ElementType);
 

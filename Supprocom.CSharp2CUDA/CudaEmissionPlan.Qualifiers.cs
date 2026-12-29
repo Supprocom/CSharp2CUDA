@@ -31,8 +31,15 @@ internal sealed partial class CudaEmissionPlan
 
     public ImmutableArray<CudaDeviceVariablePlan> DeviceVariables { get; private set; } = [];
 
-    public bool TryGetDeviceVariable(IFieldSymbol field, out CudaDeviceVariablePlan variable) =>
-        deviceVariablePlans.TryGetValue(field, out variable!);
+    public bool TryGetDeviceVariable(IFieldSymbol field, out CudaDeviceVariablePlan variable)
+    {
+        if (deviceVariablePlans.Count == 0)
+        {
+            variable = null!;
+            return false;
+        }
+        return deviceVariablePlans.TryGetValue(field, out variable!);
+    }
 
     public bool IsGridConstantParameter(CudaFunctionPlan function, IParameterSymbol parameter) =>
         function.Kind == CudaFunctionKind.Global &&
@@ -60,25 +67,68 @@ internal sealed partial class CudaEmissionPlan
         out CudaDeviceVariableKind kind,
         out AttributeData attribute)
     {
-        if (GetAttribute(symbol, DeviceMemoryAttributeName) is { } device)
+        var attributes = symbol.GetAttributes();
+        if (!attributes.IsEmpty)
+        {
+            AttributeData? device = null;
+            AttributeData? managed = null;
+            AttributeData? constant = null;
+            AttributeData? tile = null;
+            foreach (var candidate in attributes)
+            {
+                if (candidate.AttributeClass is not { Arity: 0, ContainingType: null } attrClass)
+                    continue;
+                switch (attrClass.Name)
+                {
+                    case "CudaDeviceMemoryAttribute" when device is null && symbols.IsAttributeType(attrClass, DeviceMemoryAttributeName):
+                        device = candidate;
+                        break;
+                    case "CudaManagedAttribute" when managed is null && symbols.IsAttributeType(attrClass, ManagedAttributeName):
+                        managed = candidate;
+                        break;
+                    case "CudaConstantAttribute" when constant is null && symbols.IsAttributeType(attrClass, ConstantAttributeName):
+                        constant = candidate;
+                        break;
+                    case "CudaTileMemoryAttribute" when tile is null && symbols.IsAttributeType(attrClass, TileMemoryAttributeName):
+                        tile = candidate;
+                        break;
+                }
+            }
+            if (TrySelectDeviceVariable(device, managed, constant, tile, out kind, out attribute))
+                return true;
+        }
+        kind = default;
+        attribute = null!;
+        return false;
+    }
+
+    private static bool TrySelectDeviceVariable(
+        AttributeData? device,
+        AttributeData? managed,
+        AttributeData? constant,
+        AttributeData? tile,
+        out CudaDeviceVariableKind kind,
+        out AttributeData attribute)
+    {
+        if (device is not null)
         {
             kind = CudaDeviceVariableKind.Device;
             attribute = device;
             return true;
         }
-        if (GetAttribute(symbol, ManagedAttributeName) is { } managed)
+        if (managed is not null)
         {
             kind = CudaDeviceVariableKind.Managed;
             attribute = managed;
             return true;
         }
-        if (GetAttribute(symbol, ConstantAttributeName) is { } constant)
+        if (constant is not null)
         {
             kind = CudaDeviceVariableKind.ConstantMemory;
             attribute = constant;
             return true;
         }
-        if (GetAttribute(symbol, TileMemoryAttributeName) is { } tile)
+        if (tile is not null)
         {
             kind = CudaDeviceVariableKind.TileMemory;
             attribute = tile;
@@ -600,26 +650,75 @@ internal sealed partial class CudaEmissionPlan
 
     private void ValidateFunctionQualifiersAndAsm(CudaFunctionPlan function)
     {
-        if (function.Symbol.GetAttributes().IsEmpty)
+        var attributes = function.Symbol.GetAttributes();
+        if (attributes.IsEmpty)
             return;
-        ValidateLaunchQualifiers(function);
-        ValidateRemainingQualifiers(function);
-        ValidateAsmFunction(function);
+        var collector = new FunctionQualifierCollector();
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeClass is { Arity: 0, ContainingType: null } attrClass)
+                RecordFunctionQualifier(ref collector, attribute, attrClass);
+        }
+        if (!collector.HasAny && !function.HasAsmAttribute)
+            return;
+        var qualifiers = collector.ToReadOnly();
+        ValidateLaunchQualifiers(function, in qualifiers);
+        ValidateRemainingQualifiers(function, in qualifiers);
+        ValidateAsmFunction(function, qualifiers.Asm);
     }
 
-    private void ValidateLaunchQualifiers(CudaFunctionPlan function)
+    private void RecordFunctionQualifier(
+        ref FunctionQualifierCollector collector,
+        AttributeData attribute,
+        INamedTypeSymbol attrClass)
     {
-        var symbol = function.Symbol;
-        var hasLaunchBounds = TryValidateLaunchBounds(function, symbol);
-        var hasMaxRegisters = TryValidateMaxRegisters(function, symbol);
+        switch (attrClass.Name)
+        {
+            case "CudaLaunchBoundsAttribute" when collector.LaunchBounds is null && symbols.IsAttributeType(attrClass, LaunchBoundsAttributeName):
+                collector.LaunchBounds = attribute;
+                break;
+            case "CudaMaxRegistersAttribute" when collector.MaxRegisters is null && symbols.IsAttributeType(attrClass, MaxRegistersAttributeName):
+                collector.MaxRegisters = attribute;
+                break;
+            case "ClusterDimsAttribute" when collector.ClusterDims is null && CudaFunctionsMetadata.IsFunctionsNamespace(attrClass.ContainingNamespace):
+                collector.ClusterDims = attribute;
+                break;
+            case "CudaInlineHintAttribute" when collector.InlineHint is null && symbols.IsAttributeType(attrClass, InlineHintAttributeName):
+                collector.InlineHint = attribute;
+                break;
+            case "MethodImplAttribute" when collector.MethodImpl is null && symbols.IsAttributeType(attrClass, MethodImplAttributeName):
+                collector.MethodImpl = attribute;
+                break;
+            case "CudaNvPureAttribute" when collector.NvPure is null && symbols.IsAttributeType(attrClass, NvPureAttributeName):
+                collector.NvPure = attribute;
+                break;
+            case "CudaNvAbiAttribute" when collector.NvAbi is null && symbols.IsAttributeType(attrClass, NvAbiAttributeName):
+                collector.NvAbi = attribute;
+                break;
+            case "CudaMmaThroughputAttribute" when collector.MmaThroughput is null && symbols.IsAttributeType(attrClass, MmaThroughputAttributeName):
+                collector.MmaThroughput = attribute;
+                break;
+            case "CutileHintAttribute" when CudaFunctionsMetadata.IsFunctionsNamespace(attrClass.ContainingNamespace):
+                (collector.CutileHints ??= ImmutableArray.CreateBuilder<AttributeData>()).Add(attribute);
+                break;
+            case "CudaAsmAttribute" when collector.Asm is null && symbols.IsAttributeType(attrClass, AsmAttributeName):
+                collector.Asm = attribute;
+                break;
+        }
+    }
+
+    private void ValidateLaunchQualifiers(CudaFunctionPlan function, in FunctionQualifierAttributes qualifiers)
+    {
+        var hasLaunchBounds = TryValidateLaunchBounds(function, qualifiers.LaunchBounds);
+        var hasMaxRegisters = TryValidateMaxRegisters(function, qualifiers.MaxRegisters);
         if (hasLaunchBounds && hasMaxRegisters)
             ReportInvalidQualifier(function, "CudaLaunchBounds and CudaMaxRegisters cannot be combined");
-        ValidateClusterDims(function, symbol);
+        ValidateClusterDims(function, qualifiers.ClusterDims);
     }
 
-    private bool TryValidateLaunchBounds(CudaFunctionPlan function, IMethodSymbol symbol)
+    private bool TryValidateLaunchBounds(CudaFunctionPlan function, AttributeData? attribute)
     {
-        if (GetAttribute(symbol, LaunchBoundsAttributeName) is not { } attribute)
+        if (attribute is null)
             return false;
         if (function.Kind != CudaFunctionKind.Global)
         {
@@ -645,9 +744,9 @@ internal sealed partial class CudaEmissionPlan
         return true;
     }
 
-    private bool TryValidateMaxRegisters(CudaFunctionPlan function, IMethodSymbol symbol)
+    private bool TryValidateMaxRegisters(CudaFunctionPlan function, AttributeData? attribute)
     {
-        if (GetAttribute(symbol, MaxRegistersAttributeName) is not { } attribute)
+        if (attribute is null)
             return false;
         if (function.Kind != CudaFunctionKind.Global)
         {
@@ -663,9 +762,9 @@ internal sealed partial class CudaEmissionPlan
         return true;
     }
 
-    private void ValidateClusterDims(CudaFunctionPlan function, IMethodSymbol symbol)
+    private void ValidateClusterDims(CudaFunctionPlan function, AttributeData? attribute)
     {
-        if (CudaFunctionsMetadata.TryGetFunctionsAttribute(symbol, "ClusterDimsAttribute") is not { } attribute)
+        if (attribute is null)
             return;
         if (function.Kind != CudaFunctionKind.Global)
         {
@@ -724,33 +823,35 @@ internal sealed partial class CudaEmissionPlan
         }
     }
 
-    private void ValidateRemainingQualifiers(CudaFunctionPlan function)
+    private void ValidateRemainingQualifiers(CudaFunctionPlan function, in FunctionQualifierAttributes qualifiers)
     {
-        var symbol = function.Symbol;
-        ValidateInliningQualifiers(function, symbol);
-        if (GetAttribute(symbol, NvPureAttributeName) is not null)
+        if (qualifiers.InlineHint is not null || qualifiers.MethodImpl is not null)
+            ValidateInliningQualifiers(function, qualifiers.InlineHint is not null, qualifiers.MethodImpl);
+        if (qualifiers.NvPure is not null)
         {
             if (function.Kind != CudaFunctionKind.Device || function.IsExternal)
                 ReportInvalidQualifier(function, "CudaNvPure can be used only on a [CudaDevice] method");
             else
                 function.IsNvPure = true;
         }
-        if (GetAttribute(symbol, NvAbiAttributeName) is { } nvAbi)
+        if (qualifiers.NvAbi is { } nvAbi)
             ValidateNvAbi(function, nvAbi);
-        if (GetAttribute(symbol, MmaThroughputAttributeName) is not null)
+        if (qualifiers.MmaThroughput is not null)
         {
             if (function.Kind != CudaFunctionKind.Global)
                 ReportInvalidQualifier(function, "CudaMmaThroughput can be used only on a [CudaGlobal] kernel");
             else
                 function.IsMmaThroughput = true;
         }
-        ValidateCutileHints(function, symbol);
+        if (qualifiers.CutileHints is { } cutileHints)
+            ValidateCutileHints(function, cutileHints);
     }
 
-    private void ValidateInliningQualifiers(CudaFunctionPlan function, IMethodSymbol symbol)
+    private void ValidateInliningQualifiers(
+        CudaFunctionPlan function,
+        bool hasInlineHint,
+        AttributeData? methodImpl)
     {
-        var hasInlineHint = GetAttribute(symbol, InlineHintAttributeName) is not null;
-        var methodImpl = GetAttribute(symbol, MethodImplAttributeName);
         if (hasInlineHint && (function.Kind == CudaFunctionKind.Global || function.IsExternal))
         {
             ReportInvalidQualifier(function, "CudaInlineHint can be used only on a [CudaDevice] method");
@@ -831,20 +932,17 @@ internal sealed partial class CudaEmissionPlan
         }
     }
 
-    private void ValidateCutileHints(CudaFunctionPlan function, IMethodSymbol symbol)
+    private void ValidateCutileHints(CudaFunctionPlan function, ImmutableArray<AttributeData>.Builder attributes)
     {
-        var attributes = CudaFunctionsMetadata.GetFunctionsAttributes(symbol, "CutileHintAttribute");
-        if (attributes.IsEmpty)
-            return;
         if (!function.IsTile)
         {
             ReportInvalidQualifier(function, "CutileHint can be used only on a tile function");
             return;
         }
-        var hints = ImmutableArray.CreateBuilder<CudaCutileHint>(attributes.Length);
-        foreach (var attribute in attributes)
+        var hints = ImmutableArray.CreateBuilder<CudaCutileHint>(attributes.Count);
+        for (var index = 0; index < attributes.Count; index++)
         {
-            if (!TryParseCutileHint(function, attribute, out var hint))
+            if (!TryParseCutileHint(function, attributes[index], out var hint))
                 return;
             hints.Add(hint);
         }
@@ -922,11 +1020,10 @@ internal sealed partial class CudaEmissionPlan
         function.NvAbi = new CudaNvAbiPragma(preserveData, preserveControl);
     }
 
-    private void ValidateAsmFunction(CudaFunctionPlan function)
+    private void ValidateAsmFunction(CudaFunctionPlan function, AttributeData? attribute)
     {
         if (!function.HasAsmAttribute)
             return;
-        var attribute = GetAttribute(function.Symbol, AsmAttributeName);
         if (!function.HasDeviceAttribute || function.HasGlobalAttribute || function.IsExternal)
         {
             ReportInvalidAsm(function, "CudaAsm requires a [CudaDevice] method");
@@ -1062,4 +1159,65 @@ internal sealed partial class CudaEmissionPlan
             node.GetLocation(),
             name,
             reason));
+
+    private struct FunctionQualifierCollector
+    {
+        public AttributeData? LaunchBounds { get; set; }
+        public AttributeData? MaxRegisters { get; set; }
+        public AttributeData? ClusterDims { get; set; }
+        public AttributeData? InlineHint { get; set; }
+        public AttributeData? MethodImpl { get; set; }
+        public AttributeData? NvPure { get; set; }
+        public AttributeData? NvAbi { get; set; }
+        public AttributeData? MmaThroughput { get; set; }
+        public AttributeData? Asm { get; set; }
+        public ImmutableArray<AttributeData>.Builder? CutileHints { get; set; }
+
+        public readonly bool HasAny =>
+            LaunchBounds is not null ||
+            MaxRegisters is not null ||
+            ClusterDims is not null ||
+            InlineHint is not null ||
+            MethodImpl is not null ||
+            NvPure is not null ||
+            NvAbi is not null ||
+            MmaThroughput is not null ||
+            Asm is not null ||
+            CutileHints is not null;
+        public readonly FunctionQualifierAttributes ToReadOnly() => new(
+            LaunchBounds,
+            MaxRegisters,
+            ClusterDims,
+            InlineHint,
+            MethodImpl,
+            NvPure,
+            NvAbi,
+            MmaThroughput,
+            Asm,
+            CutileHints);
+    }
+
+    private readonly struct FunctionQualifierAttributes(
+        AttributeData? launchBounds,
+        AttributeData? maxRegisters,
+        AttributeData? clusterDims,
+        AttributeData? inlineHint,
+        AttributeData? methodImpl,
+        AttributeData? nvPure,
+        AttributeData? nvAbi,
+        AttributeData? mmaThroughput,
+        AttributeData? asm,
+        ImmutableArray<AttributeData>.Builder? cutileHints)
+    {
+        public AttributeData? LaunchBounds { get; } = launchBounds;
+        public AttributeData? MaxRegisters { get; } = maxRegisters;
+        public AttributeData? ClusterDims { get; } = clusterDims;
+        public AttributeData? InlineHint { get; } = inlineHint;
+        public AttributeData? MethodImpl { get; } = methodImpl;
+        public AttributeData? NvPure { get; } = nvPure;
+        public AttributeData? NvAbi { get; } = nvAbi;
+        public AttributeData? MmaThroughput { get; } = mmaThroughput;
+        public AttributeData? Asm { get; } = asm;
+        public ImmutableArray<AttributeData>.Builder? CutileHints { get; } = cutileHints;
+    }
 }

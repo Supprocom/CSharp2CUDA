@@ -89,6 +89,9 @@ internal sealed partial class CudaEmissionPlan
     [ThreadStatic]
     private static HashSet<string>? threadReportedTypes;
 
+    private static readonly AsyncLocal<bool> SuppressCallPlanSideEffectsLocal = new();
+    private static int suppressCallPlanSideEffectsActiveCount;
+
     private static readonly CachedCallPlan NullCallPlan = new(null, CallPlanFlags.None, null, null);
 
     private static readonly string[] StructAllowedAttributes =
@@ -803,9 +806,14 @@ internal sealed partial class CudaEmissionPlan
             method,
             static (target, self) => self.ComputeExternalCallPlan(target),
             this);
-        ApplyCallPlanSideEffects(cached);
+        if (!ShouldSuppressCallPlanSideEffects())
+            ApplyCallPlanSideEffects(cached);
         return cached.Plan;
     }
+
+    private static bool ShouldSuppressCallPlanSideEffects() =>
+        Volatile.Read(ref suppressCallPlanSideEffectsActiveCount) > 0 &&
+        SuppressCallPlanSideEffectsLocal.Value;
 
     private CachedCallPlan ComputeExternalCallPlan(IMethodSymbol method)
     {
@@ -1076,6 +1084,8 @@ internal sealed partial class CudaEmissionPlan
         Location location,
         ref bool errorOccurred)
     {
+        if (TryFastFormatType(type, deepReadOnly) is { } fast)
+            return fast;
         var key = (type, deepReadOnly);
         if (formattedTypes.TryGetValue(key, out var cached))
             return cached;
@@ -1087,6 +1097,85 @@ internal sealed partial class CudaEmissionPlan
             formattedTypes.TryAdd(key, formatted);
         return formatted;
     }
+
+    private static string? TryFastFormatType(ITypeSymbol type, bool deepReadOnly)
+    {
+        var specialType = type.SpecialType;
+        if (specialType != SpecialType.None)
+            return TryFastFormatSpecialType(type, specialType);
+        if (type is IPointerTypeSymbol pointer)
+        {
+            var pointed = pointer.PointedAtType;
+            var pointedSpecial = pointed.SpecialType;
+            if (pointedSpecial != SpecialType.None)
+            {
+                return deepReadOnly
+                    ? TryFastFormatReadOnlySpecialPointerType(pointed, pointedSpecial)
+                    : TryFastFormatMutableSpecialPointerType(pointed, pointedSpecial);
+            }
+        }
+        return null;
+    }
+
+    private static string? TryFastFormatSpecialType(ITypeSymbol type, SpecialType specialType) =>
+        specialType switch
+        {
+            SpecialType.System_Void => "void",
+            SpecialType.System_Boolean => "bool",
+            SpecialType.System_SByte => "signed char",
+            SpecialType.System_Byte => "unsigned char",
+            SpecialType.System_Int16 => "short",
+            SpecialType.System_UInt16 or SpecialType.System_Char => "unsigned short",
+            SpecialType.System_Int32 => "int",
+            SpecialType.System_UInt32 => "unsigned int",
+            SpecialType.System_Int64 => "long long",
+            SpecialType.System_UInt64 => "unsigned long long",
+            SpecialType.System_Single => "float",
+            SpecialType.System_Double => "double",
+            SpecialType.System_IntPtr when type.IsNativeIntegerType => "ptrdiff_t",
+            SpecialType.System_UIntPtr when type.IsNativeIntegerType => "size_t",
+            _ => null
+        };
+
+    private static string? TryFastFormatMutableSpecialPointerType(ITypeSymbol pointed, SpecialType specialType) =>
+        specialType switch
+        {
+            SpecialType.System_Void => "void*",
+            SpecialType.System_Boolean => "bool*",
+            SpecialType.System_SByte => "signed char*",
+            SpecialType.System_Byte => "unsigned char*",
+            SpecialType.System_Int16 => "short*",
+            SpecialType.System_UInt16 or SpecialType.System_Char => "unsigned short*",
+            SpecialType.System_Int32 => "int*",
+            SpecialType.System_UInt32 => "unsigned int*",
+            SpecialType.System_Int64 => "long long*",
+            SpecialType.System_UInt64 => "unsigned long long*",
+            SpecialType.System_Single => "float*",
+            SpecialType.System_Double => "double*",
+            SpecialType.System_IntPtr when pointed.IsNativeIntegerType => "ptrdiff_t*",
+            SpecialType.System_UIntPtr when pointed.IsNativeIntegerType => "size_t*",
+            _ => null
+        };
+
+    private static string? TryFastFormatReadOnlySpecialPointerType(ITypeSymbol pointed, SpecialType specialType) =>
+        specialType switch
+        {
+            SpecialType.System_Void => "const void*",
+            SpecialType.System_Boolean => "const bool*",
+            SpecialType.System_SByte => "const signed char*",
+            SpecialType.System_Byte => "const unsigned char*",
+            SpecialType.System_Int16 => "const short*",
+            SpecialType.System_UInt16 or SpecialType.System_Char => "const unsigned short*",
+            SpecialType.System_Int32 => "const int*",
+            SpecialType.System_UInt32 => "const unsigned int*",
+            SpecialType.System_Int64 => "const long long*",
+            SpecialType.System_UInt64 => "const unsigned long long*",
+            SpecialType.System_Single => "const float*",
+            SpecialType.System_Double => "const double*",
+            SpecialType.System_IntPtr when pointed.IsNativeIntegerType => "const ptrdiff_t*",
+            SpecialType.System_UIntPtr when pointed.IsNativeIntegerType => "const size_t*",
+            _ => null
+        };
 
     private string FormatTypeCore(
         ITypeSymbol type,
@@ -1225,7 +1314,7 @@ internal sealed partial class CudaEmissionPlan
     public bool IsSpanType(ITypeSymbol? type, out bool readOnly)
     {
         var span = symbols.IsSpanType(type, out readOnly);
-        if (span && readOnly)
+        if (span && readOnly && !ShouldSuppressCallPlanSideEffects())
             usesReadOnly = true;
         return span;
     }
@@ -1366,17 +1455,13 @@ internal sealed partial class CudaEmissionPlan
         EnsureStructPlansByDefinition();
 
         Structs = OrderStructs(structures).ToImmutableArray();
-        Functions = functions
-            .OrderBy(static function => function.EmittedName, StringComparer.Ordinal)
-            .ThenBy(
-                static function => function.Symbol.ToDisplayString(
-                    SymbolDisplayFormat.FullyQualifiedFormat),
-                StringComparer.Ordinal)
-            .ToImmutableArray();
+        Functions = SortFunctions(functions);
         RebuildOverloadedFunctionNames();
-        ConstantArrays = constants
-            .OrderBy(static constant => constant.EmittedName, StringComparer.Ordinal)
-            .ToImmutableArray();
+        ConstantArrays = constants.Count == 0
+            ? []
+            : constants
+                .OrderBy(static constant => constant.EmittedName, StringComparer.Ordinal)
+                .ToImmutableArray();
 
         ValidateFunctions();
 
@@ -1501,14 +1586,23 @@ internal sealed partial class CudaEmissionPlan
             PlanLoopArrays(analysis.LocalArrays);
         }
 
-        if (!HasErrors())
-            LowerFunctionBodies(lowerable);
+        if (HasErrors())
+            return;
+
+        var hasInlineArrays = HasAnyInlineArrayStruct();
+        var memoryWarnings = ImmutableArray.CreateBuilder<Diagnostic>();
+        ExecuteLoweringAndAnalyses(
+            lowerable,
+            hasInlineArrays,
+            allStandardBodies,
+            ref analysis,
+            ref addresses,
+            memoryWarnings);
 
         // An atomic, a write, or a comparison of inline arrays is judged only in a module that the lowering accepts and that asks for it.
         // Missing CFGs affect the address analysis itself, including loop-array planning.
         if (!HasErrors())
         {
-            var hasInlineArrays = HasAnyInlineArrayStruct();
             if (analysis is null && (usesAtomics || usesReadOnly || usesPointerComparison || hasInlineArrays || !allStandardBodies))
             {
                 addresses = ImmutableArray.CreateBuilder<Diagnostic>();
@@ -1522,9 +1616,64 @@ internal sealed partial class CudaEmissionPlan
             }
         }
         if (!HasErrors())
+            diagnostics.AddRange(memoryWarnings);
+    }
+
+    private void ExecuteLoweringAndAnalyses(
+        List<CudaFunctionPlan> lowerable,
+        bool hasInlineArrays,
+        bool allStandardBodies,
+        ref CudaAddressAnalysis? analysis,
+        ref ImmutableArray<Diagnostic>.Builder? addresses,
+        ImmutableArray<Diagnostic>.Builder memoryWarnings)
+    {
+        var runAddressConcurrently = analysis is null &&
+            (usesAtomics || usesReadOnly || usesPointerComparison || hasInlineArrays || !allStandardBodies);
+        if (lowerable.Count == 0)
         {
-            new CudaMemoryWarningAnalysis(this, diagnostics).Analyze();
+            if (runAddressConcurrently)
+            {
+                addresses = ImmutableArray.CreateBuilder<Diagnostic>();
+                analysis = RunAddressAnalysis(addresses);
+            }
+            new CudaMemoryWarningAnalysis(this, memoryWarnings).Analyze();
+            return;
         }
+        if (runAddressConcurrently)
+        {
+            var concurrentAddresses = ImmutableArray.CreateBuilder<Diagnostic>();
+            addresses = concurrentAddresses;
+            CudaAddressAnalysis? concurrentAnalysis = null;
+            Parallel.Invoke(
+                () => LowerFunctionBodies(lowerable),
+                () => concurrentAnalysis = RunAddressAnalysis(concurrentAddresses),
+                () => new CudaMemoryWarningAnalysis(this, memoryWarnings).Analyze());
+            analysis = concurrentAnalysis;
+            return;
+        }
+        Parallel.Invoke(
+            () => LowerFunctionBodies(lowerable),
+            () => new CudaMemoryWarningAnalysis(this, memoryWarnings).Analyze());
+    }
+
+    private static ImmutableArray<CudaFunctionPlan> SortFunctions(List<CudaFunctionPlan> functions)
+    {
+        var count = functions.Count;
+        if (count == 0)
+            return [];
+        if (count == 1)
+            return [functions[0]];
+
+        var indices = new int[count];
+        for (var i = 0; i < count; i++)
+            indices[i] = i;
+
+        indices.AsSpan().Sort(new FunctionIndexComparer(functions));
+
+        var builder = ImmutableArray.CreateBuilder<CudaFunctionPlan>(count);
+        foreach (var index in indices)
+            builder.Add(functions[index]);
+        return builder.MoveToImmutable();
     }
 
     private bool HasAnyInlineArrayStruct()
@@ -1546,9 +1695,18 @@ internal sealed partial class CudaEmissionPlan
     {
         var analysis = new CudaAddressAnalysis(this, addresses);
         // The analysis asks for plans of calls too; only what the module and its lowering ask for counts below.
-        var asked = (usesAtomics, usesReadOnly);
-        analysis.Analyze();
-        (usesAtomics, usesReadOnly) = asked;
+        _ = Interlocked.Increment(ref suppressCallPlanSideEffectsActiveCount);
+        var previous = SuppressCallPlanSideEffectsLocal.Value;
+        SuppressCallPlanSideEffectsLocal.Value = true;
+        try
+        {
+            analysis.Analyze();
+        }
+        finally
+        {
+            SuppressCallPlanSideEffectsLocal.Value = previous;
+            _ = Interlocked.Decrement(ref suppressCallPlanSideEffectsActiveCount);
+        }
         return analysis;
     }
 
@@ -1645,7 +1803,8 @@ internal sealed partial class CudaEmissionPlan
         ValidateUnit(unit);
         foreach (var member in unit.Syntax.Members)
         {
-            RegisterUncalledKernels(unit.Model, member, functions);
+            if (member is not (EnumDeclarationSyntax or DelegateDeclarationSyntax))
+                RegisterUncalledKernels(unit.Model, member, functions);
             switch (member)
             {
                 case StructDeclarationSyntax structure:
@@ -2356,9 +2515,20 @@ internal sealed partial class CudaEmissionPlan
         List<CudaFunctionPlan> functions)
     {
         if (member is TypeDeclarationSyntax type)
+            RegisterNestedTypeKernels(model, type, functions);
+
+        // A local function is no kernel of its own: CUDA has no kernel inside a function.
+        ScanMemberForLocalKernels(model, member);
+    }
+
+    private void RegisterNestedTypeKernels(
+        SemanticModel model,
+        TypeDeclarationSyntax type,
+        List<CudaFunctionPlan> functions)
+    {
+        foreach (var nested in type.Members)
         {
-            foreach (var method in type.DescendantNodes(static node => node is TypeDeclarationSyntax)
-                         .OfType<MethodDeclarationSyntax>())
+            if (nested is MethodDeclarationSyntax method)
             {
                 if ((method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)) &&
                     model.GetDeclaredSymbol(method) is { } symbol &&
@@ -2367,22 +2537,223 @@ internal sealed partial class CudaEmissionPlan
                     RegisterFunction(model, CudaFunctionSource.Create(method), functions, isInferred: false);
                 }
             }
+            else if (nested is TypeDeclarationSyntax nestedType)
+            {
+                RegisterNestedTypeKernels(model, nestedType, functions);
+            }
         }
+    }
 
-        // A local function is no kernel of its own: CUDA has no kernel inside a function.
+    private void ScanMemberForLocalKernels(SemanticModel model, MemberDeclarationSyntax member)
+    {
+        switch (member)
+        {
+            case BaseFieldDeclarationSyntax field:
+                ScanVariableDeclarationForLocalKernels(model, field.Declaration);
+                break;
+            case ConstructorDeclarationSyntax constructor:
+                if (constructor.Initializer is { } constructorInitializer)
+                {
+                    foreach (var argument in constructorInitializer.ArgumentList.Arguments)
+                    {
+                        if (argument.Expression is AnonymousFunctionExpressionSyntax initAnon)
+                            ScanAnonymousFunctionForLocalKernels(model, initAnon);
+                    }
+                }
+                if (constructor.Body is { } constructorBody)
+                    ScanStatementForLocalKernels(model, constructorBody);
+                else if (constructor.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax constructorAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, constructorAnon);
+                break;
+            case BaseMethodDeclarationSyntax method:
+                if (method.Body is { } methodBody)
+                    ScanStatementForLocalKernels(model, methodBody);
+                else if (method.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax methodAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, methodAnon);
+                break;
+            case TypeDeclarationSyntax nestedType:
+                foreach (var nestedMember in nestedType.Members)
+                    ScanMemberForLocalKernels(model, nestedMember);
+                break;
+            case BasePropertyDeclarationSyntax property:
+                ScanPropertyForLocalKernels(model, property);
+                break;
+            case EnumDeclarationSyntax or DelegateDeclarationSyntax:
+                break;
+            default:
+                ScanFallbackLocalKernels(model, member);
+                break;
+        }
+    }
+
+    private void ScanPropertyForLocalKernels(SemanticModel model, BasePropertyDeclarationSyntax property)
+    {
+        if (property.AccessorList is { } accessorList)
+        {
+            foreach (var accessor in accessorList.Accessors)
+            {
+                if (accessor.Body is { } accessorBody)
+                    ScanStatementForLocalKernels(model, accessorBody);
+                else if (accessor.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax accessorAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, accessorAnon);
+            }
+        }
+        if (property is PropertyDeclarationSyntax prop)
+        {
+            if (prop.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax propAnon)
+                ScanAnonymousFunctionForLocalKernels(model, propAnon);
+            if (prop.Initializer?.Value is AnonymousFunctionExpressionSyntax initAnon)
+                ScanAnonymousFunctionForLocalKernels(model, initAnon);
+        }
+        else if (property is IndexerDeclarationSyntax indexer &&
+            indexer.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax indexerAnon)
+        {
+            ScanAnonymousFunctionForLocalKernels(model, indexerAnon);
+        }
+    }
+
+    private void ScanVariableDeclarationForLocalKernels(
+        SemanticModel model,
+        VariableDeclarationSyntax? declaration)
+    {
+        if (declaration is null)
+            return;
+        foreach (var variable in declaration.Variables)
+        {
+            if (variable.Initializer?.Value is AnonymousFunctionExpressionSyntax anon)
+                ScanAnonymousFunctionForLocalKernels(model, anon);
+        }
+    }
+
+    private void ScanAnonymousFunctionForLocalKernels(
+        SemanticModel model,
+        AnonymousFunctionExpressionSyntax anonymous)
+    {
+        if (anonymous.Body is BlockSyntax block)
+            ScanStatementForLocalKernels(model, block);
+        else if (anonymous.Body is AnonymousFunctionExpressionSyntax nested)
+            ScanAnonymousFunctionForLocalKernels(model, nested);
+    }
+
+    private void ScanStatementForLocalKernels(SemanticModel model, StatementSyntax statement)
+    {
+        switch (statement)
+        {
+            case BlockSyntax block:
+                foreach (var child in block.Statements)
+                    ScanStatementForLocalKernels(model, child);
+                break;
+            case LocalFunctionStatementSyntax local:
+                ReportLocalKernelIfGlobal(model, local);
+                if (local.Body is { } localBody)
+                    ScanStatementForLocalKernels(model, localBody);
+                else if (local.ExpressionBody?.Expression is AnonymousFunctionExpressionSyntax localAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, localAnon);
+                break;
+            case LocalDeclarationStatementSyntax localDecl:
+                ScanVariableDeclarationForLocalKernels(model, localDecl.Declaration);
+                break;
+            case ExpressionStatementSyntax exprStmt:
+                if (exprStmt.Expression is AnonymousFunctionExpressionSyntax exprAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, exprAnon);
+                break;
+            case ReturnStatementSyntax returnStmt:
+                if (returnStmt.Expression is AnonymousFunctionExpressionSyntax returnAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, returnAnon);
+                break;
+            case IfStatementSyntax ifStmt:
+                ScanStatementForLocalKernels(model, ifStmt.Statement);
+                if (ifStmt.Else is { } elseClause)
+                    ScanStatementForLocalKernels(model, elseClause.Statement);
+                break;
+            case ForStatementSyntax forStmt:
+                ScanVariableDeclarationForLocalKernels(model, forStmt.Declaration);
+                ScanStatementForLocalKernels(model, forStmt.Statement);
+                break;
+            case CommonForEachStatementSyntax forEachStmt:
+                ScanStatementForLocalKernels(model, forEachStmt.Statement);
+                break;
+            case WhileStatementSyntax whileStmt:
+                ScanStatementForLocalKernels(model, whileStmt.Statement);
+                break;
+            case DoStatementSyntax doStmt:
+                ScanStatementForLocalKernels(model, doStmt.Statement);
+                break;
+            default:
+                ScanSecondaryStatementForLocalKernels(model, statement);
+                break;
+        }
+    }
+
+    private void ScanSecondaryStatementForLocalKernels(SemanticModel model, StatementSyntax statement)
+    {
+        switch (statement)
+        {
+            case SwitchStatementSyntax switchStmt:
+                foreach (var section in switchStmt.Sections)
+                {
+                    foreach (var sectionStatement in section.Statements)
+                        ScanStatementForLocalKernels(model, sectionStatement);
+                }
+                break;
+            case TryStatementSyntax tryStmt:
+                ScanStatementForLocalKernels(model, tryStmt.Block);
+                foreach (var catchClause in tryStmt.Catches)
+                    ScanStatementForLocalKernels(model, catchClause.Block);
+                if (tryStmt.Finally is { } finallyClause)
+                    ScanStatementForLocalKernels(model, finallyClause.Block);
+                break;
+            case UsingStatementSyntax usingStmt:
+                ScanVariableDeclarationForLocalKernels(model, usingStmt.Declaration);
+                ScanStatementForLocalKernels(model, usingStmt.Statement);
+                break;
+            case FixedStatementSyntax fixedStmt:
+                ScanVariableDeclarationForLocalKernels(model, fixedStmt.Declaration);
+                ScanStatementForLocalKernels(model, fixedStmt.Statement);
+                break;
+            case LockStatementSyntax lockStmt:
+                ScanStatementForLocalKernels(model, lockStmt.Statement);
+                break;
+            case CheckedStatementSyntax checkedStmt:
+                ScanStatementForLocalKernels(model, checkedStmt.Block);
+                break;
+            case UnsafeStatementSyntax unsafeStmt:
+                ScanStatementForLocalKernels(model, unsafeStmt.Block);
+                break;
+            case LabeledStatementSyntax labeledStmt:
+                ScanStatementForLocalKernels(model, labeledStmt.Statement);
+                break;
+            case YieldStatementSyntax yieldStmt:
+                if (yieldStmt.Expression is AnonymousFunctionExpressionSyntax yieldAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, yieldAnon);
+                break;
+            case ThrowStatementSyntax throwStmt:
+                if (throwStmt.Expression is AnonymousFunctionExpressionSyntax throwAnon)
+                    ScanAnonymousFunctionForLocalKernels(model, throwAnon);
+                break;
+        }
+    }
+
+    private void ScanFallbackLocalKernels(SemanticModel model, MemberDeclarationSyntax member)
+    {
         foreach (var local in member
                      .DescendantNodes(static node => node is not ExpressionSyntax || node is AnonymousFunctionExpressionSyntax)
                      .OfType<LocalFunctionStatementSyntax>())
         {
-            if (local.AttributeLists.Count > 0 &&
-                model.GetDeclaredSymbol(local) is IMethodSymbol symbol &&
-                HasAttribute(symbol, GlobalAttributeName))
-            {
-                diagnostics.Add(Diagnostic.Create(
-                    CudaDiagnostics.UnsupportedMember,
-                    local.Identifier.GetLocation(),
-                    symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
-            }
+            ReportLocalKernelIfGlobal(model, local);
+        }
+    }
+
+    private void ReportLocalKernelIfGlobal(SemanticModel model, LocalFunctionStatementSyntax local)
+    {
+        if (local.AttributeLists.Count > 0 &&
+            model.GetDeclaredSymbol(local) is IMethodSymbol symbol &&
+            HasAttribute(symbol, GlobalAttributeName))
+        {
+            diagnostics.Add(Diagnostic.Create(
+                CudaDiagnostics.UnsupportedMember,
+                local.Identifier.GetLocation(),
+                symbol.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat)));
         }
     }
 
@@ -2492,27 +2863,28 @@ internal sealed partial class CudaEmissionPlan
         foreach (var parameter in function.Symbol.Parameters)
             EnqueueStructCandidate(parameter.Type, queue, visited);
 
+        if (function.HasAsmAttribute)
+            return;
+
         var hasTypeParameters = HasTypeParameters(function);
-        foreach (var operation in GetFunctionOperations(function))
+        foreach (var operationType in function.Syntax.GetNonPrimitiveTypes(function.Model))
         {
-            if (operation.Type is { } operationType && !IsPrimitiveNonGenericType(operationType))
+            var resolved = hasTypeParameters ? SubstituteType(operationType, function) : operationType;
+            EnqueueStructCandidate(resolved, queue, visited);
+        }
+
+        foreach (var invocation in function.Syntax.GetCallSites(function.Model))
+        {
+            var target = invocation.TargetMethod;
+            if (target.IsGenericMethod &&
+                CudaFunctionsMetadata.IsInFunctionsNamespace(target.ContainingType) &&
+                CudaFunctionsMetadata.TryGetMethodCallPlan(target, out var functionsCall) &&
+                functionsCall.Name is "sizeof" or "std::is_standard_layout_v" or "std::is_layout_compatible_v")
             {
-                var resolved = hasTypeParameters ? SubstituteType(operationType, function) : operationType;
-                EnqueueStructCandidate(resolved, queue, visited);
-            }
-            if (operation.Kind == OperationKind.Invocation)
-            {
-                var target = ((IInvocationOperation)operation).TargetMethod;
-                if (target.IsGenericMethod &&
-                    CudaFunctionsMetadata.IsInFunctionsNamespace(target.ContainingType) &&
-                    CudaFunctionsMetadata.TryGetMethodCallPlan(target, out var functionsCall) &&
-                    functionsCall.Name is "sizeof" or "std::is_standard_layout_v" or "std::is_layout_compatible_v")
+                foreach (var argument in target.TypeArguments)
                 {
-                    foreach (var argument in target.TypeArguments)
-                    {
-                        var resolved = hasTypeParameters ? SubstituteType(argument, function) : argument;
-                        EnqueueStructCandidate(resolved, queue, visited);
-                    }
+                    var resolved = hasTypeParameters ? SubstituteType(argument, function) : argument;
+                    EnqueueStructCandidate(resolved, queue, visited);
                 }
             }
         }
@@ -6800,6 +7172,22 @@ internal sealed partial class CudaEmissionPlan
             HashCode.Combine(
                 SymbolEqualityComparer.Default.GetHashCode(obj.Type),
                 obj.DeepReadOnly);
+    }
+
+    private readonly struct FunctionIndexComparer(List<CudaFunctionPlan> functions) : IComparer<int>
+    {
+        public int Compare(int x, int y)
+        {
+            var left = functions[x];
+            var right = functions[y];
+            var cmp = string.CompareOrdinal(left.EmittedName, right.EmittedName);
+            if (cmp != 0)
+                return cmp;
+            cmp = string.CompareOrdinal(
+                left.Symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                right.Symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+            return cmp != 0 ? cmp : x.CompareTo(y);
+        }
     }
 
     private void ReportUnsupportedSyntax(SyntaxNode syntax) =>

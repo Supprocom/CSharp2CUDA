@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -10,8 +11,9 @@ namespace Supprocom.CSharp2CUDA;
 internal sealed class CudaSourceNames
 {
     private readonly CudaCompilationAnalysis? compilationAnalysis;
-    private readonly Dictionary<SyntaxTree, int> treeOrdinals;
-    private readonly Dictionary<string, NameEntries> byName;
+    private readonly SyntaxTree? singleTree;
+    private readonly Dictionary<SyntaxTree, int>? treeOrdinals;
+    private readonly Dictionary<string, NameBucket> byName;
     private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? models;
 
     public CudaSourceNames(
@@ -23,17 +25,18 @@ internal sealed class CudaSourceNames
         if (compilationAnalysis is null)
             models = new();
         var trees = compilation.SyntaxTrees;
-        treeOrdinals = new Dictionary<SyntaxTree, int>(trees.Length);
-        var buckets = new Dictionary<string, NameBucket>(StringComparer.Ordinal);
+        if (trees.Length == 1)
+            singleTree = trees[0];
+        else if (trees.Length > 1)
+            treeOrdinals = new Dictionary<SyntaxTree, int>(trees.Length);
+        byName = new Dictionary<string, NameBucket>(StringComparer.Ordinal);
+        var stack = new Stack<SyntaxNode>(64);
         for (var treeIndex = 0; treeIndex < trees.Length; treeIndex++)
         {
             var tree = trees[treeIndex];
-            treeOrdinals.Add(tree, treeIndex);
-            CollectTreeNames(tree.GetRoot(), (long)treeIndex << 32, buckets);
+            treeOrdinals?.Add(tree, treeIndex);
+            CollectTreeNames(tree.GetRoot(), (long)treeIndex << 32, byName, stack);
         }
-        byName = new Dictionary<string, NameEntries>(buckets.Count, StringComparer.Ordinal);
-        foreach (var (name, bucket) in buckets)
-            byName.Add(name, bucket.ToEntries());
         HasFriendAssemblies = HasInternalsVisibleTo(compilation.Assembly);
     }
 
@@ -49,17 +52,17 @@ internal sealed class CudaSourceNames
     {
         if (!byName.TryGetValue(name, out var entries))
             return [];
-        return entries.Nodes;
+        return CollectionsMarshal.AsSpan(entries.Nodes);
     }
 
     public ReadOnlySpan<SimpleNameSyntax> NamedIn(string name, SyntaxNode scope)
     {
         if (!byName.TryGetValue(name, out var entries))
             return [];
-        if (!treeOrdinals.TryGetValue(scope.SyntaxTree, out var treeIndex))
+        if (!TryGetTreeOrdinal(scope.SyntaxTree, out var treeIndex))
             return CollectFallbackNames(name, scope);
-        var keys = entries.Keys;
-        var nodes = entries.Nodes;
+        var keys = CollectionsMarshal.AsSpan(entries.Keys);
+        var nodes = CollectionsMarshal.AsSpan(entries.Nodes);
         var prefix = (long)treeIndex << 32;
         var scopeSpan = scope.Span;
         var startKey = prefix | (uint)scopeSpan.Start;
@@ -72,7 +75,7 @@ internal sealed class CudaSourceNames
             end++;
         while (end < keys.Length && keys[end] == endKey && IsDescendantOf(nodes[end], scope))
             end++;
-        return nodes.AsSpan(start, end - start);
+        return nodes[start..end];
     }
 
     public SemanticModel GetModel(SyntaxTree tree) =>
@@ -83,28 +86,69 @@ internal sealed class CudaSourceNames
                 static (syntaxTree, compilation) => compilation.GetSemanticModel(syntaxTree),
                 Compilation);
 
+    private bool TryGetTreeOrdinal(SyntaxTree tree, out int treeIndex)
+    {
+        if (singleTree is not null)
+        {
+            treeIndex = 0;
+            return ReferenceEquals(tree, singleTree);
+        }
+        if (treeOrdinals is not null)
+            return treeOrdinals.TryGetValue(tree, out treeIndex);
+        treeIndex = 0;
+        return false;
+    }
+
     private static void CollectTreeNames(
         SyntaxNode root,
         long treeKeyPrefix,
-        Dictionary<string, NameBucket> buckets)
+        Dictionary<string, NameBucket> buckets,
+        Stack<SyntaxNode> stack)
     {
-        foreach (var node in root.DescendantNodes())
+        PushChildren(root, stack);
+        while (stack.Count > 0)
         {
-            if (node is not SimpleNameSyntax name)
-                continue;
-            var text = name.Identifier.ValueText;
-            if (!buckets.TryGetValue(text, out var bucket))
+            var node = stack.Pop();
+            if (node is IdentifierNameSyntax identifier)
             {
-                bucket = new NameBucket();
-                buckets.Add(text, bucket);
+                AddName(identifier, treeKeyPrefix, buckets);
+                continue;
             }
-            bucket.Add(treeKeyPrefix | (uint)name.SpanStart, name);
+            if (node is GenericNameSyntax generic)
+            {
+                AddName(generic, treeKeyPrefix, buckets);
+                PushChildren(generic, stack);
+                continue;
+            }
+            if (node is LiteralExpressionSyntax or PredefinedTypeSyntax)
+                continue;
+            PushChildren(node, stack);
         }
     }
 
-    private static int FindLowerBound(long[] keys, long target)
+    private static void AddName(
+        SimpleNameSyntax name,
+        long treeKeyPrefix,
+        Dictionary<string, NameBucket> buckets)
     {
-        var index = Array.BinarySearch(keys, target);
+        var text = name.Identifier.ValueText;
+        ref var bucket = ref CollectionsMarshal.GetValueRefOrAddDefault(buckets, text, out _);
+        bucket ??= new NameBucket();
+        bucket.Add(treeKeyPrefix | (uint)name.SpanStart, name);
+    }
+
+    private static void PushChildren(SyntaxNode node, Stack<SyntaxNode> stack)
+    {
+        foreach (var child in node.ChildNodesAndTokens().Reverse())
+        {
+            if (child.AsNode() is { } childNode)
+                stack.Push(childNode);
+        }
+    }
+
+    private static int FindLowerBound(ReadOnlySpan<long> keys, long target)
+    {
+        var index = keys.BinarySearch(target);
         if (index < 0)
             return ~index;
         while (index > 0 && keys[index - 1] == target)
@@ -125,20 +169,37 @@ internal sealed class CudaSourceNames
     private static SimpleNameSyntax[] CollectFallbackNames(string name, SyntaxNode scope)
     {
         var results = new List<SimpleNameSyntax>();
-        foreach (var node in scope.DescendantNodes())
+        var stack = new Stack<SyntaxNode>(32);
+        PushChildren(scope, stack);
+        while (stack.Count > 0)
         {
-            if (node is SimpleNameSyntax simpleName &&
-                string.Equals(simpleName.Identifier.ValueText, name, StringComparison.Ordinal))
+            var node = stack.Pop();
+            if (node is IdentifierNameSyntax identifier)
             {
-                results.Add(simpleName);
+                if (string.Equals(identifier.Identifier.ValueText, name, StringComparison.Ordinal))
+                    results.Add(identifier);
+                continue;
             }
+            if (node is GenericNameSyntax generic)
+            {
+                if (string.Equals(generic.Identifier.ValueText, name, StringComparison.Ordinal))
+                    results.Add(generic);
+                PushChildren(generic, stack);
+                continue;
+            }
+            if (node is LiteralExpressionSyntax or PredefinedTypeSyntax)
+                continue;
+            PushChildren(node, stack);
         }
         return [.. results];
     }
 
     private static bool HasInternalsVisibleTo(IAssemblySymbol assembly)
     {
-        foreach (var attribute in assembly.GetAttributes())
+        var attributes = assembly.GetAttributes();
+        if (attributes.IsEmpty)
+            return false;
+        foreach (var attribute in attributes)
         {
             if (attribute.AttributeClass is
                 {
@@ -171,22 +232,14 @@ internal sealed class CudaSourceNames
 
     private sealed class NameBucket
     {
-        private readonly List<long> keys = [];
-        private readonly List<SimpleNameSyntax> nodes = [];
+        public List<long> Keys { get; } = [];
+
+        public List<SimpleNameSyntax> Nodes { get; } = [];
 
         public void Add(long key, SimpleNameSyntax node)
         {
-            keys.Add(key);
-            nodes.Add(node);
+            Keys.Add(key);
+            Nodes.Add(node);
         }
-
-        public NameEntries ToEntries() => new([.. keys], [.. nodes]);
-    }
-
-    private sealed class NameEntries(long[] keys, SimpleNameSyntax[] nodes)
-    {
-        public long[] Keys { get; } = keys;
-
-        public SimpleNameSyntax[] Nodes { get; } = nodes;
     }
 }
