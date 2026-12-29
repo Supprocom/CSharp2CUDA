@@ -4147,7 +4147,7 @@ internal sealed partial class CudaEmissionPlan
     private bool IsStorageHandleType(ITypeSymbol? type) =>
         type is IPointerTypeSymbol || IsArrayViewType(type);
 
-    private void CollectDirectCaptures(
+    private static void CollectDirectCaptures(
         CudaFunctionPlan[] localFunctions,
         Dictionary<CudaFunctionPlan, Dictionary<ISymbol, bool>> captures)
     {

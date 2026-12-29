@@ -217,7 +217,7 @@ namespace Supprocom.CSharp2CUDA.Tests
         private static ImmutableArray<MetadataReference> CreateReferencesWithFunctions() =>
             References.Value.Add(LazyFunctionsStubReference.Value);
 
-        private static MetadataReference CreateFunctionsStubReference()
+        private static PortableExecutableReference CreateFunctionsStubReference()
         {
             var syntaxTree = CSharpSyntaxTree.ParseText(
                 SourceText.From(FunctionsStubSource, Encoding.UTF8),

@@ -54,7 +54,7 @@ internal sealed partial class CudaOperationLowerer
         plan.RecordFloatFtzHelpers(ftzPlan);
         var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
         var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(
-            invocation, targetMethod, call.Name, ImmutableHashSet<int>.Empty, prefix, location);
+            invocation, targetMethod, call.Name, null, prefix, location);
         var callCode = FormatFunctionsFloatFtzCall(ftzPlan, targetMethod, argList);
         if (callCode is null)
             return UnsupportedExpression(invocation);
