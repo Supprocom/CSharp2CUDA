@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 using Supprocom.CSharp2CUDA.BclSources;
+using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.Semantics;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
@@ -19,22 +20,28 @@ internal static class CudaMarkedMethodTranspiler
         CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
         bool validateInvalidTargets,
-        ImmutableArray<Diagnostic>.Builder diagnostics)
+        ImmutableArray<Diagnostic>.Builder diagnostics,
+        CudaCompilationAnalysis? compilationAnalysis = null)
     {
         var methods = new List<MethodDeclarationSyntax>();
         if (attribute is null)
             return methods;
 
         var trees = compilation.SyntaxTrees;
-        var hasTranspileAlias = HasTranspileAttributeAlias(trees);
-        var perTree = CollectMarkedMethodCandidates(trees, hasTranspileAlias, out var hasDirectCandidate);
+        var perTree = ScanMarkedMethodCandidates(trees, out var hasTranspileAlias, out var hasDirectCandidate);
         if (!hasTranspileAlias && !hasDirectCandidate)
+            return methods;
+        if (hasTranspileAlias)
+            perTree = CollectAllAttributedMethodCandidates(trees);
+        if (perTree is null)
             return methods;
 
         for (var i = 0; i < perTree.Count; i++)
         {
             var (tree, candidates) = perTree[i];
-            var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
+            var model = compilationAnalysis is not null
+                ? compilationAnalysis.GetSemanticModel(tree)
+                : compilation.GetSemanticModel(tree, ignoreAccessibility: true);
             for (var j = 0; j < candidates.Count; j++)
             {
                 var candidate = candidates[j];
@@ -57,17 +64,76 @@ internal static class CudaMarkedMethodTranspiler
         return methods;
     }
 
-    private static bool HasTranspileAttributeAlias(ImmutableArray<SyntaxTree> trees)
+    private static List<(SyntaxTree Tree, List<MethodDeclarationSyntax> Candidates)>? ScanMarkedMethodCandidates(
+        ImmutableArray<SyntaxTree> trees,
+        out bool hasTranspileAlias,
+        out bool hasDirectCandidate)
     {
+        List<(SyntaxTree, List<MethodDeclarationSyntax>)>? result = null;
+        hasTranspileAlias = false;
+        hasDirectCandidate = false;
         foreach (var tree in trees)
         {
-            if (tree.GetRoot() is CompilationUnitSyntax cu &&
-                (HasTranspileAliasInUsings(cu.Usings) || HasTranspileAliasInMembers(cu.Members)))
+            if (tree.GetRoot() is not CompilationUnitSyntax cu)
+                continue;
+            if (HasTranspileAliasInUsings(cu.Usings))
             {
-                return true;
+                hasTranspileAlias = true;
+                return null;
+            }
+            List<MethodDeclarationSyntax>? candidates = null;
+            ScanMembersForCandidatesAndAliases(
+                cu.Members,
+                ref candidates,
+                ref hasTranspileAlias,
+                ref hasDirectCandidate);
+            if (hasTranspileAlias)
+                return null;
+            if (candidates is not null)
+            {
+                result ??= [];
+                result.Add((tree, candidates));
             }
         }
-        return false;
+        return result;
+    }
+
+    private static void ScanMembersForCandidatesAndAliases(
+        SyntaxList<MemberDeclarationSyntax> members,
+        ref List<MethodDeclarationSyntax>? candidates,
+        ref bool hasTranspileAlias,
+        ref bool hasDirectCandidate)
+    {
+        for (var i = 0; i < members.Count; i++)
+        {
+            switch (members[i])
+            {
+                case MethodDeclarationSyntax method:
+                    if (IsMarkedMethodCandidate(method, includeAllAttributed: false, ref hasDirectCandidate))
+                    {
+                        candidates ??= [];
+                        candidates.Add(method);
+                    }
+                    break;
+                case TypeDeclarationSyntax typeDecl:
+                    CollectCandidatesFromMembers(typeDecl.Members, includeAllAttributed: false, ref candidates, ref hasDirectCandidate);
+                    break;
+                case BaseNamespaceDeclarationSyntax nsDecl:
+                    if (HasTranspileAliasInUsings(nsDecl.Usings))
+                    {
+                        hasTranspileAlias = true;
+                        return;
+                    }
+                    ScanMembersForCandidatesAndAliases(
+                        nsDecl.Members,
+                        ref candidates,
+                        ref hasTranspileAlias,
+                        ref hasDirectCandidate);
+                    if (hasTranspileAlias)
+                        return;
+                    break;
+            }
+        }
     }
 
     private static bool HasTranspileAliasInUsings(SyntaxList<UsingDirectiveSyntax> usings)
@@ -85,34 +151,22 @@ internal static class CudaMarkedMethodTranspiler
         return false;
     }
 
-    private static bool HasTranspileAliasInMembers(SyntaxList<MemberDeclarationSyntax> members)
+    private static List<(SyntaxTree Tree, List<MethodDeclarationSyntax> Candidates)>? CollectAllAttributedMethodCandidates(
+        ImmutableArray<SyntaxTree> trees)
     {
-        for (var i = 0; i < members.Count; i++)
-        {
-            if (members[i] is BaseNamespaceDeclarationSyntax ns &&
-                (HasTranspileAliasInUsings(ns.Usings) || HasTranspileAliasInMembers(ns.Members)))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static List<(SyntaxTree Tree, List<MethodDeclarationSyntax> Candidates)> CollectMarkedMethodCandidates(
-        ImmutableArray<SyntaxTree> trees,
-        bool includeAllAttributed,
-        out bool hasDirectCandidate)
-    {
-        var result = new List<(SyntaxTree, List<MethodDeclarationSyntax>)>();
-        hasDirectCandidate = false;
+        List<(SyntaxTree, List<MethodDeclarationSyntax>)>? result = null;
+        var hasDirectCandidate = false;
         foreach (var tree in trees)
         {
             if (tree.GetRoot() is not CompilationUnitSyntax cu)
                 continue;
             List<MethodDeclarationSyntax>? candidates = null;
-            CollectCandidatesFromMembers(cu.Members, includeAllAttributed, ref candidates, ref hasDirectCandidate);
+            CollectCandidatesFromMembers(cu.Members, includeAllAttributed: true, ref candidates, ref hasDirectCandidate);
             if (candidates is not null)
+            {
+                result ??= [];
                 result.Add((tree, candidates));
+            }
         }
         return result;
     }
@@ -219,9 +273,10 @@ internal static class CudaMarkedMethodTranspiler
         CSharpCompilation compilation,
         IReadOnlyList<MethodDeclarationSyntax> markedMethods,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>.Builder diagnostics)
+        ImmutableArray<Diagnostic>.Builder diagnostics,
+        CudaCompilationAnalysis? compilationAnalysis = null)
     {
-        var context = new MarkedContext(compilation, options, diagnostics);
+        var context = new MarkedContext(compilation, options, diagnostics, compilationAnalysis);
         var queue = new Queue<MarkedMethodPlan>();
         var requestedPath = GetRequestedOutputPath(markedMethods, context);
         if (context.HasErrors())
@@ -513,7 +568,7 @@ internal static class CudaMarkedMethodTranspiler
     private static void InspectSyntaxRoot(SyntaxNode body, MarkedMethodPlan temp, MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
         CheckUnsupportedCheckedSyntax(body, temp.Model, context);
-        if (temp.Model.GetOperation(body) is not { } root)
+        if (context.GetRootOperation(body, temp.Model) is not { } root)
             return;
         foreach (var node in root.DescendantsAndSelf())
             InspectNode(node, temp, context, queue);
@@ -1001,7 +1056,7 @@ internal static class CudaMarkedMethodTranspiler
             if (body is null)
                 continue;
             CheckUnsupportedCheckedSyntax(body, current.Model, context);
-            var root = current.Model.GetOperation(body);
+            var root = context.GetRootOperation(body, current.Model);
             if (root is null)
                 continue;
 
@@ -2697,7 +2752,7 @@ internal static class CudaMarkedMethodTranspiler
                 method.UsesError = true;
         }
         var body = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
-        if (body is null || method.Model.GetOperation(body) is not { } root)
+        if (body is null || context.GetRootOperation(body, method.Model) is not { } root)
             return;
         var written = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
         List<MarkedCallArgEdge>? argEdges = null;

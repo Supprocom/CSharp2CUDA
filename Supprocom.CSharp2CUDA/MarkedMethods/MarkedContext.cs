@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.LoopAnalysis;
 using Supprocom.CSharp2CUDA.Semantics;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
@@ -12,7 +13,8 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 internal sealed class MarkedContext(
     CSharpCompilation compilation,
     CudaTranspilationOptions options,
-    ImmutableArray<Diagnostic>.Builder diagnostics)
+    ImmutableArray<Diagnostic>.Builder diagnostics,
+    CudaCompilationAnalysis? compilationAnalysis = null)
 {
     internal enum MarkedStaticKind
     {
@@ -150,6 +152,7 @@ internal sealed class MarkedContext(
     public CSharpCompilation Compilation { get; } = compilation;
     public CudaTranspilationOptions Options { get; } = options;
     public ImmutableArray<Diagnostic>.Builder Diagnostics { get; } = diagnostics;
+    public CudaCompilationAnalysis? CompilationAnalysis { get; } = compilationAnalysis;
     public Dictionary<IMethodSymbol, MarkedMethodPlan> Methods { get; } = new(SymbolEqualityComparer.Default);
     public List<MarkedMethodPlan> EntryPoints { get; } = [];
     public List<INamedTypeSymbol> Structs { get; } = [];
@@ -206,12 +209,24 @@ internal sealed class MarkedContext(
 
     public SemanticModel GetSemanticModel(SyntaxTree tree)
     {
+        if (CompilationAnalysis is not null)
+            return CompilationAnalysis.GetSemanticModel(tree);
         if (!semanticModels.TryGetValue(tree, out var model))
         {
             model = Compilation.GetSemanticModel(tree, ignoreAccessibility: true);
             semanticModels[tree] = model;
         }
         return model;
+    }
+
+    public IOperation? GetRootOperation(SyntaxNode body, SemanticModel model)
+    {
+        if (CompilationAnalysis is not null &&
+            CompilationAnalysis.TryGetRootOperation(body, out var prebound))
+        {
+            return prebound;
+        }
+        return model.GetOperation(body);
     }
 
     public int GetLineNumber(SyntaxNode node) =>

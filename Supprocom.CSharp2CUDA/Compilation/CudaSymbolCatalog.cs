@@ -1,8 +1,6 @@
-using System.Collections.Concurrent;
+using System.Collections;
 using System.Collections.Immutable;
-using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -15,10 +13,44 @@ internal sealed class CudaSymbolCatalog
     private const string NoSource =
         ".NET has no C# source for it, and CUDA's function differs from it in the last digits";
 
-    private static readonly RefusedMathEntry[] RefusedMathEntries = CreateRefusedMathEntries();
+    private const int CoreTypeSlotCount = 23;
+    private const int PackageTypeSlotCount = 20;
+    private const int RuntimeMethodBucketCount = 6;
+    private const int RefusedMethodBucketCount = 4;
+    private const int RuntimeFieldBucketCount = 13;
 
-    private static readonly string[] PackageAttributeNames =
+    private static readonly object MissingMarker = new();
+
+    private static readonly string[] CoreTypeMetadataNames =
     [
+        "System.Span`1",
+        "System.ReadOnlySpan`1",
+        "System.Index",
+        "System.MemoryExtensions",
+        "System.Runtime.InteropServices.StructLayoutAttribute",
+        "System.Runtime.InteropServices.FieldOffsetAttribute",
+        CudaEmissionPlan.InlineArrayStructAttributeName,
+        CudaEmissionPlan.MethodImplAttributeName,
+        "System.Math",
+        "System.MathF",
+        "System.Double",
+        "System.Single",
+        "System.BitConverter",
+        "System.Numerics.BitOperations",
+        "System.SByte",
+        "System.Byte",
+        "System.Int16",
+        "System.UInt16",
+        "System.Char",
+        "System.Int32",
+        "System.UInt32",
+        "System.Int64",
+        "System.UInt64"
+    ];
+
+    private static readonly string[] PackageTypeMetadataNames =
+    [
+        "Supprocom.CSharp2CUDA.Cuda",
         CudaEmissionPlan.ExternalAttributeName,
         CudaEmissionPlan.ExternalDeviceAttributeName,
         CudaEmissionPlan.ConstantAttributeName,
@@ -46,108 +78,118 @@ internal sealed class CudaSymbolCatalog
         "NegativeZero", "PositiveInfinity"
     ];
 
-    private static readonly string[] IntegralBoundTypeNames =
-    [
-        "System.SByte", "System.Byte", "System.Int16", "System.UInt16",
-        "System.Char", "System.Int32", "System.UInt32", "System.Int64", "System.UInt64"
-    ];
+    private static readonly ConditionalWeakTable<IAssemblySymbol, CoreSymbolStore> CoreLibCache = new();
+    private static readonly ConditionalWeakTable<IAssemblySymbol, PackageSymbolStore> PackageCache = new();
 
-    private static readonly ConditionalWeakTable<IAssemblySymbol, CoreLibCacheEntry> SnapshotCache = new();
-
-    private readonly Dictionary<IMethodSymbol, string> runtimeMethods;
-    private readonly Dictionary<IMethodSymbol, CudaRefusedMethod> refusedMethods;
-    private readonly Dictionary<IFieldSymbol, string?> runtimeFields;
-    private readonly Dictionary<string, INamedTypeSymbol> packageAttributes;
-    private readonly ConcurrentDictionary<(ISymbol Symbol, string MetadataName), AttributeData?> attributeCache =
-        new(SymbolStringKeyComparer.Instance);
+    private readonly CSharpCompilation compilation;
+    private readonly RuntimeMethodDictionary runtimeMethods;
+    private readonly RefusedMethodDictionary refusedMethods;
+    private readonly RuntimeFieldDictionary runtimeFields;
+    private CoreContext? coreContext;
+    private PackageContext? packageContext;
+    private CoreSymbolStore? localCoreStore;
+    private PackageSymbolStore? localPackageStore;
+    private object? cachedMemoryAssembly;
 
     public CudaSymbolCatalog(CSharpCompilation compilation)
     {
-        var snapshot = ResolveSnapshot(compilation);
-        CudaType = snapshot.CudaType;
-        SpanType = snapshot.SpanType;
-        ReadOnlySpanType = snapshot.ReadOnlySpanType;
-        IndexType = snapshot.IndexType;
-        MemoryExtensionsType = snapshot.MemoryExtensionsType;
-        StructLayoutAttributeType = snapshot.StructLayoutAttributeType;
-        FieldOffsetAttributeType = snapshot.FieldOffsetAttributeType;
-        InlineArrayStructAttributeType = snapshot.InlineArrayStructAttributeType;
-        MethodImplAttributeType = snapshot.MethodImplAttributeType;
-        runtimeMethods = snapshot.RuntimeMethods;
-        refusedMethods = snapshot.RefusedMethods;
-        runtimeFields = snapshot.RuntimeFields;
-        packageAttributes = snapshot.PackageAttributes;
+        this.compilation = compilation;
+        runtimeMethods = new RuntimeMethodDictionary(this);
+        refusedMethods = new RefusedMethodDictionary(this);
+        runtimeFields = new RuntimeFieldDictionary(this);
     }
 
-    public INamedTypeSymbol? CudaType { get; }
+    public INamedTypeSymbol? CudaType => ResolvePackageType(PackageTypeSlot.Cuda);
 
-    public INamedTypeSymbol? SpanType { get; }
+    public INamedTypeSymbol? SpanType => ResolveCoreType(CoreTypeSlot.Span);
 
-    public INamedTypeSymbol? ReadOnlySpanType { get; }
+    public INamedTypeSymbol? ReadOnlySpanType => ResolveCoreType(CoreTypeSlot.ReadOnlySpan);
 
-    public INamedTypeSymbol? IndexType { get; }
+    public INamedTypeSymbol? IndexType => ResolveCoreType(CoreTypeSlot.Index);
 
-    public INamedTypeSymbol? MemoryExtensionsType { get; }
+    public INamedTypeSymbol? MemoryExtensionsType => ResolveCoreType(CoreTypeSlot.MemoryExtensions);
 
-    public INamedTypeSymbol? StructLayoutAttributeType { get; }
+    public INamedTypeSymbol? StructLayoutAttributeType => ResolveCoreType(CoreTypeSlot.StructLayoutAttribute);
 
-    public INamedTypeSymbol? FieldOffsetAttributeType { get; }
+    public INamedTypeSymbol? FieldOffsetAttributeType => ResolveCoreType(CoreTypeSlot.FieldOffsetAttribute);
 
-    public INamedTypeSymbol? InlineArrayStructAttributeType { get; }
+    public INamedTypeSymbol? InlineArrayStructAttributeType => ResolveCoreType(CoreTypeSlot.InlineArrayAttribute);
 
-    public INamedTypeSymbol? MethodImplAttributeType { get; }
+    public INamedTypeSymbol? MethodImplAttributeType => ResolveCoreType(CoreTypeSlot.MethodImplAttribute);
 
-    public bool IsCudaType(ITypeSymbol? type) => IsType(type, CudaType);
+    public bool IsCudaType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Arity: 0, Name: "Cuda" } named &&
+        IsType(named, CudaType);
 
     public bool IsSpanType(ITypeSymbol? type, out bool readOnly)
     {
         readOnly = false;
-        if (type is not INamedTypeSymbol named)
+        if (type is not INamedTypeSymbol { Arity: 1 } named)
             return false;
-        if (SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, SpanType))
-            return true;
-        readOnly = SymbolEqualityComparer.Default.Equals(
-            named.OriginalDefinition,
-            ReadOnlySpanType);
-        return readOnly;
+        if (string.Equals(named.Name, "Span", StringComparison.Ordinal))
+            return IsType(named, SpanType);
+        if (string.Equals(named.Name, "ReadOnlySpan", StringComparison.Ordinal))
+        {
+            readOnly = IsType(named, ReadOnlySpanType);
+            return readOnly;
+        }
+        return false;
     }
 
     public bool IsMemoryExtensionsType(ITypeSymbol? type) =>
-        IsType(type, MemoryExtensionsType);
+        type is INamedTypeSymbol { Arity: 0, Name: "MemoryExtensions" } named &&
+        IsType(named, MemoryExtensionsType);
 
-    public bool IsIndexType(ITypeSymbol? type) => IsType(type, IndexType);
+    public bool IsIndexType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { Arity: 0, Name: "Index" } named &&
+        IsType(named, IndexType);
 
     public bool TryGetRuntimeMethod(IMethodSymbol method, out string name) =>
-        runtimeMethods.TryGetValue(method.OriginalDefinition, out name!);
+        runtimeMethods.TryGetValue(method, out name);
 
     public bool TryGetRefusedMethod(IMethodSymbol method, out CudaRefusedMethod refused) =>
-        refusedMethods.TryGetValue(method.OriginalDefinition, out refused!);
+        refusedMethods.TryGetValue(method, out refused);
 
     public bool TryGetRuntimeField(IFieldSymbol field, out string? code) =>
-        runtimeFields.TryGetValue(field.OriginalDefinition, out code);
+        runtimeFields.TryGetValue(field, out code);
 
     public AttributeData? GetAttribute(ISymbol symbol, string metadataName)
     {
-        var key = (symbol, metadataName);
-        if (attributeCache.TryGetValue(key, out var cached))
-            return cached;
-        var resolved = ResolveAttribute(symbol, metadataName);
-        attributeCache.TryAdd(key, resolved);
-        return resolved;
+        var attributes = symbol.GetAttributes();
+        if (attributes.IsDefaultOrEmpty)
+            return null;
+        if (IsFunctionsLayoutAttribute(metadataName))
+            return CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, metadataName);
+        if (string.Equals(metadataName, CudaEmissionPlan.MethodImplAttributeName, StringComparison.Ordinal))
+            return FindCoreAttribute(attributes, "MethodImplAttribute", CoreTypeSlot.MethodImplAttribute);
+        if (GetPackageAttributeInfo(metadataName) is { } packageAttribute)
+            return FindPackageAttribute(attributes, packageAttribute.ShortName, packageAttribute.Slot);
+        return null;
     }
 
     public bool IsAttributeType(ITypeSymbol? type, string metadataName)
     {
         if (type is null)
             return false;
-        if (packageAttributes.TryGetValue(metadataName, out var attributeType))
-            return IsType(type, attributeType);
+        if (GetPackageAttributeInfo(metadataName) is { } packageAttribute)
+        {
+            return string.Equals(type.MetadataName, packageAttribute.ShortName, StringComparison.Ordinal) &&
+                IsType(type, ResolvePackageType(packageAttribute.Slot));
+        }
         return metadataName switch
         {
-            "System.Runtime.InteropServices.StructLayoutAttribute" => IsType(type, StructLayoutAttributeType),
-            "System.Runtime.InteropServices.FieldOffsetAttribute" => IsType(type, FieldOffsetAttributeType),
-            CudaEmissionPlan.InlineArrayStructAttributeName => IsType(type, InlineArrayStructAttributeType),
-            CudaEmissionPlan.MethodImplAttributeName => IsType(type, MethodImplAttributeType),
+            "System.Runtime.InteropServices.StructLayoutAttribute" =>
+                string.Equals(type.MetadataName, "StructLayoutAttribute", StringComparison.Ordinal) &&
+                IsType(type, StructLayoutAttributeType),
+            "System.Runtime.InteropServices.FieldOffsetAttribute" =>
+                string.Equals(type.MetadataName, "FieldOffsetAttribute", StringComparison.Ordinal) &&
+                IsType(type, FieldOffsetAttributeType),
+            CudaEmissionPlan.InlineArrayStructAttributeName =>
+                string.Equals(type.MetadataName, "InlineArrayAttribute", StringComparison.Ordinal) &&
+                IsType(type, InlineArrayStructAttributeType),
+            CudaEmissionPlan.MethodImplAttributeName =>
+                string.Equals(type.MetadataName, "MethodImplAttribute", StringComparison.Ordinal) &&
+                IsType(type, MethodImplAttributeType),
             CudaEmissionPlan.FunctionsAlignAttributeName => MatchesAttributeFullName(type, "CudaAlignAttribute", metadataName),
             CudaEmissionPlan.FunctionsNoUniqueAddressAttributeName => MatchesAttributeFullName(type, "CudaNoUniqueAddressAttribute", metadataName),
             CudaEmissionPlan.FunctionsTemplateArgumentAttributeName => MatchesAttributeFullName(type, "CudaTemplateArgumentAttribute", metadataName),
@@ -160,139 +202,279 @@ internal sealed class CudaSymbolCatalog
     }
 
     public AttributeData? GetStructLayoutAttribute(INamedTypeSymbol type) =>
-        GetExactAttribute(type, StructLayoutAttributeType);
+        GetCoreAttribute(type, "StructLayoutAttribute", CoreTypeSlot.StructLayoutAttribute);
 
     public AttributeData? GetFieldOffsetAttribute(IFieldSymbol field) =>
-        GetExactAttribute(field, FieldOffsetAttributeType);
+        GetCoreAttribute(field, "FieldOffsetAttribute", CoreTypeSlot.FieldOffsetAttribute);
 
     public AttributeData? GetInlineArrayStructAttribute(INamedTypeSymbol type) =>
-        GetExactAttribute(type, InlineArrayStructAttributeType);
+        GetCoreAttribute(type, "InlineArrayAttribute", CoreTypeSlot.InlineArrayAttribute);
 
-    private AttributeData? ResolveAttribute(ISymbol symbol, string metadataName)
+    private AttributeData? GetCoreAttribute(ISymbol symbol, string shortName, CoreTypeSlot slot)
     {
-        if (IsFunctionsLayoutAttribute(metadataName))
-            return CudaFunctionQualifiers.TryGetAttributeByFullName(symbol, metadataName);
-        if (string.Equals(metadataName, CudaEmissionPlan.MethodImplAttributeName, StringComparison.Ordinal))
-            return GetExactAttribute(symbol, MethodImplAttributeType);
-        if (packageAttributes.TryGetValue(metadataName, out var attributeType))
-            return GetExactAttribute(symbol, attributeType);
+        var attributes = symbol.GetAttributes();
+        return attributes.IsDefaultOrEmpty
+            ? null
+            : FindCoreAttribute(attributes, shortName, slot);
+    }
+
+    private AttributeData? FindCoreAttribute(
+        ImmutableArray<AttributeData> attributes,
+        string shortName,
+        CoreTypeSlot slot)
+    {
+        INamedTypeSymbol? expected = null;
+        var resolved = false;
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeClass is not { } attrClass ||
+                !string.Equals(attrClass.MetadataName, shortName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (!resolved)
+            {
+                expected = ResolveCoreType(slot);
+                resolved = true;
+            }
+            if (IsType(attrClass, expected))
+                return attribute;
+        }
         return null;
     }
 
-    private static CatalogSnapshot ResolveSnapshot(CSharpCompilation compilation)
+    private AttributeData? FindPackageAttribute(
+        ImmutableArray<AttributeData> attributes,
+        string shortName,
+        PackageTypeSlot slot)
     {
+        INamedTypeSymbol? expected = null;
+        var resolved = false;
+        foreach (var attribute in attributes)
+        {
+            if (attribute.AttributeClass is not { } attrClass ||
+                !string.Equals(attrClass.MetadataName, shortName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            if (!resolved)
+            {
+                expected = ResolvePackageType(slot);
+                resolved = true;
+            }
+            if (IsType(attrClass, expected))
+                return attribute;
+        }
+        return null;
+    }
+
+    private CoreContext EnsureCoreContext()
+    {
+        var existing = Volatile.Read(ref coreContext);
+        if (existing is not null)
+            return existing;
+
         var sourceAssembly = compilation.Assembly;
         var coreLib = compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly;
-        var (packageAssembly, memoryAssembly) = FindKnownReferencedAssemblies(compilation);
-        packageAssembly ??= compilation.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName)?.ContainingAssembly;
-
         var sourceHasSystem = HasNamespace(sourceAssembly.GlobalNamespace, "System");
-        var sourceHasPackageTypes = HasDirectTypeMembers(sourceAssembly.GlobalNamespace, "Supprocom", "CSharp2CUDA");
-        if (coreLib is not null &&
-            !SymbolEqualityComparer.Default.Equals(coreLib, sourceAssembly) &&
-            (packageAssembly is null || !SymbolEqualityComparer.Default.Equals(packageAssembly, sourceAssembly)) &&
+        var sharedCore = coreLib is not null &&
             !sourceHasSystem &&
-            !sourceHasPackageTypes)
+            !SymbolEqualityComparer.Default.Equals(coreLib, sourceAssembly)
+            ? CoreLibCache.GetValue(coreLib, static assembly => new CoreSymbolStore(assembly))
+            : null;
+        var created = new CoreContext(coreLib, sourceHasSystem, sharedCore);
+        return Interlocked.CompareExchange(ref coreContext, created, null) ?? created;
+    }
+
+    private PackageContext EnsurePackageContext()
+    {
+        var existing = Volatile.Read(ref packageContext);
+        if (existing is not null)
+            return existing;
+
+        var sourceAssembly = compilation.Assembly;
+        var packageAssembly = FindReferencedAssembly(compilation, PackageAssemblyName)
+            ?? compilation.GetTypeByMetadataName(CudaEmissionPlan.GlobalAttributeName)?.ContainingAssembly;
+        var sourceHasPackageTypes = HasDirectTypeMembers(sourceAssembly.GlobalNamespace, "Supprocom", "CSharp2CUDA");
+        var sharedPackage = packageAssembly is not null &&
+            !sourceHasPackageTypes &&
+            !SymbolEqualityComparer.Default.Equals(packageAssembly, sourceAssembly)
+            ? PackageCache.GetValue(packageAssembly, static assembly => new PackageSymbolStore(assembly))
+            : null;
+        var created = new PackageContext(packageAssembly, sharedPackage);
+        return Interlocked.CompareExchange(ref packageContext, created, null) ?? created;
+    }
+
+    private CoreSymbolStore EnsureLocalCoreStore()
+    {
+        var existing = Volatile.Read(ref localCoreStore);
+        if (existing is not null)
+            return existing;
+        var created = new CoreSymbolStore(assembly: null);
+        return Interlocked.CompareExchange(ref localCoreStore, created, null) ?? created;
+    }
+
+    private PackageSymbolStore EnsureLocalPackageStore()
+    {
+        var existing = Volatile.Read(ref localPackageStore);
+        if (existing is not null)
+            return existing;
+        var created = new PackageSymbolStore(assembly: null);
+        return Interlocked.CompareExchange(ref localPackageStore, created, null) ?? created;
+    }
+
+    private IAssemblySymbol? GetMemoryAssembly()
+    {
+        var cached = Volatile.Read(ref cachedMemoryAssembly);
+        if (cached is not null)
+            return ReferenceEquals(cached, MissingMarker) ? null : (IAssemblySymbol)cached;
+
+        var found = FindReferencedAssembly(compilation, MemoryAssemblyName);
+        var published = Interlocked.CompareExchange(
+            ref cachedMemoryAssembly,
+            (object?)found ?? MissingMarker,
+            null);
+        if (published is not null)
+            return ReferenceEquals(published, MissingMarker) ? null : (IAssemblySymbol)published;
+        return found;
+    }
+
+    private INamedTypeSymbol? ResolveCoreType(CoreTypeSlot slot)
+    {
+        var context = EnsureCoreContext();
+        if (context.SharedCore is { } shared)
         {
-            var entry = SnapshotCache.GetValue(coreLib, static _ => new CoreLibCacheEntry());
-            if (entry.TryGet(packageAssembly, out var cached) &&
-                cached.MatchesCompilation(compilation, memoryAssembly))
-            {
-                return cached;
-            }
-            var built = BuildSnapshot(
-                compilation,
-                sourceAssembly,
-                coreLib,
-                packageAssembly,
-                memoryAssembly,
-                sourceHasSystem: false);
-            if (built.IsCacheable)
-                entry.TryStore(packageAssembly, built);
-            return built;
+            var sharedType = shared.GetType(slot);
+            if (sharedType is not null)
+                return sharedType;
         }
-
-        return BuildSnapshot(
-            compilation,
-            sourceAssembly,
-            coreLib,
-            packageAssembly,
-            memoryAssembly,
-            sourceHasSystem);
+        return EnsureLocalCoreStore().GetType(slot, this, context);
     }
 
-    private static CatalogSnapshot BuildSnapshot(
-        CSharpCompilation compilation,
-        IAssemblySymbol sourceAssembly,
-        IAssemblySymbol? coreLib,
-        IAssemblySymbol? packageAssembly,
-        IAssemblySymbol? memoryAssembly,
-        bool sourceHasSystem)
+    private INamedTypeSymbol? ResolvePackageType(PackageTypeSlot slot)
     {
-        var builder = new SnapshotBuilder(
-            compilation,
-            sourceAssembly,
-            coreLib,
-            packageAssembly,
-            memoryAssembly,
-            sourceHasSystem);
-
-        var cudaType = builder.ResolvePackageType("Supprocom.CSharp2CUDA.Cuda");
-        var spanType = builder.ResolveCoreType("System.Span`1");
-        var readOnlySpanType = builder.ResolveCoreType("System.ReadOnlySpan`1");
-        var indexType = builder.ResolveCoreType("System.Index");
-        var memoryExtensionsType = builder.ResolveMemoryExtensionsType();
-        var structLayoutType = builder.ResolveCoreType("System.Runtime.InteropServices.StructLayoutAttribute");
-        var fieldOffsetType = builder.ResolveCoreType("System.Runtime.InteropServices.FieldOffsetAttribute");
-        var inlineArrayType = builder.ResolveCoreType(CudaEmissionPlan.InlineArrayStructAttributeName);
-        var methodImplType = builder.ResolveCoreType(CudaEmissionPlan.MethodImplAttributeName);
-
-        RegisterPackageAttributes(builder);
-
-        var mathType = builder.ResolveCoreType("System.Math");
-        var mathFType = builder.ResolveCoreType("System.MathF");
-        var doubleType = builder.ResolveCoreType("System.Double");
-        var singleType = builder.ResolveCoreType("System.Single");
-        var bitConverterType = builder.ResolveCoreType("System.BitConverter");
-        var bitOperationsType = builder.ResolveCoreType("System.Numerics.BitOperations");
-
-        RegisterMathMethods(builder.RuntimeMethods, mathType);
-        RegisterMathFMethods(builder.RuntimeMethods, mathFType);
-        RegisterFloatPredicates(builder.RuntimeMethods, doubleType, SpecialType.System_Double);
-        RegisterFloatPredicates(builder.RuntimeMethods, singleType, SpecialType.System_Single);
-        RegisterBitConverterMethods(builder.RuntimeMethods, bitConverterType);
-        RegisterBitOperationsMethods(builder.RuntimeMethods, bitOperationsType);
-        RegisterRuntimeFields(builder, mathType, mathFType, doubleType, singleType);
-        RegisterRefusedMath(builder.RefusedMethods, mathType, doubleType, mathFType, singleType);
-
-        return builder.Build(
-            cudaType,
-            spanType,
-            readOnlySpanType,
-            indexType,
-            memoryExtensionsType,
-            structLayoutType,
-            fieldOffsetType,
-            inlineArrayType,
-            methodImplType);
+        var context = EnsurePackageContext();
+        if (context.SharedPackage is { } shared)
+        {
+            var sharedType = shared.GetType(slot);
+            if (sharedType is not null)
+                return sharedType;
+        }
+        return EnsureLocalPackageStore().GetType(slot, this, context);
     }
 
-    private static (IAssemblySymbol? PackageAssembly, IAssemblySymbol? MemoryAssembly) FindKnownReferencedAssemblies(
-        CSharpCompilation compilation)
+    private INamedTypeSymbol? ResolveLocalCoreType(CoreTypeSlot slot, CoreContext context)
     {
-        IAssemblySymbol? packageAssembly = null;
-        IAssemblySymbol? memoryAssembly = null;
+        var metadataName = CoreTypeMetadataNames[(int)slot];
+        INamedTypeSymbol? type = null;
+        if (context.SourceHasSystem)
+            type = compilation.Assembly.GetTypeByMetadataName(metadataName);
+        if (context.SharedCore is null)
+            type ??= context.CoreLib?.GetTypeByMetadataName(metadataName);
+        if (slot == CoreTypeSlot.MemoryExtensions)
+            type ??= GetMemoryAssembly()?.GetTypeByMetadataName(metadataName);
+        type ??= compilation.GetTypeByMetadataName(metadataName);
+        return type;
+    }
+
+    private INamedTypeSymbol? ResolveLocalPackageType(PackageTypeSlot slot, PackageContext context)
+    {
+        var metadataName = PackageTypeMetadataNames[(int)slot];
+        if (context.SharedPackage is null)
+        {
+            var fromPackage = context.PackageAssembly?.GetTypeByMetadataName(metadataName);
+            if (fromPackage is not null)
+                return fromPackage;
+        }
+        return compilation.GetTypeByMetadataName(metadataName);
+    }
+
+    private Dictionary<IMethodSymbol, string>? GetRuntimeMethodBucket(RuntimeMethodBucket bucket)
+    {
+        var context = EnsureCoreContext();
+        if (context.SharedCore is { } shared)
+        {
+            var sharedBucket = shared.GetRuntimeMethodBucket(bucket);
+            if (sharedBucket is not null)
+                return sharedBucket;
+        }
+        return EnsureLocalCoreStore().GetRuntimeMethodBucket(bucket, this, context);
+    }
+
+    private Dictionary<IMethodSymbol, CudaRefusedMethod>? GetRefusedMethodBucket(RefusedMethodBucket bucket)
+    {
+        var context = EnsureCoreContext();
+        if (context.SharedCore is { } shared)
+        {
+            var sharedBucket = shared.GetRefusedMethodBucket(bucket);
+            if (sharedBucket is not null)
+                return sharedBucket;
+        }
+        return EnsureLocalCoreStore().GetRefusedMethodBucket(bucket, this, context);
+    }
+
+    private Dictionary<IFieldSymbol, string?>? GetRuntimeFieldBucket(RuntimeFieldBucket bucket)
+    {
+        var context = EnsureCoreContext();
+        if (context.SharedCore is { } shared)
+        {
+            var sharedBucket = shared.GetRuntimeFieldBucket(bucket);
+            if (sharedBucket is not null)
+                return sharedBucket;
+        }
+        return EnsureLocalCoreStore().GetRuntimeFieldBucket(bucket, this, context);
+    }
+
+    private Dictionary<IMethodSymbol, string> MaterializeAllRuntimeMethods()
+    {
+        var result = new Dictionary<IMethodSymbol, string>(112, SymbolEqualityComparer.Default);
+        for (var i = 0; i < RuntimeMethodBucketCount; i++)
+        {
+            var bucket = GetRuntimeMethodBucket((RuntimeMethodBucket)i);
+            if (bucket is null)
+                continue;
+            foreach (var pair in bucket)
+                result[pair.Key] = pair.Value;
+        }
+        return result;
+    }
+
+    private Dictionary<IMethodSymbol, CudaRefusedMethod> MaterializeAllRefusedMethods()
+    {
+        var result = new Dictionary<IMethodSymbol, CudaRefusedMethod>(96, SymbolEqualityComparer.Default);
+        for (var i = 0; i < RefusedMethodBucketCount; i++)
+        {
+            var bucket = GetRefusedMethodBucket((RefusedMethodBucket)i);
+            if (bucket is null)
+                continue;
+            foreach (var pair in bucket)
+                result[pair.Key] = pair.Value;
+        }
+        return result;
+    }
+
+    private Dictionary<IFieldSymbol, string?> MaterializeAllRuntimeFields()
+    {
+        var result = new Dictionary<IFieldSymbol, string?>(48, SymbolEqualityComparer.Default);
+        for (var i = 0; i < RuntimeFieldBucketCount; i++)
+        {
+            var bucket = GetRuntimeFieldBucket((RuntimeFieldBucket)i);
+            if (bucket is null)
+                continue;
+            foreach (var pair in bucket)
+                result[pair.Key] = pair.Value;
+        }
+        return result;
+    }
+
+    private static IAssemblySymbol? FindReferencedAssembly(CSharpCompilation compilation, string assemblyName)
+    {
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
-            var name = assembly.Identity.Name;
-            if (packageAssembly is null && string.Equals(name, PackageAssemblyName, StringComparison.Ordinal))
-                packageAssembly = assembly;
-            else if (memoryAssembly is null && string.Equals(name, MemoryAssemblyName, StringComparison.Ordinal))
-                memoryAssembly = assembly;
-            if (packageAssembly is not null && memoryAssembly is not null)
-                break;
+            if (string.Equals(assembly.Identity.Name, assemblyName, StringComparison.Ordinal))
+                return assembly;
         }
-        return (packageAssembly, memoryAssembly);
+        return null;
     }
 
     private static bool HasNamespace(INamespaceSymbol parent, string name) =>
@@ -317,14 +499,192 @@ internal sealed class CudaSymbolCatalog
         return null;
     }
 
-    private static bool ContainsReferencedAssembly(CSharpCompilation compilation, IAssemblySymbol target)
-    {
-        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+    private static (PackageTypeSlot Slot, string ShortName)? GetPackageAttributeInfo(string metadataName) =>
+        metadataName switch
         {
-            if (SymbolEqualityComparer.Default.Equals(assembly, target))
-                return true;
+            CudaEmissionPlan.ExternalAttributeName => (PackageTypeSlot.ExternalAttribute, "CudaExternalAttribute"),
+            CudaEmissionPlan.ExternalDeviceAttributeName => (PackageTypeSlot.ExternalDeviceAttribute, "CudaExternalDeviceAttribute"),
+            CudaEmissionPlan.ConstantAttributeName => (PackageTypeSlot.ConstantAttribute, "CudaConstantAttribute"),
+            CudaEmissionPlan.ParameterAttributeName => (PackageTypeSlot.ParameterAttribute, "CudaParameterAttribute"),
+            CudaEmissionPlan.InlineHintAttributeName => (PackageTypeSlot.InlineHintAttribute, "CudaInlineHintAttribute"),
+            CudaEmissionPlan.DeviceAttributeName => (PackageTypeSlot.DeviceAttribute, "CudaDeviceAttribute"),
+            CudaEmissionPlan.GlobalAttributeName => (PackageTypeSlot.GlobalAttribute, "CudaGlobalAttribute"),
+            CudaEmissionPlan.ReadOnlyAttributeName => (PackageTypeSlot.ReadOnlyAttribute, "CudaReadOnlyAttribute"),
+            CudaEmissionPlan.RestrictAttributeName => (PackageTypeSlot.RestrictAttribute, "CudaRestrictAttribute"),
+            CudaEmissionPlan.LaunchBoundsAttributeName => (PackageTypeSlot.LaunchBoundsAttribute, "CudaLaunchBoundsAttribute"),
+            CudaEmissionPlan.MaxRegistersAttributeName => (PackageTypeSlot.MaxRegistersAttribute, "CudaMaxRegistersAttribute"),
+            CudaEmissionPlan.DeviceMemoryAttributeName => (PackageTypeSlot.DeviceMemoryAttribute, "CudaDeviceMemoryAttribute"),
+            CudaEmissionPlan.ManagedAttributeName => (PackageTypeSlot.ManagedAttribute, "CudaManagedAttribute"),
+            CudaEmissionPlan.TileMemoryAttributeName => (PackageTypeSlot.TileMemoryAttribute, "CudaTileMemoryAttribute"),
+            CudaEmissionPlan.NvPureAttributeName => (PackageTypeSlot.NvPureAttribute, "CudaNvPureAttribute"),
+            CudaEmissionPlan.NvAbiAttributeName => (PackageTypeSlot.NvAbiAttribute, "CudaNvAbiAttribute"),
+            CudaEmissionPlan.MmaThroughputAttributeName => (PackageTypeSlot.MmaThroughputAttribute, "CudaMmaThroughputAttribute"),
+            CudaEmissionPlan.AsmAttributeName => (PackageTypeSlot.AsmAttribute, "CudaAsmAttribute"),
+            CudaEmissionPlan.AsmOperandAttributeName => (PackageTypeSlot.AsmOperandAttribute, "CudaAsmOperandAttribute"),
+            _ => null
+        };
+
+    private static RuntimeMethodBucket? GetRuntimeMethodBucketId(string typeName) => typeName switch
+    {
+        "Math" => RuntimeMethodBucket.Math,
+        "MathF" => RuntimeMethodBucket.MathF,
+        "Double" => RuntimeMethodBucket.Double,
+        "Single" => RuntimeMethodBucket.Single,
+        "BitConverter" => RuntimeMethodBucket.BitConverter,
+        "BitOperations" => RuntimeMethodBucket.BitOperations,
+        _ => null
+    };
+
+    private static RefusedMethodBucket? GetRefusedMethodBucketId(string typeName) => typeName switch
+    {
+        "Math" => RefusedMethodBucket.Math,
+        "Double" => RefusedMethodBucket.Double,
+        "MathF" => RefusedMethodBucket.MathF,
+        "Single" => RefusedMethodBucket.Single,
+        _ => null
+    };
+
+    private static RuntimeFieldBucket? GetRuntimeFieldBucketId(string typeName) => typeName switch
+    {
+        "Math" => RuntimeFieldBucket.Math,
+        "MathF" => RuntimeFieldBucket.MathF,
+        "Double" => RuntimeFieldBucket.Double,
+        "Single" => RuntimeFieldBucket.Single,
+        "SByte" => RuntimeFieldBucket.SByte,
+        "Byte" => RuntimeFieldBucket.Byte,
+        "Int16" => RuntimeFieldBucket.Int16,
+        "UInt16" => RuntimeFieldBucket.UInt16,
+        "Char" => RuntimeFieldBucket.Char,
+        "Int32" => RuntimeFieldBucket.Int32,
+        "UInt32" => RuntimeFieldBucket.UInt32,
+        "Int64" => RuntimeFieldBucket.Int64,
+        "UInt64" => RuntimeFieldBucket.UInt64,
+        _ => null
+    };
+
+    private static bool IsRefusedMathMethodName(string methodName) =>
+        methodName is
+            "Acos" or "Acosh" or "Asin" or "Asinh" or "Atan" or "Atan2" or "Atanh" or
+            "Cbrt" or "Cos" or "Cosh" or "Exp" or "Log" or "Log10" or "Log2" or
+            "Pow" or "Sin" or "Sinh" or "Tan" or "Tanh";
+
+    private static bool IsRuntimeFieldName(string fieldName) =>
+        fieldName is
+            "E" or "PI" or "Tau" or
+            "Epsilon" or "MaxValue" or "MinValue" or "NaN" or
+            "NegativeInfinity" or "NegativeZero" or "PositiveInfinity";
+
+    private static CoreTypeSlot GetCoreSlotForRuntimeMethodBucket(RuntimeMethodBucket bucket) => bucket switch
+    {
+        RuntimeMethodBucket.Math => CoreTypeSlot.Math,
+        RuntimeMethodBucket.MathF => CoreTypeSlot.MathF,
+        RuntimeMethodBucket.Double => CoreTypeSlot.Double,
+        RuntimeMethodBucket.Single => CoreTypeSlot.Single,
+        RuntimeMethodBucket.BitConverter => CoreTypeSlot.BitConverter,
+        _ => CoreTypeSlot.BitOperations
+    };
+
+    private static CoreTypeSlot GetCoreSlotForRefusedMethodBucket(RefusedMethodBucket bucket) => bucket switch
+    {
+        RefusedMethodBucket.Math => CoreTypeSlot.Math,
+        RefusedMethodBucket.Double => CoreTypeSlot.Double,
+        RefusedMethodBucket.MathF => CoreTypeSlot.MathF,
+        _ => CoreTypeSlot.Single
+    };
+
+    private static CoreTypeSlot GetCoreSlotForRuntimeFieldBucket(RuntimeFieldBucket bucket) => bucket switch
+    {
+        RuntimeFieldBucket.Math => CoreTypeSlot.Math,
+        RuntimeFieldBucket.MathF => CoreTypeSlot.MathF,
+        RuntimeFieldBucket.Double => CoreTypeSlot.Double,
+        RuntimeFieldBucket.Single => CoreTypeSlot.Single,
+        RuntimeFieldBucket.SByte => CoreTypeSlot.SByte,
+        RuntimeFieldBucket.Byte => CoreTypeSlot.Byte,
+        RuntimeFieldBucket.Int16 => CoreTypeSlot.Int16,
+        RuntimeFieldBucket.UInt16 => CoreTypeSlot.UInt16,
+        RuntimeFieldBucket.Char => CoreTypeSlot.Char,
+        RuntimeFieldBucket.Int32 => CoreTypeSlot.Int32,
+        RuntimeFieldBucket.UInt32 => CoreTypeSlot.UInt32,
+        RuntimeFieldBucket.Int64 => CoreTypeSlot.Int64,
+        _ => CoreTypeSlot.UInt64
+    };
+
+    private static Dictionary<IMethodSymbol, string> BuildRuntimeMethodBucket(
+        INamedTypeSymbol type,
+        RuntimeMethodBucket bucket)
+    {
+        var map = new Dictionary<IMethodSymbol, string>(SymbolEqualityComparer.Default);
+        switch (bucket)
+        {
+            case RuntimeMethodBucket.Math:
+                RegisterMathMethods(map, type);
+                break;
+            case RuntimeMethodBucket.MathF:
+                RegisterMathFMethods(map, type);
+                break;
+            case RuntimeMethodBucket.Double:
+                RegisterFloatPredicates(map, type, SpecialType.System_Double);
+                break;
+            case RuntimeMethodBucket.Single:
+                RegisterFloatPredicates(map, type, SpecialType.System_Single);
+                break;
+            case RuntimeMethodBucket.BitConverter:
+                RegisterBitConverterMethods(map, type);
+                break;
+            case RuntimeMethodBucket.BitOperations:
+                RegisterBitOperationsMethods(map, type);
+                break;
         }
-        return false;
+        return map;
+    }
+
+    // .NET has no C# source for these, and CUDA's functions of the same names can differ in the last digits.
+    private static Dictionary<IMethodSymbol, CudaRefusedMethod> BuildRefusedMethodBucket(
+        INamedTypeSymbol type,
+        RefusedMethodBucket bucket)
+    {
+        var refusedMethods = new Dictionary<IMethodSymbol, CudaRefusedMethod>(24, SymbolEqualityComparer.Default);
+        var parameterType = bucket is RefusedMethodBucket.Math or RefusedMethodBucket.Double
+            ? SpecialType.System_Double
+            : SpecialType.System_Single;
+        foreach (var entry in RefusedMathTable.Entries)
+        {
+            var refused = bucket switch
+            {
+                RefusedMethodBucket.Math => entry.MathRefused,
+                RefusedMethodBucket.Double => entry.DoubleRefused,
+                RefusedMethodBucket.MathF => entry.MathFRefused,
+                _ => entry.SingleRefused
+            };
+            AddRefused(refusedMethods, type, entry.Name, parameterType, entry.ParameterCount, refused);
+        }
+        return refusedMethods;
+    }
+
+    private static Dictionary<IFieldSymbol, string?> BuildRuntimeFieldBucket(
+        INamedTypeSymbol type,
+        RuntimeFieldBucket bucket)
+    {
+        var fieldMap = new Dictionary<IFieldSymbol, string?>(SymbolEqualityComparer.Default);
+        switch (bucket)
+        {
+            case RuntimeFieldBucket.Math:
+            case RuntimeFieldBucket.MathF:
+                AddRuntimeField(fieldMap, type, "E");
+                AddRuntimeField(fieldMap, type, "PI");
+                AddRuntimeField(fieldMap, type, "Tau");
+                break;
+            case RuntimeFieldBucket.Double:
+            case RuntimeFieldBucket.Single:
+                foreach (var name in FloatConstantNames)
+                    AddRuntimeField(fieldMap, type, name);
+                break;
+            default:
+                AddRuntimeField(fieldMap, type, "MinValue");
+                AddRuntimeField(fieldMap, type, "MaxValue");
+                break;
+        }
+        return fieldMap;
     }
 
     private static RefusedMathEntry[] CreateRefusedMathEntries()
@@ -365,35 +725,9 @@ internal sealed class CudaSymbolCatalog
             $"'[CudaExternal] static {type} {function}({parameters}) => throw new System.NotSupportedException();'";
     }
 
-    private static void RegisterPackageAttributes(SnapshotBuilder builder)
-    {
-        foreach (var metadataName in PackageAttributeNames)
-        {
-            if (builder.ResolvePackageType(metadataName) is { } type)
-                builder.PackageAttributes[metadataName] = type;
-        }
-    }
-
-    // .NET has no C# source for these, and CUDA's functions of the same names can differ in the last digits.
-    private static void RegisterRefusedMath(
-        Dictionary<IMethodSymbol, CudaRefusedMethod> refusedMethods,
-        INamedTypeSymbol? mathType,
-        INamedTypeSymbol? doubleType,
-        INamedTypeSymbol? mathFType,
-        INamedTypeSymbol? singleType)
-    {
-        foreach (var entry in RefusedMathEntries)
-        {
-            AddRefused(refusedMethods, mathType, entry.Name, SpecialType.System_Double, entry.ParameterCount, entry.MathRefused);
-            AddRefused(refusedMethods, doubleType, entry.Name, SpecialType.System_Double, entry.ParameterCount, entry.DoubleRefused);
-            AddRefused(refusedMethods, mathFType, entry.Name, SpecialType.System_Single, entry.ParameterCount, entry.MathFRefused);
-            AddRefused(refusedMethods, singleType, entry.Name, SpecialType.System_Single, entry.ParameterCount, entry.SingleRefused);
-        }
-    }
-
     private static void AddRefused(
         Dictionary<IMethodSymbol, CudaRefusedMethod> refusedMethods,
-        INamedTypeSymbol? type,
+        INamedTypeSymbol type,
         string methodName,
         SpecialType parameterType,
         int parameterCount,
@@ -406,10 +740,8 @@ internal sealed class CudaSymbolCatalog
             refusedMethods[method.OriginalDefinition] = refused;
     }
 
-    private static void RegisterMathMethods(Dictionary<IMethodSymbol, string> runtimeMethods, INamedTypeSymbol? mathType)
+    private static void RegisterMathMethods(Dictionary<IMethodSymbol, string> runtimeMethods, INamedTypeSymbol mathType)
     {
-        if (mathType is null)
-            return;
         RegisterSameTypeOverloads(runtimeMethods, mathType, "Abs", 1, MapMathAbs);
         RegisterSameTypeOverloads(runtimeMethods, mathType, "Sign", 1, MapMathSign);
         RegisterSameTypeOverloads(runtimeMethods, mathType, "Min", 2, MapMathMin);
@@ -427,10 +759,8 @@ internal sealed class CudaSymbolCatalog
         AddRuntime(runtimeMethods, mathType, "Truncate", "trunc", SpecialType.System_Double);
     }
 
-    private static void RegisterMathFMethods(Dictionary<IMethodSymbol, string> runtimeMethods, INamedTypeSymbol? mathFType)
+    private static void RegisterMathFMethods(Dictionary<IMethodSymbol, string> runtimeMethods, INamedTypeSymbol mathFType)
     {
-        if (mathFType is null)
-            return;
         AddRuntime(runtimeMethods, mathFType, "Abs", "fabsf", SpecialType.System_Single);
         AddRuntime(runtimeMethods, mathFType, "Ceiling", "ceilf", SpecialType.System_Single);
         AddRuntime(runtimeMethods, mathFType, "CopySign", "copysignf", SpecialType.System_Single, SpecialType.System_Single);
@@ -449,11 +779,9 @@ internal sealed class CudaSymbolCatalog
 
     private static void RegisterFloatPredicates(
         Dictionary<IMethodSymbol, string> runtimeMethods,
-        INamedTypeSymbol? type,
+        INamedTypeSymbol type,
         SpecialType specialType)
     {
-        if (type is null)
-            return;
         AddRuntime(runtimeMethods, type, "IsFinite", "isfinite", specialType);
         AddRuntime(runtimeMethods, type, "IsInfinity", "isinf", specialType);
         AddRuntime(runtimeMethods, type, "IsNaN", "isnan", specialType);
@@ -461,10 +789,8 @@ internal sealed class CudaSymbolCatalog
 
     private static void RegisterBitConverterMethods(
         Dictionary<IMethodSymbol, string> runtimeMethods,
-        INamedTypeSymbol? bitConverterType)
+        INamedTypeSymbol bitConverterType)
     {
-        if (bitConverterType is null)
-            return;
         AddRuntime(runtimeMethods, bitConverterType, "DoubleToInt64Bits", "__double_as_longlong", SpecialType.System_Double);
         AddRuntime(runtimeMethods, bitConverterType, "Int64BitsToDouble", "__longlong_as_double", SpecialType.System_Int64);
         AddRuntime(runtimeMethods, bitConverterType, "SingleToInt32Bits", "__float_as_int", SpecialType.System_Single);
@@ -475,10 +801,8 @@ internal sealed class CudaSymbolCatalog
 
     private static void RegisterBitOperationsMethods(
         Dictionary<IMethodSymbol, string> runtimeMethods,
-        INamedTypeSymbol? bitOperationsType)
+        INamedTypeSymbol bitOperationsType)
     {
-        if (bitOperationsType is null)
-            return;
         RegisterSameTypeOverloads(runtimeMethods, bitOperationsType, "LeadingZeroCount", 1, MapLeadingZeroCount);
         RegisterSameTypeOverloads(runtimeMethods, bitOperationsType, "PopCount", 1, MapPopCount);
         RegisterSameTypeOverloads(runtimeMethods, bitOperationsType, "TrailingZeroCount", 1, MapTrailingZeroCount);
@@ -487,33 +811,6 @@ internal sealed class CudaSymbolCatalog
         RegisterSameTypeOverloads(runtimeMethods, bitOperationsType, "Log2", 1, MapLog2);
         RegisterSameTypeOverloads(runtimeMethods, bitOperationsType, "IsPow2", 1, MapIsPow2);
         RegisterSameTypeOverloads(runtimeMethods, bitOperationsType, "RoundUpToPowerOf2", 1, MapRoundUpToPowerOf2);
-    }
-
-    private static void RegisterRuntimeFields(
-        SnapshotBuilder builder,
-        INamedTypeSymbol? mathType,
-        INamedTypeSymbol? mathFType,
-        INamedTypeSymbol? doubleType,
-        INamedTypeSymbol? singleType)
-    {
-        var fieldMap = builder.RuntimeFields;
-        AddRuntimeField(fieldMap, mathType, "E");
-        AddRuntimeField(fieldMap, mathType, "PI");
-        AddRuntimeField(fieldMap, mathType, "Tau");
-        AddRuntimeField(fieldMap, mathFType, "E");
-        AddRuntimeField(fieldMap, mathFType, "PI");
-        AddRuntimeField(fieldMap, mathFType, "Tau");
-        foreach (var name in FloatConstantNames)
-        {
-            AddRuntimeField(fieldMap, doubleType, name);
-            AddRuntimeField(fieldMap, singleType, name);
-        }
-        foreach (var typeName in IntegralBoundTypeNames)
-        {
-            var boundType = builder.ResolveCoreType(typeName);
-            AddRuntimeField(fieldMap, boundType, "MinValue");
-            AddRuntimeField(fieldMap, boundType, "MaxValue");
-        }
     }
 
     private static string? MapMathAbs(SpecialType type) => type switch
@@ -711,11 +1008,9 @@ internal sealed class CudaSymbolCatalog
 
     private static void AddRuntimeField(
         Dictionary<IFieldSymbol, string?> runtimeFields,
-        INamedTypeSymbol? type,
+        INamedTypeSymbol type,
         string fieldName)
     {
-        if (type is null)
-            return;
         IFieldSymbol? field = null;
         var matchCount = 0;
         foreach (var member in type.GetMembers(fieldName))
@@ -732,12 +1027,10 @@ internal sealed class CudaSymbolCatalog
     }
 
     private static IMethodSymbol? ResolveMethod(
-        INamedTypeSymbol? type,
+        INamedTypeSymbol type,
         string name,
         SpecialType parameter0)
     {
-        if (type is null)
-            return null;
         IMethodSymbol? match = null;
         var matchCount = 0;
         foreach (var member in type.GetMembers(name))
@@ -757,13 +1050,11 @@ internal sealed class CudaSymbolCatalog
     }
 
     private static IMethodSymbol? ResolveMethod(
-        INamedTypeSymbol? type,
+        INamedTypeSymbol type,
         string name,
         SpecialType parameter0,
         SpecialType parameter1)
     {
-        if (type is null)
-            return null;
         IMethodSymbol? match = null;
         var matchCount = 0;
         foreach (var member in type.GetMembers(name))
@@ -784,14 +1075,12 @@ internal sealed class CudaSymbolCatalog
     }
 
     private static IMethodSymbol? ResolveMethod(
-        INamedTypeSymbol? type,
+        INamedTypeSymbol type,
         string name,
         SpecialType parameter0,
         SpecialType parameter1,
         SpecialType parameter2)
     {
-        if (type is null)
-            return null;
         IMethodSymbol? match = null;
         var matchCount = 0;
         foreach (var member in type.GetMembers(name))
@@ -839,19 +1128,90 @@ internal sealed class CudaSymbolCatalog
         expected is not null &&
         SymbolEqualityComparer.Default.Equals(named.OriginalDefinition, expected);
 
-    private static AttributeData? GetExactAttribute(
-        ISymbol symbol,
-        INamedTypeSymbol? expected)
+    private enum CoreTypeSlot
     {
-        if (expected is null)
-            return null;
-        var attributes = symbol.GetAttributes();
-        foreach (var attribute in attributes)
-        {
-            if (IsType(attribute.AttributeClass, expected))
-                return attribute;
-        }
-        return null;
+        Span = 0,
+        ReadOnlySpan = 1,
+        Index = 2,
+        MemoryExtensions = 3,
+        StructLayoutAttribute = 4,
+        FieldOffsetAttribute = 5,
+        InlineArrayAttribute = 6,
+        MethodImplAttribute = 7,
+        Math = 8,
+        MathF = 9,
+        Double = 10,
+        Single = 11,
+        BitConverter = 12,
+        BitOperations = 13,
+        SByte = 14,
+        Byte = 15,
+        Int16 = 16,
+        UInt16 = 17,
+        Char = 18,
+        Int32 = 19,
+        UInt32 = 20,
+        Int64 = 21,
+        UInt64 = 22
+    }
+
+    private enum PackageTypeSlot
+    {
+        Cuda = 0,
+        ExternalAttribute = 1,
+        ExternalDeviceAttribute = 2,
+        ConstantAttribute = 3,
+        ParameterAttribute = 4,
+        InlineHintAttribute = 5,
+        DeviceAttribute = 6,
+        GlobalAttribute = 7,
+        ReadOnlyAttribute = 8,
+        RestrictAttribute = 9,
+        LaunchBoundsAttribute = 10,
+        MaxRegistersAttribute = 11,
+        DeviceMemoryAttribute = 12,
+        ManagedAttribute = 13,
+        TileMemoryAttribute = 14,
+        NvPureAttribute = 15,
+        NvAbiAttribute = 16,
+        MmaThroughputAttribute = 17,
+        AsmAttribute = 18,
+        AsmOperandAttribute = 19
+    }
+
+    private enum RuntimeMethodBucket
+    {
+        Math = 0,
+        MathF = 1,
+        Double = 2,
+        Single = 3,
+        BitConverter = 4,
+        BitOperations = 5
+    }
+
+    private enum RefusedMethodBucket
+    {
+        Math = 0,
+        Double = 1,
+        MathF = 2,
+        Single = 3
+    }
+
+    private enum RuntimeFieldBucket
+    {
+        Math = 0,
+        MathF = 1,
+        Double = 2,
+        Single = 3,
+        SByte = 4,
+        Byte = 5,
+        Int16 = 6,
+        UInt16 = 7,
+        Char = 8,
+        Int32 = 9,
+        UInt32 = 10,
+        Int64 = 11,
+        UInt64 = 12
     }
 
     private readonly record struct RefusedMathEntry(
@@ -862,221 +1222,325 @@ internal sealed class CudaSymbolCatalog
         CudaRefusedMethod MathFRefused,
         CudaRefusedMethod SingleRefused);
 
-    private sealed class CoreLibCacheEntry
+    private static class RefusedMathTable
     {
-        private readonly ConditionalWeakTable<IAssemblySymbol, CatalogSnapshot> byPackageAssembly = new();
-        private CatalogSnapshot? withoutPackage;
-
-        public bool TryGet(IAssemblySymbol? packageAssembly, [NotNullWhen(true)] out CatalogSnapshot? snapshot)
-        {
-            if (packageAssembly is null)
-            {
-                snapshot = Volatile.Read(ref withoutPackage);
-                return snapshot is not null;
-            }
-            return byPackageAssembly.TryGetValue(packageAssembly, out snapshot);
-        }
-
-        public void TryStore(IAssemblySymbol? packageAssembly, CatalogSnapshot snapshot)
-        {
-            if (packageAssembly is null)
-            {
-                Interlocked.CompareExchange(ref withoutPackage, snapshot, null);
-                return;
-            }
-            byPackageAssembly.TryAdd(packageAssembly, snapshot);
-        }
+        public static readonly RefusedMathEntry[] Entries = CreateRefusedMathEntries();
     }
 
-    private sealed class CatalogSnapshot
-    {
-        public required INamedTypeSymbol? CudaType { get; init; }
-
-        public required INamedTypeSymbol? SpanType { get; init; }
-
-        public required INamedTypeSymbol? ReadOnlySpanType { get; init; }
-
-        public required INamedTypeSymbol? IndexType { get; init; }
-
-        public required INamedTypeSymbol? MemoryExtensionsType { get; init; }
-
-        public required INamedTypeSymbol? StructLayoutAttributeType { get; init; }
-
-        public required INamedTypeSymbol? FieldOffsetAttributeType { get; init; }
-
-        public required INamedTypeSymbol? InlineArrayStructAttributeType { get; init; }
-
-        public required INamedTypeSymbol? MethodImplAttributeType { get; init; }
-
-        public required Dictionary<IMethodSymbol, string> RuntimeMethods { get; init; }
-
-        public required Dictionary<IMethodSymbol, CudaRefusedMethod> RefusedMethods { get; init; }
-
-        public required Dictionary<IFieldSymbol, string?> RuntimeFields { get; init; }
-
-        public required Dictionary<string, INamedTypeSymbol> PackageAttributes { get; init; }
-
-        public required IAssemblySymbol? MemoryAssembly { get; init; }
-
-        public required ImmutableArray<IAssemblySymbol> ExtraAssemblies { get; init; }
-
-        public required int ReferencedAssemblyCount { get; init; }
-
-        public required bool HasUnresolvedType { get; init; }
-
-        public required bool IsCacheable { get; init; }
-
-        public bool MatchesCompilation(CSharpCompilation compilation, IAssemblySymbol? memoryAssembly)
-        {
-            if (MemoryAssembly is not null &&
-                !SymbolEqualityComparer.Default.Equals(MemoryAssembly, memoryAssembly) &&
-                !ContainsReferencedAssembly(compilation, MemoryAssembly))
-            {
-                return false;
-            }
-            if (MemoryExtensionsType is null && memoryAssembly is not null)
-                return false;
-            foreach (var extraAssembly in ExtraAssemblies)
-            {
-                if (!ContainsReferencedAssembly(compilation, extraAssembly))
-                    return false;
-            }
-            return !HasUnresolvedType ||
-                compilation.SourceModule.ReferencedAssemblySymbols.Length == ReferencedAssemblyCount;
-        }
-    }
-
-    private sealed class SnapshotBuilder(
-        CSharpCompilation compilation,
-        IAssemblySymbol sourceAssembly,
+    private sealed class CoreContext(
         IAssemblySymbol? coreLib,
-        IAssemblySymbol? packageAssembly,
-        IAssemblySymbol? memoryAssembly,
-        bool sourceHasSystem)
+        bool sourceHasSystem,
+        CoreSymbolStore? sharedCore)
     {
-        private List<IAssemblySymbol>? extraAssemblies;
-        private bool usedMemoryAssembly;
-        private bool hasSourceSymbol;
-        private bool hasUnresolvedType;
+        public IAssemblySymbol? CoreLib { get; } = coreLib;
 
-        public Dictionary<IMethodSymbol, string> RuntimeMethods { get; } =
-            new(112, SymbolEqualityComparer.Default);
+        public bool SourceHasSystem { get; } = sourceHasSystem;
 
-        public Dictionary<IMethodSymbol, CudaRefusedMethod> RefusedMethods { get; } =
-            new(96, SymbolEqualityComparer.Default);
+        public CoreSymbolStore? SharedCore { get; } = sharedCore;
+    }
 
-        public Dictionary<IFieldSymbol, string?> RuntimeFields { get; } =
-            new(48, SymbolEqualityComparer.Default);
+    private sealed class PackageContext(
+        IAssemblySymbol? packageAssembly,
+        PackageSymbolStore? sharedPackage)
+    {
+        public IAssemblySymbol? PackageAssembly { get; } = packageAssembly;
 
-        public Dictionary<string, INamedTypeSymbol> PackageAttributes { get; } =
-            new(24, StringComparer.Ordinal);
+        public PackageSymbolStore? SharedPackage { get; } = sharedPackage;
+    }
 
-        public INamedTypeSymbol? ResolveCoreType(string metadataName) =>
-            ResolveCoreType(metadataName, fallbackAssembly: null);
+    private sealed class CoreSymbolStore(IAssemblySymbol? assembly)
+    {
+        private readonly object?[] types = new object?[CoreTypeSlotCount];
+        private readonly Dictionary<IMethodSymbol, string>?[] runtimeMethodBuckets =
+            new Dictionary<IMethodSymbol, string>?[RuntimeMethodBucketCount];
+        private readonly Dictionary<IMethodSymbol, CudaRefusedMethod>?[] refusedMethodBuckets =
+            new Dictionary<IMethodSymbol, CudaRefusedMethod>?[RefusedMethodBucketCount];
+        private readonly Dictionary<IFieldSymbol, string?>?[] runtimeFieldBuckets =
+            new Dictionary<IFieldSymbol, string?>?[RuntimeFieldBucketCount];
 
-        public INamedTypeSymbol? ResolveMemoryExtensionsType() =>
-            ResolveCoreType("System.MemoryExtensions", memoryAssembly);
-
-        public INamedTypeSymbol? ResolvePackageType(string metadataName)
+        public INamedTypeSymbol? GetType(CoreTypeSlot slot)
         {
-            var type = packageAssembly?.GetTypeByMetadataName(metadataName)
-                ?? compilation.GetTypeByMetadataName(metadataName);
-            RecordResolvedType(type);
-            return type;
+            var index = (int)slot;
+            var cached = Volatile.Read(ref types[index]);
+            if (cached is not null)
+                return ReferenceEquals(cached, MissingMarker) ? null : (INamedTypeSymbol)cached;
+
+            var resolved = assembly?.GetTypeByMetadataName(CoreTypeMetadataNames[index]);
+            return PublishType(index, resolved);
         }
 
-        public CatalogSnapshot Build(
-            INamedTypeSymbol? cudaType,
-            INamedTypeSymbol? spanType,
-            INamedTypeSymbol? readOnlySpanType,
-            INamedTypeSymbol? indexType,
-            INamedTypeSymbol? memoryExtensionsType,
-            INamedTypeSymbol? structLayoutAttributeType,
-            INamedTypeSymbol? fieldOffsetAttributeType,
-            INamedTypeSymbol? inlineArrayStructAttributeType,
-            INamedTypeSymbol? methodImplAttributeType)
+        public INamedTypeSymbol? GetType(CoreTypeSlot slot, CudaSymbolCatalog catalog, CoreContext context)
         {
-            return new CatalogSnapshot
-            {
-                CudaType = cudaType,
-                SpanType = spanType,
-                ReadOnlySpanType = readOnlySpanType,
-                IndexType = indexType,
-                MemoryExtensionsType = memoryExtensionsType,
-                StructLayoutAttributeType = structLayoutAttributeType,
-                FieldOffsetAttributeType = fieldOffsetAttributeType,
-                InlineArrayStructAttributeType = inlineArrayStructAttributeType,
-                MethodImplAttributeType = methodImplAttributeType,
-                RuntimeMethods = RuntimeMethods,
-                RefusedMethods = RefusedMethods,
-                RuntimeFields = RuntimeFields,
-                PackageAttributes = PackageAttributes,
-                MemoryAssembly = usedMemoryAssembly ? memoryAssembly : null,
-                ExtraAssemblies = extraAssemblies is null ? [] : [.. extraAssemblies],
-                ReferencedAssemblyCount = compilation.SourceModule.ReferencedAssemblySymbols.Length,
-                HasUnresolvedType = hasUnresolvedType,
-                IsCacheable = !hasSourceSymbol
-            };
+            var index = (int)slot;
+            var cached = Volatile.Read(ref types[index]);
+            if (cached is not null)
+                return ReferenceEquals(cached, MissingMarker) ? null : (INamedTypeSymbol)cached;
+
+            var resolved = catalog.ResolveLocalCoreType(slot, context);
+            return PublishType(index, resolved);
         }
 
-        private INamedTypeSymbol? ResolveCoreType(string metadataName, IAssemblySymbol? fallbackAssembly)
+        public Dictionary<IMethodSymbol, string>? GetRuntimeMethodBucket(RuntimeMethodBucket bucket)
         {
-            INamedTypeSymbol? type = null;
-            if (sourceHasSystem)
-                type = compilation.Assembly.GetTypeByMetadataName(metadataName);
-            type ??= coreLib?.GetTypeByMetadataName(metadataName);
-            type ??= fallbackAssembly?.GetTypeByMetadataName(metadataName);
-            type ??= compilation.GetTypeByMetadataName(metadataName);
-            RecordResolvedType(type);
-            return type;
-        }
+            var index = (int)bucket;
+            var existing = Volatile.Read(ref runtimeMethodBuckets[index]);
+            if (existing is not null)
+                return existing;
 
-        private void RecordResolvedType(INamedTypeSymbol? type)
-        {
+            var type = GetType(GetCoreSlotForRuntimeMethodBucket(bucket));
             if (type is null)
-            {
-                hasUnresolvedType = true;
-                return;
-            }
-            var assembly = type.ContainingAssembly;
-            if (assembly is null || SymbolEqualityComparer.Default.Equals(assembly, sourceAssembly))
-            {
-                hasSourceSymbol = true;
-                return;
-            }
-            if (SymbolEqualityComparer.Default.Equals(assembly, coreLib) ||
-                SymbolEqualityComparer.Default.Equals(assembly, packageAssembly))
-            {
-                return;
-            }
-            if (SymbolEqualityComparer.Default.Equals(assembly, memoryAssembly))
-            {
-                usedMemoryAssembly = true;
-                return;
-            }
-            extraAssemblies ??= [];
-            foreach (ref readonly var existing in CollectionsMarshal.AsSpan(extraAssemblies))
-            {
-                if (SymbolEqualityComparer.Default.Equals(existing, assembly))
-                    return;
-            }
-            extraAssemblies.Add(assembly);
+                return null;
+
+            var built = BuildRuntimeMethodBucket(type, bucket);
+            return Interlocked.CompareExchange(ref runtimeMethodBuckets[index], built, null) ?? built;
+        }
+
+        public Dictionary<IMethodSymbol, string>? GetRuntimeMethodBucket(
+            RuntimeMethodBucket bucket,
+            CudaSymbolCatalog catalog,
+            CoreContext context)
+        {
+            var index = (int)bucket;
+            var existing = Volatile.Read(ref runtimeMethodBuckets[index]);
+            if (existing is not null)
+                return existing;
+
+            var type = GetType(GetCoreSlotForRuntimeMethodBucket(bucket), catalog, context);
+            if (type is null)
+                return null;
+
+            var built = BuildRuntimeMethodBucket(type, bucket);
+            return Interlocked.CompareExchange(ref runtimeMethodBuckets[index], built, null) ?? built;
+        }
+
+        public Dictionary<IMethodSymbol, CudaRefusedMethod>? GetRefusedMethodBucket(RefusedMethodBucket bucket)
+        {
+            var index = (int)bucket;
+            var existing = Volatile.Read(ref refusedMethodBuckets[index]);
+            if (existing is not null)
+                return existing;
+
+            var type = GetType(GetCoreSlotForRefusedMethodBucket(bucket));
+            if (type is null)
+                return null;
+
+            var built = BuildRefusedMethodBucket(type, bucket);
+            return Interlocked.CompareExchange(ref refusedMethodBuckets[index], built, null) ?? built;
+        }
+
+        public Dictionary<IMethodSymbol, CudaRefusedMethod>? GetRefusedMethodBucket(
+            RefusedMethodBucket bucket,
+            CudaSymbolCatalog catalog,
+            CoreContext context)
+        {
+            var index = (int)bucket;
+            var existing = Volatile.Read(ref refusedMethodBuckets[index]);
+            if (existing is not null)
+                return existing;
+
+            var type = GetType(GetCoreSlotForRefusedMethodBucket(bucket), catalog, context);
+            if (type is null)
+                return null;
+
+            var built = BuildRefusedMethodBucket(type, bucket);
+            return Interlocked.CompareExchange(ref refusedMethodBuckets[index], built, null) ?? built;
+        }
+
+        public Dictionary<IFieldSymbol, string?>? GetRuntimeFieldBucket(RuntimeFieldBucket bucket)
+        {
+            var index = (int)bucket;
+            var existing = Volatile.Read(ref runtimeFieldBuckets[index]);
+            if (existing is not null)
+                return existing;
+
+            var type = GetType(GetCoreSlotForRuntimeFieldBucket(bucket));
+            if (type is null)
+                return null;
+
+            var built = BuildRuntimeFieldBucket(type, bucket);
+            return Interlocked.CompareExchange(ref runtimeFieldBuckets[index], built, null) ?? built;
+        }
+
+        public Dictionary<IFieldSymbol, string?>? GetRuntimeFieldBucket(
+            RuntimeFieldBucket bucket,
+            CudaSymbolCatalog catalog,
+            CoreContext context)
+        {
+            var index = (int)bucket;
+            var existing = Volatile.Read(ref runtimeFieldBuckets[index]);
+            if (existing is not null)
+                return existing;
+
+            var type = GetType(GetCoreSlotForRuntimeFieldBucket(bucket), catalog, context);
+            if (type is null)
+                return null;
+
+            var built = BuildRuntimeFieldBucket(type, bucket);
+            return Interlocked.CompareExchange(ref runtimeFieldBuckets[index], built, null) ?? built;
+        }
+
+        private INamedTypeSymbol? PublishType(int index, INamedTypeSymbol? resolved)
+        {
+            var published = Interlocked.CompareExchange(
+                ref types[index],
+                (object?)resolved ?? MissingMarker,
+                null);
+            if (published is not null)
+                return ReferenceEquals(published, MissingMarker) ? null : (INamedTypeSymbol)published;
+            return resolved;
         }
     }
 
-    private sealed class SymbolStringKeyComparer : IEqualityComparer<(ISymbol Symbol, string MetadataName)>
+    private sealed class PackageSymbolStore(IAssemblySymbol? assembly)
     {
-        public static readonly SymbolStringKeyComparer Instance = new();
+        private readonly object?[] types = new object?[PackageTypeSlotCount];
 
-        public bool Equals(
-            (ISymbol Symbol, string MetadataName) x,
-            (ISymbol Symbol, string MetadataName) y) =>
-            SymbolEqualityComparer.Default.Equals(x.Symbol, y.Symbol) &&
-            string.Equals(x.MetadataName, y.MetadataName, StringComparison.Ordinal);
+        public INamedTypeSymbol? GetType(PackageTypeSlot slot)
+        {
+            var index = (int)slot;
+            var cached = Volatile.Read(ref types[index]);
+            if (cached is not null)
+                return ReferenceEquals(cached, MissingMarker) ? null : (INamedTypeSymbol)cached;
 
-        public int GetHashCode((ISymbol Symbol, string MetadataName) obj) =>
-            HashCode.Combine(
-                SymbolEqualityComparer.Default.GetHashCode(obj.Symbol),
-                StringComparer.Ordinal.GetHashCode(obj.MetadataName));
+            var resolved = assembly?.GetTypeByMetadataName(PackageTypeMetadataNames[index]);
+            return PublishType(index, resolved);
+        }
+
+        public INamedTypeSymbol? GetType(PackageTypeSlot slot, CudaSymbolCatalog catalog, PackageContext context)
+        {
+            var index = (int)slot;
+            var cached = Volatile.Read(ref types[index]);
+            if (cached is not null)
+                return ReferenceEquals(cached, MissingMarker) ? null : (INamedTypeSymbol)cached;
+
+            var resolved = catalog.ResolveLocalPackageType(slot, context);
+            return PublishType(index, resolved);
+        }
+
+        private INamedTypeSymbol? PublishType(int index, INamedTypeSymbol? resolved)
+        {
+            var published = Interlocked.CompareExchange(
+                ref types[index],
+                (object?)resolved ?? MissingMarker,
+                null);
+            if (published is not null)
+                return ReferenceEquals(published, MissingMarker) ? null : (INamedTypeSymbol)published;
+            return resolved;
+        }
+    }
+
+    private abstract class LazyCatalogDictionary<TKey, TValue> : IDictionary
+        where TKey : notnull
+    {
+        protected abstract Dictionary<TKey, TValue> MaterializeAll();
+
+        object? IDictionary.this[object key]
+        {
+            get => ((IDictionary)MaterializeAll())[key];
+            set => throw new NotSupportedException();
+        }
+
+        bool IDictionary.IsFixedSize => true;
+
+        bool IDictionary.IsReadOnly => true;
+
+        ICollection IDictionary.Keys => ((IDictionary)MaterializeAll()).Keys;
+
+        ICollection IDictionary.Values => ((IDictionary)MaterializeAll()).Values;
+
+        int ICollection.Count => MaterializeAll().Count;
+
+        bool ICollection.IsSynchronized => false;
+
+        object ICollection.SyncRoot => ((ICollection)MaterializeAll()).SyncRoot;
+
+        void IDictionary.Add(object key, object? value) => throw new NotSupportedException();
+
+        void IDictionary.Clear() => throw new NotSupportedException();
+
+        bool IDictionary.Contains(object key) => ((IDictionary)MaterializeAll()).Contains(key);
+
+        void ICollection.CopyTo(Array array, int index) => ((ICollection)MaterializeAll()).CopyTo(array, index);
+
+        IDictionaryEnumerator IDictionary.GetEnumerator() => ((IDictionary)MaterializeAll()).GetEnumerator();
+
+        void IDictionary.Remove(object key) => throw new NotSupportedException();
+
+        IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable)MaterializeAll()).GetEnumerator();
+    }
+
+    private sealed class RuntimeMethodDictionary(CudaSymbolCatalog owner)
+        : LazyCatalogDictionary<IMethodSymbol, string>
+    {
+        public bool TryGetValue(IMethodSymbol method, out string name)
+        {
+            if (method.IsStatic &&
+                method.Arity == 0 &&
+                method.ContainingType is { Arity: 0 } containingType &&
+                GetRuntimeMethodBucketId(containingType.Name) is { } bucketId)
+            {
+                var bucket = owner.GetRuntimeMethodBucket(bucketId);
+                if (bucket is not null && bucket.TryGetValue(method.OriginalDefinition, out var mapped))
+                {
+                    name = mapped;
+                    return true;
+                }
+            }
+            name = null!;
+            return false;
+        }
+
+        protected override Dictionary<IMethodSymbol, string> MaterializeAll() =>
+            owner.MaterializeAllRuntimeMethods();
+    }
+
+    private sealed class RefusedMethodDictionary(CudaSymbolCatalog owner)
+        : LazyCatalogDictionary<IMethodSymbol, CudaRefusedMethod>
+    {
+        public bool TryGetValue(IMethodSymbol method, out CudaRefusedMethod refused)
+        {
+            if (method.IsStatic &&
+                method.Arity == 0 &&
+                method.Parameters.Length is 1 or 2 &&
+                method.ContainingType is { Arity: 0 } containingType &&
+                IsRefusedMathMethodName(method.Name) &&
+                GetRefusedMethodBucketId(containingType.Name) is { } bucketId)
+            {
+                var bucket = owner.GetRefusedMethodBucket(bucketId);
+                if (bucket is not null && bucket.TryGetValue(method.OriginalDefinition, out var found))
+                {
+                    refused = found;
+                    return true;
+                }
+            }
+            refused = null!;
+            return false;
+        }
+
+        protected override Dictionary<IMethodSymbol, CudaRefusedMethod> MaterializeAll() =>
+            owner.MaterializeAllRefusedMethods();
+    }
+
+    private sealed class RuntimeFieldDictionary(CudaSymbolCatalog owner)
+        : LazyCatalogDictionary<IFieldSymbol, string?>
+    {
+        public bool TryGetValue(IFieldSymbol field, out string? code)
+        {
+            if (field.IsStatic &&
+                field.HasConstantValue &&
+                field.ContainingType is { Arity: 0 } containingType &&
+                IsRuntimeFieldName(field.Name) &&
+                GetRuntimeFieldBucketId(containingType.Name) is { } bucketId)
+            {
+                var bucket = owner.GetRuntimeFieldBucket(bucketId);
+                if (bucket is not null && bucket.TryGetValue(field.OriginalDefinition, out code))
+                    return true;
+            }
+            code = null;
+            return false;
+        }
+
+        protected override Dictionary<IFieldSymbol, string?> MaterializeAll() =>
+            owner.MaterializeAllRuntimeFields();
     }
 }
