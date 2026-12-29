@@ -1621,27 +1621,21 @@ internal sealed partial class CudaEmissionPlan
         List<CudaConstantArrayPlan> constants)
     {
         Exception? phase1Exception = null;
-        Parallel.Invoke(
-            ParallelConfig.Default,
-            chunkedDiagnostics.RunDeclarationDiagnostics,
-            () =>
-            {
-                try
-                {
-                    RegisterDeclarationsWithoutNestedParallel(structures, functions, constants);
-                }
-#pragma warning disable CA1031 // Speculative planning runs concurrently with Roslyn diagnostics; errors are discarded when compiler errors exist and rethrown otherwise.
-                catch (Exception ex)
-                {
-                    phase1Exception = ex;
-                }
+        try
+        {
+            RegisterDeclarationsWithoutNestedParallel(structures, functions, constants);
+        }
+#pragma warning disable CA1031 // Speculative planning runs before Roslyn diagnostics finish; errors are discarded when compiler errors exist and rethrown otherwise.
+        catch (Exception ex)
+        {
+            phase1Exception = ex;
+        }
 #pragma warning restore CA1031
-            });
 
         var capturedException = RunFlatChunkedPreWarm(
             chunkedDiagnostics,
             functions,
-            Volatile.Read(ref phase1Exception));
+            phase1Exception);
 
         _ = chunkedDiagnostics.Complete(out var hasCompilerErrors, out _);
         if (hasCompilerErrors)
@@ -1695,12 +1689,8 @@ internal sealed partial class CudaEmissionPlan
         var warmable = phase1Exception is null ? CollectWarmableFunctions(functions) : null;
         var diagCount = chunkedDiagnostics.ChunkCount;
         var warmableCount = warmable?.Count ?? 0;
-        var totalItems = diagCount + warmableCount;
-        if (totalItems == 0)
-            return phase1Exception;
-
+        var totalItems = 1 + diagCount + warmableCount;
         var speculativeException = phase1Exception;
-        var workerCount = Math.Min(Environment.ProcessorCount, totalItems);
         var nextItem = -1;
         var ignoreAccessibility = compilationAnalysis is null;
         var singleUnitTree = Units.Length == 1 && ReferenceEquals(Units[0].Model.Compilation, compilation)
@@ -1710,31 +1700,32 @@ internal sealed partial class CudaEmissionPlan
 
         _ = Parallel.For<ThreadSemanticModels>(
             0,
-            workerCount,
+            totalItems,
             ParallelConfig.Default,
             static () => default,
             (_, _, threadModels) =>
             {
-                while (true)
+                var itemIndex = Interlocked.Increment(ref nextItem);
+                if (itemIndex == 0)
                 {
-                    var itemIndex = Interlocked.Increment(ref nextItem);
-                    if (itemIndex >= totalItems)
-                        break;
-
-                    if (itemIndex < diagCount)
-                    {
-                        chunkedDiagnostics.RunChunk(itemIndex);
-                        continue;
-                    }
-
-                    WarmFunctionInFlatPreWarm(
-                        warmable![itemIndex - diagCount],
-                        ignoreAccessibility,
-                        singleUnitTree,
-                        ref reusableSingleUnitModel,
-                        ref threadModels,
-                        ref speculativeException);
+                    chunkedDiagnostics.RunDeclarationDiagnostics();
+                    return threadModels;
                 }
+
+                var chunkIndex = itemIndex - 1;
+                if (chunkIndex < diagCount)
+                {
+                    chunkedDiagnostics.RunChunk(chunkIndex);
+                    return threadModels;
+                }
+
+                WarmFunctionInFlatPreWarm(
+                    warmable![chunkIndex - diagCount],
+                    ignoreAccessibility,
+                    singleUnitTree,
+                    ref reusableSingleUnitModel,
+                    ref threadModels,
+                    ref speculativeException);
                 return threadModels;
             },
             static _ => { });
@@ -2325,7 +2316,6 @@ internal sealed partial class CudaEmissionPlan
     {
         var functionCount = lowerable.Count;
         var totalItems = functionCount + 1;
-        var workerCount = Math.Min(Environment.ProcessorCount, totalItems);
         var nextItem = -1;
         var bodies = new CudaFunctionBodyIr?[functionCount];
         var perFunctionDiagnostics = new ImmutableArray<Diagnostic>.Builder?[functionCount];
@@ -2334,32 +2324,25 @@ internal sealed partial class CudaEmissionPlan
 
         _ = Parallel.For<ImmutableArray<Diagnostic>.Builder?>(
             0,
-            workerCount,
+            totalItems,
             ParallelConfig.Default,
             static () => null,
             (_, _, localDiagnostics) =>
             {
-                while (true)
+                var itemIndex = Interlocked.Increment(ref nextItem);
+                if (itemIndex == 0)
                 {
-                    var itemIndex = Interlocked.Increment(ref nextItem);
-                    if (itemIndex >= totalItems)
-                        break;
-
-                    if (itemIndex == 0)
-                    {
-                        concurrentAnalysis = RunAddressAnalysis(concurrentAddresses);
-                        continue;
-                    }
-
-                    localDiagnostics = LowerFunctionIntoSlot(
-                        lowerable,
-                        itemIndex - 1,
-                        bodies,
-                        perFunctionDiagnostics,
-                        perFunctionTypeKeys,
-                        localDiagnostics);
+                    concurrentAnalysis = RunAddressAnalysis(concurrentAddresses);
+                    return localDiagnostics;
                 }
-                return localDiagnostics;
+
+                return LowerFunctionIntoSlot(
+                    lowerable,
+                    itemIndex - 1,
+                    bodies,
+                    perFunctionDiagnostics,
+                    perFunctionTypeKeys,
+                    localDiagnostics);
             },
             static _ => { });
 
