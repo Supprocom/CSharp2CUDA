@@ -10,12 +10,12 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-public sealed class CudaMbsTransplantTests : IDisposable
+public sealed class CudaDiskCacheAndSingleFlightTests : IDisposable
 {
     private const string MultiKernelSource = """
         using Supprocom.CSharp2CUDA;
 
-        namespace MbsWorkload;
+        namespace DiskCacheWorkload;
 
         public struct SamplePoint
         {
@@ -62,7 +62,7 @@ public sealed class CudaMbsTransplantTests : IDisposable
     private const string WarningKernelSource = """
         using Supprocom.CSharp2CUDA;
 
-        namespace MbsWarn;
+        namespace DiskCacheWarn;
 
         public static unsafe class RaceKernel
         {
@@ -79,7 +79,7 @@ public sealed class CudaMbsTransplantTests : IDisposable
 
     private readonly string tempDirectory = Path.Combine(
         Path.GetTempPath(),
-        string.Concat("c2c-mbs-transplant-", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)));
+        string.Concat("c2c-disk-cache-", Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)));
 
     public void Dispose()
     {
