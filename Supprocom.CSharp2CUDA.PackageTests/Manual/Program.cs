@@ -103,7 +103,10 @@ var boundaryInput = File.ReadAllText(boundaryPath);
 var boundaryInputSha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(boundaryPath)));
 var boundary = CudaTranspiler.TranspileFiles(
     [boundaryPath],
-    options: new CudaTranspilationOptions { TranspileAttributedClassesOnly = true });
+    compilationOptions: new CudaFileCompilationOptions
+    {
+        MetadataReferencePaths = [typeof(Supprocom.CSharp2CUDA.Functions.CudaCalls).Assembly.Location]
+    });
 Require(boundary.Succeeded, FormatDiagnostics(boundary.Diagnostics));
 
 string[] requiredBoundarySource =
@@ -128,7 +131,7 @@ string[] requiredBoundarySource =
     "csharp2cuda_pointer_add(mapped, 8ull)",
     "csharp2cuda_pointer_add(mapped, 4)",
     "= (int)(1)",
-    "__nanosleep(128u);",
+    "__nanosleep(((unsigned int)(128u)));",
     "__threadfence_system();",
     "extern \"C\" __global__ void external_dispatch_boundary("
 ];
