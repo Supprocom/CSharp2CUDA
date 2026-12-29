@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using Supprocom.CSharp2CUDA.Compilation;
 
 namespace Supprocom.CSharp2CUDA;
 
@@ -14,7 +15,6 @@ public static class CudaTranspiler
     private const int MaxCachedSyntaxTrees = 512;
     private const int MaxCachedBaseCompilations = 16;
     private const int ParallelParseThreshold = 4;
-    private const int ParallelDiagnosticsThreshold = 4;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
@@ -171,7 +171,7 @@ public static class CudaTranspiler
         var result = TranspileUncached(
             minimalCompilation,
             options,
-            precomputedCompilerDiagnostics: null,
+            precomputedAnalysis: null,
             out var hasMissingReferenceError);
         if (hasMissingReferenceError)
         {
@@ -182,7 +182,7 @@ public static class CudaTranspiler
             result = TranspileUncached(
                 fullCompilation,
                 options,
-                precomputedCompilerDiagnostics: null,
+                precomputedAnalysis: null,
                 out _);
         }
         return (result, trees);
@@ -311,13 +311,13 @@ public static class CudaTranspiler
         options ??= new CudaTranspilationOptions();
         ValidateOptions(options);
 
-        ImmutableArray<Diagnostic>? compilerDiagnostics = null;
+        CudaCompilationAnalysis? precomputedAnalysis = null;
         if (compilation.Options.SyntaxTreeOptionsProvider is not null)
         {
-            var visibleDiagnostics = GetAllVisibleCompilerDiagnostics(compilation);
-            if (!visibleDiagnostics.IsEmpty)
-                return TranspileUncached(compilation, options, visibleDiagnostics);
-            compilerDiagnostics = visibleDiagnostics;
+            var analysis = CudaCompilationAnalysis.Analyze(compilation);
+            if (!analysis.VisibleCompilerDiagnostics.IsEmpty)
+                return TranspileUncached(compilation, options, analysis);
+            precomputedAnalysis = analysis;
         }
 
         var cache = options.Cache ?? CudaTranspilationCache.Default;
@@ -328,105 +328,13 @@ public static class CudaTranspiler
             var result = cache.GetOrCompute(
                 cacheKey,
                 () => compilation.SyntaxTrees,
-                () => (TranspileUncached(compilation, options, compilerDiagnostics), compilation.SyntaxTrees),
+                () => (TranspileUncached(compilation, options, precomputedAnalysis), compilation.SyntaxTrees),
                 out var diskError);
             if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
                 return AppendCacheWarning(result, diskDirectory, diskError);
             return result;
         }
-        return TranspileUncached(compilation, options, compilerDiagnostics);
-    }
-
-    private static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(
-        CSharpCompilation compilation,
-        Dictionary<SyntaxTree, SemanticModel> semanticModels)
-    {
-        if (compilation.Options.SyntaxTreeOptionsProvider is not null ||
-            compilation.Options.OutputKind is not OutputKind.DynamicallyLinkedLibrary and not OutputKind.NetModule)
-        {
-            return GetAllVisibleCompilerDiagnostics(compilation);
-        }
-
-        ImmutableArray<Diagnostic>.Builder? builder = null;
-        if (AppendVisibleDiagnostics(compilation.GetParseDiagnostics(), ref builder))
-            return builder is null ? [] : builder.ToImmutable();
-        if (AppendVisibleDiagnostics(compilation.GetDeclarationDiagnostics(), ref builder))
-            return builder is null ? [] : builder.ToImmutable();
-
-        AppendMethodBodyDiagnostics(compilation, semanticModels, ref builder);
-        return builder is null ? [] : builder.ToImmutable();
-    }
-
-    private static void AppendMethodBodyDiagnostics(
-        CSharpCompilation compilation,
-        Dictionary<SyntaxTree, SemanticModel> semanticModels,
-        ref ImmutableArray<Diagnostic>.Builder? builder)
-    {
-        var syntaxTrees = compilation.SyntaxTrees;
-        if (syntaxTrees.Length < ParallelDiagnosticsThreshold)
-        {
-            foreach (var tree in syntaxTrees)
-            {
-                var model = GetSemanticModel(compilation, semanticModels, tree);
-                _ = AppendVisibleDiagnostics(model.GetMethodBodyDiagnostics(), ref builder);
-            }
-            return;
-        }
-
-        var models = new SemanticModel[syntaxTrees.Length];
-        for (var i = 0; i < syntaxTrees.Length; i++)
-            models[i] = GetSemanticModel(compilation, semanticModels, syntaxTrees[i]);
-
-        var perTreeDiagnostics = new ImmutableArray<Diagnostic>[syntaxTrees.Length];
-        _ = Parallel.For(0, syntaxTrees.Length, index =>
-            perTreeDiagnostics[index] = models[index].GetMethodBodyDiagnostics());
-
-        foreach (var treeDiagnostics in perTreeDiagnostics)
-            _ = AppendVisibleDiagnostics(treeDiagnostics, ref builder);
-    }
-
-    private static bool AppendVisibleDiagnostics(
-        ImmutableArray<Diagnostic> source,
-        ref ImmutableArray<Diagnostic>.Builder? destination)
-    {
-        var hasError = false;
-        foreach (var diagnostic in source)
-        {
-            if (diagnostic.Severity == DiagnosticSeverity.Hidden)
-                continue;
-            destination ??= ImmutableArray.CreateBuilder<Diagnostic>();
-            destination.Add(diagnostic);
-            if (diagnostic.Severity == DiagnosticSeverity.Error)
-                hasError = true;
-        }
-        return hasError;
-    }
-
-    private static ImmutableArray<Diagnostic> GetAllVisibleCompilerDiagnostics(CSharpCompilation compilation)
-    {
-        var all = compilation.GetDiagnostics();
-        if (all.IsEmpty)
-            return all;
-        var builder = ImmutableArray.CreateBuilder<Diagnostic>(all.Length);
-        foreach (var diagnostic in all)
-        {
-            if (diagnostic.Severity != DiagnosticSeverity.Hidden)
-                builder.Add(diagnostic);
-        }
-        return builder.Count == all.Length ? all : builder.ToImmutable();
-    }
-
-    private static SemanticModel GetSemanticModel(
-        CSharpCompilation compilation,
-        Dictionary<SyntaxTree, SemanticModel> semanticModels,
-        SyntaxTree tree)
-    {
-        if (!semanticModels.TryGetValue(tree, out var model))
-        {
-            model = compilation.GetSemanticModel(tree);
-            semanticModels[tree] = model;
-        }
-        return model;
+        return TranspileUncached(compilation, options, precomputedAnalysis);
     }
 
     private static CudaTranspilationResult AppendCacheWarning(
@@ -445,32 +353,34 @@ public static class CudaTranspiler
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics = null) =>
+        CudaCompilationAnalysis? precomputedAnalysis = null) =>
         TranspileUncached(
             compilation,
             options,
-            precomputedCompilerDiagnostics,
+            precomputedAnalysis,
             out _);
 
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>? precomputedCompilerDiagnostics,
+        CudaCompilationAnalysis? precomputedAnalysis,
         out bool hasMissingReferenceError)
     {
         hasMissingReferenceError = false;
 
-        var semanticModels = new Dictionary<SyntaxTree, SemanticModel>(compilation.SyntaxTrees.Length);
-        var diagnostics = (precomputedCompilerDiagnostics ??
-            GetVisibleCompilerDiagnostics(compilation, semanticModels)).ToBuilder();
+        var analysis = precomputedAnalysis ?? CudaCompilationAnalysis.Analyze(compilation);
+        var diagnostics = analysis.VisibleCompilerDiagnostics.ToBuilder();
         if (compilation.Options.CheckOverflow)
         {
             diagnostics.Add(Diagnostic.Create(
                 CudaDiagnostics.CheckedOverflowCompilation,
                 Location.None));
         }
-        if (HasCompilerErrors(diagnostics, out hasMissingReferenceError))
+        if (analysis.HasCompilerErrors || compilation.Options.CheckOverflow)
+        {
+            hasMissingReferenceError = analysis.HasMissingReferenceError;
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
+        }
 
         var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
         var markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
@@ -478,38 +388,18 @@ public static class CudaTranspiler
             attribute,
             validateInvalidTargets: true,
             diagnostics);
-        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, semanticModels, diagnostics) is { } markedResult)
+        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
             return markedResult;
         var selection = FindTranslationUnits(
             compilation,
             attribute,
             options.TranspileAttributedClassesOnly,
-            semanticModels,
+            analysis,
             diagnostics);
         if (selection.Units.Count == 0)
             return EmptyUnitsResult(options, diagnostics);
-        return EmitClassUnits(compilation, selection, options, diagnostics);
+        return EmitClassUnits(compilation, selection, options, diagnostics, analysis);
     }
-
-    private static bool HasCompilerErrors(
-        ImmutableArray<Diagnostic>.Builder diagnostics,
-        out bool hasMissingReferenceError)
-    {
-        var hasError = false;
-        hasMissingReferenceError = false;
-        foreach (var diagnostic in diagnostics)
-        {
-            if (diagnostic.Severity != DiagnosticSeverity.Error)
-                continue;
-            hasError = true;
-            if (IsMissingReferenceDiagnostic(diagnostic.Id))
-                hasMissingReferenceError = true;
-        }
-        return hasError;
-    }
-
-    private static bool IsMissingReferenceDiagnostic(string diagnosticId) =>
-        diagnosticId is "CS0012" or "CS0103" or "CS0234" or "CS0246" or "CS0518" or "CS0656" or "CS1061" or "CS1069" or "CS1705";
 
     private static CudaTranspilationResult EmptyUnitsResult(
         CudaTranspilationOptions options,
@@ -527,9 +417,16 @@ public static class CudaTranspiler
         CSharpCompilation compilation,
         TranslationUnitSelection selection,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>.Builder diagnostics)
+        ImmutableArray<Diagnostic>.Builder diagnostics,
+        CudaCompilationAnalysis analysis)
     {
-        var plan = CudaEmissionPlan.Create(compilation, selection.Units, selection.Structures, options, diagnostics);
+        var plan = CudaEmissionPlan.Create(
+            compilation,
+            selection.Units,
+            selection.Structures,
+            options,
+            diagnostics,
+            compilationAnalysis: analysis);
         if (diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
 
@@ -551,12 +448,12 @@ public static class CudaTranspiler
         List<MethodDeclarationSyntax> markedMethods,
         INamedTypeSymbol? attribute,
         CudaTranspilationOptions options,
-        Dictionary<SyntaxTree, SemanticModel> semanticModels,
+        CudaCompilationAnalysis analysis,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         if (markedMethods.Count == 0)
             return null;
-        if (HasAttributedClass(compilation, attribute, semanticModels))
+        if (HasAttributedClass(compilation, attribute, analysis))
         {
             foreach (ref readonly var markedMethod in CollectionsMarshal.AsSpan(markedMethods))
             {
@@ -573,13 +470,14 @@ public static class CudaTranspiler
             compilation,
             markedMethods,
             options,
-            diagnostics);
+            diagnostics,
+            compilationAnalysis: analysis);
     }
 
     private static bool HasAttributedClass(
         CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
-        Dictionary<SyntaxTree, SemanticModel> semanticModels)
+        CudaCompilationAnalysis analysis)
     {
         if (attribute is null)
             return false;
@@ -590,7 +488,7 @@ public static class CudaTranspiler
             {
                 if (node is not ClassDeclarationSyntax candidate || candidate.AttributeLists.Count == 0)
                     continue;
-                model ??= GetSemanticModel(compilation, semanticModels, tree);
+                model ??= analysis.GetSemanticModel(tree);
                 if (model.GetDeclaredSymbol(candidate) is ISymbol symbol &&
                     GetMarker(symbol, attribute) is not null)
                 {
@@ -685,7 +583,7 @@ public static class CudaTranspiler
         CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
         bool attributedClassesOnly,
-        Dictionary<SyntaxTree, SemanticModel> semanticModels,
+        CudaCompilationAnalysis analysis,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         var units = new List<ClassDeclarationSyntax>();
@@ -695,7 +593,7 @@ public static class CudaTranspiler
         foreach (var tree in compilation.SyntaxTrees)
         {
             var root = tree.GetRoot();
-            var model = GetSemanticModel(compilation, semanticModels, tree);
+            var model = analysis.GetSemanticModel(tree);
             if (attributedClassesOnly)
                 ValidateNestedTranslationUnitMarkers(root, model, attribute, diagnostics);
 
