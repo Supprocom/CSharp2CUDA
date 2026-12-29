@@ -725,7 +725,7 @@ internal sealed partial class CudaOperationLowerer
     {
         if (initializerSyntax is not null)
         {
-            var stateOperation = initializerOperation ?? semanticModel.GetOperation(initializerSyntax);
+            var stateOperation = initializerOperation ?? GetOperation(initializerSyntax);
             while (stateOperation is IParenthesizedOperation parenthesizedStateOp)
                 stateOperation = parenthesizedStateOp.Operand;
             if (stateOperation is IObjectCreationOperation stateCreation)
@@ -752,7 +752,7 @@ internal sealed partial class CudaOperationLowerer
     {
         if (initializerSyntax is not null)
         {
-            var operation = initializerOperation ?? semanticModel.GetOperation(initializerSyntax);
+            var operation = initializerOperation ?? GetOperation(initializerSyntax);
             while (operation is IParenthesizedOperation parenthesizedOp)
                 operation = parenthesizedOp.Operand;
             if (operation is IObjectCreationOperation creation &&
@@ -801,7 +801,7 @@ internal sealed partial class CudaOperationLowerer
     {
         if (initializerSyntax is not null)
         {
-            var operation = initializerOperation ?? semanticModel.GetOperation(initializerSyntax);
+            var operation = initializerOperation ?? GetOperation(initializerSyntax);
             while (operation is IParenthesizedOperation parenthesized)
                 operation = parenthesized.Operand;
             if (operation is IObjectCreationOperation creation &&

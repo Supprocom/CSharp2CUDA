@@ -8,6 +8,7 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal sealed partial class CudaOperationLowerer
 {
+    private static readonly List<string> EmptyArguments = [];
     private readonly List<CudaStatementIr> functionsSharedDeclarations = [];
     private readonly Dictionary<string, (string TypeName, int Length)> functionsSharedNames =
         new(StringComparer.Ordinal);
@@ -70,7 +71,7 @@ internal sealed partial class CudaOperationLowerer
         List<string> arguments) => ftzPlan.Strategy switch
         {
             CudaFloatFtzStrategy.HelperCall =>
-                $"{ftzPlan.TargetName}({string.Join(", ", arguments)})",
+                $"{ftzPlan.TargetName}({JoinArguments(arguments)})",
             CudaFloatFtzStrategy.WrapAllFloatInOut =>
                 $"{CudaFloatFtzMetadata.FlushHelperName}({ftzPlan.TargetName}({FormatWrappedFloatFtzArguments(arguments, targetMethod, wrapFloatOnly: false)}))",
             CudaFloatFtzStrategy.WrapFloatArgsOnly =>
@@ -79,6 +80,15 @@ internal sealed partial class CudaOperationLowerer
                 $"{ftzPlan.TargetName}({FormatWrappedFloatFtzArguments(arguments, targetMethod, wrapFloatOnly: false)})",
             _ => null
         };
+
+    private static string JoinArguments(List<string> arguments) => arguments.Count switch
+    {
+        0 => string.Empty,
+        1 => arguments[0],
+        2 => $"{arguments[0]}, {arguments[1]}",
+        3 => $"{arguments[0]}, {arguments[1]}, {arguments[2]}",
+        _ => string.Join(", ", arguments)
+    };
 
     private string FormatWrappedFloatFtzArguments(
         List<string> arguments,
@@ -126,18 +136,16 @@ internal sealed partial class CudaOperationLowerer
             call.Name.StartsWith("cuda::tiles::", StringComparison.Ordinal) ||
             CudaFunctionsMetadata.HasTemplateArgumentParameters(targetMethod))
         {
-            var collectedOrdinals = new HashSet<int>();
-            templateSuffix = BuildFunctionsTemplateSuffix(invocation, targetMethod, call.Name, location, collectedOrdinals);
-            if (collectedOrdinals.Count > 0)
-                templateParamOrdinals = collectedOrdinals;
+            templateSuffix = BuildFunctionsTemplateSuffix(invocation, targetMethod, call.Name, location, ref templateParamOrdinals);
         }
         var (argList, spanViewCode, spanViewMutability) = LowerFunctionsCallArguments(invocation, targetMethod, call.Name, templateParamOrdinals, prefix, location);
         var callee = receiver is null
             ? FormatFunctionsStaticCallee(targetMethod, call.Name)
             : $"{receiver}.{call.Name}";
+        var argsCode = JoinArguments(argList);
         var callCode = call.Name is "cuda::tiles::extents" or "cuda::tiles::tensor_span" or "cuda::tiles::partition_view"
-            ? $"{callee}{{{string.Join(", ", argList)}}}"
-            : $"{callee}{templateSuffix}({string.Join(", ", argList)})";
+            ? $"{callee}{{{argsCode}}}"
+            : $"{callee}{templateSuffix}({argsCode})";
         var resultType = ResolveType(invocation.Type);
         RecordFunctionsTypeHeaders(resultType);
         return FinalizeFunctionsCallResult(
@@ -164,9 +172,13 @@ internal sealed partial class CudaOperationLowerer
         ImmutableArray<CudaStatementIr>.Builder prefix,
         Location location)
     {
-        var arguments = new string?[targetMethod.Parameters.Length];
-        var slots = new List<(OperandSlot Slot, int Index)>();
-        var slotOperands = new List<OperandSlot>();
+        var paramCount = targetMethod.Parameters.Length;
+        if (paramCount == 0 && invocation.Arguments.IsEmpty)
+            return (EmptyArguments, null, CudaViewMutability.None);
+        var arguments = new string?[paramCount];
+        var slots = new List<(OperandSlot Slot, int Index)>(paramCount);
+        var slotOperands = new List<OperandSlot>(paramCount);
+        var hasCallerInfo = CudaFunctionsMetadata.HasCallerInfoParameters(targetMethod);
         List<string>? paramsExpanded = null;
         string? spanViewCode = null;
         var spanViewMutability = CudaViewMutability.None;
@@ -179,7 +191,7 @@ internal sealed partial class CudaOperationLowerer
             }
             var parameter = targetMethod.Parameters[argument.Parameter.Ordinal];
             if ((templateParamOrdinals is not null && templateParamOrdinals.Contains(parameter.Ordinal)) ||
-                CudaFunctionsMetadata.IsCallerInfoParameter(parameter))
+                (hasCallerInfo && CudaFunctionsMetadata.IsCallerInfoParameter(parameter)))
                 continue;
             if (argument.ArgumentKind is ArgumentKind.ParamArray or ArgumentKind.ParamCollection || parameter.IsParams)
             {
@@ -200,7 +212,7 @@ internal sealed partial class CudaOperationLowerer
         }
         foreach (var (slot, index) in slots)
             arguments[index] = slot.Code;
-        var result = AssembleFunctionsCallArguments(targetMethod, arguments, paramsExpanded, templateParamOrdinals, location);
+        var result = AssembleFunctionsCallArguments(targetMethod, arguments, paramsExpanded, templateParamOrdinals, hasCallerInfo, location);
         return (result, spanViewCode, spanViewMutability);
     }
 
@@ -209,6 +221,7 @@ internal sealed partial class CudaOperationLowerer
         string?[] arguments,
         List<string>? paramsExpanded,
         HashSet<int>? templateParamOrdinals,
+        bool hasCallerInfo,
         Location location)
     {
         var result = new List<string>(arguments.Length + (paramsExpanded?.Count ?? 0));
@@ -217,7 +230,7 @@ internal sealed partial class CudaOperationLowerer
             if (templateParamOrdinals is not null && templateParamOrdinals.Contains(index))
                 continue;
             var parameter = targetMethod.Parameters[index];
-            if (CudaFunctionsMetadata.IsCallerInfoParameter(parameter))
+            if (hasCallerInfo && CudaFunctionsMetadata.IsCallerInfoParameter(parameter))
                 continue;
             if (parameter.IsParams && paramsExpanded is not null)
             {

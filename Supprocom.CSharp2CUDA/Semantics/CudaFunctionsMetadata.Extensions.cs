@@ -178,23 +178,38 @@ internal static partial class CudaFunctionsMetadata
         TryGetCudaNameCore(named, out var name) &&
         name is "cuda::aligned_size_t" or "cuda::binary_semaphore" or "cuda::counting_semaphore";
 
-    public static bool HasTemplateArgumentParameters(IMethodSymbol? method)
+    public static bool HasTemplateArgumentParameters(IMethodSymbol? method) =>
+        method is not null &&
+        !method.Parameters.IsEmpty &&
+        (GetMethodParameterFlags(method) & MethodParamFlagHasTemplateArg) != 0;
+
+    public static bool HasCallerInfoParameters(IMethodSymbol? method) =>
+        method is not null &&
+        !method.Parameters.IsEmpty &&
+        (GetMethodParameterFlags(method) & MethodParamFlagHasCallerInfo) != 0;
+
+    private static byte GetMethodParameterFlags(IMethodSymbol method)
     {
-        if (method is null || method.Parameters.IsEmpty)
-            return false;
-        return ReferenceEquals(
-            HasTemplateArgumentParametersCache.GetValue(method, ComputeHasTemplateArgumentParameters),
-            BoxedTrue);
+        var definition = method.OriginalDefinition;
+        return TryGetAssemblyCache(definition, out var cache)
+            ? cache.MethodParameterFlags.GetOrAdd(definition, ComputeMethodParameterFlags)
+            : ComputeMethodParameterFlags(definition);
     }
 
-    private static object ComputeHasTemplateArgumentParameters(IMethodSymbol method)
+    private static byte ComputeMethodParameterFlags(IMethodSymbol method)
     {
+        byte result = 0;
         foreach (var parameter in method.Parameters)
         {
-            if (IsTemplateArgumentParameter(parameter))
-                return BoxedTrue;
+            var flags = GetParameterFlags(parameter);
+            if (flags.IsTemplateArgument)
+                result |= MethodParamFlagHasTemplateArg;
+            if (flags.IsCallerInfo)
+                result |= MethodParamFlagHasCallerInfo;
+            if (result == (MethodParamFlagHasTemplateArg | MethodParamFlagHasCallerInfo))
+                break;
         }
-        return BoxedFalse;
+        return result;
     }
 
     private static bool IsAttributeClass(INamedTypeSymbol type)
@@ -252,10 +267,18 @@ internal static partial class CudaFunctionsMetadata
         (parameter.Ordinal == 1 || string.Equals(parameter.Name, "v", StringComparison.Ordinal));
 
     public static bool IsCallerInfoParameter(IParameterSymbol parameter) =>
-        ParameterFlagsCache.GetValue(parameter, ComputeParameterFlags).IsCallerInfo;
+        GetParameterFlags(parameter).IsCallerInfo;
 
     public static bool IsTemplateArgumentParameter(IParameterSymbol parameter) =>
-        ParameterFlagsCache.GetValue(parameter, ComputeParameterFlags).IsTemplateArgument;
+        GetParameterFlags(parameter).IsTemplateArgument;
+
+    private static ParameterFlags GetParameterFlags(IParameterSymbol parameter)
+    {
+        var definition = parameter.OriginalDefinition;
+        return TryGetAssemblyCache(definition, out var cache)
+            ? cache.ParameterFlags.GetOrAdd(definition, ComputeParameterFlags)
+            : ComputeParameterFlags(definition);
+    }
 
     private static ParameterFlags ComputeParameterFlags(IParameterSymbol parameter)
     {
@@ -301,9 +324,38 @@ internal static partial class CudaFunctionsMetadata
 
     public static bool IsGenericTypeArgMentioned(ITypeParameterSymbol typeParameter, IMethodSymbol method)
     {
+        if (method.ReducedFrom is null &&
+            typeParameter.Ordinal < 64 &&
+            SymbolEqualityComparer.Default.Equals(typeParameter.DeclaringMethod, method))
+        {
+            var cached = GetCachedSymbolInfo(method);
+            if (Volatile.Read(ref cached.GenericTypeArgMentionedState) == 0)
+            {
+                cached.GenericTypeArgMentionedMask = ComputeGenericTypeArgMentionedMask(method);
+                Volatile.Write(ref cached.GenericTypeArgMentionedState, 1);
+            }
+            return (cached.GenericTypeArgMentionedMask & (1UL << typeParameter.Ordinal)) != 0;
+        }
+        return ComputeIsGenericTypeArgMentioned(typeParameter, method);
+    }
+
+    private static ulong ComputeGenericTypeArgMentionedMask(IMethodSymbol method)
+    {
+        ulong mask = 0;
+        var count = Math.Min(method.TypeParameters.Length, 64);
+        for (var index = 0; index < count; index++)
+        {
+            if (ComputeIsGenericTypeArgMentioned(method.TypeParameters[index], method))
+                mask |= 1UL << index;
+        }
+        return mask;
+    }
+
+    private static bool ComputeIsGenericTypeArgMentioned(ITypeParameterSymbol typeParameter, IMethodSymbol method)
+    {
         foreach (var parameter in method.Parameters)
         {
-            var flags = ParameterFlagsCache.GetValue(parameter, ComputeParameterFlags);
+            var flags = GetParameterFlags(parameter);
             if (flags.IsCallerInfo || flags.IsTemplateArgument)
                 continue;
             if (MentionsTypeParameter(parameter.Type, typeParameter))
@@ -400,18 +452,24 @@ internal static partial class CudaFunctionsMetadata
         return false;
     }
 
-    public static bool IsConstevalMethod(IMethodSymbol? method) =>
-        method is not null &&
-        ReferenceEquals(ConstevalMethodCache.GetValue(method, ComputeIsConstevalMethod), BoxedTrue);
+    public static bool IsConstevalMethod(IMethodSymbol? method)
+    {
+        if (method is null)
+            return false;
+        var definition = NormalizeMethodSymbol(method);
+        return TryGetAssemblyCache(definition, out var cache)
+            ? cache.ConstevalMethods.GetOrAdd(definition, ComputeIsConstevalMethod)
+            : ComputeIsConstevalMethod(definition);
+    }
 
-    private static object ComputeIsConstevalMethod(IMethodSymbol method)
+    private static bool ComputeIsConstevalMethod(IMethodSymbol method)
     {
         foreach (var attribute in method.GetAttributes())
         {
             if (MatchesFunctionsType(attribute.AttributeClass, "CudaConstevalAttribute"))
-                return BoxedTrue;
+                return true;
         }
-        return BoxedFalse;
+        return false;
     }
 
     public static void CollectHeadersForTypeName(string cudaName, CudaEmissionPlan plan)
@@ -605,11 +663,12 @@ internal static partial class CudaFunctionsMetadata
             cudaName = string.Empty;
             return false;
         }
-        var cached = GetCachedSymbolInfo(named);
+        var definition = named.OriginalDefinition;
+        var cached = GetCachedSymbolInfo(definition);
         var map = Volatile.Read(ref cached.EnumValueMap);
         if (map is null)
         {
-            map = BuildEnumValueMap(named);
+            map = BuildEnumValueMap(definition);
             Volatile.Write(ref cached.EnumValueMap, map);
         }
         if (map.TryGetValue(constantValue, out var found))
@@ -627,8 +686,7 @@ internal static partial class CudaFunctionsMetadata
         foreach (var member in enumType.GetMembers())
         {
             if (member is IFieldSymbol { IsConst: true, HasConstantValue: true, ConstantValue: { } value } field &&
-                TryGetCudaNameCore(field, out var name) &&
-                IsValidCudaName(name))
+                TryGetValidCudaNameCore(field, out var name))
             {
                 map ??= [];
                 _ = map.TryAdd(value, name);
@@ -641,16 +699,14 @@ internal static partial class CudaFunctionsMetadata
         method.MethodKind != MethodKind.Constructor &&
         !method.IsStatic &&
         IsInFunctionsNamespace(method.ContainingType) &&
-        TryGetCudaNameCore(method, out var name) &&
-        IsValidCudaName(name);
+        TryGetValidCudaNameCore(method, out _);
 
     public static bool IsFunctionsNonAtomicInstanceMethod(IMethodSymbol method) =>
         method.MethodKind == MethodKind.Ordinary &&
         !method.IsStatic &&
         IsInFunctionsNamespace(method.ContainingType) &&
         !IsAtomicRefTypeCore(method.ContainingType) &&
-        TryGetCudaNameCore(method, out var name) &&
-        IsValidCudaName(name);
+        TryGetValidCudaNameCore(method, out _);
 
     public static bool IsFunctionsLaunchKernelArgument(IDelegateCreationOperation creation) =>
         creation.Parent is IArgumentOperation argument &&

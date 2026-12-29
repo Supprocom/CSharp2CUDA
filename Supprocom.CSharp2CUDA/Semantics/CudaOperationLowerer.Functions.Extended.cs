@@ -167,24 +167,24 @@ internal sealed partial class CudaOperationLowerer
         IMethodSymbol targetMethod,
         string cudaName,
         Location location,
-        HashSet<int> templateParamOrdinals)
+        ref HashSet<int>? templateParamOrdinals)
     {
         if (CudaFunctionsMetadata.IsTileResultTypeFactory(cudaName))
         {
             var resultType = ResolveType(invocation.Type) ?? invocation.Type!;
             return $"<{FormatType(resultType, false, location)}>";
         }
-        var args = new List<string>();
+        List<string>? args = null;
         if (CudaFunctionsMetadata.IsTileCat(cudaName))
         {
             var axisParam = FindCatAxisParameter(targetMethod.Parameters);
             if (axisParam is not null)
             {
-                templateParamOrdinals.Add(axisParam.Ordinal);
+                (templateParamOrdinals ??= []).Add(axisParam.Ordinal);
                 var axisArg = FindArgumentByOrdinal(invocation.Arguments, axisParam.Ordinal)?.Value;
-                args.Add(ReadFunctionsTemplateConstant(axisArg, axisParam, cudaName, location));
+                (args ??= []).Add(ReadFunctionsTemplateConstant(axisArg, axisParam, cudaName, location));
             }
-            return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
+            return args is { Count: > 0 } ? $"<{JoinArguments(args)}>" : string.Empty;
         }
         if (!cudaName.StartsWith("cuda::tiles::", StringComparison.Ordinal) && targetMethod.IsGenericMethod)
         {
@@ -195,19 +195,22 @@ internal sealed partial class CudaOperationLowerer
                 if (!CudaFunctionsMetadata.IsGenericTypeArgMentioned(tp, original))
                 {
                     var resolvedArg = ResolveType(targetMethod.TypeArguments[index]) ?? targetMethod.TypeArguments[index];
-                    args.Add(FormatType(resolvedArg, false, location));
+                    (args ??= []).Add(FormatType(resolvedArg, false, location));
                 }
             }
         }
-        foreach (var parameter in targetMethod.Parameters)
+        if (CudaFunctionsMetadata.HasTemplateArgumentParameters(targetMethod))
         {
-            if (!CudaFunctionsMetadata.IsTemplateArgumentParameter(parameter))
-                continue;
-            templateParamOrdinals.Add(parameter.Ordinal);
-            var arg = FindArgumentByOrdinal(invocation.Arguments, parameter.Ordinal)?.Value;
-            args.Add(ReadFunctionsTemplateConstant(arg, parameter, cudaName, location));
+            foreach (var parameter in targetMethod.Parameters)
+            {
+                if (!CudaFunctionsMetadata.IsTemplateArgumentParameter(parameter))
+                    continue;
+                (templateParamOrdinals ??= []).Add(parameter.Ordinal);
+                var arg = FindArgumentByOrdinal(invocation.Arguments, parameter.Ordinal)?.Value;
+                (args ??= []).Add(ReadFunctionsTemplateConstant(arg, parameter, cudaName, location));
+            }
         }
-        return args.Count > 0 ? $"<{string.Join(", ", args)}>" : string.Empty;
+        return args is { Count: > 0 } ? $"<{JoinArguments(args)}>" : string.Empty;
     }
 
     private string ReadFunctionsTemplateConstant(

@@ -198,7 +198,7 @@ internal sealed partial class CudaOperationLowerer
         parsed = default;
         if (statement is not ExpressionStatementSyntax { Expression: InvocationExpressionSyntax syntax } ||
             !MayBeUnrollInvocation(syntax) ||
-            semanticModel.GetOperation(syntax) is not IInvocationOperation invocation ||
+            GetOperation(syntax) is not IInvocationOperation invocation ||
             !plan.IsCudaType(invocation.TargetMethod.ContainingType) ||
             !string.Equals(invocation.TargetMethod.Name, nameof(Cuda.Unroll), StringComparison.Ordinal))
         {
