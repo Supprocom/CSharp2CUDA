@@ -59,6 +59,7 @@ from ordinary managed code.
 
 ```bash
 dotnet add package Supprocom.CSharp2CUDA
+dotnet add package Supprocom.CSharp2CUDA.Functions
 ```
 
 Build normally with `dotnet build`. You can mark an ordinary static method or

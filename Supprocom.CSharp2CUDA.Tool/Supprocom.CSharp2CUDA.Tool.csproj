@@ -19,7 +19,7 @@
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
     <PackageReleaseNotes>Translator:
 - Supprocom.CSharp2CUDA.Functions.CudaFloatFtz functions now translate to flush-to-zero CUDA code.
-- Faster cold transpilation for CUDA modules.
+- Translating a module that isn't in the cache is faster.
 - Removed: Cuda.ThreadIdx, Cuda.BlockIdx, Cuda.BlockDim, Cuda.GridDim, and CudaDimension. Use threadIdx, blockIdx, blockDim, and gridDim from Supprocom.CSharp2CUDA.Functions (cast to int where needed).
 - Removed: Cuda.SyncThreads, Cuda.SyncWarp, Cuda.ThreadFence, Cuda.ThreadFenceSystem, Cuda.NanoSleep, and Cuda.ShuffleDownSync. Use __syncthreads, __syncwarp, __threadfence, __threadfence_system, __nanosleep, and __shfl_down_sync from Supprocom.CSharp2CUDA.Functions.
 - Removed: Cuda.VolatileLoad, Cuda.VolatileLoadInt32, Cuda.VolatileLoadUInt64, Cuda.VolatileStore, Cuda.VolatileStoreInt32, and Cuda.VolatileStoreUInt64. Use Volatile.Read and Volatile.Write.
@@ -31,7 +31,7 @@
 - Removed: Cuda.Int, Cuda.Bool, Cuda.Unsigned, Cuda.ReadOnly, Cuda.Array, and Cuda.ReadOnlyArray. Use flag ? 1 : 0, x != 0, (ulong)x, [CudaReadOnly], new Span&lt;T&gt;(p, n), and new ReadOnlySpan&lt;T&gt;(p, n).
 - Removed: CudaTranspiler.TranspileFile. Use CudaTranspiler.TranspileFiles([path]).
 - Removed: CudaFileCompilationOptions.AssemblyName, AllowUnsafe, CheckOverflow, Optimize, OutputKind, LanguageVersion, MainTypeName, Nullable, and UseDefaultReferences. Use CudaTranspiler.Transpile(CSharpCompilation) for custom Roslyn compilation settings.
-- Removed: CudaTranspilationOptions.NewLine. Use the default \n line endings.
+- Removed: CudaTranspilationOptions.NewLine. The output always uses \n.
 - Removed: CudaTranspilationResult.SourceMap and CudaSourceMapEntry. Use CudaTranspilationOptions.EmitLineDirectives.
 - Removed: CudaInlineArrayAttribute. Use a C# fixed buffer field (such as public fixed double v[3]) or [InlineArray(n)].
 
