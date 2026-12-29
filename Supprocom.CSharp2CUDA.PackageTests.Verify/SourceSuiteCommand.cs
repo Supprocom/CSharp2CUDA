@@ -9,7 +9,7 @@ internal static class SourceSuiteCommand
     private static readonly string[] Required = ["package-directory", "run-directory", "package-version"];
     private static readonly string[] OptionalNames = ["results-directory"];
     private static readonly string[] PolicyFiles =
-        ["Directory.Build.props", "Directory.Build.targets", "BannedSymbols.txt", ".editorconfig"];
+        ["Directory.Build.props", "Directory.Build.targets", "BannedSymbols.txt", ".editorconfig", "tests.runsettings"];
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -109,6 +109,7 @@ internal static class SourceSuiteCommand
                 "Microsoft.*",
                 "System.*",
                 "Meziantou.Analyzer",
+                "Meziantou.Xunit.ParallelTestFramework",
                 "Roslynator.Analyzers",
                 "NetFabric.Hyperlinq.Analyzer",
                 "xunit",
