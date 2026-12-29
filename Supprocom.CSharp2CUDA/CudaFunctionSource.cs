@@ -670,7 +670,7 @@ internal sealed class CudaFunctionSource
 
         foreach (var candidate in preboundRoots)
         {
-            if (TryMatchCandidateRoot(rootSyntax, candidate) is { } matched)
+            if (TryMatchFromMemberRoot(rootSyntax, candidate) is { } matched)
                 return matched;
         }
 

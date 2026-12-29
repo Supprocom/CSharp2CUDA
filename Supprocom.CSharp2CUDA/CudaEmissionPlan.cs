@@ -1695,7 +1695,7 @@ internal sealed partial class CudaEmissionPlan
         return PreWarmUnitMemberRange(model, members, 0, members.Count, memberSymbols);
     }
 
-    private List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmLargeSingleUnit(
+    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmLargeSingleUnit(
         CudaUnitPlan unit,
         out ISymbol?[] memberSymbols)
     {
@@ -1711,8 +1711,6 @@ internal sealed partial class CudaEmissionPlan
 
         var chunkResults = new List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[chunkCount];
         var chunkSize = (memberCount + chunkCount - 1) / chunkCount;
-        var tree = unit.Syntax.SyntaxTree;
-        var ignoreAccessibility = compilationAnalysis is null;
         var targetMemberSymbols = memberSymbols;
         _ = Parallel.For(0, chunkCount, ParallelConfig.Default, chunkIndex =>
         {
@@ -1720,11 +1718,8 @@ internal sealed partial class CudaEmissionPlan
             var end = Math.Min(start + chunkSize, memberCount);
             if (start < end)
             {
-                var chunkModel = chunkIndex == 0
-                    ? model
-                    : compilation.GetSemanticModel(tree, ignoreAccessibility);
                 chunkResults[chunkIndex] = PreWarmUnitMemberRange(
-                    chunkModel,
+                    model,
                     members,
                     start,
                     end,
@@ -1843,54 +1838,74 @@ internal sealed partial class CudaEmissionPlan
 
     private void PreWarmFunctionOperations(List<CudaFunctionPlan> functions)
     {
-        var warmableCount = 0;
-        CudaFunctionPlan? singleWarmable = null;
+        CudaFunctionPlan? first = null;
+        CudaFunctionPlan? second = null;
+        CudaFunctionPlan? third = null;
+        var runParallel = false;
         foreach (ref readonly var function in CollectionsMarshal.AsSpan(functions))
         {
-            if (function.IsExternal ||
-                function.HasAsmAttribute ||
-                function.Syntax.IsWarmedFor(compilation))
-            {
+            if (IsFunctionOperationWarmSkipped(function))
                 continue;
+            if (first is null)
+            {
+                first = function;
             }
-            warmableCount++;
-            singleWarmable = function;
-            if (warmableCount >= 2)
+            else if (second is null)
+            {
+                second = function;
+            }
+            else if (third is null)
+            {
+                third = function;
+            }
+            else
+            {
+                runParallel = true;
                 break;
+            }
         }
-        if (warmableCount == 0)
+        if (first is null)
             return;
-        if (warmableCount == 1)
+        if (!runParallel)
         {
-            WarmFunctionOperations(singleWarmable!);
+            WarmFunctionOperations(first);
+            if (second is not null)
+                WarmFunctionOperations(second);
+            if (third is not null)
+                WarmFunctionOperations(third);
             return;
         }
 
+        PreWarmFunctionOperationsParallel(functions);
+    }
+
+    private void PreWarmFunctionOperationsParallel(List<CudaFunctionPlan> functions)
+    {
         var ignoreAccessibility = compilationAnalysis is null;
-        _ = Parallel.For(
+        var singleUnitTree = Units.Length == 1 && ReferenceEquals(Units[0].Model.Compilation, compilation)
+            ? Units[0].Syntax.SyntaxTree
+            : null;
+        var reusableSingleUnitModel = singleUnitTree is not null ? Units[0].Model : null;
+        _ = Parallel.For<ThreadSemanticModels>(
             0,
             functions.Count,
             ParallelConfig.Default,
-            static () => new Dictionary<SyntaxTree, SemanticModel>(4),
+            static () => default,
             (index, _, threadModels) =>
             {
                 var function = functions[index];
-                if (function.IsExternal ||
-                    function.HasAsmAttribute ||
-                    function.Syntax.IsWarmedFor(compilation))
+                if (IsFunctionOperationWarmSkipped(function) ||
+                    TryAttachPreboundFunctionOperations(function))
                 {
                     return threadModels;
                 }
 
-                if (TryAttachPreboundFunctionOperations(function))
-                    return threadModels;
-
-                var tree = function.Syntax.Node.SyntaxTree;
-                if (!threadModels.TryGetValue(tree, out var threadModel))
-                {
-                    threadModel = compilation.GetSemanticModel(tree, ignoreAccessibility);
-                    threadModels.Add(tree, threadModel);
-                }
+                var threadModel = threadModels.GetOrCreate(
+                    compilation,
+                    function.Syntax.Node.SyntaxTree,
+                    ignoreAccessibility,
+                    singleUnitTree,
+                    ref reusableSingleUnitModel);
 
                 function.Syntax.GetFlatOperations(threadModel);
                 function.Model = threadModel;
@@ -1899,17 +1914,18 @@ internal sealed partial class CudaEmissionPlan
             static _ => { });
     }
 
+    private bool IsFunctionOperationWarmSkipped(CudaFunctionPlan function) =>
+        function.IsExternal ||
+        function.HasAsmAttribute ||
+        function.Syntax.IsWarmedFor(compilation);
+
     private void WarmFunctionOperations(CudaFunctionPlan function)
     {
-        if (function.IsExternal ||
-            function.HasAsmAttribute ||
-            function.Syntax.IsWarmedFor(compilation))
+        if (IsFunctionOperationWarmSkipped(function) ||
+            TryAttachPreboundFunctionOperations(function))
         {
             return;
         }
-
-        if (TryAttachPreboundFunctionOperations(function))
-            return;
 
         _ = function.Syntax.GetFlatOperations(function.Model);
     }
@@ -1923,11 +1939,54 @@ internal sealed partial class CudaEmissionPlan
             return false;
         }
 
-        var rootMemberOp = compilationAnalysis.TryGetRootOperation(function.Syntax.Node, out var candidateRoot)
-            ? candidateRoot
-            : null;
+        IOperation? rootMemberOp = null;
+        if (compilationAnalysis.TryGetRootOperation(function.Syntax.Node, out var candidateRoot) ||
+            (function.Syntax.ExpressionBody is { } arrow &&
+                compilationAnalysis.TryGetRootOperation(arrow, out candidateRoot)))
+        {
+            rootMemberOp = candidateRoot;
+        }
         function.Syntax.AttachPreboundOperations(function.Model, rootMemberOp, blocks);
         return true;
+    }
+
+    private struct ThreadSemanticModels
+    {
+        private SyntaxTree? firstTree;
+        private SemanticModel? firstModel;
+        private Dictionary<SyntaxTree, SemanticModel>? extraModels;
+
+        public SemanticModel GetOrCreate(
+            CSharpCompilation compilation,
+            SyntaxTree tree,
+            bool ignoreAccessibility,
+            SyntaxTree? singleUnitTree,
+            ref SemanticModel? reusableSingleUnitModel)
+        {
+            if (firstModel is not null && ReferenceEquals(firstTree, tree))
+                return firstModel;
+
+            if (extraModels is not null && extraModels.TryGetValue(tree, out var cached))
+                return cached;
+
+            var created = ReferenceEquals(tree, singleUnitTree)
+                ? Interlocked.Exchange(ref reusableSingleUnitModel, null)
+                : null;
+            created ??= compilation.GetSemanticModel(tree, ignoreAccessibility);
+
+            if (firstTree is null)
+            {
+                firstTree = tree;
+                firstModel = created;
+            }
+            else
+            {
+                extraModels ??= new Dictionary<SyntaxTree, SemanticModel>(4);
+                extraModels.Add(tree, created);
+            }
+
+            return created;
+        }
     }
 
     private void ValidateFunctions()

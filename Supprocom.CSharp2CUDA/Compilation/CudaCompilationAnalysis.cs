@@ -1,31 +1,39 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Operations;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Supprocom.CSharp2CUDA.Compilation;
 
 internal sealed class CudaCompilationAnalysis
 {
-    private const int MinChunkedTreeLength = 18_000;
-    private const int FourChunkTreeLength = 60_000;
+    private const int MinSinglePassSyntaxTrees = 8;
+    private const int MinChunkedTreeLength = 12_000;
+    private const int MediumChunkTreeLength = 36_000;
+    private const int LargeChunkTreeLength = 60_000;
     private const int SubstantiveTreeLength = 10_000;
     private const int MaxSubstantiveTreesForChunking = 3;
 
-    private static readonly Dictionary<ISymbol, ImmutableArray<IOperation>> EmptyBlocksBySymbol =
-        new(SymbolEqualityComparer.Default);
-    private static readonly Dictionary<SyntaxNode, IOperation> EmptyRootOpsBySyntax =
-        new(SyntaxNodeReferenceComparer.Instance);
+    private static readonly CompilationWithAnalyzersOptions SinglePassAnalysisOptions = new(
+        options: new AnalyzerOptions([]),
+        onAnalyzerException: null,
+        concurrentAnalysis: true,
+        logAnalyzerExecutionTime: false,
+        reportSuppressedDiagnostics: false);
 
     private readonly CSharpCompilation compilation;
-    private readonly Dictionary<ISymbol, ImmutableArray<IOperation>> blocksBySymbol;
-    private readonly Dictionary<SyntaxNode, IOperation> rootOpsBySyntax;
+    private readonly ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>>? blocksBySymbol;
+    private readonly ConcurrentDictionary<SyntaxNode, IOperation>? rootOpsBySyntax;
     private readonly SyntaxTree? singleTree;
     private readonly SemanticModel? singleModel;
     private readonly Dictionary<SyntaxTree, SemanticModel>? semanticModels;
+    private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? concurrentSemanticModels;
     private CudaSymbolCatalog? catalog;
 
     private CudaCompilationAnalysis(
@@ -33,11 +41,12 @@ internal sealed class CudaCompilationAnalysis
         ImmutableArray<Diagnostic> visibleCompilerDiagnostics,
         bool hasCompilerErrors,
         bool hasMissingReferenceError,
-        Dictionary<ISymbol, ImmutableArray<IOperation>> blocksBySymbol,
-        Dictionary<SyntaxNode, IOperation> rootOpsBySyntax,
+        ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>>? blocksBySymbol,
+        ConcurrentDictionary<SyntaxNode, IOperation>? rootOpsBySyntax,
         SyntaxTree? singleTree,
         SemanticModel? singleModel,
-        Dictionary<SyntaxTree, SemanticModel>? semanticModels)
+        Dictionary<SyntaxTree, SemanticModel>? semanticModels,
+        ConcurrentDictionary<SyntaxTree, SemanticModel>? concurrentSemanticModels)
     {
         this.compilation = compilation;
         VisibleCompilerDiagnostics = visibleCompilerDiagnostics;
@@ -48,6 +57,7 @@ internal sealed class CudaCompilationAnalysis
         this.singleTree = singleTree;
         this.singleModel = singleModel;
         this.semanticModels = semanticModels;
+        this.concurrentSemanticModels = concurrentSemanticModels;
     }
 
     public CSharpCompilation Compilation => compilation;
@@ -68,11 +78,69 @@ internal sealed class CudaCompilationAnalysis
             [],
             hasCompilerErrors: false,
             hasMissingReferenceError: false,
-            EmptyBlocksBySymbol,
-            EmptyRootOpsBySyntax,
+            blocksBySymbol: null,
+            rootOpsBySyntax: null,
             singleTree,
             singleModel,
-            semanticModels);
+            semanticModels,
+            concurrentSemanticModels: null);
+    }
+
+    public static CudaCompilationAnalysis? TryAnalyzeSinglePass(CSharpCompilation compilation)
+    {
+        if (compilation.SyntaxTrees.Length < MinSinglePassSyntaxTrees ||
+            Environment.ProcessorCount < 2)
+        {
+            return null;
+        }
+
+        if (Thread.CurrentThread.IsThreadPoolThread)
+        {
+            ThreadPool.GetAvailableThreads(out var availableWorkers, out _);
+            if (availableWorkers < 2)
+                return null;
+        }
+
+        var parseDiagnostics = FilterVisibleDiagnostics(
+            compilation.GetParseDiagnostics(),
+            out var hasParseError,
+            out var hasMissingRefParseError);
+        if (hasParseError)
+            return CreateErrorResult(compilation, parseDiagnostics, hasMissingRefParseError);
+
+        var collectedBlocks = new ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>>(
+            SymbolEqualityComparer.Default);
+        var collectedRootOps = new ConcurrentDictionary<SyntaxNode, IOperation>(
+            SyntaxNodeReferenceComparer.Instance);
+        var collectedModels = new ConcurrentDictionary<SyntaxTree, SemanticModel>();
+        var collector = new OperationBlockCollectorAnalyzer(
+            collectedBlocks,
+            collectedRootOps,
+            collectedModels);
+        var withAnalyzers = compilation.WithAnalyzers([collector], SinglePassAnalysisOptions);
+
+#pragma warning disable VSTHRD002 // CompilationWithAnalyzers only exposes an async entry point; CudaTranspiler.Transpile is synchronous.
+        var allDiagnostics = withAnalyzers.GetAllDiagnosticsAsync(CancellationToken.None).GetAwaiter().GetResult();
+#pragma warning restore VSTHRD002
+
+        var visibleDiagnostics = FilterVisibleDiagnostics(
+            allDiagnostics,
+            out var hasCompilerErrors,
+            out var hasMissingReferenceError);
+
+        var effectiveCompilation = GetAnalyzedCompilation(collectedModels, withAnalyzers, compilation);
+
+        return new CudaCompilationAnalysis(
+            effectiveCompilation,
+            visibleDiagnostics,
+            hasCompilerErrors,
+            hasMissingReferenceError,
+            collectedBlocks,
+            collectedRootOps,
+            singleTree: null,
+            singleModel: null,
+            semanticModels: null,
+            concurrentSemanticModels: collectedModels);
     }
 
     public static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(
@@ -110,7 +178,7 @@ internal sealed class CudaCompilationAnalysis
 
     public bool TryGetOperationBlocks(ISymbol symbol, out ImmutableArray<IOperation> operationBlocks)
     {
-        if (blocksBySymbol.Count == 0)
+        if (blocksBySymbol is null)
         {
             operationBlocks = [];
             return false;
@@ -129,7 +197,7 @@ internal sealed class CudaCompilationAnalysis
 
     public bool TryGetRootOperation(SyntaxNode syntax, out IOperation rootOperation)
     {
-        if (rootOpsBySyntax.Count == 0)
+        if (rootOpsBySyntax is null)
         {
             rootOperation = null!;
             return false;
@@ -143,6 +211,14 @@ internal sealed class CudaCompilationAnalysis
             return singleModel;
         if (semanticModels is not null && semanticModels.TryGetValue(tree, out var model))
             return model;
+        if (concurrentSemanticModels is not null)
+        {
+            return concurrentSemanticModels.GetOrAdd(
+                tree,
+                static (syntaxTree, targetCompilation) =>
+                    targetCompilation.GetSemanticModel(syntaxTree, ignoreAccessibility: false),
+                compilation);
+        }
         return compilation.GetSemanticModel(tree, ignoreAccessibility: false);
     }
 
@@ -519,14 +595,21 @@ internal sealed class CudaCompilationAnalysis
         foreach (var (tree, spans, totalLength) in treeSpans)
         {
             var model = compilation.GetSemanticModel(tree, ignoreAccessibility: false);
-            var targetChunks = totalLength >= FourChunkTreeLength
-                ? Math.Min(Math.Max(4, Environment.ProcessorCount * 2), spans.Count)
-                : totalLength >= MinChunkedTreeLength
-                    ? Math.Min(2, spans.Count)
-                    : 1;
+            var targetChunks = GetTargetChunkCount(totalLength, spans.Count);
             AddBalancedChunks(model, spans, totalLength, targetChunks, chunks);
         }
         return chunks;
+    }
+
+    private static int GetTargetChunkCount(long totalLength, int spanCount)
+    {
+        if (totalLength >= LargeChunkTreeLength)
+            return Math.Min(Math.Max(4, Environment.ProcessorCount * 2), spanCount);
+        if (totalLength >= MediumChunkTreeLength)
+            return Math.Min(Math.Max(2, Environment.ProcessorCount), spanCount);
+        if (totalLength >= MinChunkedTreeLength)
+            return Math.Min(2, spanCount);
+        return 1;
     }
 
     private static void AddBalancedChunks(
@@ -611,11 +694,12 @@ internal sealed class CudaCompilationAnalysis
             visibleDiagnostics,
             hasCompilerErrors: true,
             hasMissingReferenceError,
-            EmptyBlocksBySymbol,
-            EmptyRootOpsBySyntax,
+            blocksBySymbol: null,
+            rootOpsBySyntax: null,
             singleTree: null,
             singleModel: null,
-            semanticModels: null);
+            semanticModels: null,
+            concurrentSemanticModels: null);
 
     private static CudaCompilationAnalysis AnalyzeWithFullDiagnostics(CSharpCompilation targetCompilation)
     {
@@ -632,11 +716,64 @@ internal sealed class CudaCompilationAnalysis
             visibleDiagnostics,
             hasCompilerErrors: false,
             hasMissingReferenceError: false,
-            EmptyBlocksBySymbol,
-            EmptyRootOpsBySyntax,
+            blocksBySymbol: null,
+            rootOpsBySyntax: null,
             singleTree,
             singleModel,
-            semanticModels);
+            semanticModels,
+            concurrentSemanticModels: null);
+    }
+
+    private static CSharpCompilation GetAnalyzedCompilation(
+        ConcurrentDictionary<SyntaxTree, SemanticModel> collectedModels,
+        CompilationWithAnalyzers withAnalyzers,
+        CSharpCompilation fallback)
+    {
+        foreach (var (_, model) in collectedModels)
+        {
+            if (model.Compilation is CSharpCompilation modelCompilation)
+                return modelCompilation;
+        }
+        return withAnalyzers.Compilation as CSharpCompilation ?? fallback;
+    }
+
+    private static void TryIndexExpressionBodyValue(
+        IBlockOperation expressionBody,
+        ConcurrentDictionary<SyntaxNode, IOperation> rootOpsBySyntax)
+    {
+        if (expressionBody.Operations.Length != 1)
+            return;
+        if (expressionBody.Operations[0] is IReturnOperation { ReturnedValue: { } returned })
+            TryIndexNonImplicitExpression(returned, expressionBody.Syntax, rootOpsBySyntax);
+        else if (expressionBody.Operations[0] is IExpressionStatementOperation { Operation: { } expression })
+            TryIndexNonImplicitExpression(expression, expressionBody.Syntax, rootOpsBySyntax);
+    }
+
+    private static void TryIndexNonImplicitExpression(
+        IOperation candidate,
+        SyntaxNode containerSyntax,
+        ConcurrentDictionary<SyntaxNode, IOperation> rootOpsBySyntax)
+    {
+        var current = candidate;
+        var syntax = current.Syntax;
+        while (current.IsImplicit)
+        {
+            IOperation? next = null;
+            foreach (var child in current.ChildOperations)
+            {
+                if (ReferenceEquals(child.Syntax, syntax))
+                {
+                    next = child;
+                    break;
+                }
+            }
+            if (next is null)
+                return;
+            current = next;
+        }
+
+        if (!ReferenceEquals(current.Syntax, containerSyntax))
+            _ = rootOpsBySyntax.TryAdd(current.Syntax, current);
     }
 
     private static void CreateSemanticModels(
@@ -818,6 +955,120 @@ internal sealed class CudaCompilationAnalysis
             if (builder is not null)
                 return builder.ToImmutable();
             return singleBatch.IsDefault ? [] : singleBatch;
+        }
+    }
+
+#pragma warning disable RS1036, RS1041, RS2000 // Internal-only CompilationWithAnalyzers collector; never shipped or registered as a compiler analyzer and never reports diagnostics.
+    [DiagnosticAnalyzer(LanguageNames.CSharp)]
+    private sealed class OperationBlockCollectorAnalyzer(
+        ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>> blocksBySymbol,
+        ConcurrentDictionary<SyntaxNode, IOperation> rootOpsBySyntax,
+        ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels) : DiagnosticAnalyzer
+    {
+        private static readonly DiagnosticDescriptor CollectorDescriptor = new(
+            id: "CS2CUDAINTERNAL",
+            title: "Operation block collector",
+            messageFormat: "Internal operation collector",
+            category: "Supprocom.CSharp2CUDA",
+            defaultSeverity: DiagnosticSeverity.Hidden,
+            isEnabledByDefault: true,
+            customTags: [WellKnownDiagnosticTags.NotConfigurable]);
+#pragma warning restore RS1036, RS1041, RS2000
+
+        private static readonly ImmutableArray<DiagnosticDescriptor> SupportedDiagnosticsArray = [CollectorDescriptor];
+
+        public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics => SupportedDiagnosticsArray;
+
+        public override void Initialize(AnalysisContext context)
+        {
+            context.ConfigureGeneratedCodeAnalysis(
+                GeneratedCodeAnalysisFlags.Analyze | GeneratedCodeAnalysisFlags.ReportDiagnostics);
+            context.EnableConcurrentExecution();
+            context.RegisterOperationBlockAction(OnOperationBlock);
+        }
+
+        private void OnOperationBlock(OperationBlockAnalysisContext context)
+        {
+            var owningSymbol = context.OwningSymbol;
+            var blocks = context.OperationBlocks;
+            blocksBySymbol[owningSymbol] = blocks;
+            if (owningSymbol is IMethodSymbol method)
+            {
+                if (!SymbolEqualityComparer.Default.Equals(method, method.OriginalDefinition))
+                    _ = blocksBySymbol.TryAdd(method.OriginalDefinition, blocks);
+                if (method.PartialDefinitionPart is { } partialDefinition)
+                    _ = blocksBySymbol.TryAdd(partialDefinition, blocks);
+            }
+
+            foreach (var operation in blocks)
+                IndexOperationBlock(operation);
+        }
+
+        private void IndexOperationBlock(IOperation operation)
+        {
+            if (operation.SemanticModel is { } model)
+                _ = semanticModels.TryAdd(operation.Syntax.SyntaxTree, model);
+
+            _ = rootOpsBySyntax.TryAdd(operation.Syntax, operation);
+
+            var top = operation;
+            while (top.Parent is { } parent)
+                top = parent;
+
+            if (!ReferenceEquals(top, operation))
+            {
+                if (top.SemanticModel is { } topModel)
+                    _ = semanticModels.TryAdd(top.Syntax.SyntaxTree, topModel);
+                _ = rootOpsBySyntax.TryAdd(top.Syntax, top);
+            }
+
+            switch (top)
+            {
+                case IMethodBodyOperation methodBody:
+                    IndexMethodBody(methodBody);
+                    break;
+                case IConstructorBodyOperation ctorBody:
+                    IndexConstructorBody(ctorBody);
+                    break;
+                case IFieldInitializerOperation fieldInitializer:
+                    TryIndexNonImplicitExpression(fieldInitializer.Value, fieldInitializer.Syntax, rootOpsBySyntax);
+                    break;
+                case IPropertyInitializerOperation propertyInitializer:
+                    TryIndexNonImplicitExpression(propertyInitializer.Value, propertyInitializer.Syntax, rootOpsBySyntax);
+                    break;
+            }
+        }
+
+        private void IndexMethodBody(IMethodBodyOperation methodBody)
+        {
+            if (methodBody.BlockBody is { } blockBody)
+                _ = rootOpsBySyntax.TryAdd(blockBody.Syntax, blockBody);
+            if (methodBody.ExpressionBody is { } expressionBody)
+            {
+                _ = rootOpsBySyntax.TryAdd(expressionBody.Syntax, expressionBody);
+                TryIndexExpressionBodyValue(expressionBody, rootOpsBySyntax);
+            }
+            if (methodBody.Syntax is MethodDeclarationSyntax or
+                OperatorDeclarationSyntax or
+                ConversionOperatorDeclarationSyntax or
+                AccessorDeclarationSyntax)
+            {
+                _ = rootOpsBySyntax.TryAdd(methodBody.Syntax, methodBody);
+            }
+        }
+
+        private void IndexConstructorBody(IConstructorBodyOperation ctorBody)
+        {
+            _ = rootOpsBySyntax.TryAdd(ctorBody.Syntax, ctorBody);
+            if (ctorBody.BlockBody is { } blockBody)
+                _ = rootOpsBySyntax.TryAdd(blockBody.Syntax, blockBody);
+            if (ctorBody.ExpressionBody is { } expressionBody)
+            {
+                _ = rootOpsBySyntax.TryAdd(expressionBody.Syntax, expressionBody);
+                TryIndexExpressionBodyValue(expressionBody, rootOpsBySyntax);
+            }
+            if (ctorBody.Initializer is { } initializer)
+                _ = rootOpsBySyntax.TryAdd(initializer.Syntax, initializer);
         }
     }
 }

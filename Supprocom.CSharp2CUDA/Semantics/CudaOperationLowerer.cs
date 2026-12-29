@@ -89,7 +89,6 @@ internal sealed partial class CudaOperationLowerer(
     private Dictionary<ITypeSymbol, ITypeSymbol>? resolvedTypes;
     private Dictionary<ITypeSymbol, string>? formattedTypes;
     private Dictionary<ITypeSymbol, string>? formattedReadOnlyTypes;
-    private Dictionary<ISymbol, string>? identifierCache;
     private Dictionary<IOperation, bool>? mayWriteCache;
     private Dictionary<ISymbol, (CudaStructLayout Layout, CudaFieldLayout Field)?>? fieldLayouts;
     private Dictionary<ILocalSymbol, LocalCacheEntry>? localCache;
@@ -137,19 +136,11 @@ internal sealed partial class CudaOperationLowerer(
     private INamedTypeSymbol BoolType =>
         cachedBoolType ??= semanticModel.Compilation.GetSpecialType(SpecialType.System_Boolean);
 
-    private string GetIdentifierCached(ISymbol symbol)
-    {
-        var cache = identifierCache ??= new Dictionary<ISymbol, string>(ReferenceEqualityComparer.Instance);
-        if (cache.TryGetValue(symbol, out var name))
-            return name;
-        name = plan.GetIdentifier(symbol);
-        cache[symbol] = name;
-        return name;
-    }
+    private string GetIdentifierCached(ISymbol symbol) => plan.GetIdentifier(symbol);
 
     private IPointerTypeSymbol GetPointerType(ITypeSymbol type)
     {
-        var cache = pointerTypes ??= new Dictionary<ITypeSymbol, IPointerTypeSymbol>(ReferenceEqualityComparer.Instance);
+        var cache = pointerTypes ??= new Dictionary<ITypeSymbol, IPointerTypeSymbol>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(type, out var cached))
             return cached;
         var created = semanticModel.Compilation.CreatePointerTypeSymbol(type);
@@ -867,7 +858,7 @@ internal sealed partial class CudaOperationLowerer(
     {
         if (type is not INamedTypeSymbol { IsValueType: true, SpecialType: SpecialType.None } structure)
             return false;
-        var cache = hasBufferCache ??= new Dictionary<ITypeSymbol, bool>(ReferenceEqualityComparer.Instance);
+        var cache = hasBufferCache ??= new Dictionary<ITypeSymbol, bool>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(structure, out var cached))
             return cached;
         var result = ComputeHasBuffer(structure);
@@ -1092,7 +1083,7 @@ internal sealed partial class CudaOperationLowerer(
                 FormatType(local.Type, deepReadOnly, declaration.Type);
         }
         var localName = GetIdentifierCached(local);
-        (localCache ??= new Dictionary<ILocalSymbol, LocalCacheEntry>(ReferenceEqualityComparer.Instance))[local] =
+        (localCache ??= new Dictionary<ILocalSymbol, LocalCacheEntry>(SymbolEqualityComparer.Default))[local] =
             new LocalCacheEntry(localName, null, isArrayView, isPointer);
         return new CudaVariableDeclarationStatementIr(
             localTypeName,
@@ -2686,7 +2677,7 @@ internal sealed partial class CudaOperationLowerer(
 
     private InstanceFieldInfo GetInstanceFieldInfo(IFieldSymbol fieldSymbol)
     {
-        var cache = instanceFieldCache ??= new Dictionary<IFieldSymbol, InstanceFieldInfo>(ReferenceEqualityComparer.Instance);
+        var cache = instanceFieldCache ??= new Dictionary<IFieldSymbol, InstanceFieldInfo>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(fieldSymbol, out var info))
             return info;
         var hasName = plan.TryGetIdentifier(fieldSymbol, out var name) ||
@@ -2890,7 +2881,7 @@ internal sealed partial class CudaOperationLowerer(
 
     private ParameterCacheEntry GetParameterEntry(IParameterSymbol parameter, ITypeSymbol? type)
     {
-        var cache = parameterCache ??= new Dictionary<IParameterSymbol, ParameterCacheEntry>(ReferenceEqualityComparer.Instance);
+        var cache = parameterCache ??= new Dictionary<IParameterSymbol, ParameterCacheEntry>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(parameter, out var entry))
             return entry;
         CudaCapturePlan? capture = null;
@@ -2911,7 +2902,7 @@ internal sealed partial class CudaOperationLowerer(
 
     private LocalCacheEntry GetLocalEntry(ILocalSymbol local)
     {
-        var cache = localCache ??= new Dictionary<ILocalSymbol, LocalCacheEntry>(ReferenceEqualityComparer.Instance);
+        var cache = localCache ??= new Dictionary<ILocalSymbol, LocalCacheEntry>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(local, out var entry))
             return entry;
         CudaCapturePlan? capture = null;
@@ -2933,7 +2924,7 @@ internal sealed partial class CudaOperationLowerer(
 
     private void GetLocalPlaceCodes(ILocalSymbol local, out string accessCode, out string addressCode)
     {
-        var cache = localCache ??= new Dictionary<ILocalSymbol, LocalCacheEntry>(ReferenceEqualityComparer.Instance);
+        var cache = localCache ??= new Dictionary<ILocalSymbol, LocalCacheEntry>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(local, out var entry))
         {
             accessCode = entry.Code;
@@ -3562,7 +3553,7 @@ internal sealed partial class CudaOperationLowerer(
 
     private ResolvedCallInfo ResolveInvocationCallInfo(IMethodSymbol sourceTarget)
     {
-        var cache = callInfoCache ??= new Dictionary<IMethodSymbol, ResolvedCallInfo>(ReferenceEqualityComparer.Instance);
+        var cache = callInfoCache ??= new Dictionary<IMethodSymbol, ResolvedCallInfo>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(sourceTarget, out var cached))
             return cached;
         var targetMethod = plan.ResolveMethod(sourceTarget, function);
@@ -7395,7 +7386,7 @@ internal sealed partial class CudaOperationLowerer(
             call = null!;
             return false;
         }
-        var cache = userDefinedCallCache ??= new Dictionary<IMethodSymbol, UserDefinedCallEntry>(ReferenceEqualityComparer.Instance);
+        var cache = userDefinedCallCache ??= new Dictionary<IMethodSymbol, UserDefinedCallEntry>(SymbolEqualityComparer.Default);
         if (!cache.TryGetValue(method, out var entry))
         {
             var resolved = plan.ResolveMethod(method, function);
@@ -8784,7 +8775,7 @@ internal sealed partial class CudaOperationLowerer(
             }
             resolved = match is null ? null : (found, match);
         }
-        (fieldLayouts ??= new(ReferenceEqualityComparer.Instance))[member] = resolved;
+        (fieldLayouts ??= new(SymbolEqualityComparer.Default))[member] = resolved;
         if (resolved is { } hit)
         {
             layout = hit.Layout;
@@ -9811,7 +9802,7 @@ internal sealed partial class CudaOperationLowerer(
 
     private bool IsPureCallCached(IMethodSymbol method)
     {
-        var cache = pureCallCache ??= new Dictionary<IMethodSymbol, bool>(ReferenceEqualityComparer.Instance);
+        var cache = pureCallCache ??= new Dictionary<IMethodSymbol, bool>(SymbolEqualityComparer.Default);
         if (cache.TryGetValue(method, out var pure))
             return pure;
         pure = plan.IsPureCall(method);
@@ -11442,7 +11433,7 @@ internal sealed partial class CudaOperationLowerer(
         if (resolvedTypes is not null && resolvedTypes.TryGetValue(type, out var cached))
             return cached;
         var resolved = plan.SubstituteType(type, function);
-        resolvedTypes ??= new Dictionary<ITypeSymbol, ITypeSymbol>(ReferenceEqualityComparer.Instance);
+        resolvedTypes ??= new Dictionary<ITypeSymbol, ITypeSymbol>(SymbolEqualityComparer.Default);
         resolvedTypes[type] = resolved;
         return resolved;
     }
@@ -11583,7 +11574,7 @@ internal sealed partial class CudaOperationLowerer(
                 location ?? locationSyntax?.GetLocation() ?? Location.None);
             if (IsCacheableTypeName(formattedReadOnly))
             {
-                formattedReadOnlyTypes ??= new Dictionary<ITypeSymbol, string>(ReferenceEqualityComparer.Instance);
+                formattedReadOnlyTypes ??= new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
                 formattedReadOnlyTypes[resolved] = formattedReadOnly;
             }
             return formattedReadOnly;
@@ -11596,7 +11587,7 @@ internal sealed partial class CudaOperationLowerer(
             location ?? locationSyntax?.GetLocation() ?? Location.None);
         if (IsCacheableTypeName(formatted))
         {
-            formattedTypes ??= new Dictionary<ITypeSymbol, string>(ReferenceEqualityComparer.Instance);
+            formattedTypes ??= new Dictionary<ITypeSymbol, string>(SymbolEqualityComparer.Default);
             formattedTypes[resolved] = formatted;
         }
         return formatted;

@@ -18,12 +18,14 @@ public static class CudaTranspiler
     private const int MaxCachedReferences = 1024;
     private const int MaxCachedSyntaxTrees = 512;
     private const int MaxCachedBaseCompilations = 16;
-    private const int MaxCachedReferenceReuseCompilations = 4;
+    private const int MaxCachedReferenceReuseCompilations = 8;
     private const int ParallelParseThreshold = 4;
     private const int ParallelReferenceLoadThreshold = 4;
     private const int ParallelMetadataPreloadThreshold = 32;
     private const int BundleMetadataPreloadThreshold = 8;
     private const int ReferenceReuseMinReferenceCount = 16;
+    private const int PrunedReferenceMinCount = 40;
+    private const int PrunedReferenceMinReduction = 20;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
@@ -62,6 +64,42 @@ public static class CudaTranspiler
         "System.Threading",
         "System.Buffers",
         "System.Numerics",
+        "Supprocom.CSharp2CUDA.Functions"
+    };
+
+    private static readonly HashSet<string> PrunedCoreAssemblyNames = new(
+        MinimalCoreAssemblyNames,
+        StringComparer.OrdinalIgnoreCase)
+    {
+        "System.Threading.Tasks",
+        "System.Net.Http",
+        "System.IO",
+        "System.Console",
+        "System.Runtime.Extensions",
+        "System.Reflection",
+        "netstandard",
+        "mscorlib",
+        "Supprocom.CSharp2CUDA"
+    };
+
+    private static readonly HashSet<string> PrunedAllowedUsingRoots = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "System",
+        "System.Buffers",
+        "System.Collections",
+        "System.Collections.Generic",
+        "System.IO",
+        "System.Linq",
+        "System.Net.Http",
+        "System.Numerics",
+        "System.Reflection",
+        "System.Runtime",
+        "System.Runtime.CompilerServices",
+        "System.Runtime.InteropServices",
+        "System.Runtime.Versioning",
+        "System.Threading",
+        "System.Threading.Tasks",
+        "Supprocom.CSharp2CUDA",
         "Supprocom.CSharp2CUDA.Functions"
     };
 
@@ -485,10 +523,38 @@ public static class CudaTranspiler
         if (precomputedAnalysis is not null)
             return TranspileWithPrecomputedAnalysis(compilation, options, precomputedAnalysis, out hasMissingReferenceError);
 
+        var hasEarlyErrors = compilation.Options.CheckOverflow ||
+            CudaCompilationAnalysis.HasParseErrors(compilation);
+        if (!hasEarlyErrors &&
+            allowReferenceReuse &&
+            TryCreatePrunedCompilation(compilation, out var pruned))
+        {
+            var prunedPrepared = PrepareCompilationForReferenceReuse(pruned);
+            var prunedResult = TranspilePrepared(
+                prunedPrepared,
+                options,
+                hasEarlyErrors: false,
+                out var prunedHasMissingReferenceError);
+            if (!HasErrorOrUnusedUsingDiagnostic(prunedResult, prunedHasMissingReferenceError))
+            {
+                hasMissingReferenceError = false;
+                return prunedResult;
+            }
+        }
+
         if (allowReferenceReuse)
             compilation = PrepareCompilationForReferenceReuse(compilation);
 
-        if (compilation.Options.CheckOverflow || CudaCompilationAnalysis.HasParseErrors(compilation))
+        return TranspilePrepared(compilation, options, hasEarlyErrors, out hasMissingReferenceError);
+    }
+
+    private static CudaTranspilationResult TranspilePrepared(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options,
+        bool hasEarlyErrors,
+        out bool hasMissingReferenceError)
+    {
+        if (hasEarlyErrors)
         {
             var compilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
                 compilation,
@@ -498,9 +564,463 @@ public static class CudaTranspiler
         }
 
         if (compilation.SyntaxTrees.Length >= 8)
+        {
+            if (CudaCompilationAnalysis.TryAnalyzeSinglePass(compilation) is { } singlePassAnalysis)
+            {
+                return TranspileWithPrecomputedAnalysis(
+                    singlePassAnalysis.Compilation,
+                    options,
+                    singlePassAnalysis,
+                    out hasMissingReferenceError);
+            }
+
             return TranspileSequentially(compilation, options, out hasMissingReferenceError);
+        }
 
         return TranspileConcurrently(compilation, options, out hasMissingReferenceError);
+    }
+
+    private static CSharpCompilation CreatePipelineCompilation(CSharpCompilation compilation) =>
+        compilation.Options.NullableContextOptions == NullableContextOptions.Disable
+            ? compilation
+            : compilation.WithOptions(
+                compilation.Options.WithNullableContextOptions(NullableContextOptions.Disable));
+
+    private static bool HasErrorOrUnusedUsingDiagnostic(
+        CudaTranspilationResult result,
+        bool hasMissingReferenceError)
+    {
+        if (hasMissingReferenceError)
+            return true;
+
+        foreach (var diagnostic in result.Diagnostics)
+        {
+            if (diagnostic.Severity == DiagnosticSeverity.Error ||
+                diagnostic.Id is "CS8019" or "CS8933")
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryCreatePrunedCompilation(
+        CSharpCompilation compilation,
+        out CSharpCompilation pruned)
+    {
+        pruned = null!;
+        var externalReferences = compilation.ExternalReferences;
+        if (RuntimeDirectory is null ||
+            externalReferences.Length < PrunedReferenceMinCount ||
+            compilation.SyntaxTrees.IsEmpty ||
+            compilation.ScriptCompilationInfo is not null ||
+            compilation.Options.OutputKind != OutputKind.DynamicallyLinkedLibrary ||
+            !compilation.Options.Usings.IsEmpty ||
+            !HasOnlyRegularSyntaxTrees(compilation.SyntaxTrees))
+        {
+            return false;
+        }
+
+        if (!TryFilterReferencesForPruning(externalReferences, out var keptReferences))
+            return false;
+
+        if (!AreUsingsCompatibleWithPrunedReferences(compilation.SyntaxTrees))
+            return false;
+
+        pruned = CSharpCompilation.Create(
+            compilation.AssemblyName,
+            compilation.SyntaxTrees,
+            keptReferences,
+            compilation.Options);
+        return true;
+    }
+
+    private static bool TryFilterReferencesForPruning(
+        ImmutableArray<MetadataReference> externalReferences,
+        out ImmutableArray<MetadataReference> keptReferences)
+    {
+        keptReferences = [];
+        var kept = ImmutableArray.CreateBuilder<MetadataReference>(PrunedCoreAssemblyNames.Count + 8);
+        foreach (var reference in externalReferences)
+        {
+            if (reference is not PortableExecutableReference pe ||
+                !pe.Properties.Aliases.IsEmpty ||
+                pe.Properties.EmbedInteropTypes)
+            {
+                return false;
+            }
+
+            if (TryGetRuntimeAssemblyName(pe, out var assemblyName))
+            {
+                if (PrunedCoreAssemblyNames.Contains(assemblyName))
+                    kept.Add(pe);
+                continue;
+            }
+
+            kept.Add(pe);
+        }
+
+        if (externalReferences.Length - kept.Count < PrunedReferenceMinReduction)
+            return false;
+
+        keptReferences = kept.Count == kept.Capacity ? kept.MoveToImmutable() : kept.ToImmutable();
+        return true;
+    }
+
+    private static bool TryGetRuntimeAssemblyName(
+        PortableExecutableReference reference,
+        out string assemblyName)
+    {
+        var filePath = reference.FilePath;
+        if (RuntimeDirectory is null || string.IsNullOrEmpty(filePath))
+        {
+            assemblyName = string.Empty;
+            return false;
+        }
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(filePath));
+        if (string.IsNullOrEmpty(directory) || !PathComparer.Equals(directory, RuntimeDirectory))
+        {
+            assemblyName = string.Empty;
+            return false;
+        }
+
+        assemblyName = Path.GetFileNameWithoutExtension(filePath);
+        return true;
+    }
+
+    private static bool AreUsingsCompatibleWithPrunedReferences(ImmutableArray<SyntaxTree> syntaxTrees)
+    {
+        DeclaredSymbols? declared = null;
+        foreach (var tree in syntaxTrees)
+        {
+            if (tree.GetRoot() is not CompilationUnitSyntax compilationUnit)
+                return false;
+            if (!AreCompilationUnitUsingsCompatible(compilationUnit, syntaxTrees, ref declared))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static DeclaredSymbols CollectDeclaredSymbols(ImmutableArray<SyntaxTree> syntaxTrees)
+    {
+        var declared = new DeclaredSymbols();
+        foreach (var tree in syntaxTrees)
+        {
+            if (tree.GetRoot() is CompilationUnitSyntax compilationUnit)
+                CollectDeclaredMembers(compilationUnit.Members, enclosingContainer: null, declared);
+        }
+
+        return declared;
+    }
+
+    private static void CollectDeclaredMembers(
+        SyntaxList<MemberDeclarationSyntax> members,
+        string? enclosingContainer,
+        DeclaredSymbols declared)
+    {
+        foreach (var member in members)
+        {
+            if (member is BaseNamespaceDeclarationSyntax namespaceDeclaration)
+            {
+                if (!TryNormalizeName(namespaceDeclaration.Name, out var segment, out _))
+                    continue;
+                var fullNamespace = string.IsNullOrEmpty(enclosingContainer)
+                    ? segment
+                    : $"{enclosingContainer}.{segment}";
+                RecordDeclaredNamespace(fullNamespace, declared);
+                CollectDeclaredMembers(namespaceDeclaration.Members, fullNamespace, declared);
+                continue;
+            }
+
+            if (member is BaseTypeDeclarationSyntax typeDeclaration)
+            {
+                var typeName = typeDeclaration.Identifier.ValueText;
+                if (string.IsNullOrEmpty(typeName))
+                    continue;
+                var fullTypeName = string.IsNullOrEmpty(enclosingContainer)
+                    ? typeName
+                    : $"{enclosingContainer}.{typeName}";
+                _ = declared.Types.Add(fullTypeName);
+                if (typeDeclaration is TypeDeclarationSyntax containerType && containerType.Members.Count > 0)
+                    CollectDeclaredMembers(containerType.Members, fullTypeName, declared);
+            }
+        }
+    }
+
+    private static void RecordDeclaredNamespace(string fullNamespace, DeclaredSymbols declared)
+    {
+        _ = declared.Namespaces.Add(fullNamespace);
+        _ = declared.NamespacePrefixes.Add(fullNamespace);
+        var dotIndex = fullNamespace.LastIndexOf('.');
+        while (dotIndex > 0)
+        {
+            _ = declared.NamespacePrefixes.Add(fullNamespace[..dotIndex]);
+            dotIndex = fullNamespace.LastIndexOf('.', dotIndex - 1);
+        }
+    }
+
+    private static bool AreCompilationUnitUsingsCompatible(
+        CompilationUnitSyntax compilationUnit,
+        ImmutableArray<SyntaxTree> syntaxTrees,
+        ref DeclaredSymbols? declared)
+    {
+        if (compilationUnit.Externs.Count > 0)
+            return false;
+
+        foreach (var usingDirective in compilationUnit.Usings)
+        {
+            if (!IsUsingDirectiveCompatible(usingDirective, enclosingNamespace: null, syntaxTrees, ref declared))
+                return false;
+        }
+
+        return AreNamespaceMembersUsingsCompatible(
+            compilationUnit.Members,
+            enclosingNamespace: null,
+            syntaxTrees,
+            ref declared);
+    }
+
+    private static bool AreNamespaceMembersUsingsCompatible(
+        SyntaxList<MemberDeclarationSyntax> members,
+        string? enclosingNamespace,
+        ImmutableArray<SyntaxTree> syntaxTrees,
+        ref DeclaredSymbols? declared)
+    {
+        foreach (var member in members)
+        {
+            if (member is not BaseNamespaceDeclarationSyntax namespaceDeclaration)
+                continue;
+
+            if (namespaceDeclaration.Externs.Count > 0 ||
+                !TryNormalizeName(namespaceDeclaration.Name, out var segment, out _))
+            {
+                return false;
+            }
+
+            var fullNamespace = string.IsNullOrEmpty(enclosingNamespace)
+                ? segment
+                : $"{enclosingNamespace}.{segment}";
+            foreach (var usingDirective in namespaceDeclaration.Usings)
+            {
+                if (!IsUsingDirectiveCompatible(usingDirective, fullNamespace, syntaxTrees, ref declared))
+                    return false;
+            }
+
+            if (!AreNamespaceMembersUsingsCompatible(namespaceDeclaration.Members, fullNamespace, syntaxTrees, ref declared))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsUsingDirectiveCompatible(
+        UsingDirectiveSyntax usingDirective,
+        string? enclosingNamespace,
+        ImmutableArray<SyntaxTree> syntaxTrees,
+        ref DeclaredSymbols? declared)
+    {
+        if (usingDirective.Name is null ||
+            !TryNormalizeName(usingDirective.Name, out var targetName, out var isGlobalQualified))
+        {
+            return false;
+        }
+
+        if (usingDirective.StaticKeyword.RawKind == (int)SyntaxKind.StaticKeyword)
+        {
+            return IsAllowedStaticUsingTarget(
+                targetName,
+                enclosingNamespace,
+                isGlobalQualified,
+                syntaxTrees,
+                ref declared);
+        }
+
+        return IsAllowedRegularUsingTarget(
+            targetName,
+            enclosingNamespace,
+            isGlobalQualified,
+            isAlias: usingDirective.Alias is not null,
+            syntaxTrees,
+            ref declared);
+    }
+
+    private static bool IsAllowedStaticUsingTarget(
+        string targetName,
+        string? enclosingNamespace,
+        bool isGlobalQualified,
+        ImmutableArray<SyntaxTree> syntaxTrees,
+        ref DeclaredSymbols? declared)
+    {
+        if (IsExactOrChildOf(targetName, "System.Math") ||
+            IsExactOrChildOf(targetName, "System.MathF") ||
+            targetName.StartsWith("Supprocom.CSharp2CUDA.", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        declared ??= CollectDeclaredSymbols(syntaxTrees);
+        if (MatchesDeclaredStaticTarget(targetName, declared))
+            return true;
+
+        if (isGlobalQualified || string.IsNullOrEmpty(enclosingNamespace))
+            return false;
+
+        return MatchesRelativeTarget(enclosingNamespace, targetName, isStatic: true, isAlias: false, declared);
+    }
+
+    private static bool IsAllowedRegularUsingTarget(
+        string targetName,
+        string? enclosingNamespace,
+        bool isGlobalQualified,
+        bool isAlias,
+        ImmutableArray<SyntaxTree> syntaxTrees,
+        ref DeclaredSymbols? declared)
+    {
+        if (PrunedAllowedUsingRoots.Contains(targetName) ||
+            targetName.StartsWith("Supprocom.CSharp2CUDA.", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        declared ??= CollectDeclaredSymbols(syntaxTrees);
+        if (MatchesDeclaredNamespaceHierarchy(targetName, declared) ||
+            (isAlias && declared.Types.Contains(targetName)))
+        {
+            return true;
+        }
+
+        if (isGlobalQualified || string.IsNullOrEmpty(enclosingNamespace))
+            return false;
+
+        return MatchesRelativeTarget(enclosingNamespace, targetName, isStatic: false, isAlias, declared);
+    }
+
+    private static bool MatchesRelativeTarget(
+        string enclosingNamespace,
+        string targetName,
+        bool isStatic,
+        bool isAlias,
+        DeclaredSymbols declared)
+    {
+        var prefix = enclosingNamespace;
+        while (true)
+        {
+            var qualified = $"{prefix}.{targetName}";
+            if (isStatic
+                ? MatchesDeclaredStaticTarget(qualified, declared)
+                : MatchesDeclaredNamespaceHierarchy(qualified, declared) ||
+                  (isAlias && declared.Types.Contains(qualified)))
+            {
+                return true;
+            }
+
+            var dotIndex = prefix.LastIndexOf('.');
+            if (dotIndex <= 0)
+                return false;
+            prefix = prefix[..dotIndex];
+        }
+    }
+
+    private static bool MatchesDeclaredStaticTarget(string candidate, DeclaredSymbols declared) =>
+        declared.Types.Contains(candidate) ||
+        declared.Namespaces.Contains(candidate) ||
+        HasDeclaredNamespacePrefix(candidate, declared.Namespaces);
+
+    private static bool MatchesDeclaredNamespaceHierarchy(string candidate, DeclaredSymbols declared) =>
+        declared.NamespacePrefixes.Contains(candidate) ||
+        HasDeclaredNamespacePrefix(candidate, declared.Namespaces);
+
+    private static bool HasDeclaredNamespacePrefix(string candidate, HashSet<string> declaredNamespaces)
+    {
+        if (declaredNamespaces.Count == 0)
+            return false;
+
+        var dotIndex = candidate.LastIndexOf('.');
+        while (dotIndex > 0)
+        {
+            if (declaredNamespaces.Contains(candidate[..dotIndex]))
+                return true;
+            dotIndex = candidate.LastIndexOf('.', dotIndex - 1);
+        }
+
+        return false;
+    }
+
+    private static bool IsExactOrChildOf(string value, string root) =>
+        string.Equals(value, root, StringComparison.Ordinal) ||
+        (value.Length > root.Length &&
+         value[root.Length] == '.' &&
+         value.StartsWith(root, StringComparison.Ordinal));
+
+    private static bool TryNormalizeName(
+        NameSyntax name,
+        out string normalized,
+        out bool isGlobalQualified)
+    {
+        isGlobalQualified = false;
+        switch (name)
+        {
+            case IdentifierNameSyntax identifier:
+                normalized = identifier.Identifier.ValueText;
+                return normalized.Length > 0;
+            case AliasQualifiedNameSyntax aliasQualified:
+                if (!string.Equals(aliasQualified.Alias.Identifier.ValueText, "global", StringComparison.Ordinal))
+                {
+                    normalized = string.Empty;
+                    return false;
+                }
+
+                isGlobalQualified = true;
+                return TryNormalizeName(aliasQualified.Name, out normalized, out _);
+            case QualifiedNameSyntax qualified:
+                var builder = new StringBuilder();
+                if (!TryAppendNormalizedName(qualified, builder, out isGlobalQualified))
+                {
+                    normalized = string.Empty;
+                    return false;
+                }
+
+                normalized = builder.ToString();
+                return normalized.Length > 0;
+            default:
+                normalized = string.Empty;
+                return false;
+        }
+    }
+
+    private static bool TryAppendNormalizedName(
+        NameSyntax name,
+        StringBuilder builder,
+        out bool isGlobalQualified)
+    {
+        isGlobalQualified = false;
+        switch (name)
+        {
+            case IdentifierNameSyntax identifier:
+                if (identifier.Identifier.ValueText.Length == 0)
+                    return false;
+                _ = builder.Append(identifier.Identifier.ValueText);
+                return true;
+            case AliasQualifiedNameSyntax aliasQualified:
+                if (builder.Length != 0 ||
+                    !string.Equals(aliasQualified.Alias.Identifier.ValueText, "global", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                isGlobalQualified = true;
+                return TryAppendNormalizedName(aliasQualified.Name, builder, out _);
+            case QualifiedNameSyntax qualified:
+                if (!TryAppendNormalizedName(qualified.Left, builder, out isGlobalQualified))
+                    return false;
+                _ = builder.Append('.');
+                return TryAppendNormalizedName(qualified.Right, builder, out _);
+            default:
+                return false;
+        }
     }
 
     private static CSharpCompilation PrepareCompilationForReferenceReuse(CSharpCompilation compilation)
@@ -600,10 +1120,11 @@ public static class CudaTranspiler
         if (hasCompilerErrors)
             return new CudaTranspilationResult(string.Empty, visibleCompilerDiagnostics);
 
-        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(compilation);
+        var pipelineCompilation = CreatePipelineCompilation(compilation);
+        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(pipelineCompilation);
         var c2cDiagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
         var transpilerResult = RunTranspilationPipeline(
-            compilation,
+            pipelineCompilation,
             options,
             modelAnalysis,
             c2cDiagnostics);
@@ -652,7 +1173,8 @@ public static class CudaTranspiler
         out bool hasMissingReferenceError)
     {
         hasMissingReferenceError = false;
-        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(compilation);
+        var pipelineCompilation = CreatePipelineCompilation(compilation);
+        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(pipelineCompilation);
 
         ImmutableArray<Diagnostic> visibleCompilerDiagnostics = [];
         var hasCompilerErrors = false;
@@ -671,7 +1193,7 @@ public static class CudaTranspiler
                 {
                     var c2cDiagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
                     transpilerResult = RunTranspilationPipeline(
-                        compilation,
+                        pipelineCompilation,
                         options,
                         modelAnalysis,
                         c2cDiagnostics);
@@ -1440,6 +1962,15 @@ public static class CudaTranspiler
         if (!File.Exists(fullPath))
             throw new FileNotFoundException("The metadata reference does not exist.", fullPath);
         return MetadataReference.CreateFromFile(fullPath);
+    }
+
+    private sealed class DeclaredSymbols
+    {
+        public HashSet<string> Namespaces { get; } = new(StringComparer.Ordinal);
+
+        public HashSet<string> NamespacePrefixes { get; } = new(StringComparer.Ordinal);
+
+        public HashSet<string> Types { get; } = new(StringComparer.Ordinal);
     }
 
     private sealed record DefaultCompilationBundle(
