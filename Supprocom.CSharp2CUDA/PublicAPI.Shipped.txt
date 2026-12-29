@@ -1,11 +1,29 @@
 #nullable enable
 Supprocom.CSharp2CUDA.Cuda
+Supprocom.CSharp2CUDA.CudaAsmAttribute
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Clobbers.get -> string![]?
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Clobbers.set -> void
+Supprocom.CSharp2CUDA.CudaAsmAttribute.CudaAsmAttribute(string! template) -> void
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Template.get -> string!
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Volatile.get -> bool
+Supprocom.CSharp2CUDA.CudaAsmAttribute.Volatile.set -> void
+Supprocom.CSharp2CUDA.CudaAsmOperandAttribute
+Supprocom.CSharp2CUDA.CudaAsmOperandAttribute.Constraint.get -> string!
+Supprocom.CSharp2CUDA.CudaAsmOperandAttribute.CudaAsmOperandAttribute(string! constraint) -> void
 Supprocom.CSharp2CUDA.CudaConstantAttribute
 Supprocom.CSharp2CUDA.CudaConstantAttribute.CudaConstantAttribute() -> void
+Supprocom.CSharp2CUDA.CudaConstantAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaConstantAttribute.Length.set -> void
 Supprocom.CSharp2CUDA.CudaDeviceAttribute
 Supprocom.CSharp2CUDA.CudaDeviceAttribute.CudaDeviceAttribute() -> void
 Supprocom.CSharp2CUDA.CudaDeviceAttribute.Name.get -> string?
 Supprocom.CSharp2CUDA.CudaDeviceAttribute.Name.set -> void
+Supprocom.CSharp2CUDA.CudaDeviceAttribute.Tile.get -> bool
+Supprocom.CSharp2CUDA.CudaDeviceAttribute.Tile.set -> void
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute.CudaDeviceMemoryAttribute() -> void
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaDeviceMemoryAttribute.Length.set -> void
 Supprocom.CSharp2CUDA.CudaDimension
 Supprocom.CSharp2CUDA.CudaDimension.CudaDimension() -> void
 Supprocom.CSharp2CUDA.CudaDimension.X.get -> int
@@ -60,14 +78,46 @@ Supprocom.CSharp2CUDA.CudaGlobalAttribute.ExternC.get -> bool
 Supprocom.CSharp2CUDA.CudaGlobalAttribute.ExternC.set -> void
 Supprocom.CSharp2CUDA.CudaGlobalAttribute.Name.get -> string?
 Supprocom.CSharp2CUDA.CudaGlobalAttribute.Name.set -> void
+Supprocom.CSharp2CUDA.CudaGlobalAttribute.Tile.get -> bool
+Supprocom.CSharp2CUDA.CudaGlobalAttribute.Tile.set -> void
 Supprocom.CSharp2CUDA.CudaInlineArrayAttribute
 Supprocom.CSharp2CUDA.CudaInlineArrayAttribute.CudaInlineArrayAttribute(int length) -> void
 Supprocom.CSharp2CUDA.CudaInlineArrayAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaInlineHintAttribute
+Supprocom.CSharp2CUDA.CudaInlineHintAttribute.CudaInlineHintAttribute() -> void
 Supprocom.CSharp2CUDA.CudaInt32
 Supprocom.CSharp2CUDA.CudaInt32.CudaInt32() -> void
 Supprocom.CSharp2CUDA.CudaInt32.Equals(Supprocom.CSharp2CUDA.CudaInt32 other) -> bool
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.CudaLaunchBoundsAttribute(int maxThreadsPerBlock) -> void
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.CudaLaunchBoundsAttribute(int maxThreadsPerBlock, int minBlocksPerMultiprocessor) -> void
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.CudaLaunchBoundsAttribute(int maxThreadsPerBlock, int minBlocksPerMultiprocessor, int maxBlocksPerCluster) -> void
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.MaxBlocksPerCluster.get -> int?
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.MaxThreadsPerBlock.get -> int
+Supprocom.CSharp2CUDA.CudaLaunchBoundsAttribute.MinBlocksPerMultiprocessor.get -> int?
+Supprocom.CSharp2CUDA.CudaManagedAttribute
+Supprocom.CSharp2CUDA.CudaManagedAttribute.CudaManagedAttribute() -> void
+Supprocom.CSharp2CUDA.CudaManagedAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaManagedAttribute.Length.set -> void
+Supprocom.CSharp2CUDA.CudaMaxRegistersAttribute
+Supprocom.CSharp2CUDA.CudaMaxRegistersAttribute.CudaMaxRegistersAttribute(int registers) -> void
+Supprocom.CSharp2CUDA.CudaMaxRegistersAttribute.Registers.get -> int
+Supprocom.CSharp2CUDA.CudaMmaThroughputAttribute
+Supprocom.CSharp2CUDA.CudaMmaThroughputAttribute.CudaMmaThroughputAttribute() -> void
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.CudaNvAbiAttribute() -> void
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveControl.get -> int
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveControl.set -> void
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveData.get -> int
+Supprocom.CSharp2CUDA.CudaNvAbiAttribute.PreserveData.set -> void
+Supprocom.CSharp2CUDA.CudaNvPureAttribute
+Supprocom.CSharp2CUDA.CudaNvPureAttribute.CudaNvPureAttribute() -> void
+Supprocom.CSharp2CUDA.CudaParameterAttribute
+Supprocom.CSharp2CUDA.CudaParameterAttribute.CudaParameterAttribute() -> void
 Supprocom.CSharp2CUDA.CudaReadOnlyAttribute
 Supprocom.CSharp2CUDA.CudaReadOnlyAttribute.CudaReadOnlyAttribute() -> void
+Supprocom.CSharp2CUDA.CudaRestrictAttribute
+Supprocom.CSharp2CUDA.CudaRestrictAttribute.CudaRestrictAttribute() -> void
 Supprocom.CSharp2CUDA.CudaSourceMapEntry
 Supprocom.CSharp2CUDA.CudaSourceMapEntry.<Clone>$() -> Supprocom.CSharp2CUDA.CudaSourceMapEntry!
 Supprocom.CSharp2CUDA.CudaSourceMapEntry.CudaSourceMapEntry(string! SourcePath, int SourceLine, int GeneratedLine) -> void
@@ -79,14 +129,45 @@ Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourceLine.get -> int
 Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourceLine.init -> void
 Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourcePath.get -> string!
 Supprocom.CSharp2CUDA.CudaSourceMapEntry.SourcePath.init -> void
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.CudaTileMemoryAttribute() -> void
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.Length.get -> int
+Supprocom.CSharp2CUDA.CudaTileMemoryAttribute.Length.set -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCache
+Supprocom.CSharp2CUDA.CudaTranspilationCache.ClearMemory() -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCache.CudaTranspilationCache(int maxMemoryEntries = 256, string? diskCacheDirectory = null) -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCache.GetStatistics() -> Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics!
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.<Clone>$() -> Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics!
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.CorruptEntriesRejected.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.CorruptEntriesRejected.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.CudaTranspilationCacheStatistics(long MemoryHits, long DiskHits, long Misses, long DiskReadErrors, long DiskWriteErrors, long CorruptEntriesRejected) -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Deconstruct(out long MemoryHits, out long DiskHits, out long Misses, out long DiskReadErrors, out long DiskWriteErrors, out long CorruptEntriesRejected) -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskHits.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskHits.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskReadErrors.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskReadErrors.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskWriteErrors.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.DiskWriteErrors.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Equals(Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? other) -> bool
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.MemoryHits.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.MemoryHits.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Misses.get -> long
+Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Misses.init -> void
 Supprocom.CSharp2CUDA.CudaTranspilationOptions
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.Cache.get -> Supprocom.CSharp2CUDA.CudaTranspilationCache?
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.Cache.init -> void
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.CudaTranspilationOptions() -> void
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.EmitLineDirectives.get -> bool
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.EmitLineDirectives.init -> void
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.NewLine.get -> string!
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.NewLine.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExactMathOptions.get -> bool
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.RequireExactMathOptions.init -> void
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.SourceRoot.get -> string?
 Supprocom.CSharp2CUDA.CudaTranspilationOptions.SourceRoot.init -> void
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.Specializations.get -> System.Collections.Generic.IReadOnlyDictionary<string!, object!>!
+Supprocom.CSharp2CUDA.CudaTranspilationOptions.Specializations.init -> void
 Supprocom.CSharp2CUDA.CudaTranspilationResult
 Supprocom.CSharp2CUDA.CudaTranspilationResult.Diagnostics.get -> System.Collections.Immutable.ImmutableArray<Microsoft.CodeAnalysis.Diagnostic!>
 Supprocom.CSharp2CUDA.CudaTranspilationResult.EntryPoints.get -> System.Collections.Immutable.ImmutableArray<Supprocom.CSharp2CUDA.CudaEntryPoint!>
@@ -106,6 +187,10 @@ override Supprocom.CSharp2CUDA.CudaInt32.GetHashCode() -> int
 override Supprocom.CSharp2CUDA.CudaSourceMapEntry.Equals(object? obj) -> bool
 override Supprocom.CSharp2CUDA.CudaSourceMapEntry.GetHashCode() -> int
 override Supprocom.CSharp2CUDA.CudaSourceMapEntry.ToString() -> string!
+override Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.Equals(object? obj) -> bool
+override Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.GetHashCode() -> int
+override Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.ToString() -> string!
+static Supprocom.CSharp2CUDA.Cuda.AnyOrder() -> void
 static Supprocom.CSharp2CUDA.Cuda.Array<T>(T* address, int length) -> T[]!
 static Supprocom.CSharp2CUDA.Cuda.AtomicAdd(ref Supprocom.CSharp2CUDA.CudaInt32 location, int value) -> Supprocom.CSharp2CUDA.CudaInt32
 static Supprocom.CSharp2CUDA.Cuda.AtomicAdd(ref int location, int value) -> int
@@ -167,6 +252,8 @@ static Supprocom.CSharp2CUDA.Cuda.SyncWarp(uint mask) -> void
 static Supprocom.CSharp2CUDA.Cuda.ThreadFence() -> void
 static Supprocom.CSharp2CUDA.Cuda.ThreadFenceSystem() -> void
 static Supprocom.CSharp2CUDA.Cuda.ThreadIdx.get -> Supprocom.CSharp2CUDA.CudaDimension
+static Supprocom.CSharp2CUDA.Cuda.Unroll() -> void
+static Supprocom.CSharp2CUDA.Cuda.Unroll(int count) -> void
 static Supprocom.CSharp2CUDA.Cuda.Unsigned(long value) -> ulong
 static Supprocom.CSharp2CUDA.Cuda.VolatileLoad(int* address) -> int
 static Supprocom.CSharp2CUDA.Cuda.VolatileLoad(ulong* address) -> ulong
@@ -186,6 +273,9 @@ static Supprocom.CSharp2CUDA.CudaInt32.operator !=(Supprocom.CSharp2CUDA.CudaInt
 static Supprocom.CSharp2CUDA.CudaInt32.operator ==(Supprocom.CSharp2CUDA.CudaInt32 left, Supprocom.CSharp2CUDA.CudaInt32 right) -> bool
 static Supprocom.CSharp2CUDA.CudaSourceMapEntry.operator !=(Supprocom.CSharp2CUDA.CudaSourceMapEntry? left, Supprocom.CSharp2CUDA.CudaSourceMapEntry? right) -> bool
 static Supprocom.CSharp2CUDA.CudaSourceMapEntry.operator ==(Supprocom.CSharp2CUDA.CudaSourceMapEntry? left, Supprocom.CSharp2CUDA.CudaSourceMapEntry? right) -> bool
+static Supprocom.CSharp2CUDA.CudaTranspilationCache.Default.get -> Supprocom.CSharp2CUDA.CudaTranspilationCache!
+static Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.operator !=(Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? left, Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? right) -> bool
+static Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics.operator ==(Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? left, Supprocom.CSharp2CUDA.CudaTranspilationCacheStatistics? right) -> bool
 static Supprocom.CSharp2CUDA.CudaTranspiler.Transpile(Microsoft.CodeAnalysis.CSharp.CSharpCompilation! compilation, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
 static Supprocom.CSharp2CUDA.CudaTranspiler.TranspileFile(string! sourcePath, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!
 static Supprocom.CSharp2CUDA.CudaTranspiler.TranspileFiles(System.Collections.Generic.IEnumerable<string!>! sourcePaths, Supprocom.CSharp2CUDA.CudaFileCompilationOptions? compilationOptions = null, Supprocom.CSharp2CUDA.CudaTranspilationOptions? options = null) -> Supprocom.CSharp2CUDA.CudaTranspilationResult!

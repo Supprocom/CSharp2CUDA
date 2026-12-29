@@ -18,6 +18,8 @@
     <ToolCommandName>csharp2cuda</ToolCommandName>
     <PackageTags>cuda;csharp;roslyn;transpiler;scaffold;dotnet-tool</PackageTags>
     <PackageReleaseNotes>Translator:
+- Supprocom.CSharp2CUDA.Functions.CudaFloatFtz functions now translate to flush-to-zero CUDA code.
+- Faster cold transpilation for CUDA modules.
 - Removed: Cuda.ThreadIdx, Cuda.BlockIdx, Cuda.BlockDim, Cuda.GridDim, and CudaDimension. Use threadIdx, blockIdx, blockDim, and gridDim from Supprocom.CSharp2CUDA.Functions (cast to int where needed).
 - Removed: Cuda.SyncThreads, Cuda.SyncWarp, Cuda.ThreadFence, Cuda.ThreadFenceSystem, Cuda.NanoSleep, and Cuda.ShuffleDownSync. Use __syncthreads, __syncwarp, __threadfence, __threadfence_system, __nanosleep, and __shfl_down_sync from Supprocom.CSharp2CUDA.Functions.
 - Removed: Cuda.VolatileLoad, Cuda.VolatileLoadInt32, Cuda.VolatileLoadUInt64, Cuda.VolatileStore, Cuda.VolatileStoreInt32, and Cuda.VolatileStoreUInt64. Use Volatile.Read and Volatile.Write.

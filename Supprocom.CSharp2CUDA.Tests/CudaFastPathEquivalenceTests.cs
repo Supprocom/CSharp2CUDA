@@ -409,7 +409,7 @@ public sealed class CudaFastPathEquivalenceTests
 
     private static CudaFileCompilationOptions CreateFunctionsCompilationOptions() => new()
     {
-        MetadataReferencePaths = [typeof(CudaTestCompiler).Assembly.Location]
+        MetadataReferencePaths = [CudaTestCompiler.FunctionsStubAssemblyPath]
     };
 
     private static string CreateTempDirectory(string prefix)

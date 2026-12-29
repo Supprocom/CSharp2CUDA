@@ -4264,13 +4264,13 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case MarkedStringHelpers.StringOperationKind.StartsWith:
             case MarkedStringHelpers.StringOperationKind.EndsWith:
             case MarkedStringHelpers.StringOperationKind.ContainsString:
-            {
-                var argNull = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
-                var fn = op == MarkedStringHelpers.StringOperationKind.StartsWith
-                    ? "starts_with"
-                    : op == MarkedStringHelpers.StringOperationKind.EndsWith ? "ends_with" : "contains";
-                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_{fn}({recv}, {args[0]}, error, {nullCode}, {argNull})");
-            }
+                {
+                    var argNull = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
+                    var fn = op == MarkedStringHelpers.StringOperationKind.StartsWith
+                        ? "starts_with"
+                        : op == MarkedStringHelpers.StringOperationKind.EndsWith ? "ends_with" : "contains";
+                    return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_{fn}({recv}, {args[0]}, error, {nullCode}, {argNull})");
+                }
             case MarkedStringHelpers.StringOperationKind.StartsWithChar:
                 return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_starts_with_char({recv}, {args[0]}, error, {nullCode})");
             case MarkedStringHelpers.StringOperationKind.EndsWithChar:
@@ -4299,40 +4299,40 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         switch (op)
         {
             case MarkedStringHelpers.StringOperationKind.IndexOfChar:
-            {
-                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Start index was out of range.");
-                var start = args.Count >= 2 ? args[1] : "0";
-                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_index_of_char({recv}, {args[0]}, {start}, error, {nullCode}, {oor})");
-            }
+                {
+                    var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Start index was out of range.");
+                    var start = args.Count >= 2 ? args[1] : "0";
+                    return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_index_of_char({recv}, {args[0]}, {start}, error, {nullCode}, {oor})");
+                }
             case MarkedStringHelpers.StringOperationKind.IndexOfString:
-            {
-                var argNull = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
-                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Start index was out of range.");
-                var start = args.Count >= 2 ? args[1] : "0";
-                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_index_of_str({recv}, {args[0]}, {start}, error, {nullCode}, {argNull}, {oor})");
-            }
+                {
+                    var argNull = context.RegisterError("ArgumentNullException", line, "Value cannot be null.");
+                    var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Start index was out of range.");
+                    var start = args.Count >= 2 ? args[1] : "0";
+                    return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_index_of_str({recv}, {args[0]}, {start}, error, {nullCode}, {argNull}, {oor})");
+                }
             case MarkedStringHelpers.StringOperationKind.Substring:
-            {
-                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Substring range was out of bounds.");
-                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for substring.");
-                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_substring({recv}, {args[0]}, {args[1]}, memory, memory_length, {memUsed}, error, {nullCode}, {oor}, {oom})");
-            }
+                {
+                    var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Substring range was out of bounds.");
+                    var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for substring.");
+                    return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_substring({recv}, {args[0]}, {args[1]}, memory, memory_length, {memUsed}, error, {nullCode}, {oor}, {oom})");
+                }
             case MarkedStringHelpers.StringOperationKind.SubstringFrom:
-            {
-                var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Substring start index was out of bounds.");
-                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for substring.");
-                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_substring_from({recv}, {args[0]}, memory, memory_length, {memUsed}, error, {nullCode}, {oor}, {oom})");
-            }
+                {
+                    var oor = context.RegisterError("ArgumentOutOfRangeException", line, "Substring start index was out of bounds.");
+                    var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for substring.");
+                    return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_substring_from({recv}, {args[0]}, memory, memory_length, {memUsed}, error, {nullCode}, {oor}, {oom})");
+                }
             case MarkedStringHelpers.StringOperationKind.Concat2:
-            {
-                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
-                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_concat({args[0]}, {args[1]}, memory, memory_length, {memUsed}, error, {oom})");
-            }
+                {
+                    var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
+                    return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_concat({args[0]}, {args[1]}, memory, memory_length, {memUsed}, error, {oom})");
+                }
             case MarkedStringHelpers.StringOperationKind.Concat3:
-            {
-                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
-                return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_concat3({args[0]}, {args[1]}, {args[2]}, memory, memory_length, {memUsed}, error, {oom})");
-            }
+                {
+                    var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for string concatenation.");
+                    return string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_str_concat3({args[0]}, {args[1]}, {args[2]}, memory, memory_length, {memUsed}, error, {oom})");
+                }
             default:
                 return "csharp2cuda_string_null()";
         }
@@ -4382,12 +4382,12 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         switch (method.Name)
         {
             case "TryGetValue" when rawArgs.Count == 2:
-            {
-                var k = LowerExpression(rawArgs[0].Expression, state, pre);
-                var outVal = LowerExpression(rawArgs[1].Expression, state, pre);
-                rendered = $"csharp2cuda_dict_try_get_value(&({recv}), {k}, &({outVal}))";
-                return true;
-            }
+                {
+                    var k = LowerExpression(rawArgs[0].Expression, state, pre);
+                    var outVal = LowerExpression(rawArgs[1].Expression, state, pre);
+                    rendered = $"csharp2cuda_dict_try_get_value(&({recv}), {k}, &({outVal}))";
+                    return true;
+                }
             case "ContainsKey" when rawArgs.Count == 1:
                 rendered = $"csharp2cuda_dict_contains_key(&({recv}), {LowerExpression(rawArgs[0].Expression, state, pre)})";
                 return true;
@@ -4395,12 +4395,12 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 rendered = $"csharp2cuda_dict_remove(&({recv}), {LowerExpression(rawArgs[0].Expression, state, pre)})";
                 return true;
             case "Remove" when rawArgs.Count == 2:
-            {
-                var k = LowerExpression(rawArgs[0].Expression, state, pre);
-                var outVal = LowerExpression(rawArgs[1].Expression, state, pre);
-                rendered = $"csharp2cuda_dict_remove(&({recv}), {k}, &({outVal}))";
-                return true;
-            }
+                {
+                    var k = LowerExpression(rawArgs[0].Expression, state, pre);
+                    var outVal = LowerExpression(rawArgs[1].Expression, state, pre);
+                    rendered = $"csharp2cuda_dict_remove(&({recv}), {k}, &({outVal}))";
+                    return true;
+                }
             case "Clear" when rawArgs.Count == 0:
                 rendered = $"csharp2cuda_dict_clear(&({recv}))";
                 return true;
@@ -4449,15 +4449,15 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         switch (method.Name)
         {
             case "Add" when rawArgs.Count == 1:
-            {
-                state.Method.UsesMemoryArena = true;
-                state.Method.UsesError = true;
-                context.UsesMemoryArena = true;
-                var val = LowerExpression(rawArgs[0].Expression, state, pre);
-                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for hashset allocation.");
-                rendered = string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_hashset_add(&({recv}), {val}, memory, memory_length, {memUsed}, error, {oom})");
-                return true;
-            }
+                {
+                    state.Method.UsesMemoryArena = true;
+                    state.Method.UsesError = true;
+                    context.UsesMemoryArena = true;
+                    var val = LowerExpression(rawArgs[0].Expression, state, pre);
+                    var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for hashset allocation.");
+                    rendered = string.Create(CultureInfo.InvariantCulture, $"csharp2cuda_hashset_add(&({recv}), {val}, memory, memory_length, {memUsed}, error, {oom})");
+                    return true;
+                }
             case "Contains" when rawArgs.Count == 1:
                 rendered = $"csharp2cuda_hashset_contains(&({recv}), {LowerExpression(rawArgs[0].Expression, state, pre)})";
                 return true;
@@ -4560,20 +4560,20 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         switch (kind)
         {
             case MarkedNumericTypes.NumericTypeKind.Decimal:
-            {
-                var argErr = "0";
-                if (string.Equals(methodName, "Round", StringComparison.Ordinal))
                 {
-                    state.Method.UsesError = true;
-                    argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Decimal.Round argument out of range.").ToString(CultureInfo.InvariantCulture);
+                    var argErr = "0";
+                    if (string.Equals(methodName, "Round", StringComparison.Ordinal))
+                    {
+                        state.Method.UsesError = true;
+                        argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Decimal.Round argument out of range.").ToString(CultureInfo.InvariantCulture);
+                    }
+                    if (string.Equals(methodName, "CompareTo", StringComparison.Ordinal) && args.Count == 2)
+                    {
+                        rendered = $"csharp2cuda_decimal_compare({args[0]}, {args[1]})";
+                        return true;
+                    }
+                    return MarkedNumericTypes.TryTranslateDecimalMethod(methodName, args, "error", argErr, out rendered);
                 }
-                if (string.Equals(methodName, "CompareTo", StringComparison.Ordinal) && args.Count == 2)
-                {
-                    rendered = $"csharp2cuda_decimal_compare({args[0]}, {args[1]})";
-                    return true;
-                }
-                return MarkedNumericTypes.TryTranslateDecimalMethod(methodName, args, "error", argErr, out rendered);
-            }
             case MarkedNumericTypes.NumericTypeKind.Half:
                 return TryLowerHalfMethod(methodName, args, out rendered);
             case MarkedNumericTypes.NumericTypeKind.Int128:
@@ -4582,14 +4582,14 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
             case MarkedNumericTypes.NumericTypeKind.Complex:
                 return MarkedNumericTypes.TryTranslateComplexMethod(methodName, args, out rendered);
             case MarkedNumericTypes.NumericTypeKind.BigInteger:
-            {
-                state.Method.UsesMemoryArena = true;
-                state.Method.UsesError = true;
-                context.UsesMemoryArena = true;
-                var div0 = context.RegisterError("DivideByZeroException", line, "Attempted to divide by zero.").ToString(CultureInfo.InvariantCulture);
-                var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for BigInteger operation.").ToString(CultureInfo.InvariantCulture);
-                return MarkedNumericTypes.TryTranslateBigIntegerMethod(methodName, args, memArgs, "error", div0, oom, out rendered);
-            }
+                {
+                    state.Method.UsesMemoryArena = true;
+                    state.Method.UsesError = true;
+                    context.UsesMemoryArena = true;
+                    var div0 = context.RegisterError("DivideByZeroException", line, "Attempted to divide by zero.").ToString(CultureInfo.InvariantCulture);
+                    var oom = context.RegisterError("OutOfMemoryException", line, "Not enough memory for BigInteger operation.").ToString(CultureInfo.InvariantCulture);
+                    return MarkedNumericTypes.TryTranslateBigIntegerMethod(methodName, args, memArgs, "error", div0, oom, out rendered);
+                }
             default:
                 rendered = string.Empty;
                 return false;
@@ -4732,39 +4732,39 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
                 rendered = $"csharp2cuda_decimal_compare({args[0]}, csharp2cuda_decimal{{ 0u, 0u, 0u, 0x00000000u }})";
                 return true;
             case "Min" or "Max" when args.Length == 2:
-            {
-                var a = state.NextTemp("c2c_a");
-                var b = state.NextTemp("c2c_b");
-                pre.Add($"csharp2cuda_decimal {a} = {args[0]};");
-                pre.Add($"csharp2cuda_decimal {b} = {args[1]};");
-                var cmpOp = string.Equals(method.Name, "Min", StringComparison.Ordinal) ? "<=" : ">=";
-                rendered = $"((csharp2cuda_decimal_compare({a}, {b}) {cmpOp} 0) ? {a} : {b})";
-                return true;
-            }
+                {
+                    var a = state.NextTemp("c2c_a");
+                    var b = state.NextTemp("c2c_b");
+                    pre.Add($"csharp2cuda_decimal {a} = {args[0]};");
+                    pre.Add($"csharp2cuda_decimal {b} = {args[1]};");
+                    var cmpOp = string.Equals(method.Name, "Min", StringComparison.Ordinal) ? "<=" : ">=";
+                    rendered = $"((csharp2cuda_decimal_compare({a}, {b}) {cmpOp} 0) ? {a} : {b})";
+                    return true;
+                }
             case "Clamp" when args.Length == 3:
-            {
-                state.Method.UsesError = true;
-                var v = state.NextTemp("c2c_v");
-                var lo = state.NextTemp("c2c_lo");
-                var hi = state.NextTemp("c2c_hi");
-                var argCode = context.RegisterError("ArgumentException", line, "min cannot be greater than max.");
-                pre.Add($"csharp2cuda_decimal {v} = {args[0]};");
-                pre.Add($"csharp2cuda_decimal {lo} = {args[1]};");
-                pre.Add($"csharp2cuda_decimal {hi} = {args[2]};");
-                pre.Add($"if (csharp2cuda_decimal_compare({lo}, {hi}) > 0) {BuildErrorActionStatement(state, argCode)}");
-                rendered = $"((csharp2cuda_decimal_compare({v}, {lo}) < 0) ? {lo} : ((csharp2cuda_decimal_compare({v}, {hi}) > 0) ? {hi} : {v}))";
-                return true;
-            }
-            default:
-            {
-                var argErr = "0";
-                if (string.Equals(method.Name, "Round", StringComparison.Ordinal))
                 {
                     state.Method.UsesError = true;
-                    argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Math.Round argument out of range.").ToString(CultureInfo.InvariantCulture);
+                    var v = state.NextTemp("c2c_v");
+                    var lo = state.NextTemp("c2c_lo");
+                    var hi = state.NextTemp("c2c_hi");
+                    var argCode = context.RegisterError("ArgumentException", line, "min cannot be greater than max.");
+                    pre.Add($"csharp2cuda_decimal {v} = {args[0]};");
+                    pre.Add($"csharp2cuda_decimal {lo} = {args[1]};");
+                    pre.Add($"csharp2cuda_decimal {hi} = {args[2]};");
+                    pre.Add($"if (csharp2cuda_decimal_compare({lo}, {hi}) > 0) {BuildErrorActionStatement(state, argCode)}");
+                    rendered = $"((csharp2cuda_decimal_compare({v}, {lo}) < 0) ? {lo} : ((csharp2cuda_decimal_compare({v}, {hi}) > 0) ? {hi} : {v}))";
+                    return true;
                 }
-                return MarkedNumericTypes.TryTranslateDecimalMethod(method.Name, args, "error", argErr, out rendered);
-            }
+            default:
+                {
+                    var argErr = "0";
+                    if (string.Equals(method.Name, "Round", StringComparison.Ordinal))
+                    {
+                        state.Method.UsesError = true;
+                        argErr = context.RegisterError("ArgumentOutOfRangeException", line, "Math.Round argument out of range.").ToString(CultureInfo.InvariantCulture);
+                    }
+                    return MarkedNumericTypes.TryTranslateDecimalMethod(method.Name, args, "error", argErr, out rendered);
+                }
         }
     }
 
