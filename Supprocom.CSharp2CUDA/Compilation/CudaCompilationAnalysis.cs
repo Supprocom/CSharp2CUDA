@@ -1,11 +1,20 @@
 using System.Collections.Immutable;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Supprocom.CSharp2CUDA.Compilation;
 
 internal sealed class CudaCompilationAnalysis
 {
+    private const int MinChunkedTreeLength = 20_000;
+    private const int FourChunkTreeLength = 45_000;
+    private const int SubstantiveTreeLength = 10_000;
+    private const int MaxSubstantiveTreesForChunking = 3;
+
     private static readonly Dictionary<ISymbol, ImmutableArray<IOperation>> EmptyBlocksBySymbol =
         new(SymbolEqualityComparer.Default);
     private static readonly Dictionary<SyntaxNode, IOperation> EmptyRootOpsBySyntax =
@@ -66,11 +75,22 @@ internal sealed class CudaCompilationAnalysis
     public static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(
         CSharpCompilation compilation,
         out bool hasCompilerErrors,
-        out bool hasMissingReferenceError) =>
-        FilterVisibleDiagnostics(
+        out bool hasMissingReferenceError)
+    {
+        if (TryGetChunkedVisibleCompilerDiagnostics(
+            compilation,
+            out var chunkedDiagnostics,
+            out hasCompilerErrors,
+            out hasMissingReferenceError))
+        {
+            return chunkedDiagnostics;
+        }
+
+        return FilterVisibleDiagnostics(
             compilation.GetDiagnostics(),
             out hasCompilerErrors,
             out hasMissingReferenceError);
+    }
 
     public static bool HasParseErrors(CSharpCompilation compilation)
     {
@@ -121,6 +141,456 @@ internal sealed class CudaCompilationAnalysis
         if (semanticModels is not null && semanticModels.TryGetValue(tree, out var model))
             return model;
         return compilation.GetSemanticModel(tree, ignoreAccessibility: false);
+    }
+
+    private static bool TryGetChunkedVisibleCompilerDiagnostics(
+        CSharpCompilation compilation,
+        out ImmutableArray<Diagnostic> visibleDiagnostics,
+        out bool hasCompilerErrors,
+        out bool hasMissingReferenceError)
+    {
+        visibleDiagnostics = [];
+        hasCompilerErrors = false;
+        hasMissingReferenceError = false;
+
+        if (!CanUseChunkedMethodBodyDiagnostics(compilation, out var chunks))
+            return false;
+
+        var parseDiagnostics = compilation.GetParseDiagnostics();
+        if (ContainsErrorDiagnostic(parseDiagnostics))
+            return false;
+
+        var declarationDiagnostics = compilation.GetDeclarationDiagnostics();
+        var collector = new DiagnosticCollector();
+        collector.AppendBatch(parseDiagnostics);
+        collector.AppendBatch(declarationDiagnostics);
+        AppendChunkDiagnostics(chunks, ref collector);
+
+        visibleDiagnostics = collector.ToImmutable(out hasCompilerErrors, out hasMissingReferenceError);
+        return true;
+    }
+
+    private static bool CanUseChunkedMethodBodyDiagnostics(
+        CSharpCompilation compilation,
+        out List<DiagnosticChunk> chunks)
+    {
+        chunks = null!;
+        if (Environment.ProcessorCount < 2 ||
+            compilation.Options.OutputKind != OutputKind.DynamicallyLinkedLibrary ||
+            compilation.SyntaxTrees.Length == 0)
+        {
+            return false;
+        }
+
+        if (IsDiagnosticPotentiallyVisible(compilation, "CS8019") ||
+            IsDiagnosticPotentiallyVisible(compilation, "CS8933"))
+        {
+            return false;
+        }
+
+        var cs0649GloballySuppressed = IsCs0649GloballySuppressed(compilation);
+        var substantiveTrees = 0;
+        var hasChunkableTree = false;
+        var treeSpans = new List<(SyntaxTree Tree, List<TextSpan> Spans, long TotalLength)>(compilation.SyntaxTrees.Length);
+
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            if (tree.GetRoot() is not CompilationUnitSyntax root)
+                return false;
+            if (!IsTreeEligibleForChunking(root, cs0649GloballySuppressed))
+                return false;
+
+            var spans = new List<TextSpan>();
+            CollectMemberOnlySpans(root, spans);
+            long totalLength = 0;
+            foreach (ref readonly var span in CollectionsMarshal.AsSpan(spans))
+                totalLength += span.Length;
+
+            if (totalLength >= SubstantiveTreeLength)
+            {
+                substantiveTrees++;
+                if (substantiveTrees > MaxSubstantiveTreesForChunking)
+                    return false;
+            }
+            if (totalLength >= MinChunkedTreeLength && spans.Count >= 2)
+                hasChunkableTree = true;
+
+            if (spans.Count > 0)
+                treeSpans.Add((tree, spans, totalLength));
+        }
+
+        if (!hasChunkableTree)
+            return false;
+
+        chunks = BuildDiagnosticChunks(compilation, treeSpans);
+        return chunks.Count >= 2;
+    }
+
+    private static bool IsDiagnosticPotentiallyVisible(CSharpCompilation compilation, string diagnosticId)
+    {
+        if (compilation.Options.SpecificDiagnosticOptions.TryGetValue(diagnosticId, out var specific) &&
+            IsVisibleReportDiagnostic(specific))
+        {
+            return true;
+        }
+
+        if (compilation.Options.SyntaxTreeOptionsProvider is not { } provider)
+            return false;
+
+        if (provider.TryGetGlobalDiagnosticValue(diagnosticId, CancellationToken.None, out var globalOption) &&
+            IsVisibleReportDiagnostic(globalOption))
+        {
+            return true;
+        }
+
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            if (provider.TryGetDiagnosticValue(tree, diagnosticId, CancellationToken.None, out var treeOption) &&
+                IsVisibleReportDiagnostic(treeOption))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsCs0649GloballySuppressed(CSharpCompilation compilation)
+    {
+        var suppressed = compilation.Options.WarningLevel == 0;
+        if (compilation.Options.SpecificDiagnosticOptions.TryGetValue("CS0649", out var specific))
+        {
+            if (specific == ReportDiagnostic.Suppress)
+                suppressed = true;
+            else if (specific != ReportDiagnostic.Default)
+                return false;
+        }
+
+        if (!suppressed)
+            return false;
+
+        if (compilation.Options.SyntaxTreeOptionsProvider is not { } provider)
+            return true;
+
+        if (provider.TryGetGlobalDiagnosticValue("CS0649", CancellationToken.None, out var globalOption) &&
+            globalOption is not (ReportDiagnostic.Default or ReportDiagnostic.Suppress or ReportDiagnostic.Hidden))
+        {
+            return false;
+        }
+
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            if (provider.TryGetDiagnosticValue(tree, "CS0649", CancellationToken.None, out var treeOption) &&
+                treeOption is not (ReportDiagnostic.Default or ReportDiagnostic.Suppress or ReportDiagnostic.Hidden))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsVisibleReportDiagnostic(ReportDiagnostic option) =>
+        option is ReportDiagnostic.Error or ReportDiagnostic.Warn or ReportDiagnostic.Info;
+
+    private static bool IsTreeEligibleForChunking(CompilationUnitSyntax root, bool cs0649GloballySuppressed)
+    {
+        if (HasInterceptsLocationAttribute(root.AttributeLists))
+            return false;
+
+        var scanState = new TreeScanState(root, cs0649GloballySuppressed);
+        return CanUseChunkedMembers(root.Members, enclosingAllPublic: true, ref scanState);
+    }
+
+    private static bool CanUseChunkedMembers(
+        SyntaxList<MemberDeclarationSyntax> members,
+        bool enclosingAllPublic,
+        ref TreeScanState state)
+    {
+        foreach (var member in members)
+        {
+            if (HasInterceptsLocationAttribute(member.AttributeLists))
+                return false;
+
+            switch (member)
+            {
+                case GlobalStatementSyntax:
+                case EventDeclarationSyntax:
+                case EventFieldDeclarationSyntax:
+                case ConstructorDeclarationSyntax:
+                    return false;
+                case BaseNamespaceDeclarationSyntax namespaceDeclaration:
+                    if (!CanUseChunkedMembers(namespaceDeclaration.Members, enclosingAllPublic, ref state))
+                        return false;
+                    break;
+                case TypeDeclarationSyntax typeDeclaration:
+                    if (typeDeclaration.ParameterList is not null)
+                        return false;
+                    var childAllPublic = enclosingAllPublic &&
+                        HasModifier(typeDeclaration.Modifiers, SyntaxKind.PublicKeyword);
+                    if (!CanUseChunkedMembers(typeDeclaration.Members, childAllPublic, ref state))
+                        return false;
+                    break;
+                case FieldDeclarationSyntax field:
+                    if (!CanUseChunkedField(field, enclosingAllPublic, ref state))
+                        return false;
+                    break;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CanUseChunkedField(
+        FieldDeclarationSyntax field,
+        bool enclosingAllPublic,
+        ref TreeScanState state)
+    {
+        if (HasModifier(field.Modifiers, SyntaxKind.ConstKeyword))
+            return true;
+
+        var isPublic = HasModifier(field.Modifiers, SyntaxKind.PublicKeyword);
+        var isInternal = !isPublic && HasModifier(field.Modifiers, SyntaxKind.InternalKeyword);
+        if (!isPublic && !isInternal)
+            return false;
+
+        if (enclosingAllPublic && isPublic)
+            return true;
+
+        foreach (var variable in field.Declaration.Variables)
+        {
+            if (!IsCs0649SuppressedAt(variable.SpanStart, ref state))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasModifier(SyntaxTokenList modifiers, SyntaxKind kind)
+    {
+        foreach (var token in modifiers)
+        {
+            if (token.RawKind == (int)kind)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasInterceptsLocationAttribute(SyntaxList<AttributeListSyntax> attributeLists)
+    {
+        foreach (var list in attributeLists)
+        {
+            foreach (var attribute in list.Attributes)
+            {
+                if (NameContainsInterceptsLocation(attribute.Name))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool NameContainsInterceptsLocation(NameSyntax name) => name switch
+    {
+        IdentifierNameSyntax identifier => identifier.Identifier.ValueText.Contains(
+            "InterceptsLocation",
+            StringComparison.Ordinal),
+        GenericNameSyntax generic => generic.Identifier.ValueText.Contains(
+            "InterceptsLocation",
+            StringComparison.Ordinal),
+        QualifiedNameSyntax qualified => NameContainsInterceptsLocation(qualified.Right) ||
+            NameContainsInterceptsLocation(qualified.Left),
+        AliasQualifiedNameSyntax aliasQualified => NameContainsInterceptsLocation(aliasQualified.Name),
+        _ => name.ToString().Contains("InterceptsLocation", StringComparison.Ordinal)
+    };
+
+    private static bool IsCs0649SuppressedAt(int position, ref TreeScanState state)
+    {
+        if (state.Cs0649GloballySuppressed)
+            return true;
+
+        var directives = state.GetDirectives();
+        if (directives is null)
+            return false;
+
+        var suppressed = false;
+        foreach (ref readonly var directive in CollectionsMarshal.AsSpan(directives))
+        {
+            if (directive.Position > position)
+                break;
+            suppressed = directive.IsDisable;
+        }
+        return suppressed;
+    }
+
+    private static List<Cs0649Directive>? CollectCs0649Directives(CompilationUnitSyntax root)
+    {
+        if (!root.ContainsDirectives)
+            return null;
+
+        List<Cs0649Directive>? directives = null;
+        foreach (var trivia in root.DescendantTrivia(static node => node.ContainsDirectives, descendIntoTrivia: true))
+        {
+            if (trivia.RawKind != (int)SyntaxKind.PragmaWarningDirectiveTrivia ||
+                trivia.GetStructure() is not PragmaWarningDirectiveTriviaSyntax pragma ||
+                !pragma.IsActive ||
+                !PragmaAffectsCs0649(pragma))
+            {
+                continue;
+            }
+
+            directives ??= [];
+            directives.Add(new Cs0649Directive(
+                pragma.SpanStart,
+                pragma.DisableOrRestoreKeyword.RawKind == (int)SyntaxKind.DisableKeyword));
+        }
+
+        return directives;
+    }
+
+    private static bool PragmaAffectsCs0649(PragmaWarningDirectiveTriviaSyntax pragma)
+    {
+        if (pragma.ErrorCodes.Count == 0)
+            return true;
+
+        foreach (var errorCode in pragma.ErrorCodes)
+        {
+            switch (errorCode)
+            {
+                case IdentifierNameSyntax identifier
+                    when string.Equals(identifier.Identifier.ValueText, "CS0649", StringComparison.OrdinalIgnoreCase):
+                    return true;
+                case LiteralExpressionSyntax literal
+                    when literal.Token.Value is int number && number == 649:
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void CollectMemberOnlySpans(CompilationUnitSyntax root, List<TextSpan> spans)
+    {
+        foreach (var attributeList in root.AttributeLists)
+            AddNonEmptySpan(attributeList.Span, spans);
+        CollectMemberListSpans(root.Members, spans);
+    }
+
+    private static void CollectMemberListSpans(SyntaxList<MemberDeclarationSyntax> members, List<TextSpan> spans)
+    {
+        foreach (var member in members)
+        {
+            switch (member)
+            {
+                case BaseNamespaceDeclarationSyntax namespaceDeclaration:
+                    CollectMemberListSpans(namespaceDeclaration.Members, spans);
+                    break;
+                case TypeDeclarationSyntax typeDeclaration:
+                    foreach (var attributeList in typeDeclaration.AttributeLists)
+                        AddNonEmptySpan(attributeList.Span, spans);
+                    CollectMemberListSpans(typeDeclaration.Members, spans);
+                    break;
+                default:
+                    AddNonEmptySpan(member.Span, spans);
+                    break;
+            }
+        }
+    }
+
+    private static void AddNonEmptySpan(TextSpan span, List<TextSpan> spans)
+    {
+        if (!span.IsEmpty)
+            spans.Add(span);
+    }
+
+    private static List<DiagnosticChunk> BuildDiagnosticChunks(
+        CSharpCompilation compilation,
+        List<(SyntaxTree Tree, List<TextSpan> Spans, long TotalLength)> treeSpans)
+    {
+        var chunks = new List<DiagnosticChunk>(8);
+        foreach (var (tree, spans, totalLength) in treeSpans)
+        {
+            var model = compilation.GetSemanticModel(tree, ignoreAccessibility: false);
+            var targetChunks = totalLength >= FourChunkTreeLength
+                ? Math.Min(Math.Max(2, Environment.ProcessorCount), spans.Count)
+                : totalLength >= MinChunkedTreeLength
+                    ? Math.Min(2, spans.Count)
+                    : 1;
+            AddBalancedChunks(model, spans, totalLength, targetChunks, chunks);
+        }
+        return chunks;
+    }
+
+    private static void AddBalancedChunks(
+        SemanticModel model,
+        List<TextSpan> spans,
+        long totalLength,
+        int targetChunks,
+        List<DiagnosticChunk> chunks)
+    {
+        var remainingLength = totalLength;
+        var remainingChunks = targetChunks;
+        var index = 0;
+
+        while (index < spans.Count && remainingChunks > 0)
+        {
+            if (remainingChunks == 1)
+            {
+                chunks.Add(new DiagnosticChunk(
+                    model,
+                    TextSpan.FromBounds(spans[index].Start, spans[^1].End)));
+                return;
+            }
+
+            var target = remainingLength / remainingChunks;
+            var maxEndExclusive = spans.Count - (remainingChunks - 1);
+            var chunkStart = spans[index].Start;
+            var chunkEnd = spans[index].End;
+            long chunkLength = spans[index].Length;
+            index++;
+
+            while (index < maxEndExclusive && chunkLength * 2 + spans[index].Length <= target * 2)
+            {
+                chunkEnd = spans[index].End;
+                chunkLength += spans[index].Length;
+                index++;
+            }
+
+            chunks.Add(new DiagnosticChunk(model, TextSpan.FromBounds(chunkStart, chunkEnd)));
+            remainingLength -= chunkLength;
+            remainingChunks--;
+        }
+    }
+
+    private static void AppendChunkDiagnostics(
+        List<DiagnosticChunk> chunks,
+        ref DiagnosticCollector collector)
+    {
+        var chunkResults = new ImmutableArray<Diagnostic>[chunks.Count];
+        _ = Parallel.For(
+            0,
+            chunks.Count,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Min(chunks.Count, Environment.ProcessorCount)
+            },
+            index =>
+            {
+                var chunk = chunks[index];
+                chunkResults[index] = chunk.Model.GetMethodBodyDiagnostics(chunk.Span);
+            });
+
+        foreach (var batch in chunkResults)
+            collector.AppendBatch(batch);
+    }
+
+    private static bool ContainsErrorDiagnostic(ImmutableArray<Diagnostic> diagnostics)
+    {
+        foreach (var diagnostic in diagnostics)
+        {
+            if (diagnostic.Severity == DiagnosticSeverity.Error)
+                return true;
+        }
+        return false;
     }
 
     private static CudaCompilationAnalysis CreateErrorResult(
@@ -237,4 +707,108 @@ internal sealed class CudaCompilationAnalysis
 
     private static bool IsMissingReferenceDiagnostic(string diagnosticId) =>
         diagnosticId is "CS0012" or "CS0103" or "CS0234" or "CS0246" or "CS0518" or "CS0656" or "CS1061" or "CS1069" or "CS1705";
+
+    private static DiagnosticKey CreateDiagnosticKey(Diagnostic diagnostic) =>
+        new(
+            diagnostic.Id,
+            diagnostic.Severity,
+            diagnostic.Location.SourceTree,
+            diagnostic.Location.SourceSpan,
+            diagnostic.GetMessage(CultureInfo.InvariantCulture));
+
+    private readonly record struct Cs0649Directive(int Position, bool IsDisable);
+
+    private readonly record struct DiagnosticChunk(SemanticModel Model, TextSpan Span);
+
+    private readonly record struct DiagnosticKey(
+        string Id,
+        DiagnosticSeverity Severity,
+        SyntaxTree? Tree,
+        TextSpan Span,
+        string Message);
+
+    private struct TreeScanState(CompilationUnitSyntax root, bool cs0649GloballySuppressed)
+    {
+        private bool directivesLoaded;
+        private List<Cs0649Directive>? directives;
+
+        public bool Cs0649GloballySuppressed { get; } = cs0649GloballySuppressed;
+
+        public List<Cs0649Directive>? GetDirectives()
+        {
+            if (!directivesLoaded)
+            {
+                directives = CollectCs0649Directives(root);
+                directivesLoaded = true;
+            }
+            return directives;
+        }
+    }
+
+    private struct DiagnosticCollector
+    {
+        private ImmutableArray<Diagnostic> singleBatch;
+        private ImmutableArray<Diagnostic>.Builder? builder;
+        private HashSet<DiagnosticKey>? seenKeys;
+        private bool hasErrors;
+        private bool hasMissingRef;
+
+        public void AppendBatch(ImmutableArray<Diagnostic> batch)
+        {
+            if (batch.IsEmpty)
+                return;
+
+            var visible = FilterVisibleDiagnostics(batch, out var batchErrors, out var batchMissingRef);
+            if (visible.IsEmpty)
+                return;
+
+            hasErrors |= batchErrors;
+            hasMissingRef |= batchMissingRef;
+
+            if (builder is null && singleBatch.IsDefault)
+            {
+                singleBatch = visible;
+                return;
+            }
+
+            if (builder is null)
+            {
+                builder = ImmutableArray.CreateBuilder<Diagnostic>(singleBatch.Length + visible.Length);
+                seenKeys = [];
+                foreach (var prior in singleBatch)
+                {
+                    builder.Add(prior);
+                    _ = seenKeys.Add(CreateDiagnosticKey(prior));
+                }
+                singleBatch = default;
+            }
+
+            List<DiagnosticKey>? batchNewKeys = null;
+            foreach (var diagnostic in visible)
+            {
+                var key = CreateDiagnosticKey(diagnostic);
+                if (seenKeys!.Contains(key))
+                    continue;
+                builder.Add(diagnostic);
+                (batchNewKeys ??= []).Add(key);
+            }
+
+            if (batchNewKeys is not null)
+            {
+                foreach (ref readonly var key in CollectionsMarshal.AsSpan(batchNewKeys))
+                    _ = seenKeys!.Add(key);
+            }
+        }
+
+        public readonly ImmutableArray<Diagnostic> ToImmutable(
+            out bool hasCompilerErrors,
+            out bool hasMissingReferenceError)
+        {
+            hasCompilerErrors = hasErrors;
+            hasMissingReferenceError = hasMissingRef;
+            if (builder is not null)
+                return builder.ToImmutable();
+            return singleBatch.IsDefault ? [] : singleBatch;
+        }
+    }
 }
