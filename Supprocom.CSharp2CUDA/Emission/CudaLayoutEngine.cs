@@ -148,7 +148,7 @@ internal sealed class CudaLayoutEngine(
         out int structureAlignment,
         out string reason)
     {
-        var builder = ImmutableArray.CreateBuilder<CudaFieldLayout>();
+        var builder = ImmutableArray.CreateBuilder<CudaFieldLayout>(structure.StorageMembers.Length);
         var offset = 0;
         maximumEnd = 0;
         structureAlignment = 1;
@@ -178,7 +178,7 @@ internal sealed class CudaLayoutEngine(
             if (!explicitLayout)
                 offset = fieldEnd;
         }
-        fields = builder.ToImmutable();
+        fields = builder.MoveToImmutable();
         reason = string.Empty;
         return true;
     }

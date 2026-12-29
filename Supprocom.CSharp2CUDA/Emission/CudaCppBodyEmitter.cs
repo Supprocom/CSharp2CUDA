@@ -1,5 +1,5 @@
+using System.Buffers;
 using System.Globalization;
-using System.Text;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Semantics;
 
@@ -10,24 +10,52 @@ internal sealed class CudaCppBodyEmitter(
     bool emitLineDirectives)
 {
     private const int CachedIndentLevels = 32;
+    private const int MinimumBufferCapacity = 4096;
     private static readonly string IndentSpaces = new(' ', CachedIndentLevels * 4);
-    private readonly StringBuilder output = new(256);
-    private readonly Stack<LoopEmissionContext> loops = [];
+    private char[] buffer = [];
+    private int length;
+    private LoopEmissionContext[] loops = new LoopEmissionContext[8];
+    private int loopDepth;
     private int indentation;
     // The C# line of the statement being written, and the line the preprocessor gives the next generated line.
     private CudaMappedLocation? current;
     private CudaMappedLocation? assumed;
+    private Location? lastLocation;
+    private CudaMappedLocation? lastMapped;
 
-    public CudaBodyEmission Emit(CudaFunctionBodyIr body)
+    public CudaBodyEmission Emit(CudaFunctionBodyIr body, bool checkArrayViews)
     {
-        var estimatedCapacity = Math.Min(body.Body.Statements.Length, 4096) * (emitLineDirectives ? 96 : 64);
-        if (estimatedCapacity > 256)
-            output.EnsureCapacity(estimatedCapacity);
+        length = 0;
+        loopDepth = 0;
+        indentation = 0;
+        current = null;
+        assumed = null;
+
+        var estimatedCapacity = Math.Max(
+            MinimumBufferCapacity,
+            Math.Min(body.Body.Statements.Length, 16384) * (emitLineDirectives ? 128 : 80));
+        EnsureBufferCapacity(estimatedCapacity);
+
         EmitStatement(body.Body);
-        var length = output.Length;
-        while (length > 0 && output[length - 1] is '\r' or '\n')
-            length--;
-        return new CudaBodyEmission(output.ToString(0, length));
+        var trimmedLength = length;
+        while (trimmedLength > 0 && buffer[trimmedLength - 1] is '\r' or '\n')
+            trimmedLength--;
+        if (trimmedLength == 0)
+            return new CudaBodyEmission(string.Empty, false);
+
+        ReadOnlySpan<char> span = buffer.AsSpan(0, trimmedLength);
+        var usesArrayViews = checkArrayViews &&
+            span.Contains("array_view<".AsSpan(), StringComparison.Ordinal);
+        return new CudaBodyEmission(new string(span), usesArrayViews);
+    }
+
+    public void Release()
+    {
+        if (buffer.Length > 0)
+        {
+            ArrayPool<char>.Shared.Return(buffer);
+            buffer = [];
+        }
     }
 
     private void EmitStatement(CudaStatementIr statement)
@@ -56,7 +84,7 @@ internal sealed class CudaCppBodyEmitter(
             case CudaExpressionStatementIr expression:
                 EmitPrefix(expression.Expression);
                 WriteIndent();
-                output.Append(expression.Expression.Value.Code);
+                Append(expression.Expression.Value.Code);
                 WriteLine(';');
                 break;
             case CudaIfStatementIr conditional:
@@ -98,12 +126,13 @@ internal sealed class CudaCppBodyEmitter(
                 break;
             case CudaGotoStatementIr branch:
                 WriteIndent();
-                output.Append("goto ").Append(branch.Label);
+                Append("goto ");
+                Append(branch.Label);
                 WriteLine(';');
                 break;
             case CudaLabelStatementIr label:
                 WriteIndent();
-                output.Append(label.Label);
+                Append(label.Label);
                 WriteLine(":;");
                 break;
             case CudaContinueStatementIr:
@@ -119,56 +148,60 @@ internal sealed class CudaCppBodyEmitter(
                 throw new InvalidOperationException($"Invalid CUDA control IR '{statement.GetType().Name}'.");
         }
     }
+
     private void EmitVariableDeclaration(CudaVariableDeclarationStatementIr declaration)
     {
         WriteIndent();
 
         if (declaration.IsConst)
-            output.Append("const ");
+            Append("const ");
 
-        output.Append(declaration.TypeName)
-            .Append(' ')
-            .Append(declaration.Name);
+        Append(declaration.TypeName);
+        Append(' ');
+        Append(declaration.Name);
 
         if (declaration.Initializer is not null)
-            output.Append(" = ").Append(declaration.Initializer.Code);
+        {
+            Append(" = ");
+            Append(declaration.Initializer.Code);
+        }
 
         WriteLine(';');
     }
 
-    private void EmitArrayBinding(CudaFixedArrayDeclarationStatementIr array)
+    private void EmitArrayBinding(CudaFixedArrayDeclarationStatementIr array, string bindingName)
     {
         WriteIndent();
         switch (array.BindingKind)
         {
             case CudaFixedArrayBindingKind.Pointer:
-                output.Append(array.ElementTypeName)
-                    .Append("* ")
-                    .Append(array.BindingName)
-                    .Append(" = ")
-                    .Append(array.Name);
+                Append(array.ElementTypeName);
+                Append("* ");
+                Append(bindingName);
+                Append(" = ");
+                Append(array.Name);
                 break;
             case CudaFixedArrayBindingKind.WritableView:
-                output.Append("csharp2cuda_array_view<")
-                    .Append(array.ElementTypeName)
-                    .Append("> ")
-                    .Append(array.BindingName)
-                    .Append('(')
-                    .Append(array.Name)
-                    .Append(", ");
-                AppendInt(output, array.Length);
-                output.Append(", false)");
+                Append("csharp2cuda_array_view<");
+                Append(array.ElementTypeName);
+                Append("> ");
+                Append(bindingName);
+                Append('(');
+                Append(array.Name);
+                Append(", ");
+                AppendInt(array.Length);
+                Append(", false)");
                 break;
             case CudaFixedArrayBindingKind.ReadOnlyView:
-                output.Append("csharp2cuda_readonly_array_view<")
-                    .Append(array.ElementTypeName)
-                    .Append("> ")
-                    .Append(array.BindingName)
-                    .Append('(')
-                    .Append(array.Name)
-                    .Append(", ");
-                AppendInt(output, array.Length);
-                output.Append(", false)");
+                Append("csharp2cuda_readonly_array_view<");
+                Append(array.ElementTypeName);
+                Append("> ");
+                Append(bindingName);
+                Append('(');
+                Append(array.Name);
+                Append(", ");
+                AppendInt(array.Length);
+                Append(", false)");
                 break;
             default:
                 throw new InvalidOperationException(
@@ -182,35 +215,35 @@ internal sealed class CudaCppBodyEmitter(
         WriteIndent();
 
         if (array.IsConst)
-            output.Append("const ");
+            Append("const ");
 
-        output.Append(array.ElementTypeName)
-            .Append(' ')
-            .Append(array.Name)
-            .Append('[');
-        AppendInt(output, array.Length);
-        output.Append(']');
+        Append(array.ElementTypeName);
+        Append(' ');
+        Append(array.Name);
+        Append('[');
+        AppendInt(array.Length);
+        Append(']');
 
         if (!array.Initializers.IsEmpty)
         {
-            output.Append(" = { ");
+            Append(" = { ");
             for (var index = 0; index < array.Initializers.Length; index++)
             {
                 if (index > 0)
-                    output.Append(", ");
-                output.Append(array.Initializers[index].Code);
+                    Append(", ");
+                Append(array.Initializers[index].Code);
             }
-            output.Append(" }");
+            Append(" }");
         }
         else if (array.ZeroInitialize)
         {
-            output.Append(" = {}");
+            Append(" = {}");
         }
 
         WriteLine(';');
 
-        if (array.BindingName is not null)
-            EmitArrayBinding(array);
+        if (array.BindingName is { } bindingName)
+            EmitArrayBinding(array, bindingName);
     }
 
     private void EmitBlock(CudaBlockStatementIr block)
@@ -229,33 +262,33 @@ internal sealed class CudaCppBodyEmitter(
         switch (storage.Kind)
         {
             case CudaStorageKind.SharedScalar:
-                output.Append("__shared__ ")
-                    .Append(storage.ElementTypeName)
-                    .Append(' ')
-                    .Append(storage.Name);
+                Append("__shared__ ");
+                Append(storage.ElementTypeName);
+                Append(' ');
+                Append(storage.Name);
                 break;
             case CudaStorageKind.SharedArray:
-                output.Append("__shared__ ")
-                    .Append(storage.ElementTypeName)
-                    .Append(' ')
-                    .Append(storage.Name)
-                    .Append('[');
-                AppendInt(output, storage.Length);
-                output.Append(']');
+                Append("__shared__ ");
+                Append(storage.ElementTypeName);
+                Append(' ');
+                Append(storage.Name);
+                Append('[');
+                AppendInt(storage.Length);
+                Append(']');
                 break;
             case CudaStorageKind.DynamicSharedBytes:
-                output.Append("extern __shared__ __align__(");
-                AppendInt(output, storage.Alignment);
-                output.Append(") unsigned char ")
-                    .Append(storage.Name)
-                    .Append("[]");
+                Append("extern __shared__ __align__(");
+                AppendInt(storage.Alignment);
+                Append(") unsigned char ");
+                Append(storage.Name);
+                Append("[]");
                 break;
             case CudaStorageKind.DynamicSharedArray:
-                output.Append("extern __shared__ ")
-                    .Append(storage.ElementTypeName)
-                    .Append(' ')
-                    .Append(storage.Name)
-                    .Append("[]");
+                Append("extern __shared__ ");
+                Append(storage.ElementTypeName);
+                Append(' ');
+                Append(storage.Name);
+                Append("[]");
                 break;
             default:
                 throw new InvalidOperationException(
@@ -268,8 +301,9 @@ internal sealed class CudaCppBodyEmitter(
     {
         EmitPrefix(conditional.Condition);
         WriteIndent();
-        output.Append("if (").Append(conditional.Condition.Value.Code).Append(')');
-        WriteLine();
+        Append("if (");
+        Append(conditional.Condition.Value.Code);
+        WriteLine(')');
         EmitEmbeddedStatement(conditional.WhenTrue);
         if (conditional.WhenFalse is null)
             return;
@@ -285,14 +319,15 @@ internal sealed class CudaCppBodyEmitter(
         indentation++;
         EmitPrefix(loop.Condition);
         WriteIndent();
-        output.Append("if (!(").Append(loop.Condition.Value.Code).Append("))");
-        WriteLine();
+        Append("if (!(");
+        Append(loop.Condition.Value.Code);
+        WriteLine("))");
         indentation++;
         WriteIndentedLine("break;");
         indentation--;
-        loops.Push(new LoopEmissionContext(null));
+        PushLoop(null);
         EmitStatement(loop.Body);
-        loops.Pop();
+        PopLoop();
         indentation--;
         WriteIndentedLine("}");
     }
@@ -303,20 +338,20 @@ internal sealed class CudaCppBodyEmitter(
         WriteIndentedLine("while (true)");
         WriteIndentedLine("{");
         indentation++;
-        var context = new LoopEmissionContext(loop.ContinueLabel);
-        loops.Push(context);
+        PushLoop(loop.ContinueLabel);
         EmitStatement(loop.Body);
-        loops.Pop();
-        if (context.Used)
+        var continueUsed = PopLoopUsed();
+        if (continueUsed)
         {
             WriteIndent();
-            output.Append(loop.ContinueLabel).Append(':');
-            WriteLine();
+            Append(loop.ContinueLabel);
+            WriteLine(':');
         }
         EmitPrefix(loop.Condition);
         WriteIndent();
-        output.Append("if (!(").Append(loop.Condition.Value.Code).Append("))");
-        WriteLine();
+        Append("if (!(");
+        Append(loop.Condition.Value.Code);
+        WriteLine("))");
         indentation++;
         WriteIndentedLine("break;");
         indentation--;
@@ -338,31 +373,31 @@ internal sealed class CudaCppBodyEmitter(
         {
             EmitPrefix(loop.Condition);
             WriteIndent();
-            output.Append("if (!(").Append(loop.Condition.Value.Code).Append("))");
-            WriteLine();
+            Append("if (!(");
+            Append(loop.Condition.Value.Code);
+            WriteLine("))");
             indentation++;
             WriteIndentedLine("break;");
             indentation--;
         }
 
-        var context = new LoopEmissionContext(loop.ContinueLabel);
-        loops.Push(context);
+        PushLoop(loop.ContinueLabel);
         EmitStatement(loop.Body);
-        loops.Pop();
-        if (context.Used)
+        var continueUsed = PopLoopUsed();
+        if (continueUsed)
         {
             WriteIndent();
-            output.Append(loop.ContinueLabel).Append(':');
-            WriteLine();
+            Append(loop.ContinueLabel);
+            WriteLine(':');
         }
         foreach (var incrementor in loop.Incrementors)
         {
             EmitPrefix(incrementor);
             WriteIndent();
-            output.Append(incrementor.Value.Code);
+            Append(incrementor.Value.Code);
             WriteLine(';');
         }
-        if (context.Used && loop.Incrementors.IsEmpty)
+        if (continueUsed && loop.Incrementors.IsEmpty)
             WriteIndentedLine(";");
         indentation--;
         WriteIndentedLine("}");
@@ -374,8 +409,9 @@ internal sealed class CudaCppBodyEmitter(
     {
         EmitPrefix(selection.Value);
         WriteIndent();
-        output.Append("switch (").Append(selection.Value.Value.Code).Append(')');
-        WriteLine();
+        Append("switch (");
+        Append(selection.Value.Value.Code);
+        WriteLine(')');
         WriteIndentedLine("{");
         indentation++;
         var switchLine = current;
@@ -390,7 +426,8 @@ internal sealed class CudaCppBodyEmitter(
                     continue;
                 }
                 WriteIndent();
-                output.Append("case ").Append(label);
+                Append("case ");
+                Append(label);
                 WriteLine(':');
             }
             indentation++;
@@ -412,13 +449,14 @@ internal sealed class CudaCppBodyEmitter(
         }
         EmitPrefix(returned.Expression);
         WriteIndent();
-        output.Append("return ").Append(returned.Expression.Value.Code);
+        Append("return ");
+        Append(returned.Expression.Value.Code);
         WriteLine(';');
     }
 
     private void EmitContinue()
     {
-        var context = loops.Peek();
+        ref var context = ref loops[loopDepth - 1];
         if (context.Label is null)
         {
             WriteIndentedLine("continue;");
@@ -426,7 +464,8 @@ internal sealed class CudaCppBodyEmitter(
         }
         context.Used = true;
         WriteIndent();
-        output.Append("goto ").Append(context.Label);
+        Append("goto ");
+        Append(context.Label);
         WriteLine(';');
     }
 
@@ -457,19 +496,20 @@ internal sealed class CudaCppBodyEmitter(
             return;
         EmitLineDirectiveIfNeeded(advanceLine: false);
         WriteIndentSpaces();
-        output.Append("#pragma unroll");
+        Append("#pragma unroll");
         if (pragma.Count is { } count)
         {
-            output.Append(' ');
-            AppendInt(output, count);
+            Append(' ');
+            AppendInt(count);
         }
-        output.Append('\n');
+        Append('\n');
     }
 
     private void WriteIndentedLine(string text)
     {
         WriteIndent();
-        output.Append(text).Append('\n');
+        Append(text);
+        Append('\n');
     }
 
     private void WriteIndent()
@@ -484,29 +524,39 @@ internal sealed class CudaCppBodyEmitter(
         if (count == 0)
             return;
         if (count <= IndentSpaces.Length)
-            output.Append(IndentSpaces.AsSpan(0, count));
+            Append(IndentSpaces.AsSpan(0, count));
         else
-            output.Append(' ', count);
+            AppendRepeat(' ', count);
     }
 
     private void EmitLocation(Location location)
     {
-        if (!emitLineDirectives)
+        if (!emitLineDirectives || location == Location.None)
             return;
-        if (sourceMapper.Map(location) is not { } mapped)
+        if (ReferenceEquals(location, lastLocation))
+        {
+            if (lastMapped is { } cached)
+                current = cached;
             return;
-
-        current = mapped;
+        }
+        var mapped = sourceMapper.Map(location);
+        lastLocation = location;
+        lastMapped = mapped;
+        if (mapped is { } resolved)
+            current = resolved;
     }
 
-    private void WriteLine() =>
-        output.Append('\n');
+    private void WriteLine(char character)
+    {
+        Append(character);
+        Append('\n');
+    }
 
-    private void WriteLine(char character) =>
-        output.Append(character).Append('\n');
-
-    private void WriteLine(string text) =>
-        output.Append(text).Append('\n');
+    private void WriteLine(string text)
+    {
+        Append(text);
+        Append('\n');
+    }
 
     private void EmitLineDirectiveIfNeeded(bool advanceLine)
     {
@@ -515,36 +565,109 @@ internal sealed class CudaCppBodyEmitter(
 
         if (current is { } wanted)
         {
-            if (assumed != wanted)
+            if (assumed is not { } currentAssumed ||
+                currentAssumed.SourceLine != wanted.SourceLine ||
+                !string.Equals(currentAssumed.EscapedSourcePath, wanted.EscapedSourcePath, StringComparison.Ordinal))
+            {
                 AppendLineDirective(wanted);
+            }
             // Keep assumed == wanted for #pragma unroll so no #line directive separates the pragma from the loop header.
             assumed = advanceLine
-                ? wanted with { SourceLine = wanted.SourceLine + 1 }
+                ? new CudaMappedLocation(wanted.SourceLine + 1, wanted.EscapedSourcePath)
                 : wanted;
         }
         else if (assumed is { } counted)
         {
-            assumed = counted with { SourceLine = counted.SourceLine + 1 };
+            assumed = new CudaMappedLocation(counted.SourceLine + 1, counted.EscapedSourcePath);
         }
     }
 
     private void AppendLineDirective(CudaMappedLocation wanted)
     {
-        output.Append("#line ");
-        AppendInt(output, wanted.SourceLine);
-        output.Append(" \"")
-            .Append(wanted.EscapedSourcePath)
-            .Append("\"\n");
+        Append("#line ");
+        AppendInt(wanted.SourceLine);
+        Append(" \"");
+        Append(wanted.EscapedSourcePath);
+        Append("\"\n");
     }
 
-    private static void AppendInt(StringBuilder target, int value)
+    private void PushLoop(string? label)
     {
-        Span<char> buffer = stackalloc char[11];
-        if (value.TryFormat(buffer, out var written, default, CultureInfo.InvariantCulture))
-            target.Append(buffer[..written]);
+        if (loopDepth == loops.Length)
+            Array.Resize(ref loops, loops.Length * 2);
+        loops[loopDepth++] = new LoopEmissionContext(label);
     }
 
-    private sealed class LoopEmissionContext(string? label)
+    private void PopLoop() =>
+        loops[--loopDepth] = default;
+
+    private bool PopLoopUsed()
+    {
+        var used = loops[--loopDepth].Used;
+        loops[loopDepth] = default;
+        return used;
+    }
+
+    private void EnsureBufferCapacity(int requiredCapacity)
+    {
+        if (buffer.Length >= requiredCapacity)
+            return;
+        var next = ArrayPool<char>.Shared.Rent(requiredCapacity);
+        if (length > 0)
+            buffer.AsSpan(0, length).CopyTo(next.AsSpan());
+        if (buffer.Length > 0)
+            ArrayPool<char>.Shared.Return(buffer);
+        buffer = next;
+    }
+
+    private void Grow(int additional)
+    {
+        var needed = checked(length + additional);
+        var nextSize = buffer.Length <= int.MaxValue / 2
+            ? Math.Max(needed, buffer.Length * 2)
+            : needed;
+        EnsureBufferCapacity(nextSize);
+    }
+
+    private void Append(char value)
+    {
+        if (length == buffer.Length)
+            Grow(1);
+        buffer[length++] = value;
+    }
+
+    private void Append(string value) =>
+        Append(value.AsSpan());
+
+    private void Append(ReadOnlySpan<char> value)
+    {
+        if (value.IsEmpty)
+            return;
+        if (value.Length > buffer.Length - length)
+            Grow(value.Length);
+        value.CopyTo(buffer.AsSpan(length));
+        length += value.Length;
+    }
+
+    private void AppendRepeat(char value, int count)
+    {
+        if (count <= 0)
+            return;
+        if (count > buffer.Length - length)
+            Grow(count);
+        buffer.AsSpan(length, count).Fill(value);
+        length += count;
+    }
+
+    private void AppendInt(int value)
+    {
+        if (11 > buffer.Length - length)
+            Grow(11);
+        if (value.TryFormat(buffer.AsSpan(length), out var written, default, CultureInfo.InvariantCulture))
+            length += written;
+    }
+
+    private struct LoopEmissionContext(string? label)
     {
         public string? Label { get; } = label;
 
