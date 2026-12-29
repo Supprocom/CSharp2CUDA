@@ -683,7 +683,7 @@ public static class CudaTranspiler
         if (IsImmutableRuntimeOrProductPath(fullPath))
         {
             if (File.Exists(fullPath))
-                return ImmutableReferenceCache.GetOrAdd(fullPath, static (_, existing) => existing, reference);
+                return ImmutableReferenceCache.GetOrAdd(fullPath, CreateTrustedMetadataReferenceFromFile);
             return reference;
         }
 
@@ -697,7 +697,7 @@ public static class CudaTranspiler
 
         if (ReferenceCache.Count >= MaxCachedReferences)
             ReferenceCache.Clear();
-        return ReferenceCache.GetOrAdd(fileKey, reference);
+        return ReferenceCache.GetOrAdd(fileKey, static key => MetadataReference.CreateFromFile(key.Path));
     }
 
     private static bool TryGetRuntimeAssemblyName(
