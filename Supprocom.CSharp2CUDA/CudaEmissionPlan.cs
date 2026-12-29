@@ -1893,6 +1893,7 @@ internal sealed partial class CudaEmissionPlan
                 }
 
                 function.Syntax.GetFlatOperations(threadModel);
+                function.Model = threadModel;
                 return threadModels;
             },
             static _ => { });

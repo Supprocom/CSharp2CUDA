@@ -10,7 +10,7 @@ namespace Supprocom.CSharp2CUDA.Compilation;
 
 internal sealed class CudaCompilationAnalysis
 {
-    private const int MinChunkedTreeLength = 60_000;
+    private const int MinChunkedTreeLength = 18_000;
     private const int FourChunkTreeLength = 60_000;
     private const int SubstantiveTreeLength = 10_000;
     private const int MaxSubstantiveTreesForChunking = 3;
