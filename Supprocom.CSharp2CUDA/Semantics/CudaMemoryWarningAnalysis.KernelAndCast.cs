@@ -11,14 +11,16 @@ internal sealed partial class CudaMemoryWarningAnalysis
 {
     private readonly record struct ThreadVaryingCandidate(ILocalSymbol Target, IOperation Value);
 
-    private static void RecordThreadVaryingCandidate(IOperation node, List<ThreadVaryingCandidate> candidates)
+    private static void RecordThreadVaryingCandidate(IOperation node, ref List<ThreadVaryingCandidate>? candidates)
     {
         switch (node)
         {
             case IVariableDeclaratorOperation declarator when declarator.Initializer is { Value: { } init }:
+                candidates ??= [];
                 candidates.Add(new ThreadVaryingCandidate(declarator.Symbol, init));
                 break;
             case IAssignmentOperation assignment when UnwrapExpression(assignment.Target) is ILocalReferenceOperation target:
+                candidates ??= [];
                 candidates.Add(new ThreadVaryingCandidate(target.Local, assignment.Value));
                 break;
         }
@@ -467,49 +469,70 @@ internal sealed partial class CudaMemoryWarningAnalysis
         return result;
     }
 
-    private HashSet<ILocalSymbol> GetMutatedLocals(FunctionState state)
+    private static HashSet<ILocalSymbol> GetMutatedLocals(FunctionState state)
     {
         if (state.Shared.MutatedLocals is { } cached)
             return cached;
 
         var mutated = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-        var root = (SyntaxNode?)state.Function.Syntax.Body ?? state.Function.Syntax.OperationBodyExpression;
+        var root = state.Function.Syntax.GetBodyRoot(state.Function.Model);
         if (root is not null)
         {
-            foreach (var node in root.DescendantNodes())
-                CollectMutatedLocalTarget(node, state, mutated);
+            var stack = new Stack<IOperation>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                CollectMutatedLocalOperation(current, mutated);
+                foreach (var child in current.ChildOperations)
+                    stack.Push(child);
+            }
         }
         state.Shared.MutatedLocals = mutated;
         return mutated;
     }
 
-    private void CollectMutatedLocalTarget(SyntaxNode node, FunctionState state, HashSet<ILocalSymbol> mutated)
+    private static void CollectMutatedLocalOperation(IOperation operation, HashSet<ILocalSymbol> mutated)
     {
-        ExpressionSyntax? target = node switch
+        switch (operation)
         {
-            AssignmentExpressionSyntax assignment => assignment.Left,
-            PrefixUnaryExpressionSyntax prefix
-                when prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression =>
-                prefix.Operand,
-            PostfixUnaryExpressionSyntax postfix
-                when postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression =>
-                postfix.Operand,
-            ArgumentSyntax argument
-                when argument.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword =>
-                argument.Expression,
-            RefExpressionSyntax refExpression => refExpression.Expression,
-            _ => null
-        };
-        if (target is null)
-            return;
-
-        while (target is ParenthesizedExpressionSyntax parenthesized)
-            target = parenthesized.Expression;
-        if (target is IdentifierNameSyntax identifier &&
-            GetSemanticModel(identifier, state.Function).GetSymbolInfo(identifier).Symbol is ILocalSymbol local)
-        {
-            _ = mutated.Add(local);
+            case IAssignmentOperation assignment:
+                AddMutatedLocalTarget(assignment.Target, mutated);
+                break;
+            case IIncrementOrDecrementOperation increment:
+                AddMutatedLocalTarget(increment.Target, mutated);
+                break;
+            case IAddressOfOperation addressOf:
+                AddMutatedLocalTarget(addressOf.Reference, mutated);
+                break;
+            case IArgumentOperation argument
+                when argument.Parameter?.RefKind is RefKind.Ref or RefKind.Out ||
+                     (argument.Syntax is ArgumentSyntax argSyntax &&
+                      argSyntax.RefKindKeyword.Kind() is SyntaxKind.RefKeyword or SyntaxKind.OutKeyword):
+                AddMutatedLocalTarget(argument.Value, mutated);
+                break;
+            case ILocalReferenceOperation localRef when IsRefExpressionOperand(localRef):
+                _ = mutated.Add(localRef.Local);
+                break;
         }
+    }
+
+    private static void AddMutatedLocalTarget(IOperation target, HashSet<ILocalSymbol> mutated)
+    {
+        while (target is IParenthesizedOperation parenthesized)
+            target = parenthesized.Operand;
+        if (target is ILocalReferenceOperation localRef)
+            _ = mutated.Add(localRef.Local);
+    }
+
+    private static bool IsRefExpressionOperand(ILocalReferenceOperation localRef)
+    {
+        var syntax = localRef.Syntax;
+        if (syntax is RefExpressionSyntax)
+            return true;
+        while (syntax.Parent is ParenthesizedExpressionSyntax parenthesized)
+            syntax = parenthesized;
+        return syntax.Parent is RefExpressionSyntax;
     }
 
     private bool IsCanonicalSingleThreadBinary(IBinaryOperation binary, FunctionState state)

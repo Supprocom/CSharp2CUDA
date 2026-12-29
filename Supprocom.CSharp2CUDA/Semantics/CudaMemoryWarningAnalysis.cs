@@ -19,13 +19,12 @@ internal sealed partial class CudaMemoryWarningAnalysis(
     private const int SafeLocalStorageBytes = 4096;
     private const int SafeLocalStorageElements = 1024;
     private const int ScalarRegisterSizeLimit = 8;
-    private const int ParallelFunctionThreshold = 4;
+    private const int ParallelFunctionThreshold = 2;
 
     private readonly ConcurrentDictionary<ITypeSymbol, (bool Found, int Size, int Alignment)> typeLayoutCache =
         new(SymbolEqualityComparer.Default);
     private readonly ConcurrentDictionary<IParameterSymbol, bool> readOnlyParameterCache =
         new(SymbolEqualityComparer.Default);
-    private readonly Lock planAttributeLock = new();
 
     public void Analyze()
     {
@@ -59,16 +58,13 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private List<Diagnostic>? AnalyzeFunction(CudaFunctionPlan function)
     {
-        var root = GetBodyOperation(function);
+        var root = function.Syntax.GetBodyRoot(function.Model);
         if (root is null)
             return null;
 
         var shared = new FunctionSharedContext(function);
         var state = new FunctionState(shared);
-        var candidates = function.Kind == CudaFunctionKind.Global
-            ? new List<ThreadVaryingCandidate>()
-            : null;
-        CollectFunctionFacts(root, function.Model, shared, candidates, out var totalBytes, out var totalElements);
+        CollectFunctionFacts(root, shared, out var candidates, out var totalBytes, out var totalElements);
         if (candidates is { Count: > 0 })
             ResolveThreadVaryingLocals(candidates, shared);
         CheckExcessiveLocalStorage(function, totalBytes, totalElements, shared);
@@ -83,13 +79,11 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private bool HasReadOnlyAttribute(IParameterSymbol parameter)
     {
+        if (parameter.GetAttributes().IsEmpty)
+            return false;
         if (readOnlyParameterCache.TryGetValue(parameter, out var cached))
             return cached;
-        bool result;
-        lock (planAttributeLock)
-        {
-            result = plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
-        }
+        var result = plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
         readOnlyParameterCache.TryAdd(parameter, result);
         return result;
     }
@@ -137,6 +131,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private IOperation? GetCachedOperation(SyntaxNode syntax, FunctionState state)
     {
+        if (state.Function.Syntax.TryGetSyntaxOperation(syntax, out var prebound))
+            return prebound;
         var cache = state.Shared.GetOperationCache();
         if (!cache.TryGetValue(syntax, out var operation))
         {
@@ -200,15 +196,6 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         baseOp = null!;
         indexOp = null!;
         return false;
-    }
-
-    private static IOperation? GetBodyOperation(CudaFunctionPlan function)
-    {
-        if (function.Syntax.Body is { } block)
-            return function.Model.GetOperation(block);
-        if (function.Syntax.OperationBodyExpression is { } expression)
-            return function.Model.GetOperation(expression);
-        return null;
     }
 
     private void WalkOperation(IOperation operation, FunctionState state)
@@ -441,7 +428,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             state.AddSharedLocal(local);
             return;
         }
-        if (TryGetStackAllocLength(unwrapped, GetSemanticModel(unwrapped.Syntax, state.Function), out var stackLength, out var hasInitializers))
+        if (TryGetStackAllocLength(unwrapped, state.Function, out var stackLength, out var hasInitializers))
         {
             if (local.Type is IPointerTypeSymbol)
                 state.SetKnownLength(local, new BoundedStorage(local.Name, stackLength, 0, GetPointeeOrElementSize(local.Type)));
@@ -961,14 +948,15 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private void CollectFunctionFacts(
         IOperation root,
-        SemanticModel model,
         FunctionSharedContext shared,
-        List<ThreadVaryingCandidate>? candidates,
+        out List<ThreadVaryingCandidate>? candidates,
         out long totalBytes,
         out long totalElements)
     {
+        candidates = null;
         totalBytes = 0;
         totalElements = 0;
+        var collectThreadVarying = shared.Function.Kind == CudaFunctionKind.Global;
         HashSet<SyntaxNode>? seenStackAllocs = null;
         HashSet<ILocalSymbol>? seenLocals = null;
         var stack = new Stack<(IOperation Node, bool InsideNested)>();
@@ -976,8 +964,8 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         while (stack.Count > 0)
         {
             var (node, insideNested) = stack.Pop();
-            if (candidates is not null)
-                RecordThreadVaryingCandidate(node, candidates);
+            if (collectThreadVarying)
+                RecordThreadVaryingCandidate(node, ref candidates);
             var nextNested = insideNested || node is ILocalFunctionOperation or IAnonymousFunctionOperation;
             if (!nextNested)
             {
@@ -986,7 +974,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                 {
                     RegisterStoragePlanGroup(group, storage, shared);
                 }
-                AccumulateLocalStorage(node, model, shared, ref seenStackAllocs, ref seenLocals, ref totalBytes, ref totalElements);
+                AccumulateLocalStorage(node, shared, ref seenStackAllocs, ref seenLocals, ref totalBytes, ref totalElements);
             }
             foreach (var child in node.ChildOperations)
                 stack.Push((child, nextNested));
@@ -1007,7 +995,6 @@ internal sealed partial class CudaMemoryWarningAnalysis(
 
     private void AccumulateLocalStorage(
         IOperation node,
-        SemanticModel model,
         FunctionSharedContext shared,
         ref HashSet<SyntaxNode>? seenStackAllocs,
         ref HashSet<ILocalSymbol>? seenLocals,
@@ -1032,7 +1019,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
             }
             return;
         }
-        if (TryGetStackAllocLength(node, model, out var length, out _) &&
+        if (TryGetStackAllocLength(node, shared.Function, out var length, out _) &&
             node.Type is { } allocType &&
             TryGetElementType(allocType, out var elemType) &&
             TryGetTypeLayout(elemType, out var elemSize, out _))
@@ -1068,13 +1055,14 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         return false;
     }
 
-    private static bool TryGetStackAllocLength(
+    private bool TryGetStackAllocLength(
         IOperation operation,
-        SemanticModel model,
+        CudaFunctionPlan function,
         out int length,
         out bool hasInitializers)
     {
-        var syntax = UnwrapExpression(operation).Syntax;
+        var unwrapped = UnwrapExpression(operation);
+        var syntax = unwrapped.Syntax;
         if (syntax is StackAllocArrayCreationExpressionSyntax explicitAlloc)
         {
             hasInitializers = explicitAlloc.Initializer is { Expressions.Count: > 0 };
@@ -1082,7 +1070,7 @@ internal sealed partial class CudaMemoryWarningAnalysis(
                 arrayType.RankSpecifiers[0].Sizes.Count == 1 &&
                 arrayType.RankSpecifiers[0].Sizes[0] is var sizeSyntax &&
                 sizeSyntax is not OmittedArraySizeExpressionSyntax &&
-                TryConvertConstantLength(model.GetConstantValue(sizeSyntax), out length))
+                TryConvertConstantLength(GetStackAllocSizeConstantValue(unwrapped, sizeSyntax, function), out length))
             {
                 return true;
             }
@@ -1103,6 +1091,37 @@ internal sealed partial class CudaMemoryWarningAnalysis(
         length = 0;
         hasInitializers = false;
         return false;
+    }
+
+    private Optional<object?> GetStackAllocSizeConstantValue(
+        IOperation stackAlloc,
+        ExpressionSyntax sizeSyntax,
+        CudaFunctionPlan function)
+    {
+        if (TryFindStackAllocSizeOperation(stackAlloc, sizeSyntax) is { } sizeOp)
+            return GetConstantValueUnwrappingParentheses(sizeOp);
+        if (function.Syntax.TryGetSyntaxOperation(sizeSyntax, out var prebound) && prebound is not null)
+            return GetConstantValueUnwrappingParentheses(prebound);
+        return GetSemanticModel(sizeSyntax, function).GetConstantValue(sizeSyntax);
+    }
+
+    private static IOperation? TryFindStackAllocSizeOperation(IOperation stackAlloc, ExpressionSyntax sizeSyntax)
+    {
+        foreach (var child in stackAlloc.ChildOperations)
+        {
+            if (ReferenceEquals(child.Syntax, sizeSyntax))
+                return child;
+            if (child is IConversionOperation conversion && ReferenceEquals(conversion.Operand.Syntax, sizeSyntax))
+                return conversion.Operand;
+        }
+        return null;
+    }
+
+    private static Optional<object?> GetConstantValueUnwrappingParentheses(IOperation operation)
+    {
+        while (operation is IParenthesizedOperation parenthesized)
+            operation = parenthesized.Operand;
+        return operation.ConstantValue;
     }
 
     private static bool TryConvertConstantLength(Optional<object?> constant, out int length)
