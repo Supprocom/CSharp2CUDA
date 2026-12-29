@@ -15,7 +15,13 @@ internal sealed class FastMethodSymbol(
     string? launchBounds,
     int? maxRegisters,
     bool forceInline,
-    bool noInline)
+    bool noInline,
+    FastAccessibility effectiveAccessibility = FastAccessibility.Internal,
+    string? containingClass = null,
+    string? containingNamespace = null,
+    bool hasSystemUsing = false,
+    bool hasFunctionsUsing = false,
+    bool hasStaticCudaCallsUsing = false)
 {
     public string Name { get; } = name;
 
@@ -46,4 +52,16 @@ internal sealed class FastMethodSymbol(
     public bool ForceInline { get; } = forceInline;
 
     public bool NoInline { get; } = noInline;
+
+    public FastAccessibility EffectiveAccessibility { get; } = effectiveAccessibility;
+
+    public string? ContainingClass { get; } = containingClass;
+
+    public string? Namespace { get; } = containingNamespace;
+
+    public bool HasSystemUsing { get; } = hasSystemUsing;
+
+    public bool HasFunctionsUsing { get; } = hasFunctionsUsing;
+
+    public bool HasStaticCudaCallsUsing { get; } = hasStaticCudaCallsUsing;
 }

@@ -9,11 +9,19 @@ internal static class FastBinder
     private static readonly HashSet<string> AllowedNonStaticUsings = new(StringComparer.Ordinal)
     {
         "System",
-        "Supprocom.CSharp2CUDA",
-        "Supprocom.CSharp2CUDA.Functions",
+        "System.Collections.Generic",
+        "System.IO",
+        "System.Linq",
+        "System.Net.Http",
         "System.Numerics",
+        "System.Reflection",
         "System.Runtime.CompilerServices",
-        "System.Runtime.InteropServices"
+        "System.Runtime.InteropServices",
+        "System.Runtime.Versioning",
+        "System.Threading",
+        "System.Threading.Tasks",
+        "Supprocom.CSharp2CUDA",
+        "Supprocom.CSharp2CUDA.Functions"
     };
 
     private static readonly HashSet<string> PureMathMethods = new(StringComparer.Ordinal)
@@ -214,26 +222,29 @@ internal static class FastBinder
         "umin"
     };
 
-    public static FastModulePlan? TryBind(FastCompilationUnit[] units, CudaTranspilationOptions options)
+    public static FastModulePlan? TryBind(
+        FastCompilationUnit[] units,
+        CudaTranspilationOptions options,
+        bool hasFunctionsReference = true)
     {
         if (units is null || units.Length == 0 || options is null || options.Specializations.Count > 0)
             return null;
 
         if (!TrySelectUnitsAndClasses(
-                units, options, out var unitContexts, out var selectedClasses,
-                out var hasStaticCudaCallsUsing, out var hasFunctionsUsing))
+                units, options, hasFunctionsReference, out var unitContexts, out var selectedClasses,
+                out var classFullNames, out var hasStaticCudaCallsUsing, out var hasFunctionsUsing))
         {
             return null;
         }
 
         if (!TryBindStructs(
-                unitContexts, selectedClasses, options.TranspileAttributedClassesOnly,
-                out var orderedStructs, out var structsByName, out var scopeIndex))
+                unitContexts, selectedClasses, classFullNames, options.TranspileAttributedClassesOnly,
+                hasFunctionsReference, out var orderedStructs, out var structsByName, out var scopeIndex))
         {
             return null;
         }
 
-        if (!TryBindMethods(selectedClasses, scopeIndex, out var boundMethods) ||
+        if (!TryBindMethods(selectedClasses, hasFunctionsReference, scopeIndex, out var boundMethods) ||
             !TryFinalizeFunctions(
                 boundMethods, structsByName, out var orderedFunctions, out var orderedPrototypes,
                 out var functionsByName, out var entryPoints, out var boundStubChecks))
@@ -241,44 +252,50 @@ internal static class FastBinder
             return null;
         }
 
-        ComputePureFunctions(orderedFunctions, functionsByName, hasStaticCudaCallsUsing);
+        ComputePureFunctions(orderedFunctions, functionsByName);
         if (!VerifyBoundStubPurity(boundStubChecks))
             return null;
 
         return new FastModulePlan(
             units, orderedStructs, structsByName, orderedFunctions, orderedPrototypes,
             functionsByName, new HashSet<string>(StringComparer.Ordinal), entryPoints,
-            hasStaticCudaCallsUsing, hasFunctionsUsing);
+            hasStaticCudaCallsUsing, hasFunctionsUsing, hasFunctionsReference);
     }
 
     private static bool TrySelectUnitsAndClasses(
         FastCompilationUnit[] units,
         CudaTranspilationOptions options,
+        bool hasFunctionsReference,
         out UnitContext[] unitContexts,
         out SelectedClass[] selectedClasses,
+        out HashSet<string> classFullNames,
         out bool hasStaticCudaCallsUsing,
         out bool hasFunctionsUsing)
     {
         unitContexts = [];
         selectedClasses = [];
+        classFullNames = new HashSet<string>(StringComparer.Ordinal);
         hasStaticCudaCallsUsing = false;
         hasFunctionsUsing = false;
 
-        var contexts = new UnitContext[units.Length];
+        if (!TryBuildUnitContexts(
+                units, hasFunctionsReference, out var contexts,
+                out hasStaticCudaCallsUsing, out hasFunctionsUsing))
+        {
+            return false;
+        }
+
         var anyAttributedClass = false;
         List<SelectedClass> allClasses = [];
-        var classFullNames = new HashSet<string>(StringComparer.Ordinal);
-
-        for (var i = 0; i < units.Length; i++)
+        var seenSingleAssemblyAttrs = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < contexts.Length; i++)
         {
-            var unit = units[i];
-            if (!TryValidateUnitUsings(unit.Usings, out var unitHasSystem, out var unitHasFunctions, ref hasStaticCudaCallsUsing, ref hasFunctionsUsing))
+            var context = contexts[i];
+            if (!TryValidateAssemblyAttributes(context, seenSingleAssemblyAttrs) ||
+                !TryCollectUnitClasses(context, allClasses, classFullNames, ref anyAttributedClass))
+            {
                 return false;
-
-            var context = new UnitContext(unit, unitHasSystem, unitHasFunctions);
-            contexts[i] = context;
-            if (!TryCollectUnitClasses(context, allClasses, classFullNames, ref anyAttributedClass))
-                return false;
+            }
         }
 
         if (!TryValidateClassSelection(allClasses, anyAttributedClass, options.TranspileAttributedClassesOnly))
@@ -289,37 +306,293 @@ internal static class FastBinder
         return true;
     }
 
+    private static bool TryBuildUnitContexts(
+        FastCompilationUnit[] units,
+        bool hasFunctionsReference,
+        out UnitContext[] contexts,
+        out bool hasStaticCudaCallsUsing,
+        out bool hasFunctionsUsing)
+    {
+        contexts = [];
+        hasStaticCudaCallsUsing = false;
+        hasFunctionsUsing = false;
+
+        var unitFlagsList = new UnitUsingFlags[units.Length];
+        var globalFlags = new UnitUsingFlags();
+        var seenGlobalUsings = new HashSet<string>(StringComparer.Ordinal);
+
+        for (var i = 0; i < units.Length; i++)
+        {
+            var unitFlags = new UnitUsingFlags();
+            if (!TryValidateUnitUsings(units[i].Usings, seenGlobalUsings, unitFlags, globalFlags))
+                return false;
+            unitFlagsList[i] = unitFlags;
+        }
+
+        var built = new UnitContext[units.Length];
+        for (var i = 0; i < units.Length; i++)
+        {
+            var local = unitFlagsList[i];
+            var unitHasFunctions = local.HasFunctions || globalFlags.HasFunctions;
+            var unitHasStaticCudaCalls = local.HasStaticCudaCalls || globalFlags.HasStaticCudaCalls;
+            hasFunctionsUsing |= unitHasFunctions;
+            hasStaticCudaCallsUsing |= unitHasStaticCudaCalls;
+
+            built[i] = new UnitContext(
+                units[i],
+                local.HasSystem || globalFlags.HasSystem,
+                local.HasCSharp2Cuda || globalFlags.HasCSharp2Cuda,
+                unitHasFunctions,
+                unitHasStaticCudaCalls,
+                local.HasCompilerServices || globalFlags.HasCompilerServices,
+                local.HasReflection || globalFlags.HasReflection,
+                local.HasVersioning || globalFlags.HasVersioning);
+        }
+
+        if (!hasFunctionsReference && (hasFunctionsUsing || hasStaticCudaCallsUsing))
+            return false;
+
+        contexts = built;
+        return true;
+    }
+
     private static bool TryValidateUnitUsings(
         FastUsingDirective[] usings,
-        out bool unitHasSystem,
-        out bool unitHasFunctions,
-        ref bool hasStaticCudaCallsUsing,
-        ref bool hasFunctionsUsing)
+        HashSet<string> seenGlobalUsings,
+        UnitUsingFlags unitFlags,
+        UnitUsingFlags globalFlags)
     {
-        unitHasSystem = false;
-        unitHasFunctions = false;
-
+        var seenInUnit = new HashSet<string>(usings.Length, StringComparer.Ordinal);
         foreach (var directive in usings)
         {
-            if (directive.IsStatic)
-            {
-                if (!string.Equals(directive.Target, "Supprocom.CSharp2CUDA.Functions.CudaCalls", StringComparison.Ordinal))
-                    return false;
-                hasStaticCudaCallsUsing = true;
-                continue;
-            }
+            var target = directive.Target;
+            if (target.StartsWith("global::", StringComparison.Ordinal))
+                target = target[8..];
 
-            if (!AllowedNonStaticUsings.Contains(directive.Target))
+            var key = string.Concat(directive.IsStatic ? "S|" : "N|", target);
+            if (!seenInUnit.Add(key))
                 return false;
 
-            if (string.Equals(directive.Target, "System", StringComparison.Ordinal))
+            if (directive.IsGlobal && !seenGlobalUsings.Add(key))
+                return false;
+
+            if (!TryRecordUsingFlag(target, directive.IsStatic, directive.IsGlobal ? globalFlags : unitFlags))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryRecordUsingFlag(string target, bool isStatic, UnitUsingFlags flags)
+    {
+        if (isStatic)
+        {
+            if (!string.Equals(target, "Supprocom.CSharp2CUDA.Functions.CudaCalls", StringComparison.Ordinal))
+                return false;
+            flags.HasStaticCudaCalls = true;
+            return true;
+        }
+
+        if (!AllowedNonStaticUsings.Contains(target))
+            return false;
+
+        switch (target)
+        {
+            case "System":
+                flags.HasSystem = true;
+                break;
+            case "Supprocom.CSharp2CUDA":
+                flags.HasCSharp2Cuda = true;
+                break;
+            case "Supprocom.CSharp2CUDA.Functions":
+                flags.HasFunctions = true;
+                break;
+            case "System.Runtime.CompilerServices":
+                flags.HasCompilerServices = true;
+                break;
+            case "System.Reflection":
+                flags.HasReflection = true;
+                break;
+            case "System.Runtime.Versioning":
+                flags.HasVersioning = true;
+                break;
+        }
+
+        return true;
+    }
+
+    private static bool TryValidateAssemblyAttributes(UnitContext context, HashSet<string> seenSingleAttrs)
+    {
+        var attrs = context.Unit.AssemblyAttributes;
+        if (attrs is null || attrs.Length == 0)
+            return true;
+
+        foreach (var attr in attrs)
+        {
+            if (!TryValidateSingleAssemblyAttribute(attr, context, seenSingleAttrs))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryValidateSingleAssemblyAttribute(
+        FastAssemblyAttr attr,
+        UnitContext context,
+        HashSet<string> seenSingleAttrs)
+    {
+        if (TryMatchAssemblyAttributeName(
+                attr.Name, attr.IsGlobalQualified, "System.Runtime.Versioning.",
+                context.HasVersioningUsing, out var versioningName) &&
+            string.Equals(versioningName, "TargetFramework", StringComparison.Ordinal))
+        {
+            return seenSingleAttrs.Add("TargetFramework") && TryValidateTargetFrameworkArgs(attr.Arguments);
+        }
+
+        if (TryMatchAssemblyAttributeName(
+                attr.Name, attr.IsGlobalQualified, "System.Reflection.",
+                context.HasReflectionUsing, out var reflectionName))
+        {
+            switch (reflectionName)
             {
-                unitHasSystem = true;
+                case "AssemblyCompany":
+                case "AssemblyConfiguration":
+                case "AssemblyCopyright":
+                case "AssemblyDescription":
+                case "AssemblyInformationalVersion":
+                case "AssemblyProduct":
+                case "AssemblyTitle":
+                    return seenSingleAttrs.Add(reflectionName) && TryValidateSingleStringAttrArg(attr.Arguments, out _);
+                case "AssemblyVersion":
+                case "AssemblyFileVersion":
+                    return seenSingleAttrs.Add(reflectionName) &&
+                        TryValidateSingleStringAttrArg(attr.Arguments, out var version) &&
+                        IsValidAssemblyVersionString(version);
+                case "AssemblyMetadata":
+                    return TryValidateTwoStringAttrArgs(attr.Arguments);
             }
-            else if (string.Equals(directive.Target, "Supprocom.CSharp2CUDA.Functions", StringComparison.Ordinal))
+        }
+
+        if (TryMatchAssemblyAttributeName(
+                attr.Name, attr.IsGlobalQualified, "System.Runtime.CompilerServices.",
+                context.HasCompilerServicesUsing, out var compilerName) &&
+            string.Equals(compilerName, "InternalsVisibleTo", StringComparison.Ordinal))
+        {
+            return TryValidateSingleStringAttrArg(attr.Arguments, out var friendName) &&
+                IsValidFriendAssemblyName(friendName);
+        }
+
+        return false;
+    }
+
+    private static bool TryValidateTargetFrameworkArgs(FastAttrArg[] args)
+    {
+        if (args.Length is < 1 or > 2)
+            return false;
+
+        if (args[0].Name is not null || !TryParseQuotedStringArg(args[0], out _))
+            return false;
+
+        if (args.Length == 1)
+            return true;
+
+        return string.Equals(args[1].Name, "FrameworkDisplayName", StringComparison.Ordinal) &&
+            TryParseQuotedStringArg(args[1], out _);
+    }
+
+    private static bool TryValidateSingleStringAttrArg(FastAttrArg[] args, out string value)
+    {
+        value = string.Empty;
+        return args.Length == 1 && args[0].Name is null && TryParseQuotedStringArg(args[0], out value);
+    }
+
+    private static bool TryValidateTwoStringAttrArgs(FastAttrArg[] args) =>
+        args.Length == 2 &&
+        args[0].Name is null &&
+        args[1].Name is null &&
+        TryParseQuotedStringArg(args[0], out _) &&
+        TryParseQuotedStringArg(args[1], out _);
+
+    private static bool TryParseQuotedStringArg(FastAttrArg arg, out string value)
+    {
+        value = string.Empty;
+        var raw = arg.RawValue;
+        if (raw.Length < 2 || raw[0] != '"' || raw[^1] != '"')
+            return false;
+
+        var inner = raw[1..^1];
+        if (inner.Contains('\\', StringComparison.Ordinal) || inner.Contains('"', StringComparison.Ordinal))
+            return false;
+
+        value = inner;
+        return true;
+    }
+
+    private static bool IsValidAssemblyVersionString(string version)
+    {
+        if (version.Length == 0)
+            return false;
+
+        var partCount = 0;
+        var index = 0;
+        while (index < version.Length)
+        {
+            partCount++;
+            if (partCount > 4)
+                return false;
+
+            var value = 0;
+            var digitCount = 0;
+            while (index < version.Length && version[index] != '.')
             {
-                unitHasFunctions = true;
-                hasFunctionsUsing = true;
+                var ch = version[index];
+                if (ch is < '0' or > '9')
+                    return false;
+
+                value = (value * 10) + (ch - '0');
+                if (value >= ushort.MaxValue)
+                    return false;
+
+                digitCount++;
+                index++;
+            }
+
+            if (digitCount == 0)
+                return false;
+
+            if (index < version.Length)
+            {
+                index++;
+                if (index == version.Length)
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsValidFriendAssemblyName(string name)
+    {
+        if (name.Length == 0 || name[0] == '.' || name[^1] == '.')
+            return false;
+
+        var previousDot = false;
+        for (var i = 0; i < name.Length; i++)
+        {
+            var ch = name[i];
+            if (ch == '.')
+            {
+                if (previousDot)
+                    return false;
+                previousDot = true;
+            }
+            else if (char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-')
+            {
+                previousDot = false;
+            }
+            else
+            {
+                return false;
             }
         }
 
@@ -338,7 +611,10 @@ internal static class FastBinder
             if (HasTranspileAttributeOnAnyMethod(classDecl.Methods))
                 return false;
 
-            if (!TryCheckClassAttributes(classDecl.Attributes, out var hasTranspileAttr))
+            if (!TryCheckClassAttributes(classDecl.Attributes, context.HasCSharp2CudaUsing, out var hasTranspileAttr))
+                return false;
+
+            if (!TryResolveTopLevelAccessibility(classDecl.Accessibility, out var classEffectiveAccessibility))
                 return false;
 
             if (hasTranspileAttr)
@@ -350,7 +626,7 @@ internal static class FastBinder
             if (!classFullNames.Add(fullName))
                 return false;
 
-            allClasses.Add(new SelectedClass(context, classDecl, hasTranspileAttr));
+            allClasses.Add(new SelectedClass(context, classDecl, hasTranspileAttr, classEffectiveAccessibility));
         }
 
         return true;
@@ -362,7 +638,7 @@ internal static class FastBinder
         {
             foreach (var attr in item.Attributes)
             {
-                if (string.Equals(NormalizeAttributeName(attr.Name), "TranspileToCUDA", StringComparison.Ordinal))
+                if (IsTranspileAttributeName(attr.Name))
                     return true;
             }
         }
@@ -370,13 +646,20 @@ internal static class FastBinder
         return false;
     }
 
-    private static bool TryCheckClassAttributes(FastAttr[] attributes, out bool hasTranspileAttr)
+    private static bool TryCheckClassAttributes(
+        FastAttr[] attributes,
+        bool hasCSharp2CudaUsing,
+        out bool hasTranspileAttr)
     {
         hasTranspileAttr = false;
         foreach (var attr in attributes)
         {
-            if (!string.Equals(NormalizeAttributeName(attr.Name), "TranspileToCUDA", StringComparison.Ordinal))
+            if (!TryMatchScopedAttribute(attr.Name, "Supprocom.CSharp2CUDA.", hasCSharp2CudaUsing, out var shortName) ||
+                !string.Equals(shortName, "TranspileToCUDA", StringComparison.Ordinal))
+            {
                 return false;
+            }
+
             if (hasTranspileAttr || attr.Arguments.Length > 0)
                 return false;
             hasTranspileAttr = true;
@@ -413,7 +696,9 @@ internal static class FastBinder
     private static bool TryBindStructs(
         UnitContext[] unitContexts,
         SelectedClass[] selectedClasses,
+        HashSet<string> classFullNames,
         bool attributedClassesOnly,
+        bool hasFunctionsReference,
         out FastStructSymbol[] orderedStructs,
         out Dictionary<string, FastStructSymbol> structsByName,
         out StructScopeIndex scopeIndex)
@@ -423,13 +708,13 @@ internal static class FastBinder
         scopeIndex = new StructScopeIndex();
 
         List<StructCandidate> candidates = [];
-        if (!TryCollectStructCandidates(unitContexts, selectedClasses, attributedClassesOnly, candidates, scopeIndex))
+        if (!TryCollectStructCandidates(unitContexts, selectedClasses, classFullNames, attributedClassesOnly, candidates, scopeIndex))
             return false;
 
         var boundCandidates = new List<BoundStructCandidate>(candidates.Count);
         for (var i = 0; i < candidates.Count; i++)
         {
-            if (!TryResolveStructCandidate(candidates[i], scopeIndex, out var symbol))
+            if (!TryResolveStructCandidate(candidates[i], hasFunctionsReference, scopeIndex, out var symbol))
                 return false;
             boundCandidates.Add(new BoundStructCandidate(candidates[i], symbol));
         }
@@ -443,6 +728,7 @@ internal static class FastBinder
     private static bool TryCollectStructCandidates(
         UnitContext[] unitContexts,
         SelectedClass[] selectedClasses,
+        HashSet<string> classFullNames,
         bool attributedClassesOnly,
         List<StructCandidate> candidates,
         StructScopeIndex scopeIndex)
@@ -455,8 +741,21 @@ internal static class FastBinder
 
             foreach (var topStruct in topStructs)
             {
-                if (!TryAddStructCandidate(topStruct, ctx, null, candidates, scopeIndex))
+                if (!TryResolveTopLevelAccessibility(topStruct.Accessibility, out var effectiveAccessibility))
                     return false;
+
+                var fullName = string.IsNullOrEmpty(ctx.Unit.Namespace)
+                    ? topStruct.Name
+                    : string.Concat(ctx.Unit.Namespace, ".", topStruct.Name);
+                if (classFullNames.Contains(fullName))
+                    return false;
+
+                if (!TryAddStructCandidate(
+                        topStruct, ctx, containingClass: null, effectiveAccessibility,
+                        topStruct.IsUnsafe, candidates, scopeIndex))
+                {
+                    return false;
+                }
             }
         }
 
@@ -464,8 +763,16 @@ internal static class FastBinder
         {
             foreach (var nestedStruct in selected.Declaration.NestedStructs)
             {
-                if (!TryAddStructCandidate(nestedStruct, selected.UnitContext, selected.Declaration.Name, candidates, scopeIndex))
+                var ownAccessibility = ResolveMemberAccessibility(nestedStruct.Accessibility);
+                var effectiveAccessibility = MinAccessibility(ownAccessibility, selected.EffectiveAccessibility);
+                var isUnsafeContext = nestedStruct.IsUnsafe || selected.Declaration.IsUnsafe;
+
+                if (!TryAddStructCandidate(
+                        nestedStruct, selected.UnitContext, selected.Declaration.Name,
+                        effectiveAccessibility, isUnsafeContext, candidates, scopeIndex))
+                {
                     return false;
+                }
             }
         }
 
@@ -476,13 +783,15 @@ internal static class FastBinder
         FastStructDecl decl,
         UnitContext ctx,
         string? containingClass,
+        FastAccessibility effectiveAccessibility,
+        bool isUnsafeContext,
         List<StructCandidate> candidates,
         StructScopeIndex scopeIndex)
     {
         if (containingClass is not null && string.Equals(decl.Name, containingClass, StringComparison.Ordinal))
             return false;
 
-        if (!TryValidateStructDecl(decl, out var isExternal))
+        if (!TryValidateStructDecl(decl, ctx.HasCSharp2CudaUsing, out var isExternal))
             return false;
 
         var candidate = new StructCandidate(
@@ -490,6 +799,8 @@ internal static class FastBinder
             ctx.Unit.SourceFile.FilePath,
             ctx.Unit.Namespace,
             containingClass,
+            effectiveAccessibility,
+            isUnsafeContext,
             isExternal,
             ctx.HasSystemUsing,
             ctx.HasFunctionsUsing);
@@ -501,10 +812,10 @@ internal static class FastBinder
         return true;
     }
 
-    private static bool TryValidateStructDecl(FastStructDecl decl, out bool isExternal)
+    private static bool TryValidateStructDecl(FastStructDecl decl, bool hasCSharp2CudaUsing, out bool isExternal)
     {
         isExternal = false;
-        if (!TryCheckStructAttributes(decl.Attributes, out isExternal))
+        if (!TryCheckStructAttributes(decl.Attributes, hasCSharp2CudaUsing, out isExternal))
             return false;
 
         if (!CudaIdentifier.IsValid(decl.Name) ||
@@ -521,6 +832,10 @@ internal static class FastBinder
         {
             if (field.IsStatic || field.IsConst || field.Initializer is not null)
                 return false;
+            if (decl.IsReadOnly && !field.IsReadOnly)
+                return false;
+            if (string.Equals(field.Name, decl.Name, StringComparison.Ordinal))
+                return false;
             if (!CudaIdentifier.IsValid(field.Name) || CudaIdentifier.IsForExternalDeclarationsOnly(field.Name))
                 return false;
             if (!fieldNames.Add(field.Name))
@@ -530,7 +845,7 @@ internal static class FastBinder
         return true;
     }
 
-    private static bool TryCheckStructAttributes(FastAttr[] attributes, out bool isExternal)
+    private static bool TryCheckStructAttributes(FastAttr[] attributes, bool hasCSharp2CudaUsing, out bool isExternal)
     {
         isExternal = false;
         if (attributes.Length == 0)
@@ -540,8 +855,12 @@ internal static class FastBinder
             return false;
 
         var attr = attributes[0];
-        if (!string.Equals(NormalizeAttributeName(attr.Name), "CudaExternal", StringComparison.Ordinal))
+        if (!TryMatchScopedAttribute(attr.Name, "Supprocom.CSharp2CUDA.", hasCSharp2CudaUsing, out var shortName) ||
+            !string.Equals(shortName, "CudaExternal", StringComparison.Ordinal))
+        {
             return false;
+        }
+
         if (attr.Arguments.Length > 0)
             return false;
 
@@ -551,6 +870,7 @@ internal static class FastBinder
 
     private static bool TryResolveStructCandidate(
         StructCandidate candidate,
+        bool hasFunctionsReference,
         StructScopeIndex scopeIndex,
         out FastStructSymbol symbol)
     {
@@ -562,23 +882,34 @@ internal static class FastBinder
         for (var i = 0; i < declFields.Length; i++)
         {
             var field = declFields[i];
+            var fieldOwnAccessibility = ResolveMemberAccessibility(field.Accessibility);
+            if (fieldOwnAccessibility == FastAccessibility.Private)
+                return false;
+
+            var fieldEffectiveAccessibility = MinAccessibility(fieldOwnAccessibility, candidate.EffectiveAccessibility);
             if (!TryResolveType(
                     field.Type,
                     candidate.Namespace,
                     candidate.ContainingClass,
                     candidate.HasSystemUsing,
                     candidate.HasFunctionsUsing,
+                    hasFunctionsReference,
                     scopeIndex,
                     out var fieldType,
-                    out _))
+                    out _,
+                    out var fieldStructAccessibility))
             {
                 return false;
             }
 
-            if (fieldType.Kind == FastPrimitiveKind.Void && !fieldType.IsPointer)
+            if ((fieldType.Kind == FastPrimitiveKind.Void && !fieldType.IsPointer) ||
+                (fieldType.IsPointer && !candidate.IsUnsafeContext) ||
+                (fieldStructAccessibility.HasValue && fieldStructAccessibility.Value < fieldEffectiveAccessibility))
+            {
                 return false;
+            }
 
-            var fieldSymbol = new FastFieldSymbol(field.Name, fieldType, field.Line);
+            var fieldSymbol = new FastFieldSymbol(field.Name, fieldType, field.Line, field.IsReadOnly);
             fields[i] = fieldSymbol;
             fieldsByName.Add(field.Name, fieldSymbol);
         }
@@ -589,7 +920,10 @@ internal static class FastBinder
             fields,
             fieldsByName,
             candidate.Declaration,
-            candidate.FilePath);
+            candidate.FilePath,
+            candidate.EffectiveAccessibility,
+            candidate.ContainingClass,
+            candidate.Namespace);
         return true;
     }
 
@@ -707,7 +1041,10 @@ internal static class FastBinder
             [.. fields],
             fieldsByName,
             merged.Declaration,
-            merged.FilePath);
+            merged.FilePath,
+            merged.EffectiveAccessibility,
+            merged.ContainingClass,
+            merged.Namespace);
         return true;
     }
 
@@ -780,15 +1117,18 @@ internal static class FastBinder
 
     private static bool TryBindMethods(
         SelectedClass[] selectedClasses,
+        bool hasFunctionsReference,
         StructScopeIndex scopeIndex,
         out BoundMethodEntry[] boundMethods)
     {
         List<BoundMethodEntry> list = [];
         foreach (var owner in selectedClasses)
         {
+            var classMethodNames = new HashSet<string>(owner.Declaration.Methods.Length, StringComparer.Ordinal);
             foreach (var methodDecl in owner.Declaration.Methods)
             {
-                if (!TryBindMethod(owner, methodDecl, scopeIndex, out var entry))
+                if (!classMethodNames.Add(methodDecl.Name) ||
+                    !TryBindMethod(owner, methodDecl, hasFunctionsReference, scopeIndex, out var entry))
                 {
                     boundMethods = [];
                     return false;
@@ -804,12 +1144,17 @@ internal static class FastBinder
     private static bool TryBindMethod(
         SelectedClass owner,
         FastMethodDecl decl,
+        bool hasFunctionsReference,
         StructScopeIndex scopeIndex,
         out BoundMethodEntry entry)
     {
         entry = null!;
-        if (CudaIdentifier.ContainsNonAscii(decl.Name) ||
-            !TryParseMethodAttributes(decl.Attributes, out var attrs) ||
+        if (string.Equals(decl.Name, owner.Declaration.Name, StringComparison.Ordinal) ||
+            HasNestedStructNamed(owner.Declaration.NestedStructs, decl.Name) ||
+            CudaIdentifier.ContainsNonAscii(decl.Name) ||
+            !TryParseMethodAttributes(
+                decl.Attributes, owner.UnitContext.HasCSharp2CudaUsing,
+                owner.UnitContext.HasCompilerServicesUsing, out var attrs) ||
             !ValidateMethodBodyShape(decl, attrs.IsExternal))
         {
             return false;
@@ -819,10 +1164,14 @@ internal static class FastBinder
         if (!IsValidMethodEmittedName(emittedName, attrs.IsExternal))
             return false;
 
+        var methodEffectiveAccessibility = MinAccessibility(
+            ResolveMemberAccessibility(decl.Accessibility), owner.EffectiveAccessibility);
+
         if (!TryResolveType(
                 decl.ReturnType, owner.UnitContext.Unit.Namespace, owner.Declaration.Name,
                 owner.UnitContext.HasSystemUsing, owner.UnitContext.HasFunctionsUsing,
-                scopeIndex, out var returnType, out _))
+                hasFunctionsReference, scopeIndex, out var returnType, out _, out var returnStructAccessibility) ||
+            (returnStructAccessibility.HasValue && returnStructAccessibility.Value < methodEffectiveAccessibility))
         {
             return false;
         }
@@ -830,28 +1179,49 @@ internal static class FastBinder
         if (attrs.Kind == CudaFunctionKind.Global && (returnType.Kind != FastPrimitiveKind.Void || returnType.IsPointer))
             return false;
 
-        if (!TryBindParameters(owner, decl.Parameters, attrs.Kind, scopeIndex, out var parameters, out var managedParamTypes))
-            return false;
-
-        if (attrs.IsExternal && attrs.IsPure)
+        if (!TryBindParameters(
+                owner, decl.Parameters, attrs.Kind, methodEffectiveAccessibility,
+                hasFunctionsReference, scopeIndex, out var parameters, out var managedParamTypes) ||
+            (attrs.IsExternal && attrs.IsPure && !ValidateExternalPureParameters(parameters)))
         {
-            foreach (var param in parameters)
-            {
-                if (param.RefKind is FastParamRefKind.Ref or FastParamRefKind.Out ||
-                    (param.Type.IsPointer && !param.IsReadOnly))
-                {
-                    return false;
-                }
-            }
+            return false;
         }
 
         var symbol = new FastMethodSymbol(
             decl.Name, emittedName, attrs.Kind, attrs.IsExternal, attrs.EmitsDeclaration,
             attrs.ExternC, attrs.IsPure, returnType, parameters, decl,
             owner.UnitContext.Unit.SourceFile.FilePath, attrs.LaunchBounds,
-            attrs.MaxRegisters, attrs.ForceInline, attrs.NoInline);
+            attrs.MaxRegisters, attrs.ForceInline, attrs.NoInline,
+            methodEffectiveAccessibility, owner.Declaration.Name, owner.UnitContext.Unit.Namespace,
+            owner.UnitContext.HasSystemUsing, owner.UnitContext.HasFunctionsUsing,
+            owner.UnitContext.HasStaticCudaCallsUsing);
 
         entry = new BoundMethodEntry(symbol, owner, managedParamTypes);
+        return true;
+    }
+
+    private static bool HasNestedStructNamed(FastStructDecl[] nestedStructs, string name)
+    {
+        foreach (var nested in nestedStructs)
+        {
+            if (string.Equals(nested.Name, name, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool ValidateExternalPureParameters(FastParamSymbol[] parameters)
+    {
+        foreach (var param in parameters)
+        {
+            if (param.RefKind is FastParamRefKind.Ref or FastParamRefKind.Out ||
+                (param.Type.IsPointer && !param.IsReadOnly))
+            {
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -865,30 +1235,55 @@ internal static class FastBinder
         (isExternal ||
          (!CudaIdentifier.IsCudaMathName(emittedName) && !CudaIdentifier.IsForExternalDeclarationsOnly(emittedName)));
 
-    private static bool TryParseMethodAttributes(FastAttr[] attributes, out MethodAttrInfo info)
+    private static bool TryParseMethodAttributes(
+        FastAttr[] attributes,
+        bool hasCSharp2CudaUsing,
+        bool hasCompilerServicesUsing,
+        out MethodAttrInfo info)
     {
         info = new MethodAttrInfo();
         foreach (var item in attributes)
         {
-            if (!TryApplyMethodAttribute(item, info))
+            if (!TryApplyMethodAttribute(item, hasCSharp2CudaUsing, hasCompilerServicesUsing, info))
                 return false;
         }
 
         return info.HasRole && ValidateMethodQualifiers(info);
     }
 
-    private static bool TryApplyMethodAttribute(FastAttr attr, MethodAttrInfo info) =>
-        NormalizeAttributeName(attr.Name) switch
+    private static bool TryApplyMethodAttribute(
+        FastAttr attr,
+        bool hasCSharp2CudaUsing,
+        bool hasCompilerServicesUsing,
+        MethodAttrInfo info)
+    {
+        if (TryMatchScopedAttribute(attr.Name, "Supprocom.CSharp2CUDA.", hasCSharp2CudaUsing, out var cudaAttrName))
         {
-            "CudaGlobal" => TryParseGlobalAttr(attr, info),
-            "CudaDevice" => TryParseDeviceAttr(attr, info),
-            "CudaExternal" => TryParseExternalAttr(attr, info),
-            "CudaExternalDevice" => TryParseExternalDeviceAttr(attr, info),
-            "CudaLaunchBounds" => TryParseLaunchBoundsAttr(attr, info),
-            "CudaMaxRegisters" => TryParseMaxRegistersAttr(attr, info),
-            "MethodImpl" => TryParseMethodImplAttr(attr, info),
-            _ => false
-        };
+            switch (cudaAttrName)
+            {
+                case "CudaGlobal":
+                    return TryParseGlobalAttr(attr, info);
+                case "CudaDevice":
+                    return TryParseDeviceAttr(attr, info);
+                case "CudaExternal":
+                    return TryParseExternalAttr(attr, info);
+                case "CudaExternalDevice":
+                    return TryParseExternalDeviceAttr(attr, info);
+                case "CudaLaunchBounds":
+                    return TryParseLaunchBoundsAttr(attr, info);
+                case "CudaMaxRegisters":
+                    return TryParseMaxRegistersAttr(attr, info);
+            }
+        }
+
+        if (TryMatchScopedAttribute(attr.Name, "System.Runtime.CompilerServices.", hasCompilerServicesUsing, out var compilerAttrName) &&
+            string.Equals(compilerAttrName, "MethodImpl", StringComparison.Ordinal))
+        {
+            return TryParseMethodImplAttr(attr, hasCompilerServicesUsing, info);
+        }
+
+        return false;
+    }
 
     private static bool ValidateMethodQualifiers(MethodAttrInfo info)
     {
@@ -1093,7 +1488,7 @@ internal static class FastBinder
         return true;
     }
 
-    private static bool TryParseMethodImplAttr(FastAttr attr, MethodAttrInfo info)
+    private static bool TryParseMethodImplAttr(FastAttr attr, bool hasCompilerServicesUsing, MethodAttrInfo info)
     {
         if (info.HasMethodImpl || attr.Arguments.Length != 1)
             return false;
@@ -1105,12 +1500,12 @@ internal static class FastBinder
 
         switch (arg.RawValue)
         {
-            case "MethodImplOptions.AggressiveInlining":
+            case "MethodImplOptions.AggressiveInlining" when hasCompilerServicesUsing:
             case "System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining":
             case "256":
                 info.ForceInline = true;
                 return true;
-            case "MethodImplOptions.NoInlining":
+            case "MethodImplOptions.NoInlining" when hasCompilerServicesUsing:
             case "System.Runtime.CompilerServices.MethodImplOptions.NoInlining":
             case "8":
                 info.NoInline = true;
@@ -1183,6 +1578,8 @@ internal static class FastBinder
         SelectedClass owner,
         FastParamDecl[] paramDecls,
         CudaFunctionKind kind,
+        FastAccessibility methodEffectiveAccessibility,
+        bool hasFunctionsReference,
         StructScopeIndex scopeIndex,
         out FastParamSymbol[] parameters,
         out string[] managedParamTypes)
@@ -1194,8 +1591,12 @@ internal static class FastBinder
         for (var i = 0; i < paramDecls.Length; i++)
         {
             var param = paramDecls[i];
-            if (!TryBindSingleParameter(owner, param, i, kind, scopeIndex, seenNames, out var symbol, out var managedType))
+            if (!TryBindSingleParameter(
+                    owner, param, i, kind, methodEffectiveAccessibility,
+                    hasFunctionsReference, scopeIndex, seenNames, out var symbol, out var managedType))
+            {
                 return false;
+            }
             parameters[i] = symbol;
             managedParamTypes[i] = managedType;
         }
@@ -1208,6 +1609,8 @@ internal static class FastBinder
         FastParamDecl param,
         int ordinal,
         CudaFunctionKind kind,
+        FastAccessibility methodEffectiveAccessibility,
+        bool hasFunctionsReference,
         StructScopeIndex scopeIndex,
         HashSet<string> seenNames,
         out FastParamSymbol symbol,
@@ -1221,7 +1624,7 @@ internal static class FastBinder
             !seenNames.Add(param.Name) ||
             param.RefKind == FastParamRefKind.Out ||
             (kind == CudaFunctionKind.Global && param.RefKind != FastParamRefKind.None) ||
-            !TryParseParamAttributes(param.Attributes, out var isReadOnly, out var isRestrict))
+            !TryParseParamAttributes(param.Attributes, owner.UnitContext.HasCSharp2CudaUsing, out var isReadOnly, out var isRestrict))
         {
             return false;
         }
@@ -1229,7 +1632,9 @@ internal static class FastBinder
         if (!TryResolveType(
                 param.Type, owner.UnitContext.Unit.Namespace, owner.Declaration.Name,
                 owner.UnitContext.HasSystemUsing, owner.UnitContext.HasFunctionsUsing,
-                scopeIndex, out var paramType, out managedType))
+                hasFunctionsReference, scopeIndex, out var paramType, out managedType,
+                out var paramStructAccessibility) ||
+            (paramStructAccessibility.HasValue && paramStructAccessibility.Value < methodEffectiveAccessibility))
         {
             return false;
         }
@@ -1250,6 +1655,7 @@ internal static class FastBinder
 
     private static bool TryParseParamAttributes(
         FastAttr[] attributes,
+        bool hasCSharp2CudaUsing,
         out bool isReadOnly,
         out bool isRestrict)
     {
@@ -1261,7 +1667,9 @@ internal static class FastBinder
             if (attr.Arguments.Length > 0)
                 return false;
 
-            var normalized = NormalizeAttributeName(attr.Name);
+            if (!TryMatchScopedAttribute(attr.Name, "Supprocom.CSharp2CUDA.", hasCSharp2CudaUsing, out var normalized))
+                return false;
+
             if (string.Equals(normalized, "CudaReadOnly", StringComparison.Ordinal))
             {
                 if (isReadOnly)
@@ -1289,12 +1697,15 @@ internal static class FastBinder
         string? currentClass,
         bool hasSystemUsing,
         bool hasFunctionsUsing,
+        bool hasFunctionsReference,
         StructScopeIndex scopeIndex,
         out FastType resolvedType,
-        out string managedTypeName)
+        out string managedTypeName,
+        out FastAccessibility? structAccessibility)
     {
         resolvedType = null!;
         managedTypeName = string.Empty;
+        structAccessibility = null;
 
         if (typeRef.IsReadOnlySpan || typeRef.TypeArgument is not null || typeRef.PointerDepth < 0)
             return false;
@@ -1305,9 +1716,11 @@ internal static class FastBinder
                 currentClass,
                 hasSystemUsing,
                 hasFunctionsUsing,
+                hasFunctionsReference,
                 scopeIndex,
                 out var baseType,
-                out var baseManagedName))
+                out var baseManagedName,
+                out structAccessibility))
         {
             return false;
         }
@@ -1330,19 +1743,25 @@ internal static class FastBinder
         string? currentClass,
         bool hasSystemUsing,
         bool hasFunctionsUsing,
+        bool hasFunctionsReference,
         StructScopeIndex scopeIndex,
         out FastType baseType,
-        out string managedBaseName)
+        out string managedBaseName,
+        out FastAccessibility? structAccessibility)
     {
+        structAccessibility = null;
         if (TryResolvePrimitive(name, hasSystemUsing, out baseType, out managedBaseName))
             return true;
 
-        if (TryResolveFunctionsValueType(name, hasFunctionsUsing, out baseType, out managedBaseName))
+        if (TryResolveFunctionsValueType(name, hasFunctionsUsing, hasFunctionsReference, out baseType, out managedBaseName))
             return true;
 
-        if (scopeIndex.TryResolveVisible(name, currentNamespace, currentClass, out var structName, out managedBaseName))
+        if (scopeIndex.TryResolveVisible(
+                name, currentNamespace, currentClass,
+                out var structName, out managedBaseName, out var effectiveAccessibility))
         {
             baseType = new FastType(FastPrimitiveKind.Struct, StructName: structName);
+            structAccessibility = effectiveAccessibility;
             return true;
         }
 
@@ -1360,9 +1779,15 @@ internal static class FastBinder
 
         var candidate = name;
         if (candidate.StartsWith("System.", StringComparison.Ordinal))
+        {
             candidate = candidate[7..];
+            if (candidate.Length == 0 || !char.IsAsciiLetterUpper(candidate[0]))
+                return false;
+        }
         else if (!hasSystemUsing && candidate.Length > 0 && char.IsAsciiLetterUpper(candidate[0]))
+        {
             return false;
+        }
 
         (FastType? Type, string Name) matched = candidate switch
         {
@@ -1393,9 +1818,17 @@ internal static class FastBinder
     private static bool TryResolveFunctionsValueType(
         string name,
         bool hasFunctionsUsing,
+        bool hasFunctionsReference,
         out FastType type,
         out string managedName)
     {
+        if (!hasFunctionsReference)
+        {
+            type = null!;
+            managedName = string.Empty;
+            return false;
+        }
+
         if ((hasFunctionsUsing && string.Equals(name, "uint3", StringComparison.Ordinal)) ||
             string.Equals(name, "Supprocom.CSharp2CUDA.Functions.uint3", StringComparison.Ordinal))
         {
@@ -1597,8 +2030,7 @@ internal static class FastBinder
 
     private static void ComputePureFunctions(
         FastMethodSymbol[] orderedFunctions,
-        Dictionary<string, FastMethodSymbol> functionsByName,
-        bool hasStaticCudaCallsUsing)
+        Dictionary<string, FastMethodSymbol> functionsByName)
     {
         var unresolvedCounts = new Dictionary<FastMethodSymbol, int>(ReferenceEqualityComparer.Instance);
         var dependents = new Dictionary<FastMethodSymbol, List<FastMethodSymbol>>(ReferenceEqualityComparer.Instance);
@@ -1608,7 +2040,7 @@ internal static class FastBinder
         {
             if (method.IsExternal)
                 continue;
-            if (!TryCollectPurityDependencies(method, functionsByName, hasStaticCudaCallsUsing, out var dependencies))
+            if (!TryCollectPurityDependencies(method, functionsByName, method.HasStaticCudaCallsUsing, out var dependencies))
                 continue;
 
             RegisterPurityCandidate(method, dependencies, unresolvedCounts, dependents, worklist);
@@ -1973,36 +2405,168 @@ internal static class FastBinder
             _ => false
         };
 
-    private static string NormalizeAttributeName(string rawName)
+    private static bool TryResolveTopLevelAccessibility(
+        FastAccessibility declared,
+        out FastAccessibility effective)
     {
-        var name = rawName;
-        if (name.StartsWith("Supprocom.CSharp2CUDA.", StringComparison.Ordinal))
-            name = name[22..];
-        else if (name.StartsWith("System.Runtime.CompilerServices.", StringComparison.Ordinal))
-            name = name[32..];
+        switch (declared)
+        {
+            case FastAccessibility.Default:
+            case FastAccessibility.Internal:
+                effective = FastAccessibility.Internal;
+                return true;
+            case FastAccessibility.Public:
+                effective = FastAccessibility.Public;
+                return true;
+            default:
+                effective = FastAccessibility.Private;
+                return false;
+        }
+    }
+
+    private static FastAccessibility ResolveMemberAccessibility(FastAccessibility declared) =>
+        declared == FastAccessibility.Default ? FastAccessibility.Private : declared;
+
+    private static FastAccessibility MinAccessibility(FastAccessibility left, FastAccessibility right) =>
+        left < right ? left : right;
+
+    private static bool IsTranspileAttributeName(string rawName)
+    {
+        var name = rawName.StartsWith("Supprocom.CSharp2CUDA.", StringComparison.Ordinal)
+            ? rawName[22..]
+            : rawName;
+        return string.Equals(name, "TranspileToCUDA", StringComparison.Ordinal) ||
+            string.Equals(name, "TranspileToCUDAAttribute", StringComparison.Ordinal);
+    }
+
+    private static bool TryMatchScopedAttribute(
+        string rawName,
+        string expectedNamespacePrefix,
+        bool hasNamespaceUsing,
+        out string shortName)
+    {
+        shortName = string.Empty;
+        string name;
+        if (rawName.StartsWith(expectedNamespacePrefix, StringComparison.Ordinal))
+        {
+            name = rawName[expectedNamespacePrefix.Length..];
+            if (name.Contains('.', StringComparison.Ordinal))
+                return false;
+        }
+        else if (rawName.Contains('.', StringComparison.Ordinal))
+        {
+            return false;
+        }
+        else
+        {
+            if (!hasNamespaceUsing)
+                return false;
+            name = rawName;
+        }
 
         if (name.EndsWith("Attribute", StringComparison.Ordinal))
             name = name[..^9];
 
-        return name;
+        if (name.Length == 0)
+            return false;
+
+        shortName = name;
+        return true;
     }
 
-    private sealed class UnitContext(FastCompilationUnit unit, bool hasSystemUsing, bool hasFunctionsUsing)
+    private static bool TryMatchAssemblyAttributeName(
+        string rawName,
+        bool isGlobalQualified,
+        string expectedNamespacePrefix,
+        bool hasNamespaceUsing,
+        out string shortName)
+    {
+        shortName = string.Empty;
+        var name = rawName;
+        if (name.StartsWith("global::", StringComparison.Ordinal))
+        {
+            isGlobalQualified = true;
+            name = name[8..];
+        }
+
+        if (name.StartsWith(expectedNamespacePrefix, StringComparison.Ordinal))
+        {
+            name = name[expectedNamespacePrefix.Length..];
+            if (name.Contains('.', StringComparison.Ordinal))
+                return false;
+        }
+        else if (isGlobalQualified || name.Contains('.', StringComparison.Ordinal) || !hasNamespaceUsing)
+        {
+            return false;
+        }
+
+        if (name.EndsWith("Attribute", StringComparison.Ordinal))
+            name = name[..^9];
+
+        if (name.Length == 0)
+            return false;
+
+        shortName = name;
+        return true;
+    }
+
+    private sealed class UnitUsingFlags
+    {
+        public bool HasSystem { get; set; }
+
+        public bool HasCSharp2Cuda { get; set; }
+
+        public bool HasFunctions { get; set; }
+
+        public bool HasStaticCudaCalls { get; set; }
+
+        public bool HasCompilerServices { get; set; }
+
+        public bool HasReflection { get; set; }
+
+        public bool HasVersioning { get; set; }
+    }
+
+    private sealed class UnitContext(
+        FastCompilationUnit unit,
+        bool hasSystemUsing,
+        bool hasCSharp2CudaUsing,
+        bool hasFunctionsUsing,
+        bool hasStaticCudaCallsUsing,
+        bool hasCompilerServicesUsing,
+        bool hasReflectionUsing,
+        bool hasVersioningUsing)
     {
         public FastCompilationUnit Unit { get; } = unit;
 
         public bool HasSystemUsing { get; } = hasSystemUsing;
 
+        public bool HasCSharp2CudaUsing { get; } = hasCSharp2CudaUsing;
+
         public bool HasFunctionsUsing { get; } = hasFunctionsUsing;
+
+        public bool HasStaticCudaCallsUsing { get; } = hasStaticCudaCallsUsing;
+
+        public bool HasCompilerServicesUsing { get; } = hasCompilerServicesUsing;
+
+        public bool HasReflectionUsing { get; } = hasReflectionUsing;
+
+        public bool HasVersioningUsing { get; } = hasVersioningUsing;
     }
 
-    private sealed class SelectedClass(UnitContext unitContext, FastClassDecl declaration, bool hasTranspileAttribute)
+    private sealed class SelectedClass(
+        UnitContext unitContext,
+        FastClassDecl declaration,
+        bool hasTranspileAttribute,
+        FastAccessibility effectiveAccessibility)
     {
         public UnitContext UnitContext { get; } = unitContext;
 
         public FastClassDecl Declaration { get; } = declaration;
 
         public bool HasTranspileAttribute { get; } = hasTranspileAttribute;
+
+        public FastAccessibility EffectiveAccessibility { get; } = effectiveAccessibility;
     }
 
     private sealed class StructCandidate(
@@ -2010,6 +2574,8 @@ internal static class FastBinder
         string filePath,
         string? @namespace,
         string? containingClass,
+        FastAccessibility effectiveAccessibility,
+        bool isUnsafeContext,
         bool isExternal,
         bool hasSystemUsing,
         bool hasFunctionsUsing)
@@ -2022,6 +2588,10 @@ internal static class FastBinder
 
         public string? ContainingClass { get; } = containingClass;
 
+        public FastAccessibility EffectiveAccessibility { get; } = effectiveAccessibility;
+
+        public bool IsUnsafeContext { get; } = isUnsafeContext;
+
         public bool IsExternal { get; } = isExternal;
 
         public bool HasSystemUsing { get; } = hasSystemUsing;
@@ -2030,6 +2600,8 @@ internal static class FastBinder
     }
 
     private readonly record struct BoundStructCandidate(StructCandidate Candidate, FastStructSymbol Symbol);
+
+    private readonly record struct StructScopeEntry(string ManagedName, FastAccessibility EffectiveAccessibility);
 
     private sealed class BoundMethodEntry(FastMethodSymbol symbol, SelectedClass owner, string[] managedParamTypeNames)
     {
@@ -2071,8 +2643,8 @@ internal static class FastBinder
 
     private sealed class StructScopeIndex
     {
-        private readonly Dictionary<string, string> topLevelByScope = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, string> nestedByScope = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, StructScopeEntry> topLevelByScope = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, StructScopeEntry> nestedByScope = new(StringComparer.Ordinal);
 
         public bool TryRegister(StructCandidate candidate)
         {
@@ -2083,14 +2655,14 @@ internal static class FastBinder
             {
                 var key = string.Concat(ns, "|", name);
                 var managed = string.IsNullOrEmpty(ns) ? name : string.Concat(ns, ".", name);
-                return topLevelByScope.TryAdd(key, managed);
+                return topLevelByScope.TryAdd(key, new StructScopeEntry(managed, candidate.EffectiveAccessibility));
             }
 
             var nestedKey = string.Concat(ns, "|", candidate.ContainingClass, "|", name);
             var nestedManaged = string.IsNullOrEmpty(ns)
                 ? string.Concat(candidate.ContainingClass, ".", name)
                 : string.Concat(ns, ".", candidate.ContainingClass, ".", name);
-            return nestedByScope.TryAdd(nestedKey, nestedManaged);
+            return nestedByScope.TryAdd(nestedKey, new StructScopeEntry(nestedManaged, candidate.EffectiveAccessibility));
         }
 
         public bool TryResolveVisible(
@@ -2098,7 +2670,8 @@ internal static class FastBinder
             string? currentNamespace,
             string? currentClass,
             out string structName,
-            out string managedName)
+            out string managedName,
+            out FastAccessibility effectiveAccessibility)
         {
             var ns = currentNamespace ?? string.Empty;
             if (currentClass is not null)
@@ -2107,7 +2680,8 @@ internal static class FastBinder
                 if (nestedByScope.TryGetValue(nestedKey, out var foundNested))
                 {
                     structName = name;
-                    managedName = foundNested;
+                    managedName = foundNested.ManagedName;
+                    effectiveAccessibility = foundNested.EffectiveAccessibility;
                     return true;
                 }
             }
@@ -2115,19 +2689,22 @@ internal static class FastBinder
             if (topLevelByScope.TryGetValue(string.Concat(ns, "|", name), out var foundSameNs))
             {
                 structName = name;
-                managedName = foundSameNs;
+                managedName = foundSameNs.ManagedName;
+                effectiveAccessibility = foundSameNs.EffectiveAccessibility;
                 return true;
             }
 
             if (!string.IsNullOrEmpty(ns) && topLevelByScope.TryGetValue(string.Concat("|", name), out var foundGlobal))
             {
                 structName = name;
-                managedName = foundGlobal;
+                managedName = foundGlobal.ManagedName;
+                effectiveAccessibility = foundGlobal.EffectiveAccessibility;
                 return true;
             }
 
             structName = string.Empty;
             managedName = string.Empty;
+            effectiveAccessibility = FastAccessibility.Private;
             return false;
         }
     }

@@ -6,4 +6,7 @@ internal sealed record FastStructSymbol(
     FastFieldSymbol[] Fields,
     Dictionary<string, FastFieldSymbol> FieldsByName,
     FastStructDecl Declaration,
-    string FilePath);
+    string FilePath,
+    FastAccessibility EffectiveAccessibility = FastAccessibility.Internal,
+    string? ContainingClass = null,
+    string? Namespace = null);

@@ -12,7 +12,8 @@ internal sealed class FastModulePlan(
     HashSet<string> overloadedNames,
     ImmutableArray<CudaEntryPoint> entryPoints,
     bool hasStaticCudaCallsUsing,
-    bool hasFunctionsUsing)
+    bool hasFunctionsUsing,
+    bool hasFunctionsReference = true)
 {
     public FastCompilationUnit[] Units { get; } = units;
 
@@ -33,4 +34,6 @@ internal sealed class FastModulePlan(
     public bool HasStaticCudaCallsUsing { get; } = hasStaticCudaCallsUsing;
 
     public bool HasFunctionsUsing { get; } = hasFunctionsUsing;
+
+    public bool HasFunctionsReference { get; } = hasFunctionsReference;
 }
