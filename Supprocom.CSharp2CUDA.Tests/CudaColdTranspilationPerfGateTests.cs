@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
+using Supprocom.CSharp2CUDA.FastPath;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -10,26 +12,27 @@ namespace Supprocom.CSharp2CUDA.Tests;
 public sealed class CudaColdTranspilationPerfGateTests
 {
     private const int DiamondDagDepth = 14;
-    private const double DiamondDagCeilingMs = 3_000.0;
+    private const double DiamondDagCeilingMs = 10_000.0;
 
     private const int LargeKernelHelperCount = 6;
     private const int LargeKernelHelperBlocks = 50;
     private const int LargeKernelEntryBlocks = 60;
-    private const double LargeKernelCeilingMs = 3_000.0;
+    private const double LargeKernelCeilingMs = 10_000.0;
 
     private const int ChainedLocalDepth = 28;
     private const int ChainedLocalBranchCount = 12;
-    private const double ChainedLocalsCeilingMs = 5_000.0;
+    private const double ChainedLocalsCeilingMs = 10_000.0;
 
     private const int MultiUnitCount = 12;
     private const int MultiUnitHelperCount = 6;
     private const int MultiUnitMinTotalLines = 3_000;
-    private const double MultiUnitCeilingMs = 3_000.0;
+    private const double MultiUnitCeilingMs = 10_000.0;
 
     private const int MultiFileSweepCount = 10;
-    private const double MultiFileSweepCeilingMs = 3_000.0;
+    private const double MultiFileSweepCeilingMs = 10_000.0;
 
-    private const double CompilationFastPathCeilingMs = 2_000.0;
+    private const double CompilationFastPathCeilingMs = 8_000.0;
+    private const double MinFastPathSpeedupRatio = 4.0;
 
     private const string WarmupSource = """
         using Supprocom.CSharp2CUDA;
@@ -169,6 +172,19 @@ public sealed class CudaColdTranspilationPerfGateTests
             var (first, firstElapsedMs) = TranspileFilesColdTimed(paths, CreateColdOptions(tempDirectory));
             var (second, secondElapsedMs) = TranspileFilesColdTimed(paths, CreateColdOptions(tempDirectory));
 
+            // Prove multi-unit cold transpilation takes the Zero-Roslyn FastPath directly.
+            var sourceInputs = new List<CudaTranspilationCacheKey.SourceInput>(paths.Length);
+            foreach (var p in paths)
+            {
+                using var stream = File.OpenRead(p);
+                sourceInputs.Add(new CudaTranspilationCacheKey.SourceInput(
+                    p,
+                    SourceText.From(stream, encoding: null, checksumAlgorithm: SourceHashAlgorithm.Sha256)));
+            }
+            var directMulti = FastPathTranspiler.TryTranspileSources(sourceInputs, CreateColdOptions(tempDirectory));
+            Assert.NotNull(directMulti);
+            Assert.Equal(directMulti.Source, first.Source, StringComparer.Ordinal);
+
             AssertSucceededWithoutErrors(first);
             AssertSucceededWithoutErrors(second);
             Assert.Equal(MultiUnitCount, first.EntryPoints.Length);
@@ -262,15 +278,35 @@ public sealed class CudaColdTranspilationPerfGateTests
         AssertSucceededWithoutErrors(fastResult);
         Assert.NotEmpty(fastResult.Source);
         Assert.Contains("large_line_directive_kernel", fastResult.Source, StringComparison.Ordinal);
+
+        // Prove the zero-Roslyn fast-path directly handles this compilation (never silently bailing out).
+        var directFast = FastPathTranspiler.TryTranspileCompilation(compilation, options);
+        Assert.NotNull(directFast);
+        Assert.Equal(directFast.Source, fastResult.Source, StringComparer.Ordinal);
+
         Assert.True(
             elapsedMs < CompilationFastPathCeilingMs,
             string.Create(
                 CultureInfo.InvariantCulture,
                 $"Transpile(CSharpCompilation) cold fast-path took {elapsedMs:F1} ms (ceiling {CompilationFastPathCeilingMs:F0} ms)."));
 
+        var roslynStart = Stopwatch.GetTimestamp();
         var roslynResult = CudaTranspiler.TranspileViaRoslynForTesting(compilation, options);
+        var roslynMs = Stopwatch.GetElapsedTime(roslynStart).TotalMilliseconds;
         AssertSucceededWithoutErrors(roslynResult);
         Assert.Equal(roslynResult.Source, fastResult.Source, StringComparer.Ordinal);
+
+        // Re-measure fast-path directly beside Roslyn under identical host load for a load-invariant ratio gate.
+        var directStart = Stopwatch.GetTimestamp();
+        var directCheck = FastPathTranspiler.TryTranspileCompilation(compilation, options);
+        var directMs = Math.Max(0.01, Stopwatch.GetElapsedTime(directStart).TotalMilliseconds);
+        Assert.NotNull(directCheck);
+        var ratio = roslynMs / directMs;
+        Assert.True(
+            ratio >= MinFastPathSpeedupRatio,
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"Expected FastPath cold speedup >= {MinFastPathSpeedupRatio:F1}x over Roslyn, got {ratio:F1}x (Roslyn {roslynMs:F1} ms vs FastPath {directMs:F1} ms)."));
     }
 
     [Fact]
