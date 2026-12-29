@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
@@ -433,7 +434,8 @@ internal sealed partial class CudaEmissionPlan
         IReadOnlyList<TypeDeclarationSyntax> topLevelStructs,
         CudaTranspilationOptions options,
         ImmutableArray<Diagnostic>.Builder diagnostics,
-        CudaCompilationAnalysis? compilationAnalysis = null)
+        CudaCompilationAnalysis? compilationAnalysis = null,
+        CudaCompilationAnalysis.ChunkedDiagnosticsPlan? chunkedDiagnostics = null)
     {
         var plan = new CudaEmissionPlan(
             compilation,
@@ -442,7 +444,7 @@ internal sealed partial class CudaEmissionPlan
             options,
             diagnostics,
             compilationAnalysis);
-        plan.Build();
+        plan.Build(chunkedDiagnostics);
         return plan;
     }
 
@@ -1523,29 +1525,24 @@ internal sealed partial class CudaEmissionPlan
         set => usesInlineArrayIndex = value;
     }
 
-    private void Build()
+    private void Build(CudaCompilationAnalysis.ChunkedDiagnosticsPlan? chunkedDiagnostics)
     {
         var structures = new List<CudaStructPlan>();
         var functions = new List<CudaFunctionPlan>();
         var constants = new List<CudaConstantArrayPlan>();
-        var unitPreWarm = PreWarmUnitSymbols();
-        RegisterParameters(unitPreWarm.UnitMemberSymbols);
-
-        for (var unitIndex = 0; unitIndex < Units.Length; unitIndex++)
+        if (chunkedDiagnostics is null)
         {
-            RegisterUnitMembers(
-                Units[unitIndex],
-                unitPreWarm.PreScannedLocalKernels,
-                unitPreWarm.UnitLocalKernels?[unitIndex],
-                unitPreWarm.UnitMemberSymbols?[unitIndex],
-                structures,
-                functions,
-                constants);
+            BuildDeclarationsAndPreWarm(structures, functions, constants);
+        }
+        else if (!BuildDeclarationsAndPreWarmWithChunkedDiagnostics(
+            chunkedDiagnostics,
+            structures,
+            functions,
+            constants))
+        {
+            return;
         }
 
-        RegisterTopLevelStructs(unitPreWarm.TopLevelStructSymbols, structures);
-
-        PreWarmFunctionOperations(functions);
         RegisterFunctionBodyDeclarations(functions);
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
@@ -1591,6 +1588,192 @@ internal sealed partial class CudaEmissionPlan
         EnsureLayoutEngine();
         plannedCallPlansReady = true;
         LowerBodies();
+    }
+
+    private void BuildDeclarationsAndPreWarm(
+        List<CudaStructPlan> structures,
+        List<CudaFunctionPlan> functions,
+        List<CudaConstantArrayPlan> constants)
+    {
+        var unitPreWarm = PreWarmUnitSymbols();
+        RegisterParameters(unitPreWarm.UnitMemberSymbols);
+
+        for (var unitIndex = 0; unitIndex < Units.Length; unitIndex++)
+        {
+            RegisterUnitMembers(
+                Units[unitIndex],
+                unitPreWarm.PreScannedLocalKernels,
+                unitPreWarm.UnitLocalKernels?[unitIndex],
+                unitPreWarm.UnitMemberSymbols?[unitIndex],
+                structures,
+                functions,
+                constants);
+        }
+
+        RegisterTopLevelStructs(unitPreWarm.TopLevelStructSymbols, structures);
+        PreWarmFunctionOperations(functions);
+    }
+
+    private bool BuildDeclarationsAndPreWarmWithChunkedDiagnostics(
+        CudaCompilationAnalysis.ChunkedDiagnosticsPlan chunkedDiagnostics,
+        List<CudaStructPlan> structures,
+        List<CudaFunctionPlan> functions,
+        List<CudaConstantArrayPlan> constants)
+    {
+        Exception? phase1Exception = null;
+        Parallel.Invoke(
+            ParallelConfig.Default,
+            chunkedDiagnostics.RunDeclarationDiagnostics,
+            () =>
+            {
+                try
+                {
+                    RegisterDeclarationsWithoutNestedParallel(structures, functions, constants);
+                }
+#pragma warning disable CA1031 // Speculative planning runs concurrently with Roslyn diagnostics; errors are discarded when compiler errors exist and rethrown otherwise.
+                catch (Exception ex)
+                {
+                    phase1Exception = ex;
+                }
+#pragma warning restore CA1031
+            });
+
+        var capturedException = RunFlatChunkedPreWarm(
+            chunkedDiagnostics,
+            functions,
+            Volatile.Read(ref phase1Exception));
+
+        _ = chunkedDiagnostics.Complete(out var hasCompilerErrors, out _);
+        if (hasCompilerErrors)
+            return false;
+
+        if (capturedException is not null)
+            ExceptionDispatchInfo.Capture(capturedException).Throw();
+
+        return true;
+    }
+
+    private void RegisterDeclarationsWithoutNestedParallel(
+        List<CudaStructPlan> structures,
+        List<CudaFunctionPlan> functions,
+        List<CudaConstantArrayPlan> constants)
+    {
+        RegisterParameters(unitMemberSymbols: null);
+        foreach (var unit in Units)
+        {
+            RegisterUnitMembers(
+                unit,
+                preScannedLocalKernels: false,
+                unitLocalKernels: null,
+                memberSymbols: null,
+                structures,
+                functions,
+                constants);
+        }
+        RegisterTopLevelStructs(topLevelStructSymbols: null, structures);
+    }
+
+    private List<CudaFunctionPlan>? CollectWarmableFunctions(List<CudaFunctionPlan> functions)
+    {
+        List<CudaFunctionPlan>? warmable = null;
+        foreach (ref readonly var function in CollectionsMarshal.AsSpan(functions))
+        {
+            if (!IsFunctionOperationWarmSkipped(function))
+            {
+                warmable ??= new List<CudaFunctionPlan>(functions.Count);
+                warmable.Add(function);
+            }
+        }
+        return warmable;
+    }
+
+    private Exception? RunFlatChunkedPreWarm(
+        CudaCompilationAnalysis.ChunkedDiagnosticsPlan chunkedDiagnostics,
+        List<CudaFunctionPlan> functions,
+        Exception? phase1Exception)
+    {
+        var warmable = phase1Exception is null ? CollectWarmableFunctions(functions) : null;
+        var diagCount = chunkedDiagnostics.ChunkCount;
+        var warmableCount = warmable?.Count ?? 0;
+        var totalItems = diagCount + warmableCount;
+        if (totalItems == 0)
+            return phase1Exception;
+
+        var speculativeException = phase1Exception;
+        var workerCount = Math.Min(Environment.ProcessorCount, totalItems);
+        var nextItem = -1;
+        var ignoreAccessibility = compilationAnalysis is null;
+        var singleUnitTree = Units.Length == 1 && ReferenceEquals(Units[0].Model.Compilation, compilation)
+            ? Units[0].Syntax.SyntaxTree
+            : null;
+        var reusableSingleUnitModel = singleUnitTree is not null ? Units[0].Model : null;
+
+        _ = Parallel.For<ThreadSemanticModels>(
+            0,
+            workerCount,
+            ParallelConfig.Default,
+            static () => default,
+            (_, _, threadModels) =>
+            {
+                while (true)
+                {
+                    var itemIndex = Interlocked.Increment(ref nextItem);
+                    if (itemIndex >= totalItems)
+                        break;
+
+                    if (itemIndex < diagCount)
+                    {
+                        chunkedDiagnostics.RunChunk(itemIndex);
+                        continue;
+                    }
+
+                    WarmFunctionInFlatPreWarm(
+                        warmable![itemIndex - diagCount],
+                        ignoreAccessibility,
+                        singleUnitTree,
+                        ref reusableSingleUnitModel,
+                        ref threadModels,
+                        ref speculativeException);
+                }
+                return threadModels;
+            },
+            static _ => { });
+
+        return Volatile.Read(ref speculativeException);
+    }
+
+    private void WarmFunctionInFlatPreWarm(
+        CudaFunctionPlan function,
+        bool ignoreAccessibility,
+        SyntaxTree? singleUnitTree,
+        ref SemanticModel? reusableSingleUnitModel,
+        ref ThreadSemanticModels threadModels,
+        ref Exception? speculativeException)
+    {
+        if (Volatile.Read(ref speculativeException) is not null)
+            return;
+
+        try
+        {
+            if (TryAttachPreboundFunctionOperations(function))
+                return;
+
+            var threadModel = threadModels.GetOrCreate(
+                compilation,
+                function.Syntax.Node.SyntaxTree,
+                ignoreAccessibility,
+                singleUnitTree,
+                ref reusableSingleUnitModel);
+
+            _ = function.Syntax.GetFlatOperations(threadModel);
+            function.Model = threadModel;
+        }
+#pragma warning disable CA1031 // Speculative pre-warming runs concurrently with Roslyn diagnostics; errors are discarded when compiler errors exist and rethrown otherwise.
+        catch (Exception ex)
+        {
+            _ = Interlocked.CompareExchange(ref speculativeException, ex, null);
+        }
+#pragma warning restore CA1031
     }
 
     private void RegisterTopLevelStructs(
@@ -2124,15 +2307,66 @@ internal sealed partial class CudaEmissionPlan
         {
             var concurrentAddresses = ImmutableArray.CreateBuilder<Diagnostic>();
             addresses = concurrentAddresses;
-            CudaAddressAnalysis? concurrentAnalysis = null;
-            Parallel.Invoke(
-                ParallelConfig.Default,
-                () => LowerFunctionBodies(lowerable),
-                () => concurrentAnalysis = RunAddressAnalysis(concurrentAddresses));
-            analysis = concurrentAnalysis;
+            if (Environment.ProcessorCount < 2)
+            {
+                LowerFunctionBodies(lowerable);
+                analysis = RunAddressAnalysis(concurrentAddresses);
+                return;
+            }
+            analysis = ExecuteFlatLoweringWithAddressAnalysis(lowerable, concurrentAddresses);
             return;
         }
         LowerFunctionBodies(lowerable);
+    }
+
+    private CudaAddressAnalysis? ExecuteFlatLoweringWithAddressAnalysis(
+        List<CudaFunctionPlan> lowerable,
+        ImmutableArray<Diagnostic>.Builder concurrentAddresses)
+    {
+        var functionCount = lowerable.Count;
+        var totalItems = functionCount + 1;
+        var workerCount = Math.Min(Environment.ProcessorCount, totalItems);
+        var nextItem = -1;
+        var bodies = new CudaFunctionBodyIr?[functionCount];
+        var perFunctionDiagnostics = new ImmutableArray<Diagnostic>.Builder?[functionCount];
+        var perFunctionTypeKeys = new Dictionary<int, string>?[functionCount];
+        CudaAddressAnalysis? concurrentAnalysis = null;
+
+        _ = Parallel.For<ImmutableArray<Diagnostic>.Builder?>(
+            0,
+            workerCount,
+            ParallelConfig.Default,
+            static () => null,
+            (_, _, localDiagnostics) =>
+            {
+                while (true)
+                {
+                    var itemIndex = Interlocked.Increment(ref nextItem);
+                    if (itemIndex >= totalItems)
+                        break;
+
+                    if (itemIndex == 0)
+                    {
+                        concurrentAnalysis = RunAddressAnalysis(concurrentAddresses);
+                        continue;
+                    }
+
+                    localDiagnostics = LowerFunctionIntoSlot(
+                        lowerable,
+                        itemIndex - 1,
+                        bodies,
+                        perFunctionDiagnostics,
+                        perFunctionTypeKeys,
+                        localDiagnostics);
+                }
+                return localDiagnostics;
+            },
+            static _ => { });
+
+        for (var index = 0; index < functionCount; index++)
+            lowerable[index].Body = bodies[index];
+        MergeParallelDiagnostics(perFunctionDiagnostics, perFunctionTypeKeys);
+        return concurrentAnalysis;
     }
 
     private static ImmutableArray<CudaFunctionPlan> SortFunctions(List<CudaFunctionPlan> functions)
@@ -2241,39 +2475,53 @@ internal sealed partial class CudaEmissionPlan
             lowerable.Count,
             ParallelConfig.Default,
             static () => null,
-            (index, _, localDiagnostics) =>
-            {
-                localDiagnostics ??= ImmutableArray.CreateBuilder<Diagnostic>();
-                var previousDiagnostics = threadDiagnostics;
-                var previousTypeKeys = threadUnsupportedTypeKeys;
-                var previousReported = threadReportedTypes;
-                threadDiagnostics = localDiagnostics;
-                threadUnsupportedTypeKeys = null;
-                threadReportedTypes = null;
-                Dictionary<int, string>? localTypeKeys;
-                try
-                {
-                    bodies[index] = new CudaOperationLowerer(this, lowerable[index], localDiagnostics).Lower();
-                    localTypeKeys = threadUnsupportedTypeKeys;
-                }
-                finally
-                {
-                    threadDiagnostics = previousDiagnostics;
-                    threadUnsupportedTypeKeys = previousTypeKeys;
-                    threadReportedTypes = previousReported;
-                }
-                if (localDiagnostics.Count > 0)
-                {
-                    perFunctionDiagnostics[index] = localDiagnostics;
-                    perFunctionTypeKeys[index] = localTypeKeys;
-                    return null;
-                }
-                return localDiagnostics;
-            },
+            (index, _, localDiagnostics) => LowerFunctionIntoSlot(
+                lowerable,
+                index,
+                bodies,
+                perFunctionDiagnostics,
+                perFunctionTypeKeys,
+                localDiagnostics),
             static _ => { });
         for (var index = 0; index < lowerable.Count; index++)
             lowerable[index].Body = bodies[index];
         MergeParallelDiagnostics(perFunctionDiagnostics, perFunctionTypeKeys);
+    }
+
+    private ImmutableArray<Diagnostic>.Builder? LowerFunctionIntoSlot(
+        List<CudaFunctionPlan> lowerable,
+        int index,
+        CudaFunctionBodyIr?[] bodies,
+        ImmutableArray<Diagnostic>.Builder?[] perFunctionDiagnostics,
+        Dictionary<int, string>?[] perFunctionTypeKeys,
+        ImmutableArray<Diagnostic>.Builder? localDiagnostics)
+    {
+        localDiagnostics ??= ImmutableArray.CreateBuilder<Diagnostic>();
+        var previousDiagnostics = threadDiagnostics;
+        var previousTypeKeys = threadUnsupportedTypeKeys;
+        var previousReported = threadReportedTypes;
+        threadDiagnostics = localDiagnostics;
+        threadUnsupportedTypeKeys = null;
+        threadReportedTypes = null;
+        Dictionary<int, string>? localTypeKeys;
+        try
+        {
+            bodies[index] = new CudaOperationLowerer(this, lowerable[index], localDiagnostics).Lower();
+            localTypeKeys = threadUnsupportedTypeKeys;
+        }
+        finally
+        {
+            threadDiagnostics = previousDiagnostics;
+            threadUnsupportedTypeKeys = previousTypeKeys;
+            threadReportedTypes = previousReported;
+        }
+        if (localDiagnostics.Count > 0)
+        {
+            perFunctionDiagnostics[index] = localDiagnostics;
+            perFunctionTypeKeys[index] = localTypeKeys;
+            return null;
+        }
+        return localDiagnostics;
     }
 
     private void MergeParallelDiagnostics(

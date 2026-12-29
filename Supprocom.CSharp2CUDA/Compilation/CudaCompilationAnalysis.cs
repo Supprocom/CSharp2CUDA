@@ -103,7 +103,7 @@ internal sealed class CudaCompilationAnalysis
         }
 
         var parseDiagnostics = FilterVisibleDiagnostics(
-            compilation.GetParseDiagnostics(),
+            GetParseDiagnosticsFast(compilation),
             out var hasParseError,
             out var hasMissingRefParseError);
         if (hasParseError)
@@ -164,8 +164,32 @@ internal sealed class CudaCompilationAnalysis
             out hasMissingReferenceError);
     }
 
+    public static bool TryPrepareChunkedDiagnostics(
+        CSharpCompilation compilation,
+        out ChunkedDiagnosticsPlan plan)
+    {
+        if (!CanUseChunkedMethodBodyDiagnostics(compilation, out var chunks))
+        {
+            plan = null!;
+            return false;
+        }
+
+        var parseDiagnostics = GetParseDiagnosticsFast(compilation);
+        if (ContainsErrorDiagnostic(parseDiagnostics))
+        {
+            plan = null!;
+            return false;
+        }
+
+        plan = new ChunkedDiagnosticsPlan(compilation, parseDiagnostics, chunks);
+        return true;
+    }
+
     public static bool HasParseErrors(CSharpCompilation compilation)
     {
+        if (!AnyTreeContainsParseDiagnostics(compilation))
+            return false;
+
         foreach (var diagnostic in compilation.GetParseDiagnostics())
         {
             if (diagnostic.Severity == DiagnosticSeverity.Error)
@@ -229,30 +253,37 @@ internal sealed class CudaCompilationAnalysis
         return Interlocked.CompareExchange(ref catalog, created, null) ?? created;
     }
 
+    private static bool AnyTreeContainsParseDiagnostics(CSharpCompilation compilation)
+    {
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            if (tree.GetRoot().ContainsDiagnostics)
+                return true;
+        }
+        return false;
+    }
+
+    private static ImmutableArray<Diagnostic> GetParseDiagnosticsFast(CSharpCompilation compilation) =>
+        AnyTreeContainsParseDiagnostics(compilation)
+            ? compilation.GetParseDiagnostics()
+            : [];
+
     private static bool TryGetChunkedVisibleCompilerDiagnostics(
         CSharpCompilation compilation,
         out ImmutableArray<Diagnostic> visibleDiagnostics,
         out bool hasCompilerErrors,
         out bool hasMissingReferenceError)
     {
-        visibleDiagnostics = [];
-        hasCompilerErrors = false;
-        hasMissingReferenceError = false;
-
-        if (!CanUseChunkedMethodBodyDiagnostics(compilation, out var chunks))
+        if (!TryPrepareChunkedDiagnostics(compilation, out var plan))
+        {
+            visibleDiagnostics = [];
+            hasCompilerErrors = false;
+            hasMissingReferenceError = false;
             return false;
+        }
 
-        var parseDiagnostics = compilation.GetParseDiagnostics();
-        if (ContainsErrorDiagnostic(parseDiagnostics))
-            return false;
-
-        var declarationDiagnostics = compilation.GetDeclarationDiagnostics();
-        var collector = new DiagnosticCollector();
-        collector.AppendBatch(parseDiagnostics);
-        collector.AppendBatch(declarationDiagnostics);
-        AppendChunkDiagnostics(chunks, ref collector);
-
-        visibleDiagnostics = collector.ToImmutable(out hasCompilerErrors, out hasMissingReferenceError);
+        plan.ExecuteAll();
+        visibleDiagnostics = plan.Complete(out hasCompilerErrors, out hasMissingReferenceError);
         return true;
     }
 
@@ -657,28 +688,6 @@ internal sealed class CudaCompilationAnalysis
         }
     }
 
-    private static void AppendChunkDiagnostics(
-        List<DiagnosticChunk> chunks,
-        ref DiagnosticCollector collector)
-    {
-        var chunkResults = new ImmutableArray<Diagnostic>[chunks.Count];
-        _ = Parallel.For(
-            0,
-            chunks.Count,
-            new ParallelOptions
-            {
-                MaxDegreeOfParallelism = Math.Min(chunks.Count, Environment.ProcessorCount)
-            },
-            index =>
-            {
-                var chunk = chunks[index];
-                chunkResults[index] = chunk.Model.GetMethodBodyDiagnostics(chunk.Span);
-            });
-
-        foreach (var batch in chunkResults)
-            collector.AppendBatch(batch);
-    }
-
     private static bool ContainsErrorDiagnostic(ImmutableArray<Diagnostic> diagnostics)
     {
         foreach (var diagnostic in diagnostics)
@@ -866,9 +875,96 @@ internal sealed class CudaCompilationAnalysis
             diagnostic.Location.SourceSpan,
             diagnostic.GetMessage(CultureInfo.InvariantCulture));
 
+    internal sealed class ChunkedDiagnosticsPlan
+    {
+        private readonly CSharpCompilation compilation;
+        private readonly ImmutableArray<Diagnostic> parseDiagnostics;
+        private readonly List<DiagnosticChunk> chunks;
+        private readonly ImmutableArray<Diagnostic>[] chunkResults;
+        private ImmutableArray<Diagnostic> declarationDiagnostics;
+        private int declarationDone;
+        private int completed;
+        private ImmutableArray<Diagnostic> completedDiagnostics;
+        private bool completedHasErrors;
+        private bool completedHasMissingRef;
+
+        internal ChunkedDiagnosticsPlan(
+            CSharpCompilation compilation,
+            ImmutableArray<Diagnostic> parseDiagnostics,
+            List<DiagnosticChunk> chunks)
+        {
+            this.compilation = compilation;
+            this.parseDiagnostics = parseDiagnostics;
+            this.chunks = chunks;
+            chunkResults = new ImmutableArray<Diagnostic>[chunks.Count];
+        }
+
+        public int ChunkCount => chunks.Count;
+
+        public void RunDeclarationDiagnostics()
+        {
+            if (Interlocked.Exchange(ref declarationDone, 1) == 0)
+                declarationDiagnostics = compilation.GetDeclarationDiagnostics();
+        }
+
+        public void RunChunk(int index)
+        {
+            var chunk = chunks[index];
+            chunkResults[index] = chunk.Model.GetMethodBodyDiagnostics(chunk.Span);
+        }
+
+        public void ExecuteAll()
+        {
+            RunDeclarationDiagnostics();
+            _ = Parallel.For(
+                0,
+                chunks.Count,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Min(chunks.Count, Environment.ProcessorCount)
+                },
+                RunChunk);
+        }
+
+        public ImmutableArray<Diagnostic> Complete(
+            out bool hasCompilerErrors,
+            out bool hasMissingReferenceError)
+        {
+            if (Volatile.Read(ref completed) != 0)
+            {
+                hasCompilerErrors = completedHasErrors;
+                hasMissingReferenceError = completedHasMissingRef;
+                return completedDiagnostics;
+            }
+
+            if (Volatile.Read(ref declarationDone) == 0)
+                RunDeclarationDiagnostics();
+
+            var collector = new DiagnosticCollector();
+            if (!parseDiagnostics.IsDefaultOrEmpty)
+                collector.AppendBatch(parseDiagnostics);
+            if (!declarationDiagnostics.IsDefaultOrEmpty)
+                collector.AppendBatch(declarationDiagnostics);
+            foreach (var batch in chunkResults)
+            {
+                if (!batch.IsDefaultOrEmpty)
+                    collector.AppendBatch(batch);
+            }
+
+            completedDiagnostics = collector.ToImmutable(
+                out completedHasErrors,
+                out completedHasMissingRef);
+            Volatile.Write(ref completed, 1);
+
+            hasCompilerErrors = completedHasErrors;
+            hasMissingReferenceError = completedHasMissingRef;
+            return completedDiagnostics;
+        }
+    }
+
     private readonly record struct Cs0649Directive(int Position, bool IsDisable);
 
-    private readonly record struct DiagnosticChunk(SemanticModel Model, TextSpan Span);
+    internal readonly record struct DiagnosticChunk(SemanticModel Model, TextSpan Span);
 
     private readonly record struct DiagnosticKey(
         string Id,
