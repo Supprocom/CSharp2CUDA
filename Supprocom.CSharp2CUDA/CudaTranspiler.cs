@@ -387,7 +387,8 @@ public static class CudaTranspiler
             compilation,
             attribute,
             validateInvalidTargets: true,
-            diagnostics);
+            diagnostics,
+            compilationAnalysis: analysis);
         if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
             return markedResult;
         var selection = FindTranslationUnits(

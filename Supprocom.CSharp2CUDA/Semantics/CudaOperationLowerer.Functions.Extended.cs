@@ -174,18 +174,16 @@ internal sealed partial class CudaOperationLowerer
             var resultType = ResolveType(invocation.Type) ?? invocation.Type!;
             return $"<{FormatType(resultType, false, location)}>";
         }
-        List<string>? args = null;
         if (CudaFunctionsMetadata.IsTileCat(cudaName))
         {
             var axisParam = FindCatAxisParameter(targetMethod.Parameters);
-            if (axisParam is not null)
-            {
-                (templateParamOrdinals ??= []).Add(axisParam.Ordinal);
-                var axisArg = FindArgumentByOrdinal(invocation.Arguments, axisParam.Ordinal)?.Value;
-                (args ??= []).Add(ReadFunctionsTemplateConstant(axisArg, axisParam, cudaName, location));
-            }
-            return args is { Count: > 0 } ? $"<{JoinArguments(args)}>" : string.Empty;
+            if (axisParam is null)
+                return string.Empty;
+            (templateParamOrdinals ??= []).Add(axisParam.Ordinal);
+            var axisArg = FindArgumentByOrdinal(invocation.Arguments, axisParam.Ordinal)?.Value;
+            return $"<{ReadFunctionsTemplateConstant(axisArg, axisParam, cudaName, location)}>";
         }
+        List<string>? args = null;
         if (!cudaName.StartsWith("cuda::tiles::", StringComparison.Ordinal) && targetMethod.IsGenericMethod)
         {
             var original = targetMethod.OriginalDefinition;

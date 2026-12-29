@@ -64,10 +64,10 @@ internal sealed class CudaCompilationAnalysis
                 semanticModels: new ConcurrentDictionary<SyntaxTree, SemanticModel>());
         }
 
-        var blocksBySymbol = new ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>>(SymbolEqualityComparer.Default);
-        var rootOpsBySyntax = new ConcurrentDictionary<SyntaxNode, IOperation>();
-        var semanticModels = new ConcurrentDictionary<SyntaxTree, SemanticModel>();
-        var collector = new OperationBlockCollectorAnalyzer(blocksBySymbol, rootOpsBySyntax, semanticModels);
+        var collectedBlocks = new ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>>(SymbolEqualityComparer.Default);
+        var collectedRootOps = new ConcurrentDictionary<SyntaxNode, IOperation>();
+        var collectedModels = new ConcurrentDictionary<SyntaxTree, SemanticModel>();
+        var collector = new OperationBlockCollectorAnalyzer(collectedBlocks, collectedRootOps, collectedModels);
         var withAnalyzers = compilation.WithAnalyzers([collector], AnalysisOptions);
 
 #pragma warning disable VSTHRD002 // CompilationWithAnalyzers only exposes an async entry point; CudaTranspiler.Transpile is synchronous.
@@ -84,9 +84,9 @@ internal sealed class CudaCompilationAnalysis
             visibleDiagnostics,
             hasCompilerErrors,
             hasMissingReferenceError,
-            blocksBySymbol,
-            rootOpsBySyntax,
-            semanticModels);
+            collectedBlocks,
+            collectedRootOps,
+            collectedModels);
     }
 
     public bool TryGetOperationBlocks(ISymbol symbol, out ImmutableArray<IOperation> operationBlocks)
@@ -124,17 +124,23 @@ internal sealed class CudaCompilationAnalysis
             return source;
 
         ImmutableArray<Diagnostic>.Builder? builder = null;
-        for (var i = 0; i < source.Length; i++)
+        var index = 0;
+        foreach (var diagnostic in source)
         {
-            var diagnostic = source[i];
             if (diagnostic.Severity == DiagnosticSeverity.Hidden)
             {
                 if (builder is null)
                 {
                     builder = ImmutableArray.CreateBuilder<Diagnostic>(source.Length - 1);
-                    for (var j = 0; j < i; j++)
-                        builder.Add(source[j]);
+                    var copied = 0;
+                    foreach (var prior in source)
+                    {
+                        if (copied++ >= index)
+                            break;
+                        builder.Add(prior);
+                    }
                 }
+                index++;
                 continue;
             }
 
@@ -145,6 +151,7 @@ internal sealed class CudaCompilationAnalysis
                 if (IsMissingReferenceDiagnostic(diagnostic.Id))
                     hasMissingReferenceError = true;
             }
+            index++;
         }
 
         return builder is null ? source : builder.ToImmutable();
@@ -159,14 +166,10 @@ internal sealed class CudaCompilationAnalysis
     {
         if (expressionBody.Operations.Length != 1)
             return;
-        IOperation? candidate = expressionBody.Operations[0] switch
-        {
-            IReturnOperation { ReturnedValue: { } returned } => returned,
-            IExpressionStatementOperation { Operation: { } expression } => expression,
-            _ => null
-        };
-        if (candidate is not null)
-            TryIndexNonImplicitExpression(candidate, expressionBody.Syntax, rootOpsBySyntax);
+        if (expressionBody.Operations[0] is IReturnOperation { ReturnedValue: { } returned })
+            TryIndexNonImplicitExpression(returned, expressionBody.Syntax, rootOpsBySyntax);
+        else if (expressionBody.Operations[0] is IExpressionStatementOperation { Operation: { } expression })
+            TryIndexNonImplicitExpression(expression, expressionBody.Syntax, rootOpsBySyntax);
     }
 
     private static void TryIndexNonImplicitExpression(
@@ -196,6 +199,7 @@ internal sealed class CudaCompilationAnalysis
             _ = rootOpsBySyntax.TryAdd(current.Syntax, current);
     }
 
+#pragma warning disable RS1036, RS1041, RS2000 // Internal-only CompilationWithAnalyzers collector; never shipped or registered as a compiler analyzer and never reports diagnostics.
     [DiagnosticAnalyzer(LanguageNames.CSharp)]
     private sealed class OperationBlockCollectorAnalyzer(
         ConcurrentDictionary<ISymbol, ImmutableArray<IOperation>> blocksBySymbol,
@@ -203,13 +207,14 @@ internal sealed class CudaCompilationAnalysis
         ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels) : DiagnosticAnalyzer
     {
         private static readonly DiagnosticDescriptor CollectorDescriptor = new(
-            id: "CS2CUDA000",
+            id: "CS2CUDAINTERNAL",
             title: "Operation block collector",
             messageFormat: "Internal operation collector",
             category: "Supprocom.CSharp2CUDA",
             defaultSeverity: DiagnosticSeverity.Hidden,
             isEnabledByDefault: true,
             customTags: [WellKnownDiagnosticTags.NotConfigurable]);
+#pragma warning restore RS1036, RS1041, RS2000
 
         private static readonly ImmutableArray<DiagnosticDescriptor> SupportedDiagnosticsArray = [CollectorDescriptor];
 

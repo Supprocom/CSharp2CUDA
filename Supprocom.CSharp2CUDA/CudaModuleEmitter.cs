@@ -826,11 +826,11 @@ internal sealed class CudaModuleEmitter(
             else
             {
                 output.Append("__cluster_dims__(");
-                AppendInt(output, dims.X);
+                AppendUInt(output, dims.X);
                 output.Append(", ");
-                AppendInt(output, dims.Y);
+                AppendUInt(output, dims.Y);
                 output.Append(", ");
-                AppendInt(output, dims.Z);
+                AppendUInt(output, dims.Z);
                 output.Append(") ");
             }
         }
@@ -979,6 +979,13 @@ internal sealed class CudaModuleEmitter(
     private static void AppendInt(StringBuilder target, int value)
     {
         Span<char> buffer = stackalloc char[11];
+        if (value.TryFormat(buffer, out var written, default, CultureInfo.InvariantCulture))
+            target.Append(buffer[..written]);
+    }
+
+    private static void AppendUInt(StringBuilder target, uint value)
+    {
+        Span<char> buffer = stackalloc char[10];
         if (value.TryFormat(buffer, out var written, default, CultureInfo.InvariantCulture))
             target.Append(buffer[..written]);
     }

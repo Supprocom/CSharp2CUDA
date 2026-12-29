@@ -4390,7 +4390,7 @@ internal sealed partial class CudaEmissionPlan
     private bool IsStorageHandleType(ITypeSymbol? type) =>
         type is IPointerTypeSymbol || IsArrayViewType(type);
 
-    private static void CollectDirectCaptures(
+    private void CollectDirectCaptures(
         CudaFunctionPlan[] localFunctions,
         Dictionary<CudaFunctionPlan, Dictionary<ISymbol, bool>> captures)
     {
@@ -6780,7 +6780,7 @@ internal sealed partial class CudaEmissionPlan
                     attributeType = attributeConstructor.ContainingType;
                 }
                 var matched = false;
-                foreach (var name in allowed)
+                foreach (ref readonly var name in allowed)
                 {
                     if (symbols.IsAttributeType(attributeType, name))
                     {

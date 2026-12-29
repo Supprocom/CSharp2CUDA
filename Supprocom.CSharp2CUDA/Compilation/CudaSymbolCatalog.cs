@@ -643,7 +643,7 @@ internal sealed class CudaSymbolCatalog
         INamedTypeSymbol type,
         RefusedMethodBucket bucket)
     {
-        var refusedMethods = new Dictionary<IMethodSymbol, CudaRefusedMethod>(24, SymbolEqualityComparer.Default);
+        var map = new Dictionary<IMethodSymbol, CudaRefusedMethod>(24, SymbolEqualityComparer.Default);
         var parameterType = bucket is RefusedMethodBucket.Math or RefusedMethodBucket.Double
             ? SpecialType.System_Double
             : SpecialType.System_Single;
@@ -656,9 +656,9 @@ internal sealed class CudaSymbolCatalog
                 RefusedMethodBucket.MathF => entry.MathFRefused,
                 _ => entry.SingleRefused
             };
-            AddRefused(refusedMethods, type, entry.Name, parameterType, entry.ParameterCount, refused);
+            AddRefused(map, type, entry.Name, parameterType, entry.ParameterCount, refused);
         }
-        return refusedMethods;
+        return map;
     }
 
     private static Dictionary<IFieldSymbol, string?> BuildRuntimeFieldBucket(
