@@ -1280,6 +1280,7 @@ internal sealed partial class CudaEmissionPlan
         foreach (var structure in topLevelStructs)
             RegisterStruct(GetSemanticModel(structure), structure, structures);
 
+        PreWarmFunctionOperations(functions);
         DiscoverReachableFunctions(functions);
         DiscoverReachableStructs(functions, structures);
         ValidateTileCrossKindCalls(functions);
@@ -1325,6 +1326,19 @@ internal sealed partial class CudaEmissionPlan
         EnsureLayoutEngine();
         plannedCallPlansReady = true;
         LowerBodies();
+    }
+
+    private static void PreWarmFunctionOperations(List<CudaFunctionPlan> functions)
+    {
+        if (functions.Count < 4)
+            return;
+
+        _ = Parallel.For(0, functions.Count, index =>
+        {
+            var function = functions[index];
+            if (!function.IsExternal && !function.HasAsmAttribute)
+                _ = function.Syntax.GetFlatOperations(function.Model);
+        });
     }
 
     private void ValidateFunctions()
