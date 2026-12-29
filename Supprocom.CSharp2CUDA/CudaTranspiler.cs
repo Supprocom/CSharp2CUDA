@@ -484,7 +484,32 @@ public static class CudaTranspiler
             return CreateEarlyErrorResult(compilerDiagnostics, compilation.Options.CheckOverflow);
         }
 
+        if (compilation.SyntaxTrees.Length >= 8)
+            return TranspileSequentially(compilation, options, out hasMissingReferenceError);
+
         return TranspileConcurrently(compilation, options, out hasMissingReferenceError);
+    }
+
+    private static CudaTranspilationResult TranspileSequentially(
+        CSharpCompilation compilation,
+        CudaTranspilationOptions options,
+        out bool hasMissingReferenceError)
+    {
+        var visibleCompilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
+            compilation,
+            out var hasCompilerErrors,
+            out hasMissingReferenceError);
+        if (hasCompilerErrors)
+            return new CudaTranspilationResult(string.Empty, visibleCompilerDiagnostics);
+
+        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(compilation);
+        var c2cDiagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
+        var transpilerResult = RunTranspilationPipeline(
+            compilation,
+            options,
+            modelAnalysis,
+            c2cDiagnostics);
+        return MergeCompilerDiagnostics(visibleCompilerDiagnostics, transpilerResult);
     }
 
     private static CudaTranspilationResult TranspileWithPrecomputedAnalysis(
@@ -540,7 +565,6 @@ public static class CudaTranspiler
         Parallel.Invoke(
             () => visibleCompilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
                 compilation,
-                modelAnalysis,
                 out hasCompilerErrors,
                 out compilerMissingReference),
             () =>
