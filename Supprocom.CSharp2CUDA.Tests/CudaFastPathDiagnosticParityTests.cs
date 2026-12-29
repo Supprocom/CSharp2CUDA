@@ -266,7 +266,7 @@ public sealed class CudaFastPathDiagnosticParityTests
     {
         { "duplicate-using-system", DuplicateUsingSystemSource, "CS0105" },
         { "malformed-pragma-warning-keyword", MalformedPragmaWarningKeywordSource, "CS1634" },
-        { "malformed-pragma-warning-sign", MalformedPragmaWarningSignSource, "CS1692" }
+        { "malformed-pragma-warning-sign", MalformedPragmaWarningSignSource, "CS1072" }
     };
 
     public static TheoryData<string, string> ValidFastPathAcceptedCases() => new()
