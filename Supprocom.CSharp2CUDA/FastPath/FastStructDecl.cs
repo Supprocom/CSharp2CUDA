@@ -5,4 +5,6 @@ internal sealed record FastStructDecl(
     bool IsReadOnly,
     FastAttr[] Attributes,
     FastFieldDecl[] Fields,
-    int Line);
+    int Line,
+    FastAccessibility Accessibility = FastAccessibility.Default,
+    bool IsUnsafe = false);

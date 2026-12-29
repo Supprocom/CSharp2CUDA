@@ -8,4 +8,5 @@ internal sealed record FastClassDecl(
     FastStructDecl[] NestedStructs,
     FastFieldDecl[] Fields,
     FastMethodDecl[] Methods,
-    int Line);
+    int Line,
+    FastAccessibility Accessibility = FastAccessibility.Default);

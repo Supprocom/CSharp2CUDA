@@ -10,4 +10,5 @@ internal sealed record FastMethodDecl(
     bool IsMultilineParameterList,
     int SignatureLine,
     int OpenBraceLine,
-    int CloseBraceLine);
+    int CloseBraceLine,
+    FastAccessibility Accessibility = FastAccessibility.Default);

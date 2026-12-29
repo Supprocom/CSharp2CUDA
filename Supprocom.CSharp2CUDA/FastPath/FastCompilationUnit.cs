@@ -5,4 +5,5 @@ internal sealed record FastCompilationUnit(
     FastUsingDirective[] Usings,
     string? Namespace,
     FastStructDecl[] TopLevelStructs,
-    FastClassDecl[] Classes);
+    FastClassDecl[] Classes,
+    FastAssemblyAttr[]? AssemblyAttributes = null);

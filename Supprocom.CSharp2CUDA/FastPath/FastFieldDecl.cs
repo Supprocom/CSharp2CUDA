@@ -7,4 +7,5 @@ internal sealed record FastFieldDecl(
     bool IsConst,
     bool IsReadOnly,
     FastExpr? Initializer,
-    int Line);
+    int Line,
+    FastAccessibility Accessibility = FastAccessibility.Default);

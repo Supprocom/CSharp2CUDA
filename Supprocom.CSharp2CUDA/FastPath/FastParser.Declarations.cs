@@ -4,6 +4,9 @@ namespace Supprocom.CSharp2CUDA.FastPath;
 
 internal sealed partial class FastParser
 {
+    private const DeclModifiers AccessibilityModifiersMask =
+        DeclModifiers.Public | DeclModifiers.Internal | DeclModifiers.Private;
+
     private const DeclModifiers StructModifiersMask =
         DeclModifiers.Public | DeclModifiers.Internal | DeclModifiers.Private |
         DeclModifiers.ReadOnly | DeclModifiers.Unsafe;
@@ -218,7 +221,10 @@ internal sealed partial class FastParser
     private FastCompilationUnit? ParseCompilationUnit(FastSourceFile sourceFile)
     {
         var usings = new List<FastUsingDirective>();
-        if (!TryParseUsingDirectives(usings))
+        if (!TryParseUsingDirectives(usings, allowGlobal: true))
+            return null;
+
+        if (!TryParseAssemblyAttributes(out var assemblyAttributes))
             return null;
 
         string? namespaceName = null;
@@ -232,7 +238,7 @@ internal sealed partial class FastParser
             if (Match(FastTokenKind.LBrace))
             {
                 isBlockNamespace = true;
-                if (!TryParseUsingDirectives(usings))
+                if (!TryParseUsingDirectives(usings, allowGlobal: false))
                     return null;
             }
             else if (!Match(FastTokenKind.Semicolon))
@@ -256,23 +262,131 @@ internal sealed partial class FastParser
                 return null;
         }
 
-        return new FastCompilationUnit(sourceFile, [.. usings], namespaceName, [.. topLevelStructs], [.. classes]);
+        return new FastCompilationUnit(
+            sourceFile,
+            [.. usings],
+            namespaceName,
+            [.. topLevelStructs],
+            [.. classes],
+            assemblyAttributes);
     }
 
-    private bool TryParseUsingDirectives(List<FastUsingDirective> usings)
+    private bool TryParseUsingDirectives(List<FastUsingDirective> usings, bool allowGlobal)
     {
-        while (Check(FastTokenKind.Using))
+        var seenNonGlobal = false;
+        while (true)
         {
-            var line = Advance().Line;
+            var isGlobal = false;
+            int line;
+            if (IsGlobalUsingStart())
+            {
+                if (!allowGlobal || seenNonGlobal)
+                    return false;
+
+                isGlobal = true;
+                line = Advance().Line;
+                Advance(); // 'using'
+            }
+            else if (Check(FastTokenKind.Using))
+            {
+                seenNonGlobal = true;
+                line = Advance().Line;
+            }
+            else
+            {
+                break;
+            }
+
             var isStatic = Match(FastTokenKind.Static);
+            if (IsGlobalAliasQualifier())
+            {
+                Advance(); // 'global'
+                Advance(); // '::'
+            }
+
             var target = TryParseQualifiedName();
             if (target is null || !Match(FastTokenKind.Semicolon))
                 return false;
 
-            usings.Add(new FastUsingDirective(target, isStatic, line));
+            usings.Add(new FastUsingDirective(target, isStatic, line, isGlobal));
         }
 
         return true;
+    }
+
+    private bool IsGlobalUsingStart() =>
+        Check(FastTokenKind.Identifier) &&
+        GetSpan(Current).SequenceEqual("global") &&
+        Peek(1).Kind == FastTokenKind.Using;
+
+    private bool IsGlobalAliasQualifier() =>
+        Check(FastTokenKind.Identifier) &&
+        GetSpan(Current).SequenceEqual("global") &&
+        Peek(1).Kind == FastTokenKind.ColonColon;
+
+    private bool IsAssemblyAttributeStart() =>
+        Check(FastTokenKind.LBracket) &&
+        Peek(1).Kind == FastTokenKind.Identifier &&
+        GetSpan(Peek(1)).SequenceEqual("assembly") &&
+        Peek(2).Kind == FastTokenKind.Colon;
+
+    private bool TryParseAssemblyAttributes(out FastAssemblyAttr[]? assemblyAttributes)
+    {
+        if (!IsAssemblyAttributeStart())
+        {
+            assemblyAttributes = null;
+            return true;
+        }
+
+        var list = new List<FastAssemblyAttr>();
+        while (IsAssemblyAttributeStart())
+        {
+            Advance(); // '['
+            Advance(); // 'assembly'
+            Advance(); // ':'
+
+            do
+            {
+                var attr = TryParseSingleAssemblyAttribute();
+                if (attr is null)
+                {
+                    assemblyAttributes = null;
+                    return false;
+                }
+
+                list.Add(attr);
+            }
+            while (Match(FastTokenKind.Comma));
+
+            if (!Match(FastTokenKind.RBracket))
+            {
+                assemblyAttributes = null;
+                return false;
+            }
+        }
+
+        assemblyAttributes = [.. list];
+        return true;
+    }
+
+    private FastAssemblyAttr? TryParseSingleAssemblyAttribute()
+    {
+        var line = Current.Line;
+        var isGlobalQualified = false;
+        if (IsGlobalAliasQualifier())
+        {
+            isGlobalQualified = true;
+            Advance(); // 'global'
+            Advance(); // '::'
+        }
+
+        var name = TryParseQualifiedName();
+        if (name is null || Check(FastTokenKind.Colon))
+            return null;
+
+        return TryParseOptionalAttributeArguments(out var args)
+            ? new FastAssemblyAttr(name, isGlobalQualified, args, line)
+            : null;
     }
 
     private string? TryParseQualifiedName()
@@ -312,17 +426,19 @@ internal sealed partial class FastParser
             if (!TryParseAttributes(out var attrs))
                 return false;
 
-            var modifiers = ParseModifiers();
+            if (!TryParseModifiers(out var modifiers))
+                return false;
+
             if (Check(FastTokenKind.Struct))
             {
-                var structDecl = TryParseStructDecl(attrs, modifiers, startLine);
+                var structDecl = TryParseStructDecl(attrs, modifiers, startLine, isTopLevel: true);
                 if (structDecl is null)
                     return false;
                 structs.Add(structDecl);
             }
             else if (Check(FastTokenKind.Class))
             {
-                var classDecl = TryParseClassDecl(attrs, modifiers, startLine);
+                var classDecl = TryParseClassDecl(attrs, modifiers, startLine, isTopLevel: true);
                 if (classDecl is null)
                     return false;
                 classes.Add(classDecl);
@@ -378,26 +494,35 @@ internal sealed partial class FastParser
         if (name is null || Check(FastTokenKind.Colon))
             return null;
 
+        return TryParseOptionalAttributeArguments(out var args)
+            ? new FastAttr(name, args, line)
+            : null;
+    }
+
+    private bool TryParseOptionalAttributeArguments(out FastAttrArg[] arguments)
+    {
+        arguments = [];
         if (!Match(FastTokenKind.LParen))
-            return new FastAttr(name, [], line);
+            return true;
 
         if (Match(FastTokenKind.RParen))
-            return new FastAttr(name, [], line);
+            return true;
 
         var args = new List<FastAttrArg>();
         do
         {
             var arg = TryParseAttributeArgument();
             if (arg is null)
-                return null;
+                return false;
             args.Add(arg);
         }
         while (Match(FastTokenKind.Comma));
 
         if (!Match(FastTokenKind.RParen))
-            return null;
+            return false;
 
-        return new FastAttr(name, [.. args], line);
+        arguments = [.. args];
+        return true;
     }
 
     private FastAttrArg? TryParseAttributeArgument()
@@ -441,9 +566,9 @@ internal sealed partial class FastParser
         return new FastAttrArg(argName, "null", FastLiteralKind.Null);
     }
 
-    private DeclModifiers ParseModifiers()
+    private bool TryParseModifiers(out DeclModifiers modifiers)
     {
-        var modifiers = DeclModifiers.None;
+        modifiers = DeclModifiers.None;
         while (true)
         {
             var flag = Current.Kind switch
@@ -460,16 +585,38 @@ internal sealed partial class FastParser
             };
 
             if (flag == DeclModifiers.None)
-                return modifiers;
+                return true;
+
+            if ((modifiers & flag) != DeclModifiers.None)
+                return false;
+
+            if ((flag & AccessibilityModifiersMask) != DeclModifiers.None &&
+                (modifiers & AccessibilityModifiersMask) != DeclModifiers.None)
+            {
+                return false;
+            }
 
             modifiers |= flag;
             Advance();
         }
     }
 
-    private FastStructDecl? TryParseStructDecl(FastAttr[] attrs, DeclModifiers modifiers, int startLine)
+    private static FastAccessibility GetAccessibility(DeclModifiers modifiers) =>
+        (modifiers & AccessibilityModifiersMask) switch
+        {
+            DeclModifiers.Public => FastAccessibility.Public,
+            DeclModifiers.Internal => FastAccessibility.Internal,
+            DeclModifiers.Private => FastAccessibility.Private,
+            _ => FastAccessibility.Default
+        };
+
+    private FastStructDecl? TryParseStructDecl(FastAttr[] attrs, DeclModifiers modifiers, int startLine, bool isTopLevel)
     {
         if ((modifiers & ~StructModifiersMask) != DeclModifiers.None || !Match(FastTokenKind.Struct))
+            return null;
+
+        var accessibility = GetAccessibility(modifiers);
+        if (isTopLevel && accessibility == FastAccessibility.Private)
             return null;
 
         if (!Check(FastTokenKind.Identifier))
@@ -493,20 +640,22 @@ internal sealed partial class FastParser
             (modifiers & DeclModifiers.ReadOnly) != DeclModifiers.None,
             attrs,
             [.. fields],
-            startLine);
+            startLine,
+            accessibility,
+            (modifiers & DeclModifiers.Unsafe) != DeclModifiers.None);
     }
 
     private bool TryParseStructField(List<FastFieldDecl> fields)
     {
         var fieldLine = Current.Line;
-        var modifiers = ParseModifiers();
-        if ((modifiers & ~StructFieldModifiersMask) != DeclModifiers.None)
+        if (!TryParseModifiers(out var modifiers) || (modifiers & ~StructFieldModifiersMask) != DeclModifiers.None)
             return false;
 
         var fieldType = TryParseTypeRef();
         if (fieldType is null)
             return false;
 
+        var accessibility = GetAccessibility(modifiers);
         var isReadOnly = (modifiers & DeclModifiers.ReadOnly) != DeclModifiers.None;
         do
         {
@@ -521,14 +670,15 @@ internal sealed partial class FastParser
                 IsConst: false,
                 isReadOnly,
                 Initializer: null,
-                fieldLine));
+                fieldLine,
+                accessibility));
         }
         while (Match(FastTokenKind.Comma));
 
         return Match(FastTokenKind.Semicolon);
     }
 
-    private FastClassDecl? TryParseClassDecl(FastAttr[] attrs, DeclModifiers modifiers, int startLine)
+    private FastClassDecl? TryParseClassDecl(FastAttr[] attrs, DeclModifiers modifiers, int startLine, bool isTopLevel)
     {
         if ((modifiers & DeclModifiers.Static) == DeclModifiers.None ||
             (modifiers & ~ClassModifiersMask) != DeclModifiers.None ||
@@ -536,6 +686,10 @@ internal sealed partial class FastParser
         {
             return null;
         }
+
+        var accessibility = GetAccessibility(modifiers);
+        if (isTopLevel && accessibility == FastAccessibility.Private)
+            return null;
 
         if (!Check(FastTokenKind.Identifier))
             return null;
@@ -563,7 +717,8 @@ internal sealed partial class FastParser
             [.. nestedStructs],
             [.. fields],
             [.. methods],
-            startLine);
+            startLine,
+            accessibility);
     }
 
     private bool TryParseClassMember(
@@ -575,10 +730,12 @@ internal sealed partial class FastParser
         if (!TryParseAttributes(out var attrs))
             return false;
 
-        var modifiers = ParseModifiers();
+        if (!TryParseModifiers(out var modifiers))
+            return false;
+
         if (Check(FastTokenKind.Struct))
         {
-            var nestedStruct = TryParseStructDecl(attrs, modifiers, startLine);
+            var nestedStruct = TryParseStructDecl(attrs, modifiers, startLine, isTopLevel: false);
             if (nestedStruct is null)
                 return false;
             nestedStructs.Add(nestedStruct);
@@ -651,7 +808,8 @@ internal sealed partial class FastParser
             isMultilineParams,
             startLine,
             openBraceLine,
-            closeBraceLine);
+            closeBraceLine,
+            GetAccessibility(modifiers));
     }
 
     private bool TryParseParameterList(out FastParamDecl[] parameters, out bool isMultiline)
@@ -770,6 +928,7 @@ internal sealed partial class FastParser
         if (isConst ? (isStatic || isReadOnly) : !(isStatic && isReadOnly))
             return false;
 
+        var accessibility = GetAccessibility(modifiers);
         var currentName = firstName;
         while (true)
         {
@@ -787,7 +946,8 @@ internal sealed partial class FastParser
                 isConst,
                 isReadOnly,
                 initializer,
-                startLine));
+                startLine,
+                accessibility));
 
             if (!Match(FastTokenKind.Comma))
                 break;

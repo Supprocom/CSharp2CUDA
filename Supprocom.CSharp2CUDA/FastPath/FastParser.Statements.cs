@@ -50,6 +50,17 @@ internal sealed partial class FastParser
         };
     }
 
+    private FastStmt? TryParseEmbeddedStatement()
+    {
+        if (IsAtEnd || IsUnsupportedStatementKeyword())
+            return null;
+
+        if (Check(FastTokenKind.Const) || Check(FastTokenKind.Var) || LooksLikeTypeThenIdentifier())
+            return null;
+
+        return TryParseStatement();
+    }
+
     private FastLocalDeclStmt? TryParseLocalDeclaration(bool requireSemicolon)
     {
         var startLine = Current.Line;
@@ -150,14 +161,14 @@ internal sealed partial class FastParser
         if (condition is null || !Match(FastTokenKind.RParen))
             return null;
 
-        var thenBranch = TryParseStatement();
+        var thenBranch = TryParseEmbeddedStatement();
         if (thenBranch is null)
             return null;
 
         FastStmt? elseBranch = null;
         if (Match(FastTokenKind.Else))
         {
-            elseBranch = TryParseStatement();
+            elseBranch = TryParseEmbeddedStatement();
             if (elseBranch is null)
                 return null;
         }
@@ -199,7 +210,7 @@ internal sealed partial class FastParser
         if (!Match(FastTokenKind.RParen))
             return null;
 
-        var body = TryParseStatement();
+        var body = TryParseEmbeddedStatement();
         if (body is null)
             return null;
 
@@ -214,10 +225,10 @@ internal sealed partial class FastParser
         if (Match(FastTokenKind.Semicolon))
             return true;
 
-        if (IsUnsupportedStatementKeyword())
+        if (IsUnsupportedStatementKeyword() || Check(FastTokenKind.Const))
             return false;
 
-        if (Check(FastTokenKind.Var) || Check(FastTokenKind.Const) || LooksLikeTypeThenIdentifier())
+        if (Check(FastTokenKind.Var) || LooksLikeTypeThenIdentifier())
         {
             declaration = TryParseLocalDeclaration(requireSemicolon: false);
             return declaration is not null && Match(FastTokenKind.Semicolon);
@@ -263,7 +274,7 @@ internal sealed partial class FastParser
         if (condition is null || !Match(FastTokenKind.RParen))
             return null;
 
-        var body = TryParseStatement();
+        var body = TryParseEmbeddedStatement();
         if (body is null)
             return null;
 
@@ -276,7 +287,7 @@ internal sealed partial class FastParser
         if (!Match(FastTokenKind.Do))
             return null;
 
-        var body = TryParseStatement();
+        var body = TryParseEmbeddedStatement();
         if (body is null)
             return null;
 
