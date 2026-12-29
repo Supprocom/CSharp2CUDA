@@ -71,7 +71,7 @@ internal sealed partial class CudaOperationLowerer
         IArgumentOperation argument,
         string callName,
         List<string> expanded,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+        ref ImmutableArray<CudaStatementIr>.Builder? prefix)
     {
         ImmutableArray<IOperation> elements;
         switch (argument.Value)
@@ -98,7 +98,7 @@ internal sealed partial class CudaOperationLowerer
                 expanded.Add(LowerFunctionsStringArgument(element, callName));
                 continue;
             }
-            var code = Materialize(LowerOperation(element), prefix).Code;
+            var code = MaterializeFunctionsLazy(LowerOperation(element), ref prefix).Code;
             if (isPrintf && elementType is not null)
                 expanded.Add(PromotePrintfArgument(code, elementType));
             else if (elementType is not null && CudaFunctionsMetadata.IsScalarOrCLongCastType(elementType))
@@ -121,9 +121,7 @@ internal sealed partial class CudaOperationLowerer
             _ => code
         };
 
-    private string LowerFunctionsDelegateArgument(
-        IOperation operation,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+    private string LowerFunctionsDelegateArgument(IOperation operation)
     {
         while (operation is IParenthesizedOperation parenthesized)
             operation = parenthesized.Operand;
@@ -153,13 +151,33 @@ internal sealed partial class CudaOperationLowerer
                 callArgs.Add(paramName);
             }
             foreach (var capture in helper.Captures)
-                callArgs.Add(LowerCaptureArgument(capture, prefix));
+                callArgs.Add(LowerFunctionsCaptureArgument(capture));
             var helperCall = $"{helper.EmittedName}({string.Join(", ", callArgs)})";
             var body = anonymous.Symbol.ReturnsVoid ? $"{helperCall};" : $"return {helperCall};";
             return $"[&]({string.Join(", ", paramDecls)}) {{ {body} }}";
         }
         ReportUnsupported(operation.Syntax);
         return "csharp2cuda_invalid";
+    }
+
+    private string LowerFunctionsCaptureArgument(CudaCapturePlan capture)
+    {
+        if (function.TryGetCapture(capture.Symbol, out var forwarded))
+        {
+            if (capture.ByReference)
+                return forwarded.ByReference ? forwarded.EmittedName : $"&({forwarded.EmittedName})";
+            return forwarded.ByReference ? $"*({forwarded.EmittedName})" : forwarded.EmittedName;
+        }
+        var name = plan.GetIdentifier(capture.Symbol);
+        var sourceIsReference = capture.Symbol switch
+        {
+            IParameterSymbol parameter => parameter.RefKind != RefKind.None && !IsGridConstantParameter(function, parameter),
+            ILocalSymbol local => local.RefKind != RefKind.None,
+            _ => false
+        };
+        if (capture.ByReference)
+            return sourceIsReference ? name : $"&({name})";
+        return sourceIsReference ? $"*({name})" : name;
     }
 
     private string BuildFunctionsTemplateSuffix(
@@ -352,13 +370,12 @@ internal sealed partial class CudaOperationLowerer
         }
         if (isClusterLaunch && !ValidateClusterLaunchDims(target, ordered, location))
             return InvalidExpression(location);
-        var prefix = ImmutableArray.CreateBuilder<CudaStatementIr>();
-        var slotOperands = new List<OperandSlot>();
-        var configList = LowerLaunchConfig(ordered, kernelOrdinal, isClusterLaunch, slotOperands, prefix);
-        var launchArgs = LowerLaunchArguments(target, callInvocation, slotOperands, prefix);
+        ImmutableArray<CudaStatementIr>.Builder? prefix = null;
+        var configList = LowerLaunchConfig(ordered, kernelOrdinal, isClusterLaunch, ref prefix);
+        var launchArgs = LowerLaunchArguments(target, callInvocation, ref prefix);
         var config = string.Join(", ", configList);
         return new CudaExpressionIr(
-            prefix.ToImmutable(),
+            FinishFunctionsPrefix(prefix),
             new CudaValueIr(
                 $"{target.EmittedName}<<<{config}>>>({string.Join(", ", launchArgs)})",
                 invocation.Type,
@@ -391,8 +408,7 @@ internal sealed partial class CudaOperationLowerer
         ImmutableArray<IArgumentOperation> ordered,
         int kernelOrdinal,
         bool isClusterLaunch,
-        List<OperandSlot> slotOperands,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+        ref ImmutableArray<CudaStatementIr>.Builder? prefix)
     {
         var configSlots = new List<(int Ordinal, string Code)>();
         foreach (var argument in ordered)
@@ -402,9 +418,7 @@ internal sealed partial class CudaOperationLowerer
                 continue;
             if (isClusterLaunch && ordinal > kernelOrdinal && argument.ArgumentKind == ArgumentKind.DefaultValue)
                 continue;
-            PinEarlierOperands(slotOperands, argument.Value, prefix);
-            var value = Materialize(LowerOperation(argument.Value), prefix).Code;
-            slotOperands.Add(new OperandSlot(argument.Value, value));
+            var value = MaterializeFunctionsLazy(LowerOperation(argument.Value), ref prefix).Code;
             configSlots.Add((ordinal, $"({value})"));
         }
         configSlots.Sort(static (left, right) => left.Ordinal.CompareTo(right.Ordinal));
@@ -417,8 +431,7 @@ internal sealed partial class CudaOperationLowerer
     private List<string> LowerLaunchArguments(
         CudaFunctionPlan target,
         IInvocationOperation? callInvocation,
-        List<OperandSlot> slotOperands,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+        ref ImmutableArray<CudaStatementIr>.Builder? prefix)
     {
         var launchArgs = new List<string>();
         if (callInvocation is null)
@@ -429,20 +442,25 @@ internal sealed partial class CudaOperationLowerer
         {
             if (argument.Parameter is null)
                 continue;
-            PinEarlierOperands(slotOperands, argument.Value, prefix);
             var lowered = LowerOperation(argument.Value);
-            prefix.AddRange(lowered.Prefix);
+            AddFunctionsPrefixRange(ref prefix, lowered.Prefix);
             var resolvedType = ResolveType(lowered.Value.Type);
             var valueIr = resolvedType is not null && !SymbolEqualityComparer.Default.Equals(resolvedType, lowered.Value.Type)
                 ? lowered.Value with { Type = resolvedType }
                 : lowered.Value;
-            var value = valueIr.Type is not null &&
+            CudaValueIr value;
+            if (valueIr.Type is not null &&
                 valueIr.Type.SpecialType != SpecialType.System_Void &&
                 !argument.Value.ConstantValue.HasValue &&
-                !valueIr.IsSimple
-                ? DeclareTemporary(TemporaryTypeName(valueIr.Type, valueIr), valueIr, prefix)
-                : MaterializeValue(valueIr, prefix);
-            slotOperands.Add(new OperandSlot(argument.Value, value.Code));
+                !valueIr.IsSimple)
+            {
+                var builder = prefix ??= ImmutableArray.CreateBuilder<CudaStatementIr>();
+                value = DeclareTemporary(TemporaryTypeName(valueIr.Type, valueIr), valueIr, builder);
+            }
+            else
+            {
+                value = MaterializeFunctionsValueLazy(valueIr, ref prefix);
+            }
             argSlots[argument.Parameter.Ordinal] = value.Code;
         }
         foreach (var argSlot in argSlots)
@@ -534,20 +552,19 @@ internal sealed partial class CudaOperationLowerer
         };
     }
 
-    private string LowerFunctionsMakePtr(
-        IInvocationOperation invocation,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
+    private (ImmutableArray<CudaStatementIr> Prefix, string Code) LowerFunctionsMakePtr(
+        IInvocationOperation invocation)
     {
         var arg = invocation.Arguments.IsEmpty ? null : invocation.Arguments[0].Value;
         if (arg is null)
-            return "nullptr";
-        var code = Materialize(LowerOperation(arg), prefix).Code;
+            return ([], "nullptr");
+        var (prefix, code) = MaterializeFunctionsSingle(LowerOperation(arg));
         var argType = ResolveType(arg.Type) ?? arg.Type;
         if (CudaFunctionsMetadata.IsSystemMemoryType(argType))
-            return $"&({code})[0]";
+            return (prefix, $"&({code})[0]");
         if (argType is not null && plan.IsArrayViewType(argType))
-            return $"&(({code}).data)[0]";
-        return $"&({code})";
+            return (prefix, $"&(({code}).data)[0]");
+        return (prefix, $"&({code})");
     }
 
     private static IArgumentOperation? FindArgumentByOrdinal(ImmutableArray<IArgumentOperation> arguments, int ordinal)

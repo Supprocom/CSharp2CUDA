@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -135,7 +136,20 @@ internal sealed partial class CudaOperationLowerer
 
     private ImmutableArray<CudaStatementIr> LowerStatements(SyntaxList<StatementSyntax> statements)
     {
-        var result = ImmutableArray.CreateBuilder<CudaStatementIr>();
+        if (statements.Count == 0)
+            return [];
+        if (statements.Count == 1)
+        {
+            if (TryParseUnroll(statements[0], out var singleParsed))
+            {
+                if (singleParsed.Pragma is not null)
+                    ReportInvalidUnroll(singleParsed.Location, InvalidUnrollPlacementMessage);
+                return [];
+            }
+            return [LowerStatement(statements[0])];
+        }
+        var buffer = new CudaStatementIr[statements.Count];
+        var count = 0;
         PendingUnroll? pending = null;
         foreach (var statement in statements)
         {
@@ -156,22 +170,28 @@ internal sealed partial class CudaOperationLowerer
             if (pending is { } directive)
             {
                 pending = null;
-                if (statement is ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax)
-                    result.Add(LowerStatementWithUnroll(statement, directive.Pragma));
-                else
-                {
-                    if (directive.Pragma is not null)
-                        ReportInvalidUnroll(directive.Location, InvalidUnrollPlacementMessage);
-                    result.Add(LowerStatement(statement));
-                }
+                buffer[count++] = LowerStatementAfterPendingUnroll(statement, directive);
                 continue;
             }
 
-            result.Add(LowerStatement(statement));
+            buffer[count++] = LowerStatement(statement);
         }
         if (pending is { Pragma: not null } dangling)
             ReportInvalidUnroll(dangling.Location, InvalidUnrollPlacementMessage);
-        return result.ToImmutable();
+        if (count == 0)
+            return [];
+        if (count == buffer.Length)
+            return ImmutableCollectionsMarshal.AsImmutableArray(buffer);
+        return [.. buffer.AsSpan(0, count)];
+    }
+
+    private CudaStatementIr LowerStatementAfterPendingUnroll(StatementSyntax statement, PendingUnroll directive)
+    {
+        if (statement is ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax)
+            return LowerStatementWithUnroll(statement, directive.Pragma);
+        if (directive.Pragma is not null)
+            ReportInvalidUnroll(directive.Location, InvalidUnrollPlacementMessage);
+        return LowerStatement(statement);
     }
 
     private CudaStatementIr LowerStatementWithUnroll(StatementSyntax statement, CudaUnrollPragma? unroll) =>
