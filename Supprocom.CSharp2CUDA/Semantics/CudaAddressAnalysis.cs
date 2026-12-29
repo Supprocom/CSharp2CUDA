@@ -7,6 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Compilation;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
 
@@ -47,7 +48,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     private readonly Dictionary<ISymbol, int> instanceObjects = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, int> returnedObjects = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, int> functionObjects = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<SyntaxNode, int> bufferObjects = [];
+    private readonly Dictionary<SyntaxNode, int> bufferObjects = new(SyntaxNodeReferenceComparer.Instance);
     private readonly Dictionary<(IMethodSymbol, CaptureId), int> capturedValueObjects = [];
     private readonly Dictionary<(IMethodSymbol, CaptureId), int> capturedPlaceObjects = [];
     private readonly List<(object Key, ObjectKind Kind)> keys =
@@ -64,14 +65,15 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     private readonly List<int> canonicalOthers = [];
     private readonly List<ArrayPut> arrayPuts = [];
     private readonly Dictionary<IMethodSymbol, ControlFlowGraph> graphs = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = [];
+    private readonly Dictionary<IMethodSymbol, IBlockOperation?> structuredBodies = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = new(SyntaxNodeReferenceComparer.Instance);
     private readonly Dictionary<CallStateKey, CallResult> calls = [];
     private readonly HashSet<IMethodSymbol> entered = new(SymbolEqualityComparer.Default);
     private readonly HashSet<IMethodSymbol> running = new(SymbolEqualityComparer.Default);
     private readonly HashSet<Location> reported = [];
     private readonly List<Diagnostic> unfollowed = [];
     private readonly Dictionary<int, CudaLocalArrayUse> arrays = [];
-    private readonly Dictionary<SyntaxNode, CudaLocalArrayUse> uses = [];
+    private readonly Dictionary<SyntaxNode, CudaLocalArrayUse> uses = new(SyntaxNodeReferenceComparer.Instance);
     private readonly Dictionary<INamedTypeSymbol, bool> explicitLayoutCache = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, bool> canHoldCache = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, bool> canHoldPointerOrArrayCache = new(SymbolEqualityComparer.Default);
@@ -99,12 +101,14 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         if (functions.Length < 2)
             return;
         var work = new List<(CudaFunctionPlan Function, SyntaxNode Member)>(functions.Length);
-        var seenMembers = new HashSet<SyntaxNode>();
+        var seenMembers = new HashSet<SyntaxNode>(SyntaxNodeReferenceComparer.Instance);
         foreach (var function in functions)
         {
             if (function.IsExternal || function.HasAsmAttribute || function.Syntax.IsRecordConstructor)
                 continue;
             if (IsPureScalarCallee(function))
+                continue;
+            if (GetStructuredBody(function) is not null)
                 continue;
             if (FindEnclosingMember(function.Syntax.Node) is { } member && seenMembers.Add(member))
                 work.Add((function, member));
@@ -762,6 +766,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
         if (function.Syntax.IsRecordConstructor)
             return state;
+        if (GetStructuredBody(function) is { } block)
+            return SolveStructured(block);
         return GetGraph(function) is { } graph ? Solve(graph) : Unfollowed(function);
     }
 
@@ -918,6 +924,470 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         var result = byReference ? Address(value) : Evaluate(value);
         var returned = ReturnedObject(frame.Symbol);
         Put(returned, state.Get(returned).Union(result));
+    }
+
+    private IBlockOperation? GetStructuredBody(CudaFunctionPlan function)
+    {
+        if (moduleHasInlineArrays ||
+            function.IsExternal ||
+            function.HasAsmAttribute ||
+            function.IsConstructor ||
+            function.IsClosureFunction ||
+            function.Syntax.IsRecordConstructor ||
+            function.Syntax.InitializedRecord is not null)
+        {
+            return null;
+        }
+        var symbol = function.Symbol.OriginalDefinition;
+        if (structuredBodies.TryGetValue(symbol, out var cached))
+            return cached;
+        var features = function.Syntax.GetFeatures(function.Model);
+        if (features.HasClosureOrDelegate || features.HasUserGoto)
+        {
+            structuredBodies[symbol] = null;
+            return null;
+        }
+        var body = ResolveStructuredBody(function);
+        var supported = body is not null && CanSolveStructured(body) ? body : null;
+        structuredBodies[symbol] = supported;
+        return supported;
+    }
+
+    private IBlockOperation? ResolveStructuredBody(CudaFunctionPlan function)
+    {
+        if (FindEnclosingMember(function.Syntax.Node) is not { } member ||
+            !ReferenceEquals(member, function.Syntax.Node))
+        {
+            return null;
+        }
+        return ResolveRootOperation(function, member, function.Model) switch
+        {
+            IMethodBodyOperation methodBody => methodBody.BlockBody ?? methodBody.ExpressionBody,
+            IBlockOperation block => block,
+            _ => null
+        };
+    }
+
+    private bool CanSolveStructured(IBlockOperation body)
+    {
+        var pending = new Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)>();
+        pending.Push((body, 0, 0));
+        while (pending.TryPop(out var item))
+        {
+            var (operation, loopDepth, switchDepth) = item;
+            if (!IsSupportedStructuredNode(operation, loopDepth, switchDepth))
+                return false;
+            var nextLoopDepth = operation is IForLoopOperation or IWhileLoopOperation ? loopDepth + 1 : loopDepth;
+            var nextSwitchDepth = operation is ISwitchOperation ? switchDepth + 1 : switchDepth;
+            foreach (var child in operation.ChildOperations)
+                pending.Push((child, nextLoopDepth, nextSwitchDepth));
+        }
+        return true;
+    }
+
+    private bool IsSupportedStructuredNode(IOperation operation, int loopDepth, int switchDepth) => operation switch
+    {
+        IBlockOperation or IExpressionStatementOperation or
+            IVariableDeclarationGroupOperation or IVariableDeclaratorOperation or
+            IVariableInitializerOperation or IForLoopOperation or
+            ISwitchOperation or ISwitchCaseOperation or
+            ISingleValueCaseClauseOperation or IDefaultCaseClauseOperation or
+            ILiteralOperation or IDefaultValueOperation or IDiscardOperation or
+            ISizeOfOperation or IParenthesizedOperation or
+            ILocalReferenceOperation or IParameterReferenceOperation or
+            IFieldReferenceOperation or IPropertyReferenceOperation or
+            IAddressOfOperation or IDeclarationExpressionOperation or
+            ISimpleAssignmentOperation or IInvocationOperation or
+            ITupleOperation or ITupleBinaryOperation => true,
+        { Kind: OperationKind.Empty } => true,
+        IVariableDeclarationOperation declaration => declaration.Initializer is null,
+        IReturnOperation returnOp => returnOp.Kind == OperationKind.Return,
+        IBranchOperation branch => branch.BranchKind switch
+        {
+            BranchKind.Break => loopDepth > 0 || switchDepth > 0,
+            BranchKind.Continue => loopDepth > 0,
+            _ => false
+        },
+        IConditionalOperation conditional => conditional.Type is null || conditional.WhenFalse is not null,
+        IWhileLoopOperation whileLoop => !whileLoop.ConditionIsUntil && whileLoop.IgnoredCondition is null,
+        IInstanceReferenceOperation instance => instance.ReferenceKind == InstanceReferenceKind.ContainingTypeInstance,
+        IArrayElementReferenceOperation element => element.Indices is not [IRangeOperation],
+        IImplicitIndexerReferenceOperation indexer => indexer.Argument is not IRangeOperation,
+        IConversionOperation conversion => !conversion.IsTryCast && !IsNullableType(conversion.Type),
+        IBinaryOperation binary => IsSupportedStructuredBinary(binary),
+        IUnaryOperation unary => !unary.IsLifted && !IsNullableType(unary.Type),
+        ICompoundAssignmentOperation compound =>
+            !compound.IsLifted && !IsNullableType(compound.Type) &&
+            WithSetter(UnwrapParentheses(compound.Target)) is null,
+        IIncrementOrDecrementOperation increment =>
+            !increment.IsLifted && !IsNullableType(increment.Type) &&
+            WithSetter(UnwrapParentheses(increment.Target)) is null,
+        IArgumentOperation argument => argument.ArgumentKind is ArgumentKind.Explicit or ArgumentKind.DefaultValue,
+        IObjectCreationOperation creation => creation.Initializer is null,
+        IArrayInitializerOperation => loopDepth == 0,
+        { Kind: OperationKind.None } =>
+            IsDereference(operation, out _) || loopDepth == 0 && IsStackAllocation(operation),
+        _ => false
+    };
+
+    private static bool IsSupportedStructuredBinary(IBinaryOperation binary) =>
+        !binary.IsLifted &&
+        !IsNullableType(binary.Type) &&
+        (binary.OperatorKind is not (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) ||
+            binary.OperatorMethod is null && binary.Type?.SpecialType == SpecialType.System_Boolean);
+
+    private static bool IsNullableType(ITypeSymbol? type) =>
+        type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
+
+    private State SolveStructured(IBlockOperation body)
+    {
+        StructuredFlow flow = default;
+        if (ExecuteStatements(body.Operations, ref flow))
+            JoinStateMove(ref flow.ExitState, state);
+        return flow.ExitState ?? state;
+    }
+
+    private bool ExecuteStatements(ImmutableArray<IOperation> operations, ref StructuredFlow flow)
+    {
+        foreach (var operation in operations)
+        {
+            if (!ExecuteStatement(operation, ref flow))
+                return false;
+        }
+        return true;
+    }
+
+    private bool ExecuteStatement(IOperation operation, ref StructuredFlow flow)
+    {
+        switch (operation)
+        {
+            case IBlockOperation block:
+                return ExecuteStatements(block.Operations, ref flow);
+            case IExpressionStatementOperation expressionStatement:
+                Evaluate(expressionStatement.Operation);
+                return true;
+            case { Kind: OperationKind.Empty }:
+                return true;
+            case IVariableDeclarationGroupOperation group:
+                foreach (var declaration in group.Declarations)
+                    ExecuteVariableDeclaration(declaration);
+                return true;
+            case IVariableDeclarationOperation declaration:
+                ExecuteVariableDeclaration(declaration);
+                return true;
+            case IReturnOperation returnOperation:
+                ExecuteReturn(returnOperation, ref flow);
+                return false;
+            case IBranchOperation branch:
+                ExecuteBranch(branch, ref flow);
+                return false;
+            case IConditionalOperation conditional:
+                return ExecuteConditional(conditional, ref flow);
+            case IForLoopOperation forLoop:
+                return ExecuteForLoop(forLoop, ref flow);
+            case IWhileLoopOperation whileLoop:
+                return ExecuteWhileLoop(whileLoop, ref flow);
+            case ISwitchOperation switchOperation:
+                return ExecuteSwitch(switchOperation, ref flow);
+            default:
+                Evaluate(operation);
+                return true;
+        }
+    }
+
+    private void ExecuteVariableDeclaration(IVariableDeclarationOperation declaration)
+    {
+        foreach (var declarator in declaration.Declarators)
+        {
+            if (declarator.Initializer is not { Value: var initValue })
+                continue;
+            var local = declarator.Symbol;
+            if (local.RefKind != RefKind.None)
+            {
+                var bound = Address(initValue);
+                Put(Variable(local), bound);
+                continue;
+            }
+            if (!moduleHasInlineArrays && IsNonAddressHoldingSpecialType(local.Type.SpecialType))
+            {
+                var scalarValue = Evaluate(initValue);
+                if (!scalarValue.IsEmpty && arrays.Count > 0)
+                    Store(PointerTo(Variable(local)), scalarValue, local.Type);
+                continue;
+            }
+            var value = Evaluate(initValue);
+            Put(Variable(local), value);
+        }
+    }
+
+    private void ExecuteReturn(IReturnOperation returnOperation, ref StructuredFlow flow)
+    {
+        if (returnOperation.ReturnedValue is { } returned)
+            Return(returned);
+        JoinStateMove(ref flow.ExitState, state);
+    }
+
+    private void ExecuteBranch(IBranchOperation branch, ref StructuredFlow flow)
+    {
+        if (branch.BranchKind == BranchKind.Break)
+            JoinStateMove(ref flow.BreakState, state);
+        else
+            JoinStateMove(ref flow.ContinueState, state);
+    }
+
+    private bool ExecuteConditional(IConditionalOperation conditional, ref StructuredFlow flow)
+    {
+        Evaluate(conditional.Condition);
+        if (IsAlwaysTrueCondition(conditional.Condition))
+            return ExecuteStatement(conditional.WhenTrue, ref flow);
+        if (IsAlwaysFalseCondition(conditional.Condition))
+            return conditional.WhenFalse is null || ExecuteStatement(conditional.WhenFalse, ref flow);
+        if (conditional.WhenFalse is null && conditional.WhenTrue is IReturnOperation { ReturnedValue: null })
+        {
+            JoinState(ref flow.ExitState, state);
+            return true;
+        }
+
+        var falseState = state.Clone();
+        var trueFallsThrough = ExecuteStatement(conditional.WhenTrue, ref flow);
+        var trueState = trueFallsThrough ? state : null;
+        state = falseState;
+        var falseFallsThrough = conditional.WhenFalse is null || ExecuteStatement(conditional.WhenFalse, ref flow);
+        if (trueState is not null && falseFallsThrough)
+        {
+            state.JoinInPlace(trueState);
+            return true;
+        }
+        if (trueState is not null)
+        {
+            state = trueState;
+            return true;
+        }
+        return falseFallsThrough;
+    }
+
+    private bool ExecuteForLoop(IForLoopOperation loop, ref StructuredFlow flow)
+    {
+        if (!loop.Before.IsDefaultOrEmpty && !ExecuteStatements(loop.Before, ref flow))
+            return false;
+        return ExecuteTopTestedLoop(loop.Condition, loop.Body, loop.AtLoopBottom, ref flow);
+    }
+
+    private bool ExecuteWhileLoop(IWhileLoopOperation loop, ref StructuredFlow flow) => loop.ConditionIsTop
+        ? ExecuteTopTestedLoop(loop.Condition, loop.Body, [], ref flow)
+        : ExecuteDoWhileLoop(loop, ref flow);
+
+    private bool ExecuteTopTestedLoop(
+        IOperation? condition,
+        IOperation body,
+        ImmutableArray<IOperation> atLoopBottom,
+        ref StructuredFlow flow)
+    {
+        if (IsAlwaysFalseCondition(condition))
+        {
+            Evaluate(condition);
+            return true;
+        }
+        var alwaysTrue = IsAlwaysTrueCondition(condition);
+        var savedBreak = flow.BreakState;
+        var savedContinue = flow.ContinueState;
+        flow.BreakState = null;
+        flow.ContinueState = null;
+        var headerState = state;
+        State? condFalseState = null;
+
+        while (true)
+        {
+            state = headerState.Clone();
+            if (condition is not null)
+                Evaluate(condition);
+            if (!alwaysTrue)
+                JoinState(ref condFalseState, state);
+
+            flow.ContinueState = null;
+            if (ExecuteStatement(body, ref flow))
+                JoinStateMove(ref flow.ContinueState, state);
+
+            var changed = false;
+            if (flow.ContinueState is { } continueState)
+            {
+                state = continueState;
+                flow.ContinueState = null;
+                if (atLoopBottom.IsDefaultOrEmpty || ExecuteStatements(atLoopBottom, ref flow))
+                    changed = headerState.JoinInPlace(state);
+            }
+            if (!changed)
+                break;
+        }
+
+        return FinishLoop(condFalseState, flow.BreakState, ref flow, savedBreak, savedContinue);
+    }
+
+    private bool ExecuteDoWhileLoop(IWhileLoopOperation loop, ref StructuredFlow flow)
+    {
+        var condition = loop.Condition;
+        var alwaysTrue = IsAlwaysTrueCondition(condition);
+        var alwaysFalse = IsAlwaysFalseCondition(condition);
+        var savedBreak = flow.BreakState;
+        var savedContinue = flow.ContinueState;
+        flow.BreakState = null;
+        flow.ContinueState = null;
+        var headerState = state;
+        State? condFalseState = null;
+
+        while (true)
+        {
+            state = headerState.Clone();
+            flow.ContinueState = null;
+            if (ExecuteStatement(loop.Body, ref flow))
+                JoinStateMove(ref flow.ContinueState, state);
+
+            var changed = false;
+            if (flow.ContinueState is { } continueState)
+            {
+                state = continueState;
+                flow.ContinueState = null;
+                if (condition is not null)
+                    Evaluate(condition);
+                if (!alwaysTrue)
+                    JoinState(ref condFalseState, state);
+                if (!alwaysFalse)
+                    changed = headerState.JoinInPlace(state);
+            }
+            if (!changed)
+                break;
+        }
+
+        return FinishLoop(condFalseState, flow.BreakState, ref flow, savedBreak, savedContinue);
+    }
+
+    private bool FinishLoop(
+        State? condFalseState,
+        State? breakState,
+        ref StructuredFlow flow,
+        State? savedBreak,
+        State? savedContinue)
+    {
+        flow.BreakState = savedBreak;
+        flow.ContinueState = savedContinue;
+        if (condFalseState is not null && breakState is not null)
+        {
+            condFalseState.JoinInPlace(breakState);
+            state = condFalseState;
+            return true;
+        }
+        if (condFalseState is not null)
+        {
+            state = condFalseState;
+            return true;
+        }
+        if (breakState is not null)
+        {
+            state = breakState;
+            return true;
+        }
+        return false;
+    }
+
+    private bool ExecuteSwitch(ISwitchOperation switchOperation, ref StructuredFlow flow)
+    {
+        Evaluate(switchOperation.Value);
+        var entryState = state;
+        var savedBreak = flow.BreakState;
+        flow.BreakState = null;
+        var hasDefault = false;
+        foreach (var section in switchOperation.Cases)
+        {
+            if (!hasDefault && HasDefaultClause(section))
+                hasDefault = true;
+            state = entryState.Clone();
+            if (ExecuteStatements(section.Body, ref flow))
+                JoinStateMove(ref flow.BreakState, state);
+        }
+        if (!hasDefault)
+            JoinStateMove(ref flow.BreakState, entryState);
+        var switchExit = flow.BreakState;
+        flow.BreakState = savedBreak;
+        if (switchExit is null)
+            return false;
+        state = switchExit;
+        return true;
+    }
+
+    private static bool HasDefaultClause(ISwitchCaseOperation section)
+    {
+        foreach (var clause in section.Clauses)
+        {
+            if (clause is IDefaultCaseClauseOperation)
+                return true;
+        }
+        return false;
+    }
+
+    private static void JoinState(ref State? target, State source)
+    {
+        if (target is null)
+            target = source.Clone();
+        else
+            target.JoinInPlace(source);
+    }
+
+    private static void JoinStateMove(ref State? target, State source)
+    {
+        if (target is null)
+            target = source;
+        else
+            target.JoinInPlace(source);
+    }
+
+    private static bool IsAlwaysTrueCondition(IOperation? condition) =>
+        condition is null || condition.ConstantValue is { HasValue: true, Value: true };
+
+    private static bool IsAlwaysFalseCondition(IOperation? condition) =>
+        condition is { ConstantValue: { HasValue: true, Value: false } };
+
+    private static bool CanMutateState(IOperation operation) => operation switch
+    {
+        ILiteralOperation or IDefaultValueOperation or IDiscardOperation or ISizeOfOperation or
+            ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation => false,
+        IParenthesizedOperation parenthesized => CanMutateState(parenthesized.Operand),
+        IUnaryOperation { OperatorMethod: null } unary => CanMutateState(unary.Operand),
+        IConversionOperation { OperatorMethod: null } conversion =>
+            CudaEmissionPlan.IsTupleType(conversion.Operand.Type) || CanMutateState(conversion.Operand),
+        IBinaryOperation { OperatorMethod: null } binary =>
+            CanMutateState(binary.LeftOperand) || CanMutateState(binary.RightOperand),
+        IAddressOfOperation address => CanAddressMutateState(address.Reference),
+        IFieldReferenceOperation field => field.Instance is not null && CanAddressMutateState(field.Instance),
+        IArrayElementReferenceOperation element =>
+            element.Indices is [IRangeOperation] || AnyChildCanMutateState(element),
+        IConditionalOperation { IsRef: false, WhenFalse: { } whenFalse } conditional =>
+            CanMutateState(conditional.Condition) ||
+            CanMutateState(conditional.WhenTrue) ||
+            CanMutateState(whenFalse),
+        { Kind: OperationKind.None } when IsDereference(operation, out _) => AnyChildCanMutateState(operation),
+        _ => true
+    };
+
+    private static bool CanAddressMutateState(IOperation operation) => operation switch
+    {
+        ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation => false,
+        IParenthesizedOperation parenthesized => CanAddressMutateState(parenthesized.Operand),
+        IConversionOperation { Conversion.IsIdentity: true } conversion => CanAddressMutateState(conversion.Operand),
+        IFieldReferenceOperation field => field.Instance is not null && CanAddressMutateState(field.Instance),
+        IArrayElementReferenceOperation element =>
+            element.Indices is [IRangeOperation] || AnyChildCanMutateState(element),
+        { Kind: OperationKind.None } when IsDereference(operation, out _) => AnyChildCanMutateState(operation),
+        _ => true
+    };
+
+    private static bool AnyChildCanMutateState(IOperation operation)
+    {
+        foreach (var child in operation.ChildOperations)
+        {
+            if (CanMutateState(child))
+                return true;
+        }
+        return false;
     }
 
     private ControlFlowGraph? GetGraph(CudaFunctionPlan function)
@@ -1556,6 +2026,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                     : place;
             case IConversionOperation { Conversion.IsIdentity: true } conversion:
                 return Address(conversion.Operand);
+            case IParenthesizedOperation parenthesized:
+                return Address(parenthesized.Operand);
+            case IDeclarationExpressionOperation declaration:
+                return Address(declaration.Expression);
+            case IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional:
+                return AddressConditional(conditional, whenFalse);
             case IInvocationOperation invocation
                 when invocation.TargetMethod.ReturnsByRef || invocation.TargetMethod.ReturnsByRefReadonly:
                 return Invoke(invocation);
@@ -1910,7 +2386,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             case null:
             case IDefaultValueOperation { Type: IPointerTypeSymbol }:
                 return NullOnly;
-            case ILiteralOperation or IDefaultValueOperation or IDiscardOperation or IFlowAnonymousFunctionOperation:
+            case ILiteralOperation or IDefaultValueOperation or IDiscardOperation or ISizeOfOperation or IFlowAnonymousFunctionOperation:
                 return Nothing;
             case ILocalReferenceOperation { Local: var local }:
                 return ReadLocal(local);
@@ -1965,6 +2441,10 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private EntrySet ReadOther(IOperation operation)
     {
+        if (operation is IConditionalOperation { WhenFalse: { } whenFalse } conditional)
+            return ReadConditional(conditional, whenFalse);
+        if (operation is IDeclarationExpressionOperation declaration)
+            return Read(declaration.Expression);
         if (IsStackAllocation(operation))
             return Buffer(operation);
         if (IsDereference(operation, out _))
@@ -1974,6 +2454,58 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             all = all.Union(Evaluate(child));
         Implicit(operation, all);
         return all;
+    }
+
+    private EntrySet ReadConditional(IConditionalOperation conditional, IOperation whenFalse)
+    {
+        Evaluate(conditional.Condition);
+        if (IsAlwaysTrueCondition(conditional.Condition))
+            return conditional.IsRef ? Load(Address(conditional.WhenTrue)) : Evaluate(conditional.WhenTrue);
+        if (IsAlwaysFalseCondition(conditional.Condition))
+            return conditional.IsRef ? Load(Address(whenFalse)) : Evaluate(whenFalse);
+        if (!moduleHasInlineArrays &&
+            !conditional.IsRef &&
+            !CanMutateState(conditional.WhenTrue) &&
+            !CanMutateState(whenFalse))
+        {
+            return Evaluate(conditional.WhenTrue).Union(Evaluate(whenFalse));
+        }
+        if (!moduleHasInlineArrays &&
+            conditional.IsRef &&
+            !CanAddressMutateState(conditional.WhenTrue) &&
+            !CanAddressMutateState(whenFalse))
+        {
+            return Load(Address(conditional.WhenTrue)).Union(Load(Address(whenFalse)));
+        }
+        var falseState = state.Clone();
+        var left = conditional.IsRef ? Load(Address(conditional.WhenTrue)) : Evaluate(conditional.WhenTrue);
+        var trueState = state;
+        state = falseState;
+        var right = conditional.IsRef ? Load(Address(whenFalse)) : Evaluate(whenFalse);
+        state.JoinInPlace(trueState);
+        return left.Union(right);
+    }
+
+    private EntrySet AddressConditional(IConditionalOperation conditional, IOperation whenFalse)
+    {
+        Evaluate(conditional.Condition);
+        if (IsAlwaysTrueCondition(conditional.Condition))
+            return Address(conditional.WhenTrue);
+        if (IsAlwaysFalseCondition(conditional.Condition))
+            return Address(whenFalse);
+        if (!moduleHasInlineArrays &&
+            !CanAddressMutateState(conditional.WhenTrue) &&
+            !CanAddressMutateState(whenFalse))
+        {
+            return Address(conditional.WhenTrue).Union(Address(whenFalse));
+        }
+        var falseState = state.Clone();
+        var left = Address(conditional.WhenTrue);
+        var trueState = state;
+        state = falseState;
+        var right = Address(whenFalse);
+        state.JoinInPlace(trueState);
+        return left.Union(right);
     }
 
     // A range of an array is a new array.
@@ -2119,6 +2651,11 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private EntrySet Combine(IBinaryOperation binary)
     {
+        if (binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr &&
+            binary.OperatorMethod is null)
+        {
+            return CombineShortCircuit(binary);
+        }
         var (left, right) = Pair(binary.LeftOperand, binary.RightOperand);
         if (binary.OperatorMethod is null && left.IsEmpty && right.IsEmpty)
             return Nothing;
@@ -2163,6 +2700,29 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
 
         return CanHold(binary.Type) ? both : ArrayMarks(both);
+    }
+
+    private EntrySet CombineShortCircuit(IBinaryOperation binary)
+    {
+        Evaluate(binary.LeftOperand);
+        if (binary.LeftOperand.ConstantValue is { HasValue: true, Value: bool leftValue })
+        {
+            var skipRight = binary.OperatorKind == BinaryOperatorKind.ConditionalAnd
+                ? !leftValue
+                : leftValue;
+            if (!skipRight)
+                Evaluate(binary.RightOperand);
+            return Nothing;
+        }
+        if (!moduleHasInlineArrays && !CanMutateState(binary.RightOperand))
+        {
+            Evaluate(binary.RightOperand);
+            return Nothing;
+        }
+        var shortCircuitState = state.Clone();
+        Evaluate(binary.RightOperand);
+        state.JoinInPlace(shortCircuitState);
+        return Nothing;
     }
 
     private EntrySet CombinePointerDistance(IBinaryOperation binary, EntrySet left, EntrySet right)
@@ -2286,10 +2846,10 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private EntrySet Assign(ISimpleAssignmentOperation assignment)
     {
-        var target = assignment.Target;
+        var target = UnwrapParentheses(assignment.Target);
         // A ref local is bound where it is declared and by = ref; any other assignment writes through it.
         if (target is ILocalReferenceOperation { Local: { RefKind: not RefKind.None } local } &&
-            assignment.Syntax is not AssignmentExpressionSyntax { Right: not RefExpressionSyntax })
+            (assignment.IsRef || assignment.Syntax is not AssignmentExpressionSyntax { Right: not RefExpressionSyntax }))
         {
             var bound = Address(assignment.Value);
             Wrote(Variable(local), string.Empty);
@@ -2326,6 +2886,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         IMethodSymbol? before = null,
         IMethodSymbol? after = null)
     {
+        target = UnwrapParentheses(target);
         if (!moduleHasInlineArrays && method is null && before is null && after is null &&
             TryGetPlainScalarTarget(target, out _))
         {
@@ -3308,6 +3869,14 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         public override bool Equals(object? obj) => obj is CallStateKey other && Equals(other);
 
         public override int GetHashCode() => hashCode;
+    }
+
+    /// <summary>Tracks exit, break, and continue states during direct structured block evaluation.</summary>
+    private struct StructuredFlow
+    {
+        public State? ExitState;
+        public State? BreakState;
+        public State? ContinueState;
     }
 
     /// <summary>Compact bitset worklist popping the lowest pending CFG block ordinal in O(1).</summary>
