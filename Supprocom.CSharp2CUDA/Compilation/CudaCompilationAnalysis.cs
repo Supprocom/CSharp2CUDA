@@ -10,12 +10,13 @@ internal sealed class CudaCompilationAnalysis
         new(SymbolEqualityComparer.Default);
     private static readonly Dictionary<SyntaxNode, IOperation> EmptyRootOpsBySyntax =
         new(SyntaxNodeReferenceComparer.Instance);
-    private static readonly Dictionary<SyntaxTree, SemanticModel> EmptySemanticModels = [];
 
     private readonly CSharpCompilation compilation;
     private readonly Dictionary<ISymbol, ImmutableArray<IOperation>> blocksBySymbol;
     private readonly Dictionary<SyntaxNode, IOperation> rootOpsBySyntax;
-    private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels;
+    private readonly SyntaxTree? singleTree;
+    private readonly SemanticModel? singleModel;
+    private readonly Dictionary<SyntaxTree, SemanticModel>? semanticModels;
 
     private CudaCompilationAnalysis(
         CSharpCompilation compilation,
@@ -24,7 +25,9 @@ internal sealed class CudaCompilationAnalysis
         bool hasMissingReferenceError,
         Dictionary<ISymbol, ImmutableArray<IOperation>> blocksBySymbol,
         Dictionary<SyntaxNode, IOperation> rootOpsBySyntax,
-        Dictionary<SyntaxTree, SemanticModel> semanticModels)
+        SyntaxTree? singleTree,
+        SemanticModel? singleModel,
+        Dictionary<SyntaxTree, SemanticModel>? semanticModels)
     {
         this.compilation = compilation;
         VisibleCompilerDiagnostics = visibleCompilerDiagnostics;
@@ -32,6 +35,8 @@ internal sealed class CudaCompilationAnalysis
         HasMissingReferenceError = hasMissingReferenceError;
         this.blocksBySymbol = blocksBySymbol;
         this.rootOpsBySyntax = rootOpsBySyntax;
+        this.singleTree = singleTree;
+        this.singleModel = singleModel;
         this.semanticModels = semanticModels;
     }
 
@@ -43,15 +48,20 @@ internal sealed class CudaCompilationAnalysis
 
     public bool HasMissingReferenceError { get; }
 
-    public static CudaCompilationAnalysis CreateForModels(CSharpCompilation compilation) =>
-        new(
+    public static CudaCompilationAnalysis CreateForModels(CSharpCompilation compilation)
+    {
+        CreateSemanticModels(compilation, out var singleTree, out var singleModel, out var semanticModels);
+        return new CudaCompilationAnalysis(
             compilation,
             [],
             hasCompilerErrors: false,
             hasMissingReferenceError: false,
             EmptyBlocksBySymbol,
             EmptyRootOpsBySyntax,
-            CreateSemanticModels(compilation));
+            singleTree,
+            singleModel,
+            semanticModels);
+    }
 
     public static ImmutableArray<Diagnostic> GetVisibleCompilerDiagnostics(
         CSharpCompilation compilation,
@@ -62,14 +72,15 @@ internal sealed class CudaCompilationAnalysis
             out hasCompilerErrors,
             out hasMissingReferenceError);
 
-    public static ImmutableArray<Diagnostic> GetVisibleParseDiagnostics(
-        CSharpCompilation compilation,
-        out bool hasParseErrors,
-        out bool hasMissingReferenceError) =>
-        FilterVisibleDiagnostics(
-            compilation.GetParseDiagnostics(),
-            out hasParseErrors,
-            out hasMissingReferenceError);
+    public static bool HasParseErrors(CSharpCompilation compilation)
+    {
+        foreach (var diagnostic in compilation.GetParseDiagnostics())
+        {
+            if (diagnostic.Severity == DiagnosticSeverity.Error)
+                return true;
+        }
+        return false;
+    }
 
     public static CudaCompilationAnalysis Analyze(CSharpCompilation compilation) =>
         AnalyzeWithFullDiagnostics(compilation);
@@ -93,13 +104,24 @@ internal sealed class CudaCompilationAnalysis
         return false;
     }
 
-    public bool TryGetRootOperation(SyntaxNode syntax, out IOperation rootOperation) =>
-        rootOpsBySyntax.TryGetValue(syntax, out rootOperation!);
+    public bool TryGetRootOperation(SyntaxNode syntax, out IOperation rootOperation)
+    {
+        if (rootOpsBySyntax.Count == 0)
+        {
+            rootOperation = null!;
+            return false;
+        }
+        return rootOpsBySyntax.TryGetValue(syntax, out rootOperation!);
+    }
 
-    public SemanticModel GetSemanticModel(SyntaxTree tree) =>
-        semanticModels.TryGetValue(tree, out var model)
-            ? model
-            : compilation.GetSemanticModel(tree, ignoreAccessibility: false);
+    public SemanticModel GetSemanticModel(SyntaxTree tree)
+    {
+        if (ReferenceEquals(tree, singleTree) && singleModel is not null)
+            return singleModel;
+        if (semanticModels is not null && semanticModels.TryGetValue(tree, out var model))
+            return model;
+        return compilation.GetSemanticModel(tree, ignoreAccessibility: false);
+    }
 
     private static CudaCompilationAnalysis CreateErrorResult(
         CSharpCompilation targetCompilation,
@@ -112,7 +134,9 @@ internal sealed class CudaCompilationAnalysis
             hasMissingReferenceError,
             EmptyBlocksBySymbol,
             EmptyRootOpsBySyntax,
-            EmptySemanticModels);
+            singleTree: null,
+            singleModel: null,
+            semanticModels: null);
 
     private static CudaCompilationAnalysis AnalyzeWithFullDiagnostics(CSharpCompilation targetCompilation)
     {
@@ -123,6 +147,7 @@ internal sealed class CudaCompilationAnalysis
         if (hasCompilerErrors)
             return CreateErrorResult(targetCompilation, visibleDiagnostics, hasMissingReferenceError);
 
+        CreateSemanticModels(targetCompilation, out var singleTree, out var singleModel, out var semanticModels);
         return new CudaCompilationAnalysis(
             targetCompilation,
             visibleDiagnostics,
@@ -130,16 +155,40 @@ internal sealed class CudaCompilationAnalysis
             hasMissingReferenceError: false,
             EmptyBlocksBySymbol,
             EmptyRootOpsBySyntax,
-            CreateSemanticModels(targetCompilation));
+            singleTree,
+            singleModel,
+            semanticModels);
     }
 
-    private static Dictionary<SyntaxTree, SemanticModel> CreateSemanticModels(CSharpCompilation targetCompilation)
+    private static void CreateSemanticModels(
+        CSharpCompilation targetCompilation,
+        out SyntaxTree? singleTree,
+        out SemanticModel? singleModel,
+        out Dictionary<SyntaxTree, SemanticModel>? semanticModels)
     {
         var syntaxTrees = targetCompilation.SyntaxTrees;
+        if (syntaxTrees.Length == 0)
+        {
+            singleTree = null;
+            singleModel = null;
+            semanticModels = null;
+            return;
+        }
+
+        if (syntaxTrees.Length == 1)
+        {
+            singleTree = syntaxTrees[0];
+            singleModel = targetCompilation.GetSemanticModel(singleTree, ignoreAccessibility: false);
+            semanticModels = null;
+            return;
+        }
+
+        singleTree = null;
+        singleModel = null;
         var collectedModels = new Dictionary<SyntaxTree, SemanticModel>(syntaxTrees.Length);
         foreach (var tree in syntaxTrees)
             collectedModels[tree] = targetCompilation.GetSemanticModel(tree, ignoreAccessibility: false);
-        return collectedModels;
+        semanticModels = collectedModels;
     }
 
     private static ImmutableArray<Diagnostic> FilterVisibleDiagnostics(

@@ -26,19 +26,21 @@ internal sealed class CudaCppBodyEmitter(
     private bool emittedArrayView;
     // The C# line of the statement being written, and the line the preprocessor gives the next generated line.
     private int currentLine;
-    private string? currentPath;
+    private string? currentDirectiveSuffix;
     private int assumedLine;
-    private string? assumedPath;
+    private string? assumedDirectiveSuffix;
     private Location? lastLocation;
     private int lastMappedLine;
-    private string? lastMappedPath;
+    private string? lastMappedDirectiveSuffix;
     private SyntaxTree? lastTree;
     private bool lastTreeIsSimple;
     private TextLineCollection? lastTreeLines;
-    private string? lastTreePath;
-    private int lastLineIndex;
+    private int lastTreeLineCount;
+    private string? lastTreeDirectiveSuffix;
+    private int lastLineIndex = -1;
     private int lastLineStart;
     private int lastLineEnd;
+    private int nextLineEnd;
 
     public CudaBodyEmission Emit(CudaFunctionBodyIr body, bool checkArrayViews)
     {
@@ -46,9 +48,9 @@ internal sealed class CudaCppBodyEmitter(
         indentation = 0;
         emittedArrayView = false;
         currentLine = 0;
-        currentPath = null;
+        currentDirectiveSuffix = null;
         assumedLine = 0;
-        assumedPath = null;
+        assumedDirectiveSuffix = null;
 
         PrepareForBody(body);
         EmitStatement(body.Body);
@@ -132,13 +134,13 @@ internal sealed class CudaCppBodyEmitter(
     private void EmitStatementWithLocation(CudaStatementIr statement)
     {
         var enclosingLine = currentLine;
-        var enclosingPath = currentPath;
+        var enclosingDirectiveSuffix = currentDirectiveSuffix;
         if (statement is not CudaStatementGroupIr)
             EmitLocation(statement.Location);
         EmitStatementCore(statement);
         // What the enclosing statement writes after this one, such as a closing brace, is its own again.
         currentLine = enclosingLine;
-        currentPath = enclosingPath;
+        currentDirectiveSuffix = enclosingDirectiveSuffix;
     }
 
     private void EmitStatementCore(CudaStatementIr statement)
@@ -493,7 +495,7 @@ internal sealed class CudaCppBodyEmitter(
         WriteIndentedCharLine('{');
         indentation++;
         var switchLine = currentLine;
-        var switchPath = currentPath;
+        var switchDirectiveSuffix = currentDirectiveSuffix;
         foreach (var section in selection.Sections)
         {
             if (emitLineDirectives)
@@ -513,7 +515,7 @@ internal sealed class CudaCppBodyEmitter(
             indentation--;
         }
         currentLine = switchLine;
-        currentPath = switchPath;
+        currentDirectiveSuffix = switchDirectiveSuffix;
         indentation--;
         WriteIndentedCharLine('}');
     }
@@ -673,79 +675,129 @@ internal sealed class CudaCppBodyEmitter(
         pos += count;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EmitLocation(Location location)
     {
-        if (location == Location.None)
+        if (ReferenceEquals(location, Location.None))
             return;
         if (ReferenceEquals(location, lastLocation))
         {
-            if (lastMappedPath is not null)
+            if (lastMappedDirectiveSuffix is not null)
             {
                 currentLine = lastMappedLine;
-                currentPath = lastMappedPath;
+                currentDirectiveSuffix = lastMappedDirectiveSuffix;
             }
             return;
         }
-        lastLocation = location;
-        if (!location.IsInSource || location.SourceTree is not { } tree)
-        {
-            lastMappedLine = 0;
-            lastMappedPath = null;
-            return;
-        }
-        ResolveLocation(location, tree);
+        ResolveNewLocation(location);
     }
 
-    private void ResolveLocation(Location location, SyntaxTree tree)
+    private void ResolveNewLocation(Location location)
     {
-        if (!ReferenceEquals(tree, lastTree))
+        lastLocation = location;
+        if (location.SourceTree is not { } tree)
         {
-            lastTree = tree;
-            lastTreeIsSimple = sourceMapper!.TryGetSimpleTree(tree, out lastTreeLines, out lastTreePath);
-            lastLineStart = 0;
-            lastLineEnd = 0;
-        }
-        if (lastTreeIsSimple)
-        {
-            if (lastTreePath is not { } escapedPath || lastTreeLines is not { } lines)
-            {
-                lastMappedLine = 0;
-                lastMappedPath = null;
-                return;
-            }
-            var position = location.SourceSpan.Start;
-            int lineIndex;
-            if (position >= lastLineStart && position < lastLineEnd)
-            {
-                lineIndex = lastLineIndex;
-            }
-            else
-            {
-                lineIndex = lines.IndexOf(position);
-                lastLineIndex = lineIndex;
-                var textLine = lines[lineIndex];
-                lastLineStart = textLine.Start;
-                lastLineEnd = textLine.EndIncludingLineBreak;
-            }
-            var resolvedLine = lineIndex + 1;
-            lastMappedLine = resolvedLine;
-            lastMappedPath = escapedPath;
-            currentLine = resolvedLine;
-            currentPath = escapedPath;
+            lastMappedLine = 0;
+            lastMappedDirectiveSuffix = null;
             return;
         }
-        if (sourceMapper!.Map(location) is { } resolved)
+        if (!ReferenceEquals(tree, lastTree))
+            SwitchTree(tree);
+        if (lastTreeIsSimple)
         {
-            lastMappedLine = resolved.SourceLine;
-            lastMappedPath = resolved.EscapedSourcePath;
-            currentLine = resolved.SourceLine;
-            currentPath = resolved.EscapedSourcePath;
+            if (lastTreeDirectiveSuffix is not { } directiveSuffix || lastTreeLines is not { } lines)
+            {
+                lastMappedLine = 0;
+                lastMappedDirectiveSuffix = null;
+                return;
+            }
+            var resolvedLine = ResolveSimpleLineIndex(lines, location.SourceSpan.Start) + 1;
+            lastMappedLine = resolvedLine;
+            lastMappedDirectiveSuffix = directiveSuffix;
+            currentLine = resolvedLine;
+            currentDirectiveSuffix = directiveSuffix;
+            return;
+        }
+        if (sourceMapper!.TryMapLineMappedLocation(location, out var mappedLine, out var mappedSuffix))
+        {
+            lastMappedLine = mappedLine;
+            lastMappedDirectiveSuffix = mappedSuffix;
+            currentLine = mappedLine;
+            currentDirectiveSuffix = mappedSuffix;
         }
         else
         {
             lastMappedLine = 0;
-            lastMappedPath = null;
+            lastMappedDirectiveSuffix = null;
         }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void SwitchTree(SyntaxTree tree)
+    {
+        lastTree = tree;
+        lastTreeIsSimple = sourceMapper!.TryGetSimpleTree(
+            tree,
+            out lastTreeLines,
+            out lastTreeDirectiveSuffix);
+        lastTreeLineCount = lastTreeLines?.Count ?? 0;
+        lastLineIndex = -1;
+        lastLineStart = 0;
+        lastLineEnd = 0;
+        nextLineEnd = 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private int ResolveSimpleLineIndex(TextLineCollection lines, int position)
+    {
+        if (position >= lastLineStart)
+        {
+            if (position < lastLineEnd)
+                return lastLineIndex;
+            if (position < nextLineEnd)
+            {
+                var nextIndex = lastLineIndex + 1;
+                lastLineIndex = nextIndex;
+                lastLineStart = lastLineEnd;
+                lastLineEnd = nextLineEnd;
+                nextLineEnd = nextIndex + 1 < lastTreeLineCount
+                    ? lines[nextIndex + 1].EndIncludingLineBreak
+                    : 0;
+                return nextIndex;
+            }
+            var step2Index = lastLineIndex + 2;
+            if (lastLineIndex >= 0 &&
+                step2Index < lastTreeLineCount &&
+                position - nextLineEnd < 512)
+            {
+                var step2End = lines[step2Index].EndIncludingLineBreak;
+                if (position < step2End)
+                {
+                    lastLineIndex = step2Index;
+                    lastLineStart = nextLineEnd;
+                    lastLineEnd = step2End;
+                    nextLineEnd = step2Index + 1 < lastTreeLineCount
+                        ? lines[step2Index + 1].EndIncludingLineBreak
+                        : 0;
+                    return step2Index;
+                }
+            }
+        }
+        return ResolveSimpleLineIndexSlow(lines, position);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ResolveSimpleLineIndexSlow(TextLineCollection lines, int position)
+    {
+        var lineIndex = lines.IndexOf(position);
+        lastLineIndex = lineIndex;
+        var textLine = lines[lineIndex];
+        lastLineStart = textLine.Start;
+        lastLineEnd = textLine.EndIncludingLineBreak;
+        nextLineEnd = lineIndex + 1 < lastTreeLineCount
+            ? lines[lineIndex + 1].EndIncludingLineBreak
+            : 0;
+        return lineIndex;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -763,45 +815,86 @@ internal sealed class CudaCppBodyEmitter(
         offset = pos + 2;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EmitLineDirectiveIfNeeded(bool advanceLine)
     {
-        if (currentPath is { } wantedPath)
+        if (currentDirectiveSuffix is { } wantedSuffix)
         {
             var wantedLine = currentLine;
-            if (assumedPath is null ||
-                assumedLine != wantedLine ||
-                !string.Equals(assumedPath, wantedPath, StringComparison.Ordinal))
+            if (assumedLine != wantedLine ||
+                (!ReferenceEquals(assumedDirectiveSuffix, wantedSuffix) &&
+                    !string.Equals(assumedDirectiveSuffix, wantedSuffix, StringComparison.Ordinal)))
             {
-                AppendLineDirective(wantedLine, wantedPath);
+                AppendLineDirective(wantedLine, wantedSuffix);
             }
             // Keep assumed == wanted for #pragma unroll so no #line directive separates the pragma from the loop header.
             assumedLine = advanceLine ? wantedLine + 1 : wantedLine;
-            assumedPath = wantedPath;
+            assumedDirectiveSuffix = wantedSuffix;
         }
-        else if (assumedPath is not null)
+        else if (assumedDirectiveSuffix is not null)
         {
             assumedLine++;
         }
     }
 
-    private void AppendLineDirective(int sourceLine, string escapedSourcePath)
+    private void AppendLineDirective(int sourceLine, string directiveSuffix)
     {
-        var needed = 6 + 11 + 2 + escapedSourcePath.Length + 2;
+        var needed = 6 + 11 + directiveSuffix.Length;
         if (needed > buffer.Length - offset)
             Grow(needed);
         var buf = buffer;
         var pos = offset;
         "#line ".AsSpan().CopyTo(buf.AsSpan(pos));
         pos += 6;
+        WriteLineNumberUnchecked(buf, ref pos, sourceLine);
+        directiveSuffix.AsSpan().CopyTo(buf.AsSpan(pos));
+        pos += directiveSuffix.Length;
+        offset = pos;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteLineNumberUnchecked(char[] buf, ref int pos, int sourceLine)
+    {
+        if ((uint)sourceLine < 10000u)
+        {
+            var value = (uint)sourceLine;
+            if (value >= 1000u)
+            {
+                var q = value / 1000u;
+                buf[pos++] = (char)('0' + q);
+                value -= q * 1000u;
+                WriteThreeDigitsUnchecked(buf, ref pos, value);
+                return;
+            }
+            if (value >= 100u)
+            {
+                WriteThreeDigitsUnchecked(buf, ref pos, value);
+                return;
+            }
+            if (value >= 10u)
+            {
+                var t = value / 10u;
+                buf[pos++] = (char)('0' + t);
+                value -= t * 10u;
+            }
+            buf[pos++] = (char)('0' + value);
+            return;
+        }
         if (sourceLine.TryFormat(buf.AsSpan(pos), out var written, default, CultureInfo.InvariantCulture))
             pos += written;
-        buf[pos++] = ' ';
-        buf[pos++] = '"';
-        escapedSourcePath.AsSpan().CopyTo(buf.AsSpan(pos));
-        pos += escapedSourcePath.Length;
-        buf[pos++] = '"';
-        buf[pos++] = '\n';
-        offset = pos;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteThreeDigitsUnchecked(char[] buf, ref int pos, uint value)
+    {
+        var h = value / 100u;
+        value -= h * 100u;
+        var t = value / 10u;
+        value -= t * 10u;
+        buf[pos] = (char)('0' + h);
+        buf[pos + 1] = (char)('0' + t);
+        buf[pos + 2] = (char)('0' + value);
+        pos += 3;
     }
 
     private void PushLoop(string? label)

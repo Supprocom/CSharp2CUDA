@@ -3,14 +3,55 @@ using Microsoft.CodeAnalysis;
 
 namespace Supprocom.CSharp2CUDA.Semantics;
 
-internal sealed record CudaPlaceIr(
-    ImmutableArray<CudaStatementIr> Prefix,
-    string AccessCode,
-    string AddressCode,
-    ITypeSymbol Type,
-    CudaEffectIr Effects,
-    Location Location)
+internal sealed record CudaPlaceIr
 {
+    private readonly SyntaxNode? locationSyntax;
+    private Location? location;
+
+    public CudaPlaceIr(
+        ImmutableArray<CudaStatementIr> prefix,
+        string accessCode,
+        string addressCode,
+        ITypeSymbol type,
+        CudaEffectIr effects,
+        Location location)
+    {
+        Prefix = prefix;
+        AccessCode = accessCode;
+        AddressCode = addressCode;
+        Type = type;
+        Effects = effects;
+        this.location = location;
+    }
+
+    public CudaPlaceIr(
+        ImmutableArray<CudaStatementIr> prefix,
+        string accessCode,
+        string addressCode,
+        ITypeSymbol type,
+        CudaEffectIr effects,
+        SyntaxNode locationSyntax)
+    {
+        Prefix = prefix;
+        AccessCode = accessCode;
+        AddressCode = addressCode;
+        Type = type;
+        Effects = effects;
+        this.locationSyntax = locationSyntax;
+    }
+
+    public ImmutableArray<CudaStatementIr> Prefix { get; init; }
+
+    public string AccessCode { get; init; }
+
+    public string AddressCode { get; init; }
+
+    public ITypeSymbol Type { get; init; }
+
+    public CudaEffectIr Effects { get; init; }
+
+    public Location Location => location ??= locationSyntax?.GetLocation() ?? Location.None;
+
     public CudaViewMutability ViewMutability { get; init; }
 
     // The place is a pointer variable declared as a pointer to const.

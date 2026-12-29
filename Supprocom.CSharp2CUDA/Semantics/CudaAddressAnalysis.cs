@@ -41,13 +41,17 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     private static readonly EntrySet NullOnly = EntrySet.Singleton(NullMark);
     private static readonly EntrySet Unknown = EntrySet.Singleton(OutsideEntry);
     private static readonly EntrySet UnknownReadOnly = EntrySet.FromSortedPair(OutsideEntry, ReadOnlyMark);
+    private static readonly EntrySet UnknownNull = EntrySet.FromSortedPair(OutsideEntry, NullMark);
+    private static readonly EntrySet UnknownReadOnlyNull = EntrySet.FromSortedTriple(OutsideEntry, ReadOnlyMark, NullMark);
     private static readonly List<Operand> EmptyOperands = [];
 
     private readonly Dictionary<(object Key, ObjectKind Kind), int> objects = [];
     private readonly Dictionary<ISymbol, int> variableObjects = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<ISymbol, int> variableObjectsByRef = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ISymbol, int> instanceObjects = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ISymbol, int> returnedObjects = new(SymbolEqualityComparer.Default);
-    private readonly Dictionary<ISymbol, int> functionObjects = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, int> functionObjects = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, int> functionObjectsByRef = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<SyntaxNode, int> bufferObjects = new(SyntaxNodeReferenceComparer.Instance);
     private readonly Dictionary<(IMethodSymbol, CaptureId), int> capturedValueObjects = [];
     private readonly Dictionary<(IMethodSymbol, CaptureId), int> capturedPlaceObjects = [];
@@ -70,6 +74,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     private readonly Dictionary<SyntaxNode, ControlFlowGraph> initializerGraphs = new(SyntaxNodeReferenceComparer.Instance);
     private readonly Dictionary<CallStateKey, CallResult> calls = [];
     private readonly HashSet<IMethodSymbol> entered = new(SymbolEqualityComparer.Default);
+    private readonly HashSet<IMethodSymbol> enteredByRef = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<IMethodSymbol> running = new(SymbolEqualityComparer.Default);
     private readonly HashSet<Location> reported = [];
     private readonly List<Diagnostic> unfollowed = [];
@@ -79,6 +84,21 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     private readonly Dictionary<ITypeSymbol, bool> canHoldCache = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<ITypeSymbol, bool> canHoldPointerOrArrayCache = new(SymbolEqualityComparer.Default);
     private readonly Dictionary<IMethodSymbol, bool> pureScalarCalleeCache = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<IMethodSymbol, ResolvedCallInfo> resolvedCallsByRef = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<IMethodSymbol, ResolvedCallInfo> resolvedCallsBySymbol = new(SymbolEqualityComparer.Default);
+    private readonly Dictionary<CudaFunctionPlan, FunctionParamInfo> functionParamInfos = new(ReferenceEqualityComparer.Instance);
+    private readonly SharedAnalysisCaches? sharedCaches;
+    private readonly List<(Diagnostic Diagnostic, bool IsUnfollowed)>? orderedDiagnostics;
+
+    private CudaAddressAnalysis(
+        CudaEmissionPlan plan,
+        ImmutableArray<Diagnostic>.Builder diagnostics,
+        SharedAnalysisCaches sharedCaches)
+        : this(plan, diagnostics)
+    {
+        this.sharedCaches = sharedCaches;
+        orderedDiagnostics = [];
+    }
 
     /// <summary>What holds each array that a function makes, by the expression that makes it.</summary>
     public IReadOnlyDictionary<SyntaxNode, CudaLocalArrayUse> LocalArrays => uses;
@@ -88,12 +108,16 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private State state = new();
     private CudaFunctionPlan frame = null!;
+    private int currentOriginalMethodId = -1;
     private HashSet<ILocalSymbol>? currentEscapedLocals;
+    private Stack<IOperation>? pureScalarStack;
+    private HashSet<IMethodSymbol>? pureScalarVisiting;
 
     public void Analyze()
     {
         PrebuildGraphs();
-        AnalyzeFunctions(true);
+        if (!TryAnalyzeGlobalsInParallel())
+            AnalyzeFunctions(true);
         AnalyzeFunctions(false);
     }
 
@@ -102,31 +126,268 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         var functions = plan.Functions;
         if (functions.Length < 2)
             return;
-        var work = new List<(CudaFunctionPlan Function, SyntaxNode Member)>(functions.Length);
+        var structuredWork = new List<CudaFunctionPlan>(functions.Length);
+        var structuredSeen = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        var cfgWork = new List<(CudaFunctionPlan Function, SyntaxNode Member)>(functions.Length);
         var seenMembers = new HashSet<SyntaxNode>(SyntaxNodeReferenceComparer.Instance);
+        var structuredOps = 0;
+
+        CollectPrebuildWork(functions, structuredWork, structuredSeen, cfgWork, seenMembers, ref structuredOps);
+        PrebuildStructuredBodies(structuredWork, structuredOps, cfgWork, seenMembers);
+        PrebuildControlFlowGraphs(cfgWork);
+    }
+
+    private void CollectPrebuildWork(
+        ImmutableArray<CudaFunctionPlan> functions,
+        List<CudaFunctionPlan> structuredWork,
+        HashSet<IMethodSymbol> structuredSeen,
+        List<(CudaFunctionPlan Function, SyntaxNode Member)> cfgWork,
+        HashSet<SyntaxNode> seenMembers,
+        ref int structuredOps)
+    {
         foreach (var function in functions)
         {
             if (function.IsExternal || function.HasAsmAttribute || function.Syntax.IsRecordConstructor)
                 continue;
             if (IsPureScalarCallee(function))
                 continue;
-            if (GetStructuredBody(function) is not null)
+            if (TryQueueStructuredBody(function, structuredWork, structuredSeen, ref structuredOps))
                 continue;
             if (FindEnclosingMember(function.Syntax.Node) is { } member && seenMembers.Add(member))
-                work.Add((function, member));
+                cfgWork.Add((function, member));
         }
-        if (work.Count < 2)
+    }
+
+    private bool TryQueueStructuredBody(
+        CudaFunctionPlan function,
+        List<CudaFunctionPlan> structuredWork,
+        HashSet<IMethodSymbol> structuredSeen,
+        ref int structuredOps)
+    {
+        if (moduleHasInlineArrays ||
+            function.IsConstructor ||
+            function.IsClosureFunction ||
+            function.Syntax.InitializedRecord is not null)
+        {
+            return false;
+        }
+        var symbol = function.Symbol.OriginalDefinition;
+        if (structuredBodies.TryGetValue(symbol, out var cached))
+            return cached is not null;
+        if (!structuredSeen.Add(symbol))
+            return true;
+        var features = function.Syntax.GetFeatures(function.Model);
+        if (features.HasClosureOrDelegate || features.HasUserGoto)
+        {
+            structuredBodies[symbol] = null;
+            return false;
+        }
+        structuredWork.Add(function);
+        structuredOps += function.Syntax.GetBodyOperations(function.Model).Length;
+        return true;
+    }
+
+    private void PrebuildStructuredBodies(
+        List<CudaFunctionPlan> structuredWork,
+        int structuredOps,
+        List<(CudaFunctionPlan Function, SyntaxNode Member)> cfgWork,
+        HashSet<SyntaxNode> seenMembers)
+    {
+        if (structuredWork.Count == 0)
             return;
+        if (structuredWork.Count >= 4 && structuredOps >= 256)
+        {
+            var built = new StructuredBodyInfo?[structuredWork.Count];
+            Parallel.For(
+                0,
+                structuredWork.Count,
+                static () => new Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)>(64),
+                (index, _, stack) =>
+                {
+                    built[index] = ComputeStructuredBody(structuredWork[index], stack);
+                    return stack;
+                },
+                static stack => stack.Clear());
+            for (var index = 0; index < structuredWork.Count; index++)
+                RecordPrebuiltStructuredBody(structuredWork[index], built[index], cfgWork, seenMembers);
+            return;
+        }
+        foreach (ref readonly var function in CollectionsMarshal.AsSpan(structuredWork))
+        {
+            var info = ComputeStructuredBody(function, structuredStack);
+            RecordPrebuiltStructuredBody(function, info, cfgWork, seenMembers);
+        }
+    }
+
+    private void RecordPrebuiltStructuredBody(
+        CudaFunctionPlan function,
+        StructuredBodyInfo? info,
+        List<(CudaFunctionPlan Function, SyntaxNode Member)> cfgWork,
+        HashSet<SyntaxNode> seenMembers)
+    {
+        structuredBodies[function.Symbol.OriginalDefinition] = info;
+        if (info is null &&
+            FindEnclosingMember(function.Syntax.Node) is { } member &&
+            seenMembers.Add(member))
+        {
+            cfgWork.Add((function, member));
+        }
+    }
+
+    private void PrebuildControlFlowGraphs(List<(CudaFunctionPlan Function, SyntaxNode Member)> work)
+    {
+        if (work.Count == 0)
+            return;
+        if (work.Count == 1)
+        {
+            var (declared, root) = BuildRootGraph(work[0].Function, work[0].Member);
+            RecordBuiltGraph(declared, root);
+            return;
+        }
         var built = new (IMethodSymbol? Declared, ControlFlowGraph? Graph)[work.Count];
         Parallel.For(0, work.Count, index =>
             built[index] = BuildRootGraph(work[index].Function, work[index].Member));
         foreach (var (declared, root) in built)
+            RecordBuiltGraph(declared, root);
+    }
+
+    private void RecordBuiltGraph(IMethodSymbol? declared, ControlFlowGraph? root)
+    {
+        if (root is null)
+            return;
+        if (declared is not null)
+            graphs[declared] = root;
+        AddNestedGraphs(root);
+    }
+
+    private bool TryAnalyzeGlobalsInParallel()
+    {
+        if (moduleHasInlineArrays)
+            return false;
+        var globals = CollectParallelGlobalCandidates(out var pureGlobals, out var hasBlockingFeature);
+        if (hasBlockingFeature || globals.Count < 2 || !ShouldParallelizeGlobals(globals))
+            return false;
+
+        if (pureGlobals is not null)
         {
-            if (root is null)
+            foreach (ref readonly var pureGlobal in CollectionsMarshal.AsSpan(pureGlobals))
+                MarkEntered(pureGlobal);
+        }
+        var shared = new SharedAnalysisCaches(graphs, structuredBodies, pureScalarCalleeCache);
+        var workers = new CudaAddressAnalysis[globals.Count];
+        Parallel.For(0, globals.Count, index =>
+        {
+            var worker = new CudaAddressAnalysis(plan, diagnostics, shared);
+            worker.AnalyzeEntryFunction(globals[index]);
+            workers[index] = worker;
+        });
+        MergeParallelGlobalWorkers(globals, workers);
+        return true;
+    }
+
+    private List<CudaFunctionPlan> CollectParallelGlobalCandidates(
+        out List<IMethodSymbol>? pureGlobals,
+        out bool hasBlockingFeature)
+    {
+        pureGlobals = null;
+        hasBlockingFeature = false;
+        var globals = new List<CudaFunctionPlan>();
+        foreach (var function in plan.Functions)
+        {
+            if (function.IsExternal || function.HasAsmAttribute)
                 continue;
-            if (declared is not null)
-                graphs[declared] = root;
-            AddNestedGraphs(root);
+            if (function.Syntax.InitializedRecord is not null ||
+                function.Syntax.GetFeatures(function.Model).HasLocalArrayCreation)
+            {
+                hasBlockingFeature = true;
+                return globals;
+            }
+            if (function.Kind != CudaFunctionKind.Global || entered.Contains(function.Symbol))
+                continue;
+            if (IsPureScalarCallee(function))
+            {
+                pureGlobals ??= [];
+                pureGlobals.Add(function.Symbol);
+                continue;
+            }
+            globals.Add(function);
+        }
+        return globals;
+    }
+
+    private bool ShouldParallelizeGlobals(List<CudaFunctionPlan> globals)
+    {
+        var uniqueFunctions = new HashSet<CudaFunctionPlan>(ReferenceEqualityComparer.Instance);
+        var uniqueOps = 0;
+        var totalWorkerOps = 0;
+        var maxWorkerOps = 0;
+        var queue = new Queue<CudaFunctionPlan>();
+        var visited = new HashSet<CudaFunctionPlan>(ReferenceEqualityComparer.Instance);
+
+        foreach (ref readonly var global in CollectionsMarshal.AsSpan(globals))
+        {
+            var workerOps = MeasureReachableOps(global, uniqueFunctions, ref uniqueOps, visited, queue);
+            totalWorkerOps += workerOps;
+            if (workerOps > maxWorkerOps)
+                maxWorkerOps = workerOps;
+        }
+
+        return uniqueOps >= 256 &&
+            (long)maxWorkerOps * 5 <= (long)uniqueOps * 4 &&
+            totalWorkerOps <= uniqueOps * 2;
+    }
+
+    private int MeasureReachableOps(
+        CudaFunctionPlan root,
+        HashSet<CudaFunctionPlan> uniqueFunctions,
+        ref int uniqueOps,
+        HashSet<CudaFunctionPlan> visited,
+        Queue<CudaFunctionPlan> queue)
+    {
+        visited.Clear();
+        queue.Clear();
+        var workerOps = 0;
+        if (visited.Add(root))
+            queue.Enqueue(root);
+        while (queue.TryDequeue(out var current))
+        {
+            var ops = current.Syntax.GetBodyOperations(current.Model).Length;
+            workerOps += ops;
+            if (uniqueFunctions.Add(current))
+                uniqueOps += ops;
+            foreach (var site in current.Syntax.GetCallSites(current.Model))
+            {
+                var resolved = plan.ResolveMethod(site.TargetMethod, current);
+                if (!TryGetBodyResolved(resolved, out var callee) || IsPureScalarCallee(callee))
+                    continue;
+                if (visited.Add(callee))
+                    queue.Enqueue(callee);
+            }
+        }
+        return workerOps;
+    }
+
+    private void MergeParallelGlobalWorkers(List<CudaFunctionPlan> globals, CudaAddressAnalysis[] workers)
+    {
+        for (var index = 0; index < globals.Count; index++)
+        {
+            if (entered.Contains(globals[index].Symbol))
+                continue;
+            var worker = workers[index];
+            if (worker.orderedDiagnostics is { Count: > 0 } emitted)
+            {
+                foreach (ref readonly var item in CollectionsMarshal.AsSpan(emitted))
+                {
+                    if (!reported.Add(item.Diagnostic.Location))
+                        continue;
+                    if (item.IsUnfollowed)
+                        unfollowed.Add(item.Diagnostic);
+                    else
+                        diagnostics.Add(item.Diagnostic);
+                }
+            }
+            foreach (var symbol in worker.entered)
+                MarkEntered(symbol);
         }
     }
 
@@ -142,28 +403,39 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             }
             if (IsPureScalarCallee(function))
             {
-                entered.Add(function.Symbol);
+                MarkEntered(function.Symbol);
                 continue;
             }
-            state = new State();
-            var parameters = function.Symbol.Parameters;
-            var parameterCount = parameters.Length;
-            EntrySet[] arguments = parameterCount == 0 ? [] : new EntrySet[parameterCount];
-            for (var index = 0; index < parameterCount; index++)
-            {
-                var parameter = parameters[index];
-                arguments[index] = !moduleHasInlineArrays &&
-                    parameter.RefKind == RefKind.None &&
-                    IsNonAddressHoldingSpecialType(parameter.Type.SpecialType) &&
-                    !plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName)
-                    ? Nothing
-                    : Unknown;
-            }
-            var instance = function.Symbol.IsStatic && !function.IsConstructor && !function.IsClosureFunction
+            AnalyzeEntryFunction(function);
+        }
+    }
+
+    private void AnalyzeEntryFunction(CudaFunctionPlan function)
+    {
+        state = new State();
+        var parameters = function.Symbol.Parameters;
+        var parameterCount = parameters.Length;
+        EntrySet[] arguments = parameterCount == 0 ? [] : new EntrySet[parameterCount];
+        for (var index = 0; index < parameterCount; index++)
+        {
+            var parameter = parameters[index];
+            arguments[index] = !moduleHasInlineArrays &&
+                parameter.RefKind == RefKind.None &&
+                IsNonAddressHoldingSpecialType(parameter.Type.SpecialType) &&
+                !plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName)
                 ? Nothing
                 : Unknown;
-            Run(function, instance, arguments);
         }
+        var instance = function.Symbol.IsStatic && !function.IsConstructor && !function.IsClosureFunction
+            ? Nothing
+            : Unknown;
+        Run(function, instance, arguments);
+    }
+
+    private void MarkEntered(IMethodSymbol symbol)
+    {
+        if (enteredByRef.Add(symbol))
+            entered.Add(symbol);
     }
 
     private static bool AllEmpty(IReadOnlyList<EntrySet> values)
@@ -189,10 +461,10 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             ((!moduleHasInlineArrays && !CanHold(symbol.ReturnType)) ||
              (instance.IsEmpty && AllEmpty(arguments))))
         {
-            entered.Add(symbol);
+            MarkEntered(symbol);
             return Nothing;
         }
-        entered.Add(symbol);
+        MarkEntered(symbol);
         // A method sees only what it can reach from what it is given, so calls that agree there are followed once.
         // A local function or lambda also sees the variables that it captures, so it gets everything.
         var captures = symbol.MethodKind is MethodKind.LocalFunction or MethodKind.AnonymousFunction;
@@ -201,6 +473,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             instance.IsEmpty &&
             !state.HasElsewhere &&
             (frame is null ||
+             !ReferenceEquals(frame.Symbol.OriginalDefinition, symbol.OriginalDefinition) &&
              !SymbolEqualityComparer.Default.Equals(frame.Symbol.OriginalDefinition, symbol.OriginalDefinition)) &&
             AllGlobalOrMarkOnly(arguments))
         {
@@ -215,21 +488,22 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private EntrySet RunGlobalOnly(CudaFunctionPlan function, IReadOnlyList<EntrySet> arguments)
     {
-        var symbol = function.Symbol;
-        var parameters = symbol.OriginalDefinition.Parameters;
-        var calleeState = new State();
-        for (var index = 0; index < parameters.Length && index < arguments.Count; index++)
+        var info = GetFunctionParamInfo(function);
+        var key = BuildGlobalOnlyCallKey(info, arguments, out var nonEmptyCount);
+        if (calls.TryGetValue(key, out var cached))
         {
-            var parameter = parameters[index];
-            var readOnly = parameter.RefKind == RefKind.None &&
-                plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
-            var value = readOnly ? arguments[index].Add(ReadOnlyMark) : arguments[index];
-            if (!value.IsEmpty)
-                calleeState.SetInPlace(Variable(parameter), value);
+            ReplayCachedInlineArrayEffects(cached);
+            if (cached.ArrayPuts.Length > 0)
+                ReplayArrayPuts(cached.ArrayPuts, null);
+            state.JoinInPlace(cached.State);
+            return cached.Returned;
         }
+
+        var calleeState = new State(nonEmptyCount);
+        key.PopulateState(calleeState);
         var caller = state;
         state = calleeState;
-        var result = Follow(function);
+        var result = FollowMiss(function, info.OriginalMethodId, key);
         if (result.ArrayPuts.Length > 0)
             ReplayArrayPuts(result.ArrayPuts, null);
         caller.JoinInPlace(result.State);
@@ -237,23 +511,90 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return result.Returned;
     }
 
-    private static bool IsGlobalOrMarkOnly(EntrySet value)
+    private FunctionParamInfo GetFunctionParamInfo(CudaFunctionPlan function)
     {
-        if (value.IsEmpty ||
-            ReferenceEquals(value, Unknown) ||
-            ReferenceEquals(value, UnknownReadOnly) ||
-            ReferenceEquals(value, NullOnly) ||
-            ReferenceEquals(value, ReadOnlyOnly))
+        if (functionParamInfos.TryGetValue(function, out var info))
+            return info;
+        var symbol = function.Symbol;
+        var original = symbol.OriginalDefinition;
+        var parameters = original.Parameters;
+        var count = parameters.Length;
+        int[] varIds = count == 0 ? [] : new int[count];
+        bool[] readOnly = count == 0 ? [] : new bool[count];
+        var ascending = true;
+        var prevId = -1;
+        for (var index = 0; index < count; index++)
         {
-            return true;
+            var parameter = parameters[index];
+            var varId = Variable(parameter);
+            varIds[index] = varId;
+            if (varId <= prevId)
+                ascending = false;
+            prevId = varId;
+            readOnly[index] = parameter.RefKind == RefKind.None &&
+                plan.HasAttribute(parameter, CudaEmissionPlan.ReadOnlyAttributeName);
         }
-        foreach (var item in value)
-        {
-            if (item.To.Object >= FirstDynamicObject)
-                return false;
-        }
-        return true;
+        info = new FunctionParamInfo(
+            FunctionObject(symbol),
+            FunctionObject(original),
+            varIds,
+            readOnly,
+            ascending);
+        functionParamInfos.Add(function, info);
+        return info;
     }
+
+    private static CallStateKey BuildGlobalOnlyCallKey(
+        FunctionParamInfo info,
+        IReadOnlyList<EntrySet> arguments,
+        out int nonEmptyCount)
+    {
+        var varIds = info.ParameterVarIds;
+        var readOnly = info.ParameterReadOnly;
+        var limit = Math.Min(varIds.Length, arguments.Count);
+        var count = 0;
+        for (var index = 0; index < limit; index++)
+        {
+            if (readOnly[index] || !arguments[index].IsEmpty)
+                count++;
+        }
+        nonEmptyCount = count;
+        if (count == 0)
+            return new CallStateKey(info.FunctionId, [], []);
+        var objectIds = new int[count];
+        var values = new EntrySet[count];
+        var pos = 0;
+        for (var index = 0; index < limit; index++)
+        {
+            var value = readOnly[index] ? arguments[index].Add(ReadOnlyMark) : arguments[index];
+            if (value.IsEmpty)
+                continue;
+            objectIds[pos] = varIds[index];
+            values[pos] = value;
+            pos++;
+        }
+        if (!info.IdsStrictlyAscending)
+            SortKeyArrays(objectIds, values);
+        return new CallStateKey(info.FunctionId, objectIds, values);
+    }
+
+    private static void SortKeyArrays(int[] objectIds, EntrySet[] values)
+    {
+        if (objectIds.Length == 2)
+        {
+            if (objectIds[0] > objectIds[1])
+            {
+                (objectIds[0], objectIds[1]) = (objectIds[1], objectIds[0]);
+                (values[0], values[1]) = (values[1], values[0]);
+            }
+        }
+        else if (objectIds.Length > 2)
+        {
+            Array.Sort(objectIds, values);
+        }
+    }
+
+    private static bool IsGlobalOrMarkOnly(EntrySet value) => !value.HasDynamicObject;
 
     private static bool AllGlobalOrMarkOnly(IReadOnlyList<EntrySet> values)
     {
@@ -343,23 +684,32 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             return result;
         }
 
+        return FollowMiss(function, FunctionObject(symbol.OriginalDefinition), key);
+    }
+
+    private CallResult FollowMiss(CudaFunctionPlan function, int originalMethodId, CallStateKey key)
+    {
+        var symbol = function.Symbol;
         var since = replaced.Count;
         var writtenSince = writtenPlaces.Count;
         var memorySince = memoryWriteCount;
         var arrayPutsSince = arrayPuts.Count;
         var caller = frame;
+        var callerOriginalId = currentOriginalMethodId;
         frame = function;
+        currentOriginalMethodId = originalMethodId;
         running.Add(symbol);
         var exit = Body(function);
         running.Remove(symbol);
         frame = caller;
+        currentOriginalMethodId = callerOriginalId;
         var returned = exit.Get(ReturnedObject(symbol));
         exit.RemoveVariablesOf(this, symbol);
         FindPassedOut(symbol.OriginalDefinition, exit, returned);
         var puts = SliceDistinct(arrayPuts, arrayPutsSince);
         if (arrayPuts.Count > arrayPutsSince)
             arrayPuts.RemoveRange(arrayPutsSince, arrayPuts.Count - arrayPutsSince);
-        result = new CallResult(
+        var result = new CallResult(
             exit,
             returned,
             moduleHasInlineArrays ? SliceDistinct(replaced, since) : [],
@@ -541,12 +891,22 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
     }
 
+    private bool TryGetCachedPureScalar(IMethodSymbol symbol, out bool cached) =>
+        (sharedCaches is not null && sharedCaches.PureScalarCallees.TryGetValue(symbol, out cached)) ||
+        pureScalarCalleeCache.TryGetValue(symbol, out cached);
+
     private bool IsPureScalarCallee(CudaFunctionPlan function)
     {
         var symbol = function.Symbol;
-        if (pureScalarCalleeCache.TryGetValue(symbol, out var cached))
+        if (TryGetCachedPureScalar(symbol, out var cached))
             return cached;
-        var visiting = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        if (!HasPureScalarSignature(function))
+        {
+            pureScalarCalleeCache[symbol] = false;
+            return false;
+        }
+        var visiting = pureScalarVisiting ??= new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        visiting.Clear();
         var hitCycle = false;
         return CheckPureScalarCallee(function, visiting, ref hitCycle);
     }
@@ -557,7 +917,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         ref bool hitCycle)
     {
         var symbol = function.Symbol;
-        if (pureScalarCalleeCache.TryGetValue(symbol, out var cached))
+        if (TryGetCachedPureScalar(symbol, out var cached))
             return cached;
         if (!HasPureScalarSignature(function))
         {
@@ -622,19 +982,31 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         HashSet<IMethodSymbol> visiting,
         ref bool hitCycle)
     {
-        var pending = new Stack<IOperation>();
+        var pending = pureScalarStack ??= new Stack<IOperation>();
+        var stackBase = pending.Count;
         pending.Push(root);
-        while (pending.TryPop(out var operation))
+        while (pending.Count > stackBase)
         {
+            var operation = pending.Pop();
             if (operation.Type is not null &&
                 (CanHoldPointerOrArray(operation.Type) || HoldsInlineArray(operation.Type)))
             {
+                TrimStack(pending, stackBase);
                 return false;
             }
             if (!TryVisitPureScalarNode(operation, pending, function, visiting, ref hitCycle))
+            {
+                TrimStack(pending, stackBase);
                 return false;
+            }
         }
         return true;
+    }
+
+    private static void TrimStack(Stack<IOperation> stack, int targetCount)
+    {
+        while (stack.Count > targetCount)
+            _ = stack.Pop();
     }
 
     private bool TryVisitPureScalarNode(
@@ -1049,7 +1421,11 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     {
         var location = function.Syntax.Node.GetLocation();
         if (reported.Add(location))
-            unfollowed.Add(Diagnostic.Create(CudaDiagnostics.UnsupportedSyntax, location, function.Syntax.Node.Kind().ToString()));
+        {
+            EmitDiagnostic(
+                Diagnostic.Create(CudaDiagnostics.UnsupportedSyntax, location, function.Syntax.Node.Kind().ToString()),
+                true);
+        }
         return state;
     }
 
@@ -1212,6 +1588,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             return null;
         }
         var symbol = function.Symbol.OriginalDefinition;
+        if (sharedCaches is not null && sharedCaches.StructuredBodies.TryGetValue(symbol, out var shared))
+            return shared;
         if (structuredBodies.TryGetValue(symbol, out var cached))
             return cached;
         var features = function.Syntax.GetFeatures(function.Model);
@@ -1220,11 +1598,20 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             structuredBodies[symbol] = null;
             return null;
         }
-        var body = ResolveStructuredBody(function);
-        var returnsByRef = symbol.ReturnsByRef || symbol.ReturnsByRefReadonly;
-        var supported = body is not null ? AnalyzeStructuredBody(body, returnsByRef) : null;
+        var supported = ComputeStructuredBody(function, structuredStack);
         structuredBodies[symbol] = supported;
         return supported;
+    }
+
+    private StructuredBodyInfo? ComputeStructuredBody(
+        CudaFunctionPlan function,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack)
+    {
+        var body = ResolveStructuredBody(function);
+        if (body is null)
+            return null;
+        var symbol = function.Symbol.OriginalDefinition;
+        return AnalyzeStructuredBody(body, symbol.ReturnsByRef || symbol.ReturnsByRefReadonly, stack);
     }
 
     private IBlockOperation? ResolveStructuredBody(CudaFunctionPlan function)
@@ -1242,21 +1629,25 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         };
     }
 
-    private StructuredBodyInfo? AnalyzeStructuredBody(IBlockOperation body, bool returnsByRef)
+    private StructuredBodyInfo? AnalyzeStructuredBody(
+        IBlockOperation body,
+        bool returnsByRef,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack)
     {
         HashSet<ILocalSymbol>? escapedLocals = null;
-        structuredStack.Clear();
-        structuredStack.Push((body, 0, 0));
-        while (structuredStack.TryPop(out var item))
+        stack.Clear();
+        stack.Push((body, 0, 0));
+        while (stack.TryPop(out var item))
         {
             if (!TryProcessStructuredNode(
                 item.Operation,
                 item.LoopDepth,
                 item.SwitchDepth,
                 returnsByRef,
+                stack,
                 ref escapedLocals))
             {
-                structuredStack.Clear();
+                stack.Clear();
                 return null;
             }
         }
@@ -1268,6 +1659,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         int loopDepth,
         int switchDepth,
         bool returnsByRef,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         switch (operation.Kind)
@@ -1291,37 +1683,38 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 return ((IInstanceReferenceOperation)operation).ReferenceKind ==
                     InstanceReferenceKind.ContainingTypeInstance;
             case OperationKind.ExpressionStatement:
-                structuredStack.Push((((IExpressionStatementOperation)operation).Operation, loopDepth, switchDepth));
+                stack.Push((((IExpressionStatementOperation)operation).Operation, loopDepth, switchDepth));
                 return true;
             case OperationKind.Parenthesized:
-                structuredStack.Push((((IParenthesizedOperation)operation).Operand, loopDepth, switchDepth));
+                stack.Push((((IParenthesizedOperation)operation).Operand, loopDepth, switchDepth));
                 return true;
             case OperationKind.DeclarationExpression:
-                structuredStack.Push((((IDeclarationExpressionOperation)operation).Expression, loopDepth, switchDepth));
+                stack.Push((((IDeclarationExpressionOperation)operation).Expression, loopDepth, switchDepth));
                 return true;
             case OperationKind.AddressOf:
                 var addressOf = (IAddressOfOperation)operation;
                 MarkEscapedLocals(addressOf.Reference, ref escapedLocals);
-                structuredStack.Push((addressOf.Reference, loopDepth, switchDepth));
+                stack.Push((addressOf.Reference, loopDepth, switchDepth));
                 return true;
             case OperationKind.Argument:
-                return TryProcessStructuredArgument((IArgumentOperation)operation, loopDepth, switchDepth, ref escapedLocals);
+                return TryProcessStructuredArgument((IArgumentOperation)operation, loopDepth, switchDepth, stack, ref escapedLocals);
             default:
-                return TryProcessStructuredExpression(operation, loopDepth, switchDepth, returnsByRef, ref escapedLocals);
+                return TryProcessStructuredExpression(operation, loopDepth, switchDepth, returnsByRef, stack, ref escapedLocals);
         }
     }
 
-    private bool TryProcessStructuredArgument(
+    private static bool TryProcessStructuredArgument(
         IArgumentOperation argument,
         int loopDepth,
         int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         if (argument.ArgumentKind is not (ArgumentKind.Explicit or ArgumentKind.DefaultValue))
             return false;
         if (argument.Parameter is { RefKind: not RefKind.None })
             MarkEscapedLocals(argument.Value, ref escapedLocals);
-        structuredStack.Push((argument.Value, loopDepth, switchDepth));
+        stack.Push((argument.Value, loopDepth, switchDepth));
         return true;
     }
 
@@ -1330,6 +1723,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         int loopDepth,
         int switchDepth,
         bool returnsByRef,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         switch (operation.Kind)
@@ -1338,26 +1732,26 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 var binary = (IBinaryOperation)operation;
                 if (!IsSupportedStructuredBinary(binary))
                     return false;
-                structuredStack.Push((binary.RightOperand, loopDepth, switchDepth));
-                structuredStack.Push((binary.LeftOperand, loopDepth, switchDepth));
+                stack.Push((binary.RightOperand, loopDepth, switchDepth));
+                stack.Push((binary.LeftOperand, loopDepth, switchDepth));
                 return true;
             case OperationKind.Unary:
                 var unary = (IUnaryOperation)operation;
                 if (unary.IsLifted || IsNullableType(unary.Type))
                     return false;
-                structuredStack.Push((unary.Operand, loopDepth, switchDepth));
+                stack.Push((unary.Operand, loopDepth, switchDepth));
                 return true;
             case OperationKind.Conversion:
                 var conversion = (IConversionOperation)operation;
                 if (conversion.IsTryCast || IsNullableType(conversion.Type))
                     return false;
-                structuredStack.Push((conversion.Operand, loopDepth, switchDepth));
+                stack.Push((conversion.Operand, loopDepth, switchDepth));
                 return true;
             case OperationKind.SimpleAssignment:
                 return TryProcessStructuredAssignment(
-                    (ISimpleAssignmentOperation)operation, loopDepth, switchDepth, ref escapedLocals);
+                    (ISimpleAssignmentOperation)operation, loopDepth, switchDepth, stack, ref escapedLocals);
             case OperationKind.CompoundAssignment:
-                return TryProcessStructuredCompound((ICompoundAssignmentOperation)operation, loopDepth, switchDepth);
+                return TryProcessStructuredCompound((ICompoundAssignmentOperation)operation, loopDepth, switchDepth, stack);
             case OperationKind.Increment:
             case OperationKind.Decrement:
                 var increment = (IIncrementOrDecrementOperation)operation;
@@ -1366,32 +1760,34 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 {
                     return false;
                 }
-                structuredStack.Push((increment.Target, loopDepth, switchDepth));
+                stack.Push((increment.Target, loopDepth, switchDepth));
                 return true;
             default:
-                return TryProcessStructuredMemberOrDecl(operation, loopDepth, switchDepth, returnsByRef, ref escapedLocals);
+                return TryProcessStructuredMemberOrDecl(operation, loopDepth, switchDepth, returnsByRef, stack, ref escapedLocals);
         }
     }
 
     private bool TryProcessStructuredCompound(
         ICompoundAssignmentOperation compound,
         int loopDepth,
-        int switchDepth)
+        int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack)
     {
         if (compound.IsLifted || IsNullableType(compound.Type) ||
             WithSetter(UnwrapParentheses(compound.Target)) is not null)
         {
             return false;
         }
-        structuredStack.Push((compound.Value, loopDepth, switchDepth));
-        structuredStack.Push((compound.Target, loopDepth, switchDepth));
+        stack.Push((compound.Value, loopDepth, switchDepth));
+        stack.Push((compound.Target, loopDepth, switchDepth));
         return true;
     }
 
-    private bool TryProcessStructuredAssignment(
+    private static bool TryProcessStructuredAssignment(
         ISimpleAssignmentOperation assignment,
         int loopDepth,
         int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         if (assignment.IsRef ||
@@ -1400,8 +1796,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         {
             MarkEscapedLocals(assignment.Value, ref escapedLocals);
         }
-        structuredStack.Push((assignment.Value, loopDepth, switchDepth));
-        structuredStack.Push((assignment.Target, loopDepth, switchDepth));
+        stack.Push((assignment.Value, loopDepth, switchDepth));
+        stack.Push((assignment.Target, loopDepth, switchDepth));
         return true;
     }
 
@@ -1410,6 +1806,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         int loopDepth,
         int switchDepth,
         bool returnsByRef,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         switch (operation.Kind)
@@ -1420,40 +1817,40 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 {
                     if (IsElements(fieldRef.Field))
                         MarkEscapedLocals(fieldInstance, ref escapedLocals);
-                    structuredStack.Push((fieldInstance, loopDepth, switchDepth));
+                    stack.Push((fieldInstance, loopDepth, switchDepth));
                 }
                 return true;
             case OperationKind.PropertyReference:
                 return TryProcessStructuredProperty(
-                    (IPropertyReferenceOperation)operation, loopDepth, switchDepth, ref escapedLocals);
+                    (IPropertyReferenceOperation)operation, loopDepth, switchDepth, stack, ref escapedLocals);
             case OperationKind.Invocation:
                 return TryProcessStructuredInvocation(
-                    (IInvocationOperation)operation, loopDepth, switchDepth, ref escapedLocals);
+                    (IInvocationOperation)operation, loopDepth, switchDepth, stack, ref escapedLocals);
             case OperationKind.Block:
-                PushStructuredOperations(((IBlockOperation)operation).Operations, loopDepth, switchDepth);
+                PushStructuredOperations(stack, ((IBlockOperation)operation).Operations, loopDepth, switchDepth);
                 return true;
             case OperationKind.VariableDeclarationGroup:
-                PushStructuredOperations(((IVariableDeclarationGroupOperation)operation).Declarations, loopDepth, switchDepth);
+                PushStructuredOperations(stack, ((IVariableDeclarationGroupOperation)operation).Declarations, loopDepth, switchDepth);
                 return true;
             case OperationKind.VariableDeclaration:
-                return TryProcessStructuredDeclaration((IVariableDeclarationOperation)operation, loopDepth, switchDepth);
+                return TryProcessStructuredDeclaration((IVariableDeclarationOperation)operation, loopDepth, switchDepth, stack);
             case OperationKind.VariableDeclarator:
                 return TryProcessStructuredDeclarator(
-                    (IVariableDeclaratorOperation)operation, loopDepth, switchDepth, ref escapedLocals);
+                    (IVariableDeclaratorOperation)operation, loopDepth, switchDepth, stack, ref escapedLocals);
             case OperationKind.VariableInitializer:
                 if (((IVariableInitializerOperation)operation).Value is { } initVal)
-                    structuredStack.Push((initVal, loopDepth, switchDepth));
+                    stack.Push((initVal, loopDepth, switchDepth));
                 return true;
             case OperationKind.Return:
                 if (((IReturnOperation)operation).ReturnedValue is { } returnedValue)
                 {
                     if (returnsByRef)
                         MarkEscapedLocals(returnedValue, ref escapedLocals);
-                    structuredStack.Push((returnedValue, loopDepth, switchDepth));
+                    stack.Push((returnedValue, loopDepth, switchDepth));
                 }
                 return true;
             default:
-                return TryProcessStructuredControlFlow(operation, loopDepth, switchDepth, ref escapedLocals);
+                return TryProcessStructuredControlFlow(operation, loopDepth, switchDepth, stack, ref escapedLocals);
         }
     }
 
@@ -1461,6 +1858,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         IPropertyReferenceOperation property,
         int loopDepth,
         int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         if (property.Instance is { } propInstance)
@@ -1470,94 +1868,102 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             {
                 MarkEscapedLocals(propInstance, ref escapedLocals);
             }
-            structuredStack.Push((propInstance, loopDepth, switchDepth));
+            stack.Push((propInstance, loopDepth, switchDepth));
         }
-        PushStructuredOperations(property.Arguments, loopDepth, switchDepth);
+        PushStructuredOperations(stack, property.Arguments, loopDepth, switchDepth);
         return true;
     }
 
-    private bool TryProcessStructuredInvocation(
+    private static bool TryProcessStructuredInvocation(
         IInvocationOperation invocation,
         int loopDepth,
         int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         if (invocation.Instance is { } invInstance)
         {
             if (invInstance.Type is { IsValueType: true, IsRefLikeType: false })
                 MarkEscapedLocals(invInstance, ref escapedLocals);
-            structuredStack.Push((invInstance, loopDepth, switchDepth));
+            stack.Push((invInstance, loopDepth, switchDepth));
         }
-        PushStructuredOperations(invocation.Arguments, loopDepth, switchDepth);
+        PushStructuredOperations(stack, invocation.Arguments, loopDepth, switchDepth);
         return true;
     }
 
-    private bool TryProcessStructuredDeclaration(
+    private static bool TryProcessStructuredDeclaration(
         IVariableDeclarationOperation declaration,
         int loopDepth,
-        int switchDepth)
+        int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack)
     {
         if (declaration.Initializer is not null)
             return false;
-        PushStructuredOperations(declaration.Declarators, loopDepth, switchDepth);
-        PushStructuredOperations(declaration.IgnoredDimensions, loopDepth, switchDepth);
+        PushStructuredOperations(stack, declaration.Declarators, loopDepth, switchDepth);
+        PushStructuredOperations(stack, declaration.IgnoredDimensions, loopDepth, switchDepth);
         return true;
     }
 
-    private bool TryProcessStructuredDeclarator(
+    private static bool TryProcessStructuredDeclarator(
         IVariableDeclaratorOperation declarator,
         int loopDepth,
         int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         if (declarator.Initializer is { Value: { } initValue })
         {
             if (declarator.Symbol.RefKind != RefKind.None)
                 MarkEscapedLocals(initValue, ref escapedLocals);
-            structuredStack.Push((initValue, loopDepth, switchDepth));
+            stack.Push((initValue, loopDepth, switchDepth));
         }
-        PushStructuredOperations(declarator.IgnoredArguments, loopDepth, switchDepth);
+        PushStructuredOperations(stack, declarator.IgnoredArguments, loopDepth, switchDepth);
         return true;
     }
 
-    private bool TryProcessStructuredControlFlow(
+    private static bool TryProcessStructuredControlFlow(
         IOperation operation,
         int loopDepth,
         int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         switch (operation.Kind)
         {
             case OperationKind.Conditional:
                 return TryProcessStructuredConditional(
-                    (IConditionalOperation)operation, loopDepth, switchDepth, ref escapedLocals);
+                    (IConditionalOperation)operation, loopDepth, switchDepth, stack, ref escapedLocals);
             case OperationKind.Loop:
-                return TryProcessStructuredLoop(operation, loopDepth, switchDepth);
+                return TryProcessStructuredLoop(operation, loopDepth, switchDepth, stack);
             case OperationKind.Switch:
                 var switchOp = (ISwitchOperation)operation;
-                structuredStack.Push((switchOp.Value, loopDepth, switchDepth + 1));
-                PushStructuredOperations(switchOp.Cases, loopDepth, switchDepth + 1);
+                stack.Push((switchOp.Value, loopDepth, switchDepth + 1));
+                PushStructuredOperations(stack, switchOp.Cases, loopDepth, switchDepth + 1);
                 return true;
             case OperationKind.SwitchCase:
                 var switchCase = (ISwitchCaseOperation)operation;
-                PushStructuredOperations(switchCase.Clauses, loopDepth, switchDepth);
-                PushStructuredOperations(switchCase.Body, loopDepth, switchDepth);
+                PushStructuredOperations(stack, switchCase.Clauses, loopDepth, switchDepth);
+                PushStructuredOperations(stack, switchCase.Body, loopDepth, switchDepth);
                 return true;
             case OperationKind.CaseClause:
                 if (operation is IDefaultCaseClauseOperation)
                     return true;
                 if (operation is ISingleValueCaseClauseOperation singleCase)
                 {
-                    structuredStack.Push((singleCase.Value, loopDepth, switchDepth));
+                    stack.Push((singleCase.Value, loopDepth, switchDepth));
                     return true;
                 }
                 return false;
             default:
-                return TryProcessStructuredAggregate(operation, loopDepth, switchDepth);
+                return TryProcessStructuredAggregate(operation, loopDepth, switchDepth, stack);
         }
     }
 
-    private bool TryProcessStructuredAggregate(IOperation operation, int loopDepth, int switchDepth)
+    private static bool TryProcessStructuredAggregate(
+        IOperation operation,
+        int loopDepth,
+        int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack)
     {
         switch (operation.Kind)
         {
@@ -1565,50 +1971,51 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 var element = (IArrayElementReferenceOperation)operation;
                 if (element.Indices is [IRangeOperation])
                     return false;
-                structuredStack.Push((element.ArrayReference, loopDepth, switchDepth));
-                PushStructuredOperations(element.Indices, loopDepth, switchDepth);
+                stack.Push((element.ArrayReference, loopDepth, switchDepth));
+                PushStructuredOperations(stack, element.Indices, loopDepth, switchDepth);
                 return true;
             case OperationKind.ImplicitIndexerReference:
                 var indexer = (IImplicitIndexerReferenceOperation)operation;
                 if (indexer.Argument is IRangeOperation)
                     return false;
-                structuredStack.Push((indexer.Instance, loopDepth, switchDepth));
-                structuredStack.Push((indexer.Argument, loopDepth, switchDepth));
+                stack.Push((indexer.Instance, loopDepth, switchDepth));
+                stack.Push((indexer.Argument, loopDepth, switchDepth));
                 return true;
             case OperationKind.Tuple:
-                PushStructuredOperations(((ITupleOperation)operation).Elements, loopDepth, switchDepth);
+                PushStructuredOperations(stack, ((ITupleOperation)operation).Elements, loopDepth, switchDepth);
                 return true;
             case OperationKind.TupleBinary:
                 var tupleBinary = (ITupleBinaryOperation)operation;
-                structuredStack.Push((tupleBinary.RightOperand, loopDepth, switchDepth));
-                structuredStack.Push((tupleBinary.LeftOperand, loopDepth, switchDepth));
+                stack.Push((tupleBinary.RightOperand, loopDepth, switchDepth));
+                stack.Push((tupleBinary.LeftOperand, loopDepth, switchDepth));
                 return true;
             case OperationKind.ObjectCreation:
                 var creation = (IObjectCreationOperation)operation;
                 if (creation.Initializer is not null)
                     return false;
-                PushStructuredOperations(creation.Arguments, loopDepth, switchDepth);
+                PushStructuredOperations(stack, creation.Arguments, loopDepth, switchDepth);
                 return true;
             case OperationKind.ArrayInitializer:
                 if (loopDepth != 0)
                     return false;
-                PushStructuredOperations(((IArrayInitializerOperation)operation).ElementValues, loopDepth, switchDepth);
+                PushStructuredOperations(stack, ((IArrayInitializerOperation)operation).ElementValues, loopDepth, switchDepth);
                 return true;
             case OperationKind.None:
                 if (!IsDereference(operation, out _) && (loopDepth != 0 || !IsStackAllocation(operation)))
                     return false;
                 foreach (var child in operation.ChildOperations)
-                    structuredStack.Push((child, loopDepth, switchDepth));
+                    stack.Push((child, loopDepth, switchDepth));
                 return true;
             default:
                 return false;
         }
     }
 
-    private bool TryProcessStructuredConditional(
+    private static bool TryProcessStructuredConditional(
         IConditionalOperation conditional,
         int loopDepth,
         int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ref HashSet<ILocalSymbol>? escapedLocals)
     {
         if (conditional.Type is not null && conditional.WhenFalse is null)
@@ -1619,23 +2026,27 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             if (conditional.WhenFalse is { } refFalse)
                 MarkEscapedLocals(refFalse, ref escapedLocals);
         }
-        structuredStack.Push((conditional.Condition, loopDepth, switchDepth));
-        structuredStack.Push((conditional.WhenTrue, loopDepth, switchDepth));
+        stack.Push((conditional.Condition, loopDepth, switchDepth));
+        stack.Push((conditional.WhenTrue, loopDepth, switchDepth));
         if (conditional.WhenFalse is { } whenFalse)
-            structuredStack.Push((whenFalse, loopDepth, switchDepth));
+            stack.Push((whenFalse, loopDepth, switchDepth));
         return true;
     }
 
-    private bool TryProcessStructuredLoop(IOperation operation, int loopDepth, int switchDepth)
+    private static bool TryProcessStructuredLoop(
+        IOperation operation,
+        int loopDepth,
+        int switchDepth,
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack)
     {
         var nextLoop = loopDepth + 1;
         if (operation is IForLoopOperation forLoop)
         {
-            PushStructuredOperations(forLoop.Before, nextLoop, switchDepth);
+            PushStructuredOperations(stack, forLoop.Before, nextLoop, switchDepth);
             if (forLoop.Condition is { } cond)
-                structuredStack.Push((cond, nextLoop, switchDepth));
-            structuredStack.Push((forLoop.Body, nextLoop, switchDepth));
-            PushStructuredOperations(forLoop.AtLoopBottom, nextLoop, switchDepth);
+                stack.Push((cond, nextLoop, switchDepth));
+            stack.Push((forLoop.Body, nextLoop, switchDepth));
+            PushStructuredOperations(stack, forLoop.AtLoopBottom, nextLoop, switchDepth);
             return true;
         }
         if (operation is IWhileLoopOperation whileLoop &&
@@ -1643,14 +2054,15 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             whileLoop.IgnoredCondition is null)
         {
             if (whileLoop.Condition is { } cond)
-                structuredStack.Push((cond, nextLoop, switchDepth));
-            structuredStack.Push((whileLoop.Body, nextLoop, switchDepth));
+                stack.Push((cond, nextLoop, switchDepth));
+            stack.Push((whileLoop.Body, nextLoop, switchDepth));
             return true;
         }
         return false;
     }
 
-    private void PushStructuredOperations<TOperation>(
+    private static void PushStructuredOperations<TOperation>(
+        Stack<(IOperation Operation, int LoopDepth, int SwitchDepth)> stack,
         ImmutableArray<TOperation> operations,
         int loopDepth,
         int switchDepth)
@@ -1659,7 +2071,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         if (operations.IsDefaultOrEmpty)
             return;
         foreach (var operation in operations)
-            structuredStack.Push((operation, loopDepth, switchDepth));
+            stack.Push((operation, loopDepth, switchDepth));
     }
 
     private static void MarkEscapedLocals(IOperation? operation, ref HashSet<ILocalSymbol>? escapedLocals)
@@ -1796,11 +2208,18 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     {
         if (target is null || target.IsEmpty || locals.IsDefaultOrEmpty)
             return;
+        var skipPlainScalars = !moduleHasInlineArrays && arrays.Count == 0;
         foreach (var local in locals)
         {
+            if (skipPlainScalars &&
+                local.RefKind == RefKind.None &&
+                IsNonAddressHoldingSpecialType(local.Type.SpecialType))
+            {
+                continue;
+            }
             if (currentEscapedLocals is not null && currentEscapedLocals.Contains(local))
                 continue;
-            if (variableObjects.TryGetValue(local, out var localId))
+            if (TryGetVariableObject(local, out var localId))
                 target.SetInPlace(localId, Nothing);
         }
     }
@@ -1842,8 +2261,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         exitState ??= new State();
         if (source.IsEmpty)
             return;
-        var originalMethodId = FunctionObject(frame.Symbol.OriginalDefinition);
-        exitState.JoinNonLocalVariables(source, keys, originalMethodId);
+        exitState.JoinNonLocalVariables(source, keys, currentOriginalMethodId);
     }
 
     private void ExecuteBranch(IBranchOperation branch, ref StructuredFlow flow)
@@ -2180,6 +2598,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     private ControlFlowGraph? GetGraph(CudaFunctionPlan function)
     {
         var symbol = function.Symbol.OriginalDefinition;
+        if (sharedCaches is not null && sharedCaches.Graphs.TryGetValue(symbol, out var shared))
+            return shared;
         if (graphs.TryGetValue(symbol, out var graph))
             return graph;
         if (FindEnclosingMember(function.Syntax.Node) is not { } member)
@@ -2313,17 +2733,33 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return index;
     }
 
+    private bool TryGetVariableObject(ISymbol symbol, out int existing)
+    {
+        if (variableObjectsByRef.TryGetValue(symbol, out existing))
+            return true;
+        if (variableObjects.TryGetValue(symbol, out existing))
+        {
+            variableObjectsByRef.Add(symbol, existing);
+            return true;
+        }
+        return false;
+    }
+
     private int Variable(ISymbol symbol)
     {
-        if (variableObjects.TryGetValue(symbol, out var existing))
+        if (variableObjectsByRef.TryGetValue(symbol, out var existing))
             return existing;
-        var ownerId = symbol.ContainingSymbol is IMethodSymbol owner
-            ? FunctionObject(owner.OriginalDefinition)
-            : -1;
-        var index = keys.Count;
-        keys.Add(new ObjectKey(symbol, ObjectKind.Variable, ownerId));
-        variableObjects.Add(symbol, index);
-        return index;
+        if (!variableObjects.TryGetValue(symbol, out existing))
+        {
+            var ownerId = symbol.ContainingSymbol is IMethodSymbol owner
+                ? FunctionObject(owner.OriginalDefinition)
+                : -1;
+            existing = keys.Count;
+            keys.Add(new ObjectKey(symbol, ObjectKind.Variable, ownerId));
+            variableObjects.Add(symbol, existing);
+        }
+        variableObjectsByRef.Add(symbol, existing);
+        return existing;
     }
 
     private int InstanceObject(ISymbol symbol)
@@ -2350,12 +2786,15 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private int FunctionObject(IMethodSymbol symbol)
     {
+        if (functionObjectsByRef.TryGetValue(symbol, out var existing))
+            return existing;
         ref var slot = ref CollectionsMarshal.GetValueRefOrAddDefault(functionObjects, symbol, out var exists);
         if (!exists)
         {
             slot = keys.Count;
             keys.Add(new ObjectKey(symbol, ObjectKind.Function, -1));
         }
+        functionObjectsByRef.Add(symbol, slot);
         return slot;
     }
 
@@ -2513,19 +2952,11 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     // Every object that a value can point to, wherever in the value the address is.
     private static EntrySet Spread(EntrySet value)
     {
-        if (value.IsEmpty ||
-            ReferenceEquals(value, Unknown) ||
-            ReferenceEquals(value, UnknownReadOnly) ||
-            ReferenceEquals(value, NullOnly) ||
-            ReferenceEquals(value, ReadOnlyOnly))
-        {
+        if (value.IsEmpty || !value.HasNonPlain)
             return value;
-        }
         if (value.Count == 1)
         {
             var single = value[0];
-            if (single.At.Length == 0 && single.To.Path.Length == 0 && !single.To.Exact)
-                return value;
             return EntrySet.Singleton(new Entry(string.Empty, single.To with { Path = string.Empty, Exact = false }));
         }
         var items = new List<Entry>(value.Count);
@@ -2542,33 +2973,19 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     {
         if (address.IsEmpty)
             return Nothing;
-        if (ReferenceEquals(address, Unknown))
+        if (!address.HasDynamicObject && !address.HasUnknownArray)
         {
-            var held = state.GetElsewhere();
-            return held.IsEmpty ? Unknown : held.Add(OutsideEntry);
-        }
-        if (ReferenceEquals(address, UnknownReadOnly) ||
-            address.Count == 2 && address[0] == OutsideEntry && address[1] == ReadOnlyMark)
-        {
-            var held = state.GetElsewhere();
-            return held.IsEmpty ? UnknownReadOnly : held.Add(OutsideEntry).Add(ReadOnlyMark);
-        }
-        if (address.Count == 1)
-        {
-            var target = address[0].To;
-            if (target.Object == Elsewhere)
+            if (address.HasElsewhere)
             {
                 var held = state.GetElsewhere();
+                if (address.HasReadOnlyObject)
+                    return held.IsEmpty ? UnknownReadOnly : held.Add(OutsideEntry).Add(ReadOnlyMark);
                 return held.IsEmpty ? Unknown : held.Add(OutsideEntry);
             }
-            if (target.Object == ReadOnlyMemory)
-            {
-                var held = state.Get(ReadOnlyMemory);
-                return held.IsEmpty ? ReadOnlyOnly : held.Add(ReadOnlyMark);
-            }
-            if (target.Path.Length == 0)
-                return state.Get(target.Object);
+            return address.HasReadOnlyObject ? ReadOnlyOnly : Nothing;
         }
+        if (address.Count == 1 && address[0].To.Path.Length == 0)
+            return state.Get(address[0].To.Object);
         return LoadGeneral(address);
     }
 
@@ -2598,9 +3015,10 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     {
         if (address.IsEmpty)
             return;
-        if (ReferenceEquals(address, Unknown))
+        if (!address.HasDynamicObject && !address.HasUnknownArray)
         {
-            StoreElsewhere(value);
+            if (address.HasElsewhere)
+                StoreElsewhere(value);
             return;
         }
         var invalidate = moduleHasInlineArrays && ShouldInvalidateMarks(address, type);
@@ -2638,14 +3056,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private void StoreElsewhere(EntrySet value)
     {
-        if (value.IsEmpty ||
-            ReferenceEquals(value, Unknown) ||
-            ReferenceEquals(value, UnknownReadOnly) ||
-            ReferenceEquals(value, NullOnly) ||
-            ReferenceEquals(value, ReadOnlyOnly))
-        {
+        if (value.IsEmpty || (!value.HasDynamicObject && !value.HasUnknownArray))
             return;
-        }
         var held = state.GetElsewhere();
         var updated = UnionWithoutGlobalMarks(held, value);
         if (!ReferenceEquals(updated, held))
@@ -2849,14 +3261,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private EntrySet Member(EntrySet address, ISymbol member)
     {
-        if (address.IsEmpty ||
-            ReferenceEquals(address, Unknown) ||
-            ReferenceEquals(address, UnknownReadOnly) ||
-            ReferenceEquals(address, NullOnly) ||
-            ReferenceEquals(address, ReadOnlyOnly))
-        {
+        if (address.IsEmpty || (!address.HasDynamicObject && !address.HasUnknownArray && !address.HasNonEmptyAt))
             return address;
-        }
         // Members of an explicit layout share bytes.
         var shared = HasExplicitLayout(member.ContainingType);
         var name = (member as IFieldSymbol)?.CorrespondingTupleField?.Name ?? member.Name;
@@ -3255,7 +3661,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         if (operation.Type is not { } type)
             return value;
         if (IsNonAddressHoldingSpecialType(type.SpecialType))
-            return value.IsEmpty || ReferenceEquals(value, Unknown) ? value : value.RemoveReadOnlyMark();
+            return value.IsEmpty || !value.ContainsReadOnlyMark() ? value : value.RemoveReadOnlyMark();
+        if (type is IPointerTypeSymbol)
+            return value;
         if (IsSpanType(type, out var readOnly))
         {
             if (readOnly)
@@ -3298,9 +3706,19 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         {
             var left = Evaluate(binary.LeftOperand);
             var right = Evaluate(binary.RightOperand);
-            return left.IsEmpty && right.IsEmpty
-                ? Nothing
-                : FinalizeValue(binary, CombinePreEvaluated(binary, left, right));
+            if (left.IsEmpty && right.IsEmpty)
+                return Nothing;
+            if (binary.Type is { } binType && IsNonAddressHoldingSpecialType(binType.SpecialType))
+            {
+                if (IsOrdering(binary.OperatorKind) &&
+                    binary.LeftOperand.Type is IPointerTypeSymbol &&
+                    binary.RightOperand.Type is IPointerTypeSymbol)
+                {
+                    CheckPointerOrdering(left, right, binary.Syntax);
+                }
+                return Nothing;
+            }
+            return FinalizeValue(binary, CombinePreEvaluated(binary, left, right));
         }
         return FinalizeValue(binary, Combine(binary));
     }
@@ -3312,11 +3730,14 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             conversion.Type is not IPointerTypeSymbol &&
             !CudaEmissionPlan.IsTupleType(conversion.Operand.Type))
         {
+            if (conversion.Type is { } convType && IsNonAddressHoldingSpecialType(convType.SpecialType))
+            {
+                Evaluate(conversion.Operand);
+                return Nothing;
+            }
             var value = Evaluate(conversion.Operand);
             if (value.IsEmpty)
                 return IsSpanType(conversion.Type, out var readOnly) && readOnly ? ReadOnlyOnly : Nothing;
-            if (conversion.Type is { } convType && IsNonAddressHoldingSpecialType(convType.SpecialType))
-                return Nothing;
             return FinalizeValue(conversion, ConvertPreEvaluated(conversion, value));
         }
         return FinalizeValue(conversion, Convert(conversion));
@@ -3786,14 +4207,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private EntrySet MarkDistance(EntrySet value)
     {
-        if (value.IsEmpty ||
-            ReferenceEquals(value, Unknown) ||
-            ReferenceEquals(value, UnknownReadOnly) ||
-            ReferenceEquals(value, NullOnly) ||
-            ReferenceEquals(value, ReadOnlyOnly))
-        {
+        if (value.IsEmpty || !value.HasDynamicObject)
             return value;
-        }
         if (value.Count == 1)
         {
             var single = value[0];
@@ -3825,14 +4240,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private EntrySet Outward(EntrySet value)
     {
-        if (value.IsEmpty ||
-            ReferenceEquals(value, Unknown) ||
-            ReferenceEquals(value, UnknownReadOnly) ||
-            ReferenceEquals(value, NullOnly) ||
-            ReferenceEquals(value, ReadOnlyOnly))
-        {
+        if (value.IsEmpty || !value.HasDynamicObject)
             return value;
-        }
         if (value.Count == 1)
         {
             var single = value[0];
@@ -4053,58 +4462,83 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             ? lambda.Symbol
             : invocation.TargetMethod;
         instance = method.MethodKind == MethodKind.AnonymousFunction ? null : invocation.Instance;
-        var resolved = plan.ResolveMethod(method, frame);
-        var call = plan.GetCallPlan(resolved);
-        var kind = call?.Kind;
+        var info = ResolveCallInfo(method);
 
         if (!moduleHasInlineArrays &&
             instance is null &&
             !method.ReturnsByRef &&
             !method.ReturnsByRefReadonly &&
-            TryInvokePureScalarFast(invocation, resolved, call, out var fastResult))
+            TryInvokePureScalarFast(invocation, info, out var fastResult))
         {
             return fastResult;
         }
         if (!moduleHasInlineArrays &&
-            kind is null or CudaCallKind.PlannedFunction &&
-            TryGetBodyResolved(resolved, out var plannedTarget))
+            info.Call?.Kind is null or CudaCallKind.PlannedFunction &&
+            info.BodyTarget is { } plannedTarget)
         {
             return InvokePlannedBodyDirect(invocation, instance, plannedTarget);
         }
 
-        return InvokeGeneral(invocation, instance, method, resolved, call, kind);
+        return InvokeGeneral(invocation, instance, method, info);
+    }
+
+    private ResolvedCallInfo ResolveCallInfo(IMethodSymbol method)
+    {
+        if (!method.IsGenericMethod)
+        {
+            if (resolvedCallsByRef.TryGetValue(method, out var byRef))
+                return byRef;
+            var resolvedNonGeneric = plan.ResolveMethod(method, frame);
+            var infoNonGeneric = GetOrBuildResolvedCallInfo(resolvedNonGeneric);
+            resolvedCallsByRef.Add(method, infoNonGeneric);
+            return infoNonGeneric;
+        }
+        var resolved = plan.ResolveMethod(method, frame);
+        return GetOrBuildResolvedCallInfo(resolved);
+    }
+
+    private ResolvedCallInfo GetOrBuildResolvedCallInfo(IMethodSymbol resolved)
+    {
+        if (resolvedCallsBySymbol.TryGetValue(resolved, out var cached))
+            return cached;
+        var call = plan.GetCallPlan(resolved);
+        var hasBody = TryGetBodyResolved(resolved, out var bodyTarget);
+        var pureBodyNonHolding = hasBody &&
+            IsPureScalarCallee(bodyTarget) &&
+            !CanHold(bodyTarget.Symbol.ReturnType);
+        var pureExternalKind = !hasBody &&
+            call is null or
+            {
+                Kind: CudaCallKind.Direct or CudaCallKind.CompareTo or CudaCallKind.SizeOf or
+                    CudaCallKind.Unroll or CudaCallKind.AnyOrder or CudaCallKind.FunctionsFloatFtz or
+                    CudaCallKind.FunctionsCall
+            };
+        var info = new ResolvedCallInfo(resolved, call, hasBody ? bodyTarget : null, pureBodyNonHolding, pureExternalKind);
+        resolvedCallsBySymbol.Add(resolved, info);
+        return info;
     }
 
     private bool TryInvokePureScalarFast(
         IInvocationOperation invocation,
-        IMethodSymbol resolved,
-        CudaCallPlan? call,
+        in ResolvedCallInfo info,
         out EntrySet result)
     {
-        if (TryGetBodyResolved(resolved, out var bodyTarget))
+        if (info.BodyTarget is { } bodyTarget)
         {
-            if (IsPureScalarCallee(bodyTarget) && !CanHold(bodyTarget.Symbol.ReturnType))
+            if (info.IsPureScalarBodyNonHolding)
             {
                 foreach (var argument in invocation.Arguments)
                     Evaluate(argument.Value);
-                entered.Add(bodyTarget.Symbol);
+                MarkEntered(bodyTarget.Symbol);
                 result = Nothing;
                 return true;
             }
             result = Nothing;
             return false;
         }
-        if (call is not (null or
-            {
-                Kind: CudaCallKind.Direct or CudaCallKind.CompareTo or CudaCallKind.SizeOf or
-                    CudaCallKind.Unroll or CudaCallKind.AnyOrder or CudaCallKind.FunctionsFloatFtz or
-                    CudaCallKind.FunctionsCall
-            }))
-        {
-            result = Nothing;
-            return false;
-        }
-        if (invocation.Type is not { } returnType || !IsNonAddressHoldingSpecialType(returnType.SpecialType))
+        if (!info.IsPureScalarExternalKind ||
+            invocation.Type is not { } returnType ||
+            !IsNonAddressHoldingSpecialType(returnType.SpecialType))
         {
             result = Nothing;
             return false;
@@ -4148,9 +4582,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         IInvocationOperation invocation,
         IOperation? instance,
         IMethodSymbol method,
-        IMethodSymbol resolved,
-        CudaCallPlan? call,
-        CudaCallKind? kind)
+        in ResolvedCallInfo info)
     {
         var operandCount = invocation.Arguments.Length + (instance is null ? 0 : 1);
         var operands = operandCount == 0 ? EmptyOperands : new List<Operand>(operandCount);
@@ -4168,12 +4600,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         }
         ApplyCurrentMarks(operands, after);
 
-        if (call is not null && CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
-            return AnalyzeFunctionsCall(invocation, resolved, call, operands);
-        if (TryAnalyzeLanguageCall(invocation, kind, operands, out var languageResult))
+        if (info.Call is { } call && CudaFunctionsMetadata.IsFunctionsCallKind(call.Kind))
+            return AnalyzeFunctionsCall(invocation, info.Resolved, call, operands);
+        if (TryAnalyzeLanguageCall(invocation, info.Call?.Kind, operands, out var languageResult))
             return languageResult;
-        CheckIntrinsicWrite(invocation, kind, operands);
-        if (TryGetBodyResolved(resolved, out var target))
+        CheckIntrinsicWrite(invocation, info.Call?.Kind, operands);
+        if (info.BodyTarget is { } target)
         {
             EntrySet[] arguments = invocation.Arguments.Length == 0 ? [] : new EntrySet[invocation.Arguments.Length];
             for (var index = 0; index < arguments.Length; index++)
@@ -4380,6 +4812,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private bool ContainsOwn(EntrySet value)
     {
+        if (!value.HasDynamicObject)
+            return false;
         foreach (var item in value)
         {
             if (IsOwn(item.To.Object))
@@ -4597,18 +5031,28 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
     private void CheckWrite(EntrySet address, SyntaxNode syntax)
     {
-        if (address.IsEmpty || ReferenceEquals(address, Unknown) || !address.ContainsReadOnlyMark())
+        if (address.IsEmpty || !address.ContainsReadOnlyMark())
             return;
         var location = syntax.GetLocation();
         if (reported.Add(location))
-            diagnostics.Add(Diagnostic.Create(CudaDiagnostics.ViewEscape, location, syntax.ToString()));
+            EmitDiagnostic(Diagnostic.Create(CudaDiagnostics.ViewEscape, location, syntax.ToString()), false);
     }
 
     private void Report(SyntaxNode syntax)
     {
         var location = syntax.GetLocation();
         if (reported.Add(location))
-            diagnostics.Add(Diagnostic.Create(CudaDiagnostics.UnsupportedSyntax, location, syntax.Kind().ToString()));
+            EmitDiagnostic(Diagnostic.Create(CudaDiagnostics.UnsupportedSyntax, location, syntax.Kind().ToString()), false);
+    }
+
+    private void EmitDiagnostic(Diagnostic diagnostic, bool isUnfollowed)
+    {
+        if (orderedDiagnostics is not null)
+            orderedDiagnostics.Add((diagnostic, isUnfollowed));
+        else if (isUnfollowed)
+            unfollowed.Add(diagnostic);
+        else
+            diagnostics.Add(diagnostic);
     }
 
     private static int CompareEntries(in Entry left, in Entry right)
@@ -4662,6 +5106,43 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         public HashSet<ILocalSymbol>? EscapedLocals { get; } = escapedLocals;
     }
 
+    private sealed class SharedAnalysisCaches(
+        Dictionary<IMethodSymbol, ControlFlowGraph> graphs,
+        Dictionary<IMethodSymbol, StructuredBodyInfo?> structuredBodies,
+        Dictionary<IMethodSymbol, bool> pureScalarCallees)
+    {
+        public Dictionary<IMethodSymbol, ControlFlowGraph> Graphs { get; } = graphs;
+
+        public Dictionary<IMethodSymbol, StructuredBodyInfo?> StructuredBodies { get; } = structuredBodies;
+
+        public Dictionary<IMethodSymbol, bool> PureScalarCallees { get; } = pureScalarCallees;
+    }
+
+    private sealed class FunctionParamInfo(
+        int functionId,
+        int originalMethodId,
+        int[] parameterVarIds,
+        bool[] parameterReadOnly,
+        bool idsStrictlyAscending)
+    {
+        public int FunctionId { get; } = functionId;
+
+        public int OriginalMethodId { get; } = originalMethodId;
+
+        public int[] ParameterVarIds { get; } = parameterVarIds;
+
+        public bool[] ParameterReadOnly { get; } = parameterReadOnly;
+
+        public bool IdsStrictlyAscending { get; } = idsStrictlyAscending;
+    }
+
+    private readonly record struct ResolvedCallInfo(
+        IMethodSymbol Resolved,
+        CudaCallPlan? Call,
+        CudaFunctionPlan? BodyTarget,
+        bool IsPureScalarBodyNonHolding,
+        bool IsPureScalarExternalKind);
+
     /// <summary>An address: an object, the member path in it, and whether it is exactly that member.</summary>
     private readonly record struct Target(int Object, string Path, bool Exact)
     {
@@ -4695,10 +5176,19 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     /// <summary>A compact, canonically sorted immutable set of <see cref="Entry"/> values.</summary>
     private sealed class EntrySet : IEquatable<EntrySet>
     {
+        private const byte FlagHasReadOnlyMark = 1 << 0;
+        private const byte FlagHasReadOnlyObject = 1 << 1;
+        private const byte FlagHasElsewhere = 1 << 2;
+        private const byte FlagHasDynamicObject = 1 << 3;
+        private const byte FlagHasUnknownArray = 1 << 4;
+        private const byte FlagHasNonPlain = 1 << 5;
+        private const byte FlagHasNonEmptyAt = 1 << 6;
+
         public static EntrySet Empty { get; } = new([]);
 
         private readonly Entry[] entries;
         private readonly int hashCode;
+        private readonly byte flags;
 
         private EntrySet(Entry[] entries)
         {
@@ -4706,17 +5196,67 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             if (entries.Length == 0)
             {
                 hashCode = 0;
+                flags = 0;
                 return;
             }
             var hash = new HashCode();
+            byte computedFlags = 0;
             foreach (var entry in entries)
+            {
                 hash.Add(entry);
+                computedFlags |= ComputeEntryFlags(entry);
+            }
             hashCode = hash.ToHashCode();
+            flags = computedFlags;
+        }
+
+        private static byte ComputeEntryFlags(in Entry entry)
+        {
+            byte computed = 0;
+            var obj = entry.To.Object;
+            if (obj == ReadOnlyMemory)
+            {
+                computed |= FlagHasReadOnlyObject;
+                if (entry.At.Length == 0 && entry.To.Path.Length == 0 &&
+                    !entry.To.Exact && !entry.To.Moved && !entry.To.Distance)
+                {
+                    computed |= FlagHasReadOnlyMark;
+                }
+            }
+            else if (obj == Elsewhere)
+            {
+                computed |= FlagHasElsewhere;
+            }
+            else if (obj == UnknownArray)
+            {
+                computed |= FlagHasUnknownArray;
+            }
+            else if (obj >= FirstDynamicObject)
+            {
+                computed |= FlagHasDynamicObject;
+            }
+            if (entry.At.Length != 0)
+                computed |= FlagHasNonEmptyAt | FlagHasNonPlain;
+            else if (entry.To.Path.Length != 0 || entry.To.Exact)
+                computed |= FlagHasNonPlain;
+            return computed;
         }
 
         public int Count => entries.Length;
 
         public bool IsEmpty => entries.Length == 0;
+
+        public bool HasReadOnlyObject => (flags & FlagHasReadOnlyObject) != 0;
+
+        public bool HasElsewhere => (flags & FlagHasElsewhere) != 0;
+
+        public bool HasDynamicObject => (flags & FlagHasDynamicObject) != 0;
+
+        public bool HasUnknownArray => (flags & FlagHasUnknownArray) != 0;
+
+        public bool HasNonPlain => (flags & FlagHasNonPlain) != 0;
+
+        public bool HasNonEmptyAt => (flags & FlagHasNonEmptyAt) != 0;
 
         public Entry this[int index] => entries[index];
 
@@ -4725,6 +5265,8 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         public static EntrySet Singleton(Entry entry) => new([entry]);
 
         public static EntrySet FromSortedPair(Entry first, Entry second) => new([first, second]);
+
+        public static EntrySet FromSortedTriple(Entry first, Entry second, Entry third) => new([first, second, third]);
 
         private static EntrySet SingletonOrCached(Entry entry)
         {
@@ -4736,6 +5278,23 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 return NullOnly;
             return new([entry]);
         }
+
+        private static EntrySet PairOrCached(Entry first, Entry second)
+        {
+            if (first == OutsideEntry)
+            {
+                if (second == ReadOnlyMark)
+                    return UnknownReadOnly;
+                if (second == NullMark)
+                    return UnknownNull;
+            }
+            return new([first, second]);
+        }
+
+        private static EntrySet TripleOrCached(Entry first, Entry second, Entry third) =>
+            first == OutsideEntry && second == ReadOnlyMark && third == NullMark
+                ? UnknownReadOnlyNull
+                : new([first, second, third]);
 
         public static EntrySet FromList(List<Entry> items)
         {
@@ -4749,11 +5308,9 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 var cmp = CompareEntries(items[0], items[1]);
                 if (cmp == 0)
                     return SingletonOrCached(items[0]);
-                var first = cmp < 0 ? items[0] : items[1];
-                var second = cmp < 0 ? items[1] : items[0];
-                return first == OutsideEntry && second == ReadOnlyMark
-                    ? UnknownReadOnly
-                    : new([first, second]);
+                return cmp < 0
+                    ? PairOrCached(items[0], items[1])
+                    : PairOrCached(items[1], items[0]);
             }
             items.Sort(EntryComparer.Instance);
             var unique = 1;
@@ -4762,6 +5319,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 if (CompareEntries(items[i], items[unique - 1]) != 0)
                     items[unique++] = items[i];
             }
+            if (unique == 1)
+                return SingletonOrCached(items[0]);
+            if (unique == 2)
+                return PairOrCached(items[0], items[1]);
+            if (unique == 3)
+                return TripleOrCached(items[0], items[1], items[2]);
             var result = new Entry[unique];
             for (var i = 0; i < unique; i++)
                 result[i] = items[i];
@@ -4778,9 +5341,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
             return found;
         }
 
-        public bool ContainsReadOnlyMark() =>
-            entries.Length > 0 &&
-            (entries[0] == ReadOnlyMark || entries.Length > 1 && entries[1] == ReadOnlyMark);
+        public bool ContainsReadOnlyMark() => (flags & FlagHasReadOnlyMark) != 0;
 
         public EntrySet Add(Entry entry)
         {
@@ -4792,11 +5353,15 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 var cmp = CompareEntries(entries[0], entry);
                 if (cmp == 0)
                     return this;
-                var first = cmp < 0 ? entries[0] : entry;
-                var second = cmp < 0 ? entry : entries[0];
-                return first == OutsideEntry && second == ReadOnlyMark
-                    ? UnknownReadOnly
-                    : new([first, second]);
+                return cmp < 0
+                    ? PairOrCached(entries[0], entry)
+                    : PairOrCached(entry, entries[0]);
+            }
+            if (length == 2 &&
+                (ReferenceEquals(this, UnknownReadOnly) && entry == NullMark ||
+                 ReferenceEquals(this, UnknownNull) && entry == ReadOnlyMark))
+            {
+                return UnknownReadOnlyNull;
             }
             var pos = FindInsertPosition(entry, out var found);
             if (found)
@@ -4812,23 +5377,20 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
 
         public EntrySet RemoveReadOnlyMark()
         {
+            if ((flags & FlagHasReadOnlyMark) == 0)
+                return this;
+            if (ReferenceEquals(this, UnknownReadOnly))
+                return Unknown;
+            if (ReferenceEquals(this, UnknownReadOnlyNull))
+                return UnknownNull;
             var length = entries.Length;
-            if (length == 0)
-                return this;
-            int idx;
-            if (entries[0] == ReadOnlyMark)
-                idx = 0;
-            else if (length > 1 && entries[1] == ReadOnlyMark)
-                idx = 1;
-            else
-                return this;
             if (length == 1)
                 return Empty;
+            var idx = entries[0] == ReadOnlyMark ? 0 : 1;
             if (length == 2)
-            {
-                var remaining = entries[1 - idx];
-                return remaining == OutsideEntry ? Unknown : new([remaining]);
-            }
+                return SingletonOrCached(entries[1 - idx]);
+            if (length == 3)
+                return PairOrCached(entries[idx == 0 ? 1 : 0], entries[2]);
             var next = new Entry[length - 1];
             if (idx == 1)
                 next[0] = entries[0];
@@ -4904,6 +5466,10 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 buffer[k++] = a[i++];
             while (j < b.Length)
                 buffer[k++] = b[j++];
+            if (k == 2)
+                return PairOrCached(buffer[0], buffer[1]);
+            if (k == 3)
+                return TripleOrCached(buffer[0], buffer[1], buffer[2]);
             if (k == buffer.Length)
                 return new(buffer);
             var trimmed = new Entry[k];
@@ -4982,6 +5548,12 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 hash.Add(values[i].GetHashCode());
             }
             hashCode = hash.ToHashCode();
+        }
+
+        public void PopulateState(State target)
+        {
+            for (var i = 0; i < objectIds.Length; i++)
+                target.SetInPlace(objectIds[i], values[i]);
         }
 
         public bool Equals(CallStateKey? other)
@@ -5488,18 +6060,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
                 values[pos] = value;
                 pos++;
             }
-            if (count == 2)
-            {
-                if (objectIds[0] > objectIds[1])
-                {
-                    (objectIds[0], objectIds[1]) = (objectIds[1], objectIds[0]);
-                    (values[0], values[1]) = (values[1], values[0]);
-                }
-            }
-            else if (count > 2)
-            {
-                Array.Sort(objectIds, values);
-            }
+            SortKeyArrays(objectIds, values);
             return new CallStateKey(functionId, objectIds, values);
         }
 

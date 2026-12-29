@@ -143,7 +143,7 @@ internal sealed partial class CudaEmissionPlan
         hasTemplateParameterOrdinals = true;
     }
 
-    private bool IsSupportedTemplateParameterType(ITypeSymbol type)
+    private bool IsSupportedTemplateParameterType(ITypeSymbol type, HashSet<INamedTypeSymbol>? visited = null)
     {
         if (type.TypeKind == TypeKind.Enum)
             return true;
@@ -175,9 +175,12 @@ internal sealed partial class CudaEmissionPlan
             {
                 return false;
             }
+            visited ??= new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            if (!visited.Add(named))
+                return false;
             foreach (var member in structure.StorageMembers)
             {
-                if (member.InlineArrayLength != 0 || !IsSupportedTemplateParameterType(member.ElementType))
+                if (member.InlineArrayLength != 0 || !IsSupportedTemplateParameterType(member.ElementType, visited))
                     return false;
             }
             return true;
