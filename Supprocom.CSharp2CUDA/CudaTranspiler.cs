@@ -167,10 +167,16 @@ public static class CudaTranspiler
         CudaTranspilationOptions options)
     {
         if (options.Specializations.Count == 0 &&
+            FastPathTranspiler.TryInspectExtraReferencePaths(
+                extraReferencePaths,
+                DefaultReferencesIncludeFunctions.Value,
+                out var hasFunctionsReference,
+                out var externalPublicNamespaces) &&
             FastPathTranspiler.TryTranspileSources(
                 sources,
                 options,
-                HasFunctionsReference(extraReferencePaths)) is { } fastResult)
+                hasFunctionsReference,
+                externalPublicNamespaces) is { } fastResult)
         {
             return (fastResult, ImmutableArray<SyntaxTree>.Empty);
         }
@@ -1013,25 +1019,8 @@ public static class CudaTranspiler
     private static HashSet<string> CreateDefaultReferencePathSet() =>
         new(DefaultReferencePaths.Value, PathComparer);
 
-    private static bool ComputeDefaultReferencesIncludeFunctions()
-    {
-        foreach (var path in DefaultReferencePaths.Value)
-        {
-            if (FastPathTranspiler.IsFunctionsReferencePath(path))
-                return true;
-        }
-        return false;
-    }
-
-    private static bool HasFunctionsReference(ImmutableArray<string> extraReferencePaths)
-    {
-        foreach (var path in extraReferencePaths)
-        {
-            if (FastPathTranspiler.IsFunctionsReferencePath(path))
-                return true;
-        }
-        return DefaultReferencesIncludeFunctions.Value;
-    }
+    private static bool ComputeDefaultReferencesIncludeFunctions() =>
+        FastPathTranspiler.HasFunctionsReferenceInPaths(DefaultReferencePaths.Value);
 
     private static byte[]? ComputeDefaultReferenceKeyBytes() =>
         CudaTranspilationCacheKey.TrySerializeReferencePaths(DefaultReferencePaths.Value, out var bytes)
