@@ -6,6 +6,8 @@ namespace Supprocom.CSharp2CUDA.FastPath;
 internal static class FastPathTranspiler
 {
     private const int ParallelParseThreshold = 2;
+    private const string CSharp2CudaAssemblyName = "Supprocom.CSharp2CUDA";
+    private const string FunctionsReferenceMarker = "Supprocom.CSharp2CUDA.Functions";
 
     private static volatile bool disabledForTesting;
 
@@ -17,7 +19,8 @@ internal static class FastPathTranspiler
 
     public static CudaTranspilationResult? TryTranspileSources(
         IReadOnlyList<CudaTranspilationCacheKey.SourceInput> sources,
-        CudaTranspilationOptions options)
+        CudaTranspilationOptions options,
+        bool hasFunctionsReference = true)
     {
         if (DisabledForTesting || sources.Count == 0 || options.Specializations.Count > 0)
             return null;
@@ -26,7 +29,7 @@ internal static class FastPathTranspiler
         if (units is null)
             return null;
 
-        var plan = FastBinder.TryBind(units, options);
+        var plan = FastBinder.TryBind(units, options, hasFunctionsReference);
         if (plan is null)
             return null;
 
@@ -46,11 +49,17 @@ internal static class FastPathTranspiler
         var compilationOptions = compilation.Options;
         if (!compilationOptions.AllowUnsafe ||
             compilationOptions.OutputKind != OutputKind.DynamicallyLinkedLibrary ||
-            compilationOptions.CheckOverflow ||
-            compilationOptions.SyntaxTreeOptionsProvider is not null)
+            compilationOptions.CheckOverflow)
         {
             return null;
         }
+
+        InspectReferences(
+            compilation,
+            out var hasCSharp2CudaReference,
+            out var hasFunctionsReference);
+        if (!hasCSharp2CudaReference)
+            return null;
 
         var trees = compilation.SyntaxTrees;
         if (trees.IsEmpty)
@@ -61,7 +70,7 @@ internal static class FastPathTranspiler
         {
             var tree = trees[index];
             if (tree.Options is not CSharpParseOptions parseOptions ||
-                HasPreprocessorSymbols(parseOptions) ||
+                parseOptions.Kind != SourceCodeKind.Regular ||
                 HasParseError(tree))
             {
                 return null;
@@ -70,8 +79,93 @@ internal static class FastPathTranspiler
             sources[index] = new CudaTranspilationCacheKey.SourceInput(tree.FilePath, tree.GetText());
         }
 
-        return TryTranspileSources(sources, options);
+        return TryTranspileSources(sources, options, hasFunctionsReference);
     }
+
+    internal static bool IsFunctionsReferencePath(string path) =>
+        IsFunctionsReferenceName(Path.GetFileName(path));
+
+    private static void InspectReferences(
+        CSharpCompilation compilation,
+        out bool hasCSharp2CudaReference,
+        out bool hasFunctionsReference)
+    {
+        hasCSharp2CudaReference = false;
+        hasFunctionsReference = false;
+
+        foreach (var reference in compilation.ExternalReferences)
+        {
+            if (reference is CompilationReference compilationReference)
+            {
+                CheckAssemblyName(
+                    compilationReference.Compilation.AssemblyName,
+                    ref hasCSharp2CudaReference,
+                    ref hasFunctionsReference);
+            }
+            else if (reference is PortableExecutableReference { FilePath.Length: > 0 } peReference)
+            {
+                CheckReferenceCandidate(
+                    peReference.FilePath,
+                    ref hasCSharp2CudaReference,
+                    ref hasFunctionsReference);
+                if (!string.Equals(reference.Display, peReference.FilePath, StringComparison.Ordinal))
+                {
+                    CheckReferenceCandidate(
+                        reference.Display,
+                        ref hasCSharp2CudaReference,
+                        ref hasFunctionsReference);
+                }
+            }
+            else
+            {
+                CheckReferenceCandidate(
+                    reference.Display,
+                    ref hasCSharp2CudaReference,
+                    ref hasFunctionsReference);
+            }
+
+            if (hasCSharp2CudaReference && hasFunctionsReference)
+                return;
+        }
+    }
+
+    private static void CheckAssemblyName(
+        string? assemblyName,
+        ref bool hasCSharp2CudaReference,
+        ref bool hasFunctionsReference)
+    {
+        if (IsFunctionsReferenceName(assemblyName))
+            hasFunctionsReference = true;
+        else if (IsCSharp2CudaAssemblyName(assemblyName))
+            hasCSharp2CudaReference = true;
+    }
+
+    private static void CheckReferenceCandidate(
+        string? candidate,
+        ref bool hasCSharp2CudaReference,
+        ref bool hasFunctionsReference)
+    {
+        if (string.IsNullOrEmpty(candidate))
+            return;
+
+        var fileName = Path.GetFileName(candidate);
+        if (IsFunctionsReferenceName(fileName))
+        {
+            hasFunctionsReference = true;
+        }
+        else if (IsCSharp2CudaAssemblyName(fileName) ||
+            IsCSharp2CudaAssemblyName(Path.GetFileNameWithoutExtension(fileName)))
+        {
+            hasCSharp2CudaReference = true;
+        }
+    }
+
+    private static bool IsFunctionsReferenceName(string? name) =>
+        !string.IsNullOrEmpty(name) &&
+        name.Contains(FunctionsReferenceMarker, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsCSharp2CudaAssemblyName(string? name) =>
+        string.Equals(name, CSharp2CudaAssemblyName, StringComparison.OrdinalIgnoreCase);
 
     private static FastCompilationUnit[]? TryParseAllSources(
         IReadOnlyList<CudaTranspilationCacheKey.SourceInput> sources)
@@ -114,14 +208,6 @@ internal static class FastPathTranspiler
             return null;
 
         return FastParser.TryParse(lexed);
-    }
-
-    private static bool HasPreprocessorSymbols(CSharpParseOptions parseOptions)
-    {
-        foreach (var _ in parseOptions.PreprocessorSymbolNames)
-            return true;
-
-        return false;
     }
 
     private static bool HasParseError(SyntaxTree tree)

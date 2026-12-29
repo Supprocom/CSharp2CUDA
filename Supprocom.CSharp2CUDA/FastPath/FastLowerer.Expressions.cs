@@ -1373,12 +1373,14 @@ internal sealed partial class FastLowerer
             return Materialize(LowerExprConverted(rhsExpr, FastType.IntType, prefix), prefix);
         if (IsNarrowInteger(targetType))
         {
-            var raw = Materialize(LowerExpr(rhsExpr, prefix), prefix);
-            return raw.Type.Kind is FastPrimitiveKind.SByte or FastPrimitiveKind.Byte or
-                FastPrimitiveKind.Short or FastPrimitiveKind.UShort or FastPrimitiveKind.Char or FastPrimitiveKind.Int &&
-                raw.Type.PointerDepth == 0
-                ? raw
-                : FailExpr();
+            var raw = LowerExpr(rhsExpr, prefix);
+            if (raw.Type.PointerDepth != 0 ||
+                raw.Type.Kind is not (FastPrimitiveKind.SByte or FastPrimitiveKind.Byte or
+                    FastPrimitiveKind.Short or FastPrimitiveKind.UShort or FastPrimitiveKind.Char or FastPrimitiveKind.Int))
+            {
+                return FailExpr();
+            }
+            return Materialize(ApplyConversion(raw, FastType.IntType, prefix, isExplicit: false), prefix);
         }
         return Materialize(LowerExprConverted(rhsExpr, targetType, prefix), prefix);
     }
