@@ -185,7 +185,7 @@ internal static class FastSafetyAnalyzer
         {
             return false;
         }
-        if (!IsValidReturnType(plan, method.ReturnType))
+        if (!IsValidReturnType(plan, method, method.ReturnType))
             return false;
 
         var seenParams = new HashSet<string>(method.Parameters.Length, StringComparer.Ordinal);
@@ -201,7 +201,7 @@ internal static class FastSafetyAnalyzer
     {
         if ((param.IsReadOnly || param.IsRestrict) && !param.Type.IsPointer)
             return false;
-        if (!IsValidValueOrPointerType(plan, param.Type))
+        if (!IsValidValueOrPointerType(plan, method, param.Type))
             return false;
         if (!method.IsExternal && param.RefKind == FastParamRefKind.Out)
             return false;
@@ -216,23 +216,34 @@ internal static class FastSafetyAnalyzer
         return true;
     }
 
-    private static bool IsValidReturnType(FastModulePlan plan, FastType type)
+    private static bool IsValidReturnType(FastModulePlan plan, FastMethodSymbol method, FastType type)
     {
         if (!type.IsPointer && type.Kind == FastPrimitiveKind.Void)
             return true;
-        return !type.IsReadOnlySpan && IsValidValueOrPointerType(plan, type);
+        return !type.IsReadOnlySpan && IsValidValueOrPointerType(plan, method, type);
     }
 
-    private static bool IsValidValueOrPointerType(FastModulePlan plan, FastType type)
+    private static bool IsValidValueOrPointerType(FastModulePlan plan, FastMethodSymbol method, FastType type)
     {
         if (type.Kind == FastPrimitiveKind.None)
             return false;
         if (!type.IsPointer && type.Kind == FastPrimitiveKind.Void)
             return false;
         if (type.IsReadOnlySpan)
-            return type.ElementType is not null && IsValidValueOrPointerType(plan, type.ElementType);
+            return type.ElementType is not null && IsValidValueOrPointerType(plan, method, type.ElementType);
         if (type.Kind == FastPrimitiveKind.Struct)
-            return TryResolveStruct(plan, type.StructName, out _);
+            return TryResolveStruct(plan, type.StructName, out var structSym) && IsStructAccessibleFromMethod(structSym, method);
+        return true;
+    }
+
+    private static bool IsStructAccessibleFromMethod(FastStructSymbol structSym, FastMethodSymbol method)
+    {
+        if (structSym.EffectiveAccessibility == FastAccessibility.Private ||
+            !string.IsNullOrEmpty(structSym.ContainingClass))
+        {
+            return string.Equals(structSym.ContainingClass, method.ContainingClass, StringComparison.Ordinal) &&
+                string.Equals(structSym.Namespace, method.Namespace, StringComparison.Ordinal);
+        }
         return true;
     }
 
@@ -392,12 +403,18 @@ internal static class FastSafetyAnalyzer
         return false;
     }
 
-    private static bool TryResolveTypeRef(FastModulePlan plan, FastTypeRef typeRef, out FastType type)
+    private static bool TryResolveTypeRef(
+        FastModulePlan plan,
+        FastMethodSymbol method,
+        FastTypeRef typeRef,
+        bool hasSystemUsing,
+        bool hasFunctionsUsing,
+        out FastType type)
     {
         if (typeRef.IsReadOnlySpan)
         {
-            if (typeRef.PointerDepth != 0 || typeRef.TypeArgument is null ||
-                !TryResolveTypeRef(plan, typeRef.TypeArgument, out var elemType) ||
+            if (!hasSystemUsing || typeRef.PointerDepth != 0 || typeRef.TypeArgument is null ||
+                !TryResolveTypeRef(plan, method, typeRef.TypeArgument, hasSystemUsing, hasFunctionsUsing, out var elemType) ||
                 elemType.IsPointer || elemType.IsReadOnlySpan || elemType.Kind == FastPrimitiveKind.Void)
             {
                 type = null!;
@@ -411,13 +428,13 @@ internal static class FastSafetyAnalyzer
             type = null!;
             return false;
         }
-        var kind = ResolvePrimitiveKind(typeRef.Name, plan.HasFunctionsUsing || plan.HasStaticCudaCallsUsing);
+        var kind = ResolvePrimitiveKind(typeRef.Name, hasSystemUsing, hasFunctionsUsing);
         if (kind != FastPrimitiveKind.None)
         {
             type = new FastType(kind, PointerDepth: typeRef.PointerDepth);
             return true;
         }
-        if (TryResolveStruct(plan, typeRef.Name, out var structSym))
+        if (TryResolveStruct(plan, typeRef.Name, out var structSym) && IsStructAccessibleFromMethod(structSym, method))
         {
             type = new FastType(FastPrimitiveKind.Struct, PointerDepth: typeRef.PointerDepth, StructName: structSym.EmittedName);
             return true;
@@ -426,25 +443,41 @@ internal static class FastSafetyAnalyzer
         return false;
     }
 
-    private static FastPrimitiveKind ResolvePrimitiveKind(string name, bool allowCudaBuiltins) => name switch
+    private static FastPrimitiveKind ResolvePrimitiveKind(string name, bool hasSystemUsing, bool hasFunctionsUsing) => name switch
     {
         "void" => FastPrimitiveKind.Void,
-        "bool" or "Boolean" => FastPrimitiveKind.Bool,
-        "sbyte" or "SByte" => FastPrimitiveKind.SByte,
-        "byte" or "Byte" => FastPrimitiveKind.Byte,
-        "short" or "Int16" => FastPrimitiveKind.Short,
-        "ushort" or "UInt16" => FastPrimitiveKind.UShort,
-        "char" or "Char" => FastPrimitiveKind.Char,
-        "int" or "Int32" => FastPrimitiveKind.Int,
-        "uint" or "UInt32" => FastPrimitiveKind.UInt,
-        "long" or "Int64" => FastPrimitiveKind.Long,
-        "ulong" or "UInt64" => FastPrimitiveKind.ULong,
-        "float" or "Single" => FastPrimitiveKind.Float,
-        "double" or "Double" => FastPrimitiveKind.Double,
-        "uint3" when allowCudaBuiltins => FastPrimitiveKind.CudaUint3,
-        "dim3" when allowCudaBuiltins => FastPrimitiveKind.CudaDim3,
+        "bool" => FastPrimitiveKind.Bool,
+        "sbyte" => FastPrimitiveKind.SByte,
+        "byte" => FastPrimitiveKind.Byte,
+        "short" => FastPrimitiveKind.Short,
+        "ushort" => FastPrimitiveKind.UShort,
+        "char" => FastPrimitiveKind.Char,
+        "int" => FastPrimitiveKind.Int,
+        "uint" => FastPrimitiveKind.UInt,
+        "long" => FastPrimitiveKind.Long,
+        "ulong" => FastPrimitiveKind.ULong,
+        "float" => FastPrimitiveKind.Float,
+        "double" => FastPrimitiveKind.Double,
+        "Boolean" when hasSystemUsing => FastPrimitiveKind.Bool,
+        "SByte" when hasSystemUsing => FastPrimitiveKind.SByte,
+        "Byte" when hasSystemUsing => FastPrimitiveKind.Byte,
+        "Int16" when hasSystemUsing => FastPrimitiveKind.Short,
+        "UInt16" when hasSystemUsing => FastPrimitiveKind.UShort,
+        "Char" when hasSystemUsing => FastPrimitiveKind.Char,
+        "Int32" when hasSystemUsing => FastPrimitiveKind.Int,
+        "UInt32" when hasSystemUsing => FastPrimitiveKind.UInt,
+        "Int64" when hasSystemUsing => FastPrimitiveKind.Long,
+        "UInt64" when hasSystemUsing => FastPrimitiveKind.ULong,
+        "Single" when hasSystemUsing => FastPrimitiveKind.Float,
+        "Double" when hasSystemUsing => FastPrimitiveKind.Double,
+        "uint3" when hasFunctionsUsing => FastPrimitiveKind.CudaUint3,
+        "dim3" when hasFunctionsUsing => FastPrimitiveKind.CudaDim3,
         _ => FastPrimitiveKind.None
     };
+
+    private static bool IsCSharpKeywordTypeName(string name) => name is
+        "void" or "bool" or "sbyte" or "byte" or "short" or "ushort" or "char" or
+        "int" or "uint" or "long" or "ulong" or "float" or "double";
 
     private static bool IsImplicitlyConvertible(FastModulePlan plan, in ExprInfo src, FastType target)
     {
@@ -683,19 +716,203 @@ internal static class FastSafetyAnalyzer
         _ => throw new OverflowException()
     };
 
+    private static bool TryFoldConstantBinaryULong(
+        FastTokenKind op,
+        ulong left,
+        in ExprInfo right,
+        out ulong result)
+    {
+        result = 0;
+        if (op is FastTokenKind.Shl or FastTokenKind.Shr or FastTokenKind.UShr)
+        {
+            if (!right.IsConstantInt)
+                return false;
+            var shift = (int)right.ConstantIntValue;
+            result = op switch
+            {
+                FastTokenKind.Shl => left << shift,
+                FastTokenKind.Shr => left >> shift,
+                FastTokenKind.UShr => left >>> shift,
+                _ => 0UL
+            };
+            return true;
+        }
+        if (!TryGetConstantULong(right, out var rightU))
+            return false;
+        if (op is FastTokenKind.Slash or FastTokenKind.Percent && rightU == 0)
+            return false;
+        try
+        {
+            result = op switch
+            {
+                FastTokenKind.Plus => checked(left + rightU),
+                FastTokenKind.Minus => checked(left - rightU),
+                FastTokenKind.Star => checked(left * rightU),
+                FastTokenKind.Slash => left / rightU,
+                FastTokenKind.Percent => left % rightU,
+                FastTokenKind.Amp => left & rightU,
+                FastTokenKind.Pipe => left | rightU,
+                FastTokenKind.Caret => left ^ rightU,
+                _ => throw new OverflowException()
+            };
+            return true;
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryFoldConstantBinaryFloat(
+        FastTokenKind op,
+        FastPrimitiveKind resultKind,
+        double left,
+        double right,
+        out double result)
+    {
+        result = 0.0;
+        if (resultKind == FastPrimitiveKind.Float)
+        {
+            var lf = (float)left;
+            var rf = (float)right;
+            result = op switch
+            {
+                FastTokenKind.Plus => lf + rf,
+                FastTokenKind.Minus => lf - rf,
+                FastTokenKind.Star => lf * rf,
+                FastTokenKind.Slash => lf / rf,
+                FastTokenKind.Percent => lf % rf,
+                _ => double.NaN
+            };
+            return op is FastTokenKind.Plus or FastTokenKind.Minus or FastTokenKind.Star or FastTokenKind.Slash or FastTokenKind.Percent;
+        }
+        result = op switch
+        {
+            FastTokenKind.Plus => left + right,
+            FastTokenKind.Minus => left - right,
+            FastTokenKind.Star => left * right,
+            FastTokenKind.Slash => left / right,
+            FastTokenKind.Percent => left % right,
+            _ => double.NaN
+        };
+        return op is FastTokenKind.Plus or FastTokenKind.Minus or FastTokenKind.Star or FastTokenKind.Slash or FastTokenKind.Percent;
+    }
+
+    private static bool TryGetConstantULong(in ExprInfo info, out ulong value)
+    {
+        if (info.IsConstantULong)
+        {
+            value = info.ConstantULongValue;
+            return true;
+        }
+        if (info.IsConstantInt && info.ConstantIntValue >= 0)
+        {
+            value = (ulong)info.ConstantIntValue;
+            return true;
+        }
+        value = 0;
+        return false;
+    }
+
+    private static bool TryGetConstantDouble(in ExprInfo info, out double value)
+    {
+        if (info.IsConstantFloat)
+        {
+            value = info.ConstantDoubleValue;
+            return true;
+        }
+        if (info.IsConstantInt)
+        {
+            value = info.ConstantIntValue;
+            return true;
+        }
+        if (info.IsConstantULong)
+        {
+            value = info.ConstantULongValue;
+            return true;
+        }
+        value = 0.0;
+        return false;
+    }
+
+    private static bool IsConstantIntInTargetRange(long value, FastPrimitiveKind kind) => kind switch
+    {
+        FastPrimitiveKind.SByte => value is >= sbyte.MinValue and <= sbyte.MaxValue,
+        FastPrimitiveKind.Byte => value is >= byte.MinValue and <= byte.MaxValue,
+        FastPrimitiveKind.Short => value is >= short.MinValue and <= short.MaxValue,
+        FastPrimitiveKind.UShort or FastPrimitiveKind.Char => value is >= ushort.MinValue and <= ushort.MaxValue,
+        FastPrimitiveKind.Int => value is >= int.MinValue and <= int.MaxValue,
+        FastPrimitiveKind.UInt => value is >= 0 and <= uint.MaxValue,
+        FastPrimitiveKind.Long => true,
+        FastPrimitiveKind.ULong => value >= 0,
+        _ => false
+    };
+
+    private static bool IsConstantULongInTargetRange(ulong value, FastPrimitiveKind kind) => kind switch
+    {
+        FastPrimitiveKind.SByte => value <= (ulong)sbyte.MaxValue,
+        FastPrimitiveKind.Byte => value <= byte.MaxValue,
+        FastPrimitiveKind.Short => value <= (ulong)short.MaxValue,
+        FastPrimitiveKind.UShort or FastPrimitiveKind.Char => value <= ushort.MaxValue,
+        FastPrimitiveKind.Int => value <= int.MaxValue,
+        FastPrimitiveKind.UInt => value <= uint.MaxValue,
+        FastPrimitiveKind.Long => value <= long.MaxValue,
+        FastPrimitiveKind.ULong => true,
+        _ => false
+    };
+
+    private static bool IsConstantFloatInTargetRange(double value, FastPrimitiveKind kind)
+    {
+        if (!double.IsFinite(value))
+            return false;
+        return kind switch
+        {
+            FastPrimitiveKind.SByte => value > -129.0 && value < 128.0,
+            FastPrimitiveKind.Byte => value > -1.0 && value < 256.0,
+            FastPrimitiveKind.Short => value > -32769.0 && value < 32768.0,
+            FastPrimitiveKind.UShort or FastPrimitiveKind.Char => value > -1.0 && value < 65536.0,
+            FastPrimitiveKind.Int => value > -2147483649.0 && value < 2147483648.0,
+            FastPrimitiveKind.UInt => value > -1.0 && value < 4294967296.0,
+            FastPrimitiveKind.Long => Math.Abs(value) < 9223372036854775808.0,
+            FastPrimitiveKind.ULong => value > -1.0 && value < 9223372036854775808.0,
+            _ => false
+        };
+    }
+
+    private static int GetIntegerBitWidth(FastPrimitiveKind kind) => kind switch
+    {
+        FastPrimitiveKind.SByte or FastPrimitiveKind.Byte => 8,
+        FastPrimitiveKind.Short or FastPrimitiveKind.UShort or FastPrimitiveKind.Char => 16,
+        FastPrimitiveKind.Int or FastPrimitiveKind.UInt => 32,
+        FastPrimitiveKind.Long or FastPrimitiveKind.ULong => 64,
+        _ => 0
+    };
+
     private static int AlignUp(int value, int alignment) =>
         alignment <= 1 ? value : (value + alignment - 1) / alignment * alignment;
 
     private readonly record struct StructLayoutInfo(int Size, int Alignment, bool ContainsPointer);
 
-    private readonly record struct StmtFlow(bool AlwaysReturns, bool AlwaysTerminatesSection);
+    private readonly record struct StmtFlow(
+        bool AlwaysReturns,
+        bool AlwaysTerminatesSection,
+        bool AlwaysExitsBlock = false,
+        bool MayBreakCurrentLoop = false,
+        bool MayContinueCurrentLoop = false);
 
     private readonly record struct ExprInfo(
         FastType Type,
         bool IsNullLiteral = false,
         bool IsConstantInt = false,
         long ConstantIntValue = 0,
+        bool IsConstantULong = false,
+        ulong ConstantULongValue = 0,
+        bool IsConstantFloat = false,
+        double ConstantDoubleValue = 0.0,
+        bool IsConstantBool = false,
+        bool ConstantBoolValue = false,
         bool IsConstantNonInt = false,
+        bool IsSignExtendedCast = false,
         bool IsLValue = false,
         bool IsImmutableLValue = false,
         bool IsValidAtomicTarget = false,
@@ -741,7 +958,15 @@ internal static class FastSafetyAnalyzer
         bool IsThreadVarying,
         bool IsIntraBlockVarying,
         bool MayBeThreadVarying,
-        bool MayBeIntraBlockVarying);
+        bool MayBeIntraBlockVarying,
+        bool IsCanonicalSingleThreadIndex);
+
+    private sealed class ScopeFrame
+    {
+        public List<string> Declared { get; } = [];
+        public HashSet<string>? DescendantDeclared { get; set; }
+        public HashSet<string>? ReferencedSimpleNames { get; set; }
+    }
 
     private sealed class VarEntry(
         string name,
@@ -760,8 +985,15 @@ internal static class FastSafetyAnalyzer
         public bool IsConst { get; } = isConst;
         public bool HasConstInt { get; } = hasConstInt;
         public long ConstIntValue { get; } = constIntValue;
+        public bool HasConstULong { get; init; }
+        public ulong ConstULongValue { get; init; }
+        public bool HasConstFloat { get; init; }
+        public double ConstDoubleValue { get; init; }
+        public bool HasConstBool { get; init; }
+        public bool ConstBoolValue { get; init; }
         public int ScopeDepth { get; } = scopeDepth;
 
+        public bool IsRead { get; set; }
         public bool IsAssigned { get; set; }
         public HashSet<string>? AssignedFields { get; set; }
         public bool IsReadOnlyPointee { get; set; }
@@ -780,6 +1012,7 @@ internal static class FastSafetyAnalyzer
         public bool IsIntraBlockVarying { get; set; }
         public bool MayBeThreadVarying { get; set; }
         public bool MayBeIntraBlockVarying { get; set; }
+        public bool IsCanonicalSingleThreadIndex { get; set; }
 
         public VarState Capture() => new(
             IsAssigned,
@@ -799,7 +1032,8 @@ internal static class FastSafetyAnalyzer
             IsThreadVarying,
             IsIntraBlockVarying,
             MayBeThreadVarying,
-            MayBeIntraBlockVarying);
+            MayBeIntraBlockVarying,
+            IsCanonicalSingleThreadIndex);
 
         public void Restore(in VarState state)
         {
@@ -821,6 +1055,7 @@ internal static class FastSafetyAnalyzer
             IsIntraBlockVarying = state.IsIntraBlockVarying;
             MayBeThreadVarying = state.MayBeThreadVarying;
             MayBeIntraBlockVarying = state.MayBeIntraBlockVarying;
+            IsCanonicalSingleThreadIndex = state.IsCanonicalSingleThreadIndex;
         }
 
         public void JoinWith(in VarState other)
@@ -838,6 +1073,7 @@ internal static class FastSafetyAnalyzer
             IsIntraBlockVarying = IsIntraBlockVarying && other.IsIntraBlockVarying;
             MayBeThreadVarying = MayBeThreadVarying || other.MayBeThreadVarying;
             MayBeIntraBlockVarying = MayBeIntraBlockVarying || other.MayBeIntraBlockVarying;
+            IsCanonicalSingleThreadIndex = IsCanonicalSingleThreadIndex && other.IsCanonicalSingleThreadIndex;
         }
 
         private void JoinBoundsAndAlignment(in VarState other)
@@ -883,7 +1119,7 @@ internal static class FastSafetyAnalyzer
         FastMethodSymbol method)
     {
         private readonly Dictionary<string, VarEntry> activeVars = new(StringComparer.Ordinal);
-        private readonly List<List<string>> scopes = [];
+        private readonly List<ScopeFrame> scopes = [];
 
         private int scopeDepth;
         private int loopDepth;
@@ -892,6 +1128,7 @@ internal static class FastSafetyAnalyzer
         private bool isThreadGuarded;
         private bool inIntraBlockDivergent;
         private bool sawSyncThreads;
+        private bool hasUnusedLocal;
         private long localStorageBytes;
         private long localStorageElements;
 
@@ -902,7 +1139,7 @@ internal static class FastSafetyAnalyzer
             if (method.Declaration.Body is not { } body)
                 return false;
             BindParameters();
-            if (!TryValidateBlock(body, out var flow))
+            if (!TryValidateBlock(body, out var flow) || hasUnusedLocal)
                 return false;
             if (localStorageBytes > SafeLocalStorageBytes || localStorageElements > SafeLocalStorageElements)
                 return false;
@@ -943,22 +1180,98 @@ internal static class FastSafetyAnalyzer
         private void PushScope()
         {
             scopeDepth++;
-            scopes.Add([]);
+            scopes.Add(new ScopeFrame());
         }
 
-        private void PopScope()
+        private bool PopScope()
         {
             var deadDepth = scopeDepth;
-            var declared = scopes[^1];
+            var frame = scopes[^1];
             scopes.RemoveAt(scopes.Count - 1);
-            foreach (ref readonly var name in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(declared))
+            var allLocalsRead = true;
+            foreach (ref readonly var name in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(frame.Declared))
+            {
+                if (activeVars.TryGetValue(name, out var entry) && !entry.IsParameter && !entry.IsRead)
+                    allLocalsRead = false;
                 activeVars.Remove(name);
+            }
+            if (!allLocalsRead)
+                hasUnusedLocal = true;
+            if (scopes.Count > 0)
+                PropagateChildScope(scopes[^1], frame);
             foreach (var entry in activeVars.Values)
             {
                 if (entry.PointsToLocal && entry.LocalTargetScope >= deadDepth)
                     entry.IsDangling = true;
             }
             scopeDepth--;
+            return allLocalsRead;
+        }
+
+        private static void PropagateChildScope(ScopeFrame parent, ScopeFrame child)
+        {
+            if (child.Declared.Count > 0 || child.DescendantDeclared is { Count: > 0 })
+            {
+                parent.DescendantDeclared ??= new HashSet<string>(StringComparer.Ordinal);
+                foreach (ref readonly var name in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(child.Declared))
+                    parent.DescendantDeclared.Add(name);
+                if (child.DescendantDeclared is not null)
+                {
+                    foreach (var name in child.DescendantDeclared)
+                        parent.DescendantDeclared.Add(name);
+                }
+            }
+            if (child.ReferencedSimpleNames is { Count: > 0 })
+            {
+                parent.ReferencedSimpleNames ??= new HashSet<string>(StringComparer.Ordinal);
+                foreach (var name in child.ReferencedSimpleNames)
+                    parent.ReferencedSimpleNames.Add(name);
+            }
+        }
+
+        private bool CanDeclareLocalName(string name)
+        {
+            if (activeVars.ContainsKey(name))
+                return false;
+            var current = scopes[^1];
+            if (current.DescendantDeclared is not null && current.DescendantDeclared.Contains(name))
+                return false;
+            for (var index = 0; index < scopes.Count; index++)
+            {
+                if (scopes[index].ReferencedSimpleNames is { } referenced && referenced.Contains(name))
+                    return false;
+            }
+            return true;
+        }
+
+        private void RecordReferencedSimpleName(string name)
+        {
+            if (scopes.Count == 0)
+                return;
+            var current = scopes[^1];
+            current.ReferencedSimpleNames ??= new HashSet<string>(StringComparer.Ordinal);
+            current.ReferencedSimpleNames.Add(name);
+        }
+
+        private void RecordTypeRefSimpleNames(FastTypeRef typeRef)
+        {
+            if (typeRef.IsReadOnlySpan)
+            {
+                RecordReferencedSimpleName("ReadOnlySpan");
+                if (typeRef.TypeArgument is not null)
+                    RecordTypeRefSimpleNames(typeRef.TypeArgument);
+                return;
+            }
+            if (!IsCSharpKeywordTypeName(typeRef.Name))
+                RecordReferencedSimpleName(typeRef.Name);
+        }
+
+        private bool TryResolveLocalTypeRef(FastTypeRef typeRef, out FastType type)
+        {
+            if (!TryResolveTypeRef(plan, method, typeRef, method.HasSystemUsing, method.HasFunctionsUsing, out type))
+                return false;
+            RecordTypeRefSimpleNames(typeRef);
+            return true;
         }
 
         private Dictionary<string, VarState> CaptureSnapshot()
@@ -1011,13 +1324,22 @@ internal static class FastSafetyAnalyzer
                 case FastSwitchStmt switchStmt:
                     return TryValidateSwitch(switchStmt, out flow);
                 case FastReturnStmt returnStmt:
-                    flow = new StmtFlow(AlwaysReturns: true, AlwaysTerminatesSection: true);
+                    flow = new StmtFlow(AlwaysReturns: true, AlwaysTerminatesSection: true, AlwaysExitsBlock: true);
                     return TryValidateReturn(returnStmt);
                 case FastBreakStmt:
-                    flow = new StmtFlow(AlwaysReturns: false, AlwaysTerminatesSection: switchDepth > 0 && loopDepth == switchLoopDepth);
+                    var breaksSwitch = switchDepth > 0 && loopDepth == switchLoopDepth;
+                    flow = new StmtFlow(
+                        AlwaysReturns: false,
+                        AlwaysTerminatesSection: breaksSwitch,
+                        AlwaysExitsBlock: true,
+                        MayBreakCurrentLoop: !breaksSwitch && loopDepth > 0);
                     return loopDepth > 0 || switchDepth > 0;
                 case FastContinueStmt:
-                    flow = new StmtFlow(AlwaysReturns: false, AlwaysTerminatesSection: switchDepth > 0 && loopDepth == switchLoopDepth);
+                    flow = new StmtFlow(
+                        AlwaysReturns: false,
+                        AlwaysTerminatesSection: switchDepth > 0 && loopDepth == switchLoopDepth,
+                        AlwaysExitsBlock: true,
+                        MayContinueCurrentLoop: loopDepth > 0);
                     return loopDepth > 0;
                 default:
                     return false;
@@ -1029,12 +1351,16 @@ internal static class FastSafetyAnalyzer
             PushScope();
             var savedGuarded = isThreadGuarded;
             var savedDivergent = inIntraBlockDivergent;
+            var endReachable = true;
             var alwaysReturns = false;
             var alwaysTerminates = false;
+            var alwaysExitsBlock = false;
+            var mayBreakLoop = false;
+            var mayContinueLoop = false;
 
             foreach (var stmt in block.Statements)
             {
-                if (!TryValidateStmt(stmt, out var stmtFlow))
+                if (!endReachable || !TryValidateStmt(stmt, out var stmtFlow))
                 {
                     PopScope();
                     isThreadGuarded = savedGuarded;
@@ -1044,13 +1370,22 @@ internal static class FastSafetyAnalyzer
                 }
                 alwaysReturns |= stmtFlow.AlwaysReturns;
                 alwaysTerminates |= stmtFlow.AlwaysTerminatesSection;
+                alwaysExitsBlock |= stmtFlow.AlwaysExitsBlock;
+                mayBreakLoop |= stmtFlow.MayBreakCurrentLoop;
+                mayContinueLoop |= stmtFlow.MayContinueCurrentLoop;
+                if (stmtFlow.AlwaysExitsBlock)
+                    endReachable = false;
                 UpdateBlockGuardAfterExitIf(stmt);
             }
 
             isThreadGuarded = savedGuarded;
             inIntraBlockDivergent = savedDivergent;
-            PopScope();
-            flow = new StmtFlow(alwaysReturns, alwaysTerminates);
+            if (!PopScope())
+            {
+                flow = default;
+                return false;
+            }
+            flow = new StmtFlow(alwaysReturns, alwaysTerminates, alwaysExitsBlock, mayBreakLoop, mayContinueLoop);
             return true;
         }
 
@@ -1086,7 +1421,7 @@ internal static class FastSafetyAnalyzer
             FastType? explicitType = null;
             if (!decl.IsVar)
             {
-                if (decl.Type is null || !TryResolveTypeRef(plan, decl.Type, out var resolved) ||
+                if (decl.Type is null || !TryResolveLocalTypeRef(decl.Type, out var resolved) ||
                     (!resolved.IsPointer && resolved.Kind == FastPrimitiveKind.Void))
                 {
                     return false;
@@ -1113,12 +1448,14 @@ internal static class FastSafetyAnalyzer
             bool isConst,
             bool isVar)
         {
-            if (activeVars.ContainsKey(declarator.Name))
+            if (!CanDeclareLocalName(declarator.Name))
                 return false;
             if (declarator.Initializer is null)
                 return !isVar && !isConst && explicitType is not null && TryDeclareUninitializedLocal(declarator.Name, explicitType);
 
             if (!TryEvalExpr(declarator.Initializer, out var initInfo))
+                return false;
+            if (!CanDeclareLocalName(declarator.Name))
                 return false;
             if (initInfo.TypeName is not null || (!initInfo.Type.IsPointer && initInfo.Type.Kind == FastPrimitiveKind.Void))
                 return false;
@@ -1128,10 +1465,11 @@ internal static class FastSafetyAnalyzer
                 return false;
             if (!IsImplicitlyConvertible(plan, initInfo, declType))
                 return false;
-            if (isConst && !initInfo.IsConstantInt && !initInfo.IsConstantNonInt)
+            if (isConst && !IsConstScalar(initInfo))
                 return false;
 
-            return RegisterInitializedLocal(declarator.Name, declType, isConst, initInfo);
+            var isCanonicalThreadIndex = !isConst && IsCanonicalSingleThreadIndex(declarator.Initializer, allowNegative: false);
+            return RegisterInitializedLocal(declarator.Name, declType, isConst, initInfo, isCanonicalThreadIndex);
         }
 
         private bool TryDeclareUninitializedLocal(string name, FastType declType)
@@ -1146,14 +1484,32 @@ internal static class FastSafetyAnalyzer
             return true;
         }
 
-        private bool RegisterInitializedLocal(string name, FastType declType, bool isConst, in ExprInfo initInfo)
+        private bool RegisterInitializedLocal(
+            string name,
+            FastType declType,
+            bool isConst,
+            in ExprInfo initInfo,
+            bool isCanonicalThreadIndex)
         {
             if (!initInfo.IsStackAlloc && !TrackNonStackallocLocalStorage(declType))
                 return false;
-            var hasConstInt = isConst && initInfo.IsConstantInt;
+            var hasConstInt = isConst && declType.IsInteger && initInfo.IsConstantInt;
+            var hasConstULong = isConst && declType.Kind is FastPrimitiveKind.UInt or FastPrimitiveKind.ULong &&
+                TryGetConstantULong(initInfo, out var constULongVal);
+            var hasConstFloat = isConst && declType.IsFloatingPoint &&
+                TryGetConstantDouble(initInfo, out var constDoubleVal);
+            if (hasConstFloat && declType.Kind == FastPrimitiveKind.Float)
+                constDoubleVal = (float)constDoubleVal;
+            var hasConstBool = isConst && IsBoolType(declType) && initInfo.IsConstantBool;
             var entry = new VarEntry(
                 name, declType, false, FastParamRefKind.None, isConst, hasConstInt, initInfo.ConstantIntValue, scopeDepth)
             {
+                HasConstULong = hasConstULong,
+                ConstULongValue = hasConstULong ? constULongVal : 0,
+                HasConstFloat = hasConstFloat,
+                ConstDoubleValue = hasConstFloat ? constDoubleVal : 0.0,
+                HasConstBool = hasConstBool,
+                ConstBoolValue = hasConstBool && initInfo.ConstantBoolValue,
                 IsAssigned = true,
                 IsReadOnlyPointee = declType.IsReadOnlySpan || (declType.IsPointer && initInfo.IsReadOnlyPointer),
                 IsGlobalPointer = declType.IsPointer && initInfo.IsGlobalPointer,
@@ -1163,7 +1519,8 @@ internal static class FastSafetyAnalyzer
                 IsThreadVarying = initInfo.IsThreadVarying,
                 IsIntraBlockVarying = initInfo.IsIntraBlockVarying,
                 MayBeThreadVarying = initInfo.MayBeThreadVarying,
-                MayBeIntraBlockVarying = initInfo.MayBeIntraBlockVarying
+                MayBeIntraBlockVarying = initInfo.MayBeIntraBlockVarying,
+                IsCanonicalSingleThreadIndex = isCanonicalThreadIndex
             };
             ApplyPointerFactsToEntry(entry, declType, initInfo);
             AddLocalToScope(entry);
@@ -1205,7 +1562,7 @@ internal static class FastSafetyAnalyzer
         private void AddLocalToScope(VarEntry entry)
         {
             activeVars[entry.Name] = entry;
-            scopes[^1].Add(entry.Name);
+            scopes[^1].Declared.Add(entry.Name);
         }
 
         private bool TrackNonStackallocLocalStorage(FastType type)
@@ -1236,7 +1593,9 @@ internal static class FastSafetyAnalyzer
         private bool TryValidateIf(FastIfStmt ifStmt, out StmtFlow flow)
         {
             flow = default;
-            if (!TryEvalExpr(ifStmt.Condition, out var condInfo) || !IsBoolType(condInfo.Type))
+            if (ifStmt.ThenBranch is FastEmptyStmt || ifStmt.ElseBranch is FastEmptyStmt)
+                return false;
+            if (!TryEvalExpr(ifStmt.Condition, out var condInfo) || !IsBoolType(condInfo.Type) || IsConstScalar(condInfo))
                 return false;
 
             var savedGuarded = isThreadGuarded;
@@ -1257,6 +1616,12 @@ internal static class FastSafetyAnalyzer
                     RestoreSnapshot(before);
                 else
                     JoinWithSnapshot(before);
+                flow = new StmtFlow(
+                    AlwaysReturns: false,
+                    AlwaysTerminatesSection: false,
+                    AlwaysExitsBlock: false,
+                    MayBreakCurrentLoop: thenFlow.MayBreakCurrentLoop,
+                    MayContinueCurrentLoop: thenFlow.MayContinueCurrentLoop);
                 return true;
             }
 
@@ -1290,16 +1655,21 @@ internal static class FastSafetyAnalyzer
                 RestoreSnapshot(afterThen);
 
             flow = new StmtFlow(
-                thenFlow.AlwaysReturns && elseFlow.AlwaysReturns,
-                thenFlow.AlwaysTerminatesSection && elseFlow.AlwaysTerminatesSection);
+                AlwaysReturns: thenFlow.AlwaysReturns && elseFlow.AlwaysReturns,
+                AlwaysTerminatesSection: thenFlow.AlwaysTerminatesSection && elseFlow.AlwaysTerminatesSection,
+                AlwaysExitsBlock: thenFlow.AlwaysExitsBlock && elseFlow.AlwaysExitsBlock,
+                MayBreakCurrentLoop: thenFlow.MayBreakCurrentLoop || elseFlow.MayBreakCurrentLoop,
+                MayContinueCurrentLoop: thenFlow.MayContinueCurrentLoop || elseFlow.MayContinueCurrentLoop);
             return true;
         }
 
         private bool TryValidateFor(FastForStmt forStmt, out StmtFlow flow)
         {
             flow = default;
+            if (forStmt.Body is FastEmptyStmt)
+                return false;
             PushScope();
-            if (!TryValidateForHeader(forStmt, out var condMayDiverge))
+            if (!TryValidateForHeader(forStmt, out var condMayDiverge, out var isUnconditional))
             {
                 PopScope();
                 return false;
@@ -1309,28 +1679,44 @@ internal static class FastSafetyAnalyzer
             var beforeBody = CaptureSnapshot();
             inIntraBlockDivergent = savedDivergent || condMayDiverge;
             loopDepth++;
-            var bodyOk = TryValidateStmt(forStmt.Body, out _);
+            var bodyOk = TryValidateStmt(forStmt.Body, out var bodyFlow);
+            if (bodyOk && forStmt.Incrementors.Length > 0 && bodyFlow.AlwaysExitsBlock && !bodyFlow.MayContinueCurrentLoop)
+                bodyOk = false;
             if (bodyOk)
                 bodyOk = TryValidateStatementExprList(forStmt.Incrementors);
             loopDepth--;
             inIntraBlockDivergent = savedDivergent;
             if (bodyOk)
+            {
                 JoinWithSnapshot(beforeBody);
-            PopScope();
-            return bodyOk;
+                if (isUnconditional && !bodyFlow.MayBreakCurrentLoop)
+                    flow = new StmtFlow(AlwaysReturns: true, AlwaysTerminatesSection: true, AlwaysExitsBlock: true);
+            }
+            var scopeOk = PopScope();
+            return bodyOk && scopeOk;
         }
 
-        private bool TryValidateForHeader(FastForStmt forStmt, out bool condMayDiverge)
+        private bool TryValidateForHeader(FastForStmt forStmt, out bool condMayDiverge, out bool isUnconditional)
         {
             condMayDiverge = false;
+            isUnconditional = false;
             if (forStmt.Declaration is not null && !TryValidateLocalDecl(forStmt.Declaration))
                 return false;
             if (!TryValidateStatementExprList(forStmt.Initializers))
                 return false;
             if (forStmt.Condition is null)
+            {
+                isUnconditional = true;
                 return true;
+            }
             if (!TryEvalExpr(forStmt.Condition, out var condInfo) || !IsBoolType(condInfo.Type))
                 return false;
+            if (IsConstScalar(condInfo))
+            {
+                if (!condInfo.IsConstantBool || !condInfo.ConstantBoolValue)
+                    return false;
+                isUnconditional = true;
+            }
             condMayDiverge = condInfo.MayBeIntraBlockVarying;
             return true;
         }
@@ -1348,19 +1734,30 @@ internal static class FastSafetyAnalyzer
         private bool TryValidateWhile(FastWhileStmt whileStmt, out StmtFlow flow)
         {
             flow = default;
+            if (whileStmt.Body is FastEmptyStmt)
+                return false;
             if (!TryEvalExpr(whileStmt.Condition, out var condInfo) || !IsBoolType(condInfo.Type))
                 return false;
+            var isAlwaysTrue = false;
+            if (IsConstScalar(condInfo))
+            {
+                if (!condInfo.IsConstantBool || !condInfo.ConstantBoolValue)
+                    return false;
+                isAlwaysTrue = true;
+            }
 
             var savedDivergent = inIntraBlockDivergent;
             var beforeBody = CaptureSnapshot();
             inIntraBlockDivergent = savedDivergent || condInfo.MayBeIntraBlockVarying;
             loopDepth++;
-            var bodyOk = TryValidateStmt(whileStmt.Body, out _);
+            var bodyOk = TryValidateStmt(whileStmt.Body, out var bodyFlow);
             loopDepth--;
             inIntraBlockDivergent = savedDivergent;
             if (!bodyOk)
                 return false;
             JoinWithSnapshot(beforeBody);
+            if (isAlwaysTrue && !bodyFlow.MayBreakCurrentLoop)
+                flow = new StmtFlow(AlwaysReturns: true, AlwaysTerminatesSection: true, AlwaysExitsBlock: true);
             return true;
         }
 
@@ -1371,16 +1768,23 @@ internal static class FastSafetyAnalyzer
             var prevSawSync = sawSyncThreads;
             sawSyncThreads = false;
             loopDepth++;
-            var bodyOk = TryValidateStmt(doWhileStmt.Body, out _);
+            var bodyOk = TryValidateStmt(doWhileStmt.Body, out var bodyFlow);
             loopDepth--;
             var bodySawSync = sawSyncThreads;
             sawSyncThreads = prevSawSync || bodySawSync;
-            if (!bodyOk)
+            if (!bodyOk || (bodyFlow.AlwaysExitsBlock && !bodyFlow.MayContinueCurrentLoop))
                 return false;
             if (!TryEvalExpr(doWhileStmt.Condition, out var condInfo) || !IsBoolType(condInfo.Type))
                 return false;
             if (bodySawSync && condInfo.MayBeIntraBlockVarying)
                 return false;
+            if (IsConstScalar(condInfo))
+            {
+                if (!condInfo.IsConstantBool)
+                    return false;
+                if (condInfo.ConstantBoolValue && !bodyFlow.MayBreakCurrentLoop)
+                    flow = new StmtFlow(AlwaysReturns: true, AlwaysTerminatesSection: true, AlwaysExitsBlock: true);
+            }
             JoinWithSnapshot(beforeBody);
             return true;
         }
@@ -1388,7 +1792,7 @@ internal static class FastSafetyAnalyzer
         private bool TryValidateSwitch(FastSwitchStmt switchStmt, out StmtFlow flow)
         {
             flow = default;
-            if (!TryEvalExpr(switchStmt.Expression, out var switchInfo) || !switchInfo.Type.IsInteger)
+            if (!TryEvalExpr(switchStmt.Expression, out var switchInfo) || !switchInfo.Type.IsInteger || IsConstScalar(switchInfo))
                 return false;
             if (!TryValidateSwitchLabels(switchStmt, switchInfo.Type, out var hasDefault))
                 return false;
@@ -1401,8 +1805,8 @@ internal static class FastSafetyAnalyzer
             var ok = TryValidateSwitchSections(switchStmt, switchInfo, hasDefault, before, out flow);
             switchDepth--;
             switchLoopDepth = savedSwitchLoopDepth;
-            PopScope();
-            return ok;
+            var scopeOk = PopScope();
+            return ok && scopeOk;
         }
 
         private bool TryValidateSwitchLabels(FastSwitchStmt switchStmt, FastType switchType, out bool hasDefault)
@@ -1443,9 +1847,12 @@ internal static class FastSafetyAnalyzer
             flow = default;
             var savedGuarded = isThreadGuarded;
             var savedDivergent = inIntraBlockDivergent;
-            var switchOnIntra = method.Kind == CudaFunctionKind.Global && !savedGuarded && switchInfo.IsIntraBlockVarying;
+            var switchOnIntra = method.Kind == CudaFunctionKind.Global && !savedGuarded &&
+                IsCanonicalSingleThreadIndex(switchStmt.Expression);
             Dictionary<string, VarState>? merged = hasDefault ? null : before;
             var allReturn = hasDefault && switchStmt.Sections.Length > 0;
+            var mayBreakLoop = false;
+            var mayContinueLoop = false;
 
             foreach (var section in switchStmt.Sections)
             {
@@ -1456,6 +1863,8 @@ internal static class FastSafetyAnalyzer
                 if (!TryValidateSwitchSectionBody(section, out var sectionFlow) || !sectionFlow.AlwaysTerminatesSection)
                     return false;
                 allReturn &= sectionFlow.AlwaysReturns;
+                mayBreakLoop |= sectionFlow.MayBreakCurrentLoop;
+                mayContinueLoop |= sectionFlow.MayContinueCurrentLoop;
                 if (!sectionFlow.AlwaysReturns)
                     merged = MergeSwitchSectionSnapshot(merged);
             }
@@ -1464,31 +1873,40 @@ internal static class FastSafetyAnalyzer
             inIntraBlockDivergent = savedDivergent;
             if (merged is not null)
                 RestoreSnapshot(merged);
-            flow = new StmtFlow(allReturn, allReturn);
+            flow = new StmtFlow(allReturn, allReturn, allReturn, mayBreakLoop, mayContinueLoop);
             return true;
         }
 
         private bool TryValidateSwitchSectionBody(FastSwitchSection section, out StmtFlow flow)
         {
+            var endReachable = true;
             var alwaysReturns = false;
             var alwaysTerminates = false;
+            var alwaysExitsBlock = false;
+            var mayBreakLoop = false;
+            var mayContinueLoop = false;
             foreach (var stmt in section.Statements)
             {
-                if (!TryValidateStmt(stmt, out var stmtFlow))
+                if (!endReachable || !TryValidateStmt(stmt, out var stmtFlow))
                 {
                     flow = default;
                     return false;
                 }
                 alwaysReturns |= stmtFlow.AlwaysReturns;
                 alwaysTerminates |= stmtFlow.AlwaysTerminatesSection;
+                alwaysExitsBlock |= stmtFlow.AlwaysExitsBlock;
+                mayBreakLoop |= stmtFlow.MayBreakCurrentLoop;
+                mayContinueLoop |= stmtFlow.MayContinueCurrentLoop;
+                if (stmtFlow.AlwaysExitsBlock)
+                    endReachable = false;
             }
-            flow = new StmtFlow(alwaysReturns, alwaysTerminates);
+            flow = new StmtFlow(alwaysReturns, alwaysTerminates, alwaysExitsBlock, mayBreakLoop, mayContinueLoop);
             return true;
         }
 
         private void ResetSwitchScopedLocals()
         {
-            foreach (ref readonly var name in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(scopes[^1]))
+            foreach (ref readonly var name in System.Runtime.InteropServices.CollectionsMarshal.AsSpan(scopes[^1].Declared))
             {
                 if (activeVars.TryGetValue(name, out var entry))
                 {
@@ -1557,25 +1975,36 @@ internal static class FastSafetyAnalyzer
             switch (lit.Kind)
             {
                 case FastLiteralKind.Bool:
-                    info = new ExprInfo(FastType.BoolType, IsConstantNonInt: true);
+                    info = new ExprInfo(FastType.BoolType, IsConstantBool: true, ConstantBoolValue: lit.BoolValue);
                     return true;
                 case FastLiteralKind.Int:
                     info = new ExprInfo(FastType.IntType, IsConstantInt: true, ConstantIntValue: lit.SignedValue);
                     return true;
                 case FastLiteralKind.UInt:
-                    info = new ExprInfo(FastType.UIntType, IsConstantInt: lit.UnsignedValue <= long.MaxValue, ConstantIntValue: (long)lit.UnsignedValue, IsConstantNonInt: lit.UnsignedValue > long.MaxValue);
+                    info = new ExprInfo(
+                        FastType.UIntType,
+                        IsConstantInt: true,
+                        ConstantIntValue: (long)lit.UnsignedValue,
+                        IsConstantULong: true,
+                        ConstantULongValue: lit.UnsignedValue);
                     return true;
                 case FastLiteralKind.Long:
                     info = new ExprInfo(FastType.LongType, IsConstantInt: true, ConstantIntValue: lit.SignedValue);
                     return true;
                 case FastLiteralKind.ULong:
-                    info = new ExprInfo(FastType.ULongType, IsConstantInt: lit.UnsignedValue <= long.MaxValue, ConstantIntValue: (long)lit.UnsignedValue, IsConstantNonInt: lit.UnsignedValue > long.MaxValue);
+                    var fitsSigned = lit.UnsignedValue <= long.MaxValue;
+                    info = new ExprInfo(
+                        FastType.ULongType,
+                        IsConstantInt: fitsSigned,
+                        ConstantIntValue: fitsSigned ? (long)lit.UnsignedValue : 0,
+                        IsConstantULong: true,
+                        ConstantULongValue: lit.UnsignedValue);
                     return true;
                 case FastLiteralKind.Float:
-                    info = new ExprInfo(FastType.FloatType, IsConstantNonInt: true);
+                    info = new ExprInfo(FastType.FloatType, IsConstantFloat: true, ConstantDoubleValue: lit.FloatValue);
                     return true;
                 case FastLiteralKind.Double:
-                    info = new ExprInfo(FastType.DoubleType, IsConstantNonInt: true);
+                    info = new ExprInfo(FastType.DoubleType, IsConstantFloat: true, ConstantDoubleValue: lit.DoubleValue);
                     return true;
                 case FastLiteralKind.Char:
                     info = new ExprInfo(FastType.CharType, IsConstantInt: true, ConstantIntValue: lit.SignedValue);
@@ -1608,6 +2037,8 @@ internal static class FastSafetyAnalyzer
                     info = default;
                     return false;
                 }
+                if (!isWriteTarget)
+                    entry.IsRead = true;
                 info = BuildVarExprInfo(entry);
                 return true;
             }
@@ -1618,7 +2049,13 @@ internal static class FastSafetyAnalyzer
             entry.Type,
             IsConstantInt: entry.IsConst && entry.HasConstInt,
             ConstantIntValue: entry.ConstIntValue,
-            IsConstantNonInt: entry.IsConst && !entry.HasConstInt,
+            IsConstantULong: entry.IsConst && entry.HasConstULong,
+            ConstantULongValue: entry.ConstULongValue,
+            IsConstantFloat: entry.IsConst && entry.HasConstFloat,
+            ConstantDoubleValue: entry.ConstDoubleValue,
+            IsConstantBool: entry.IsConst && entry.HasConstBool,
+            ConstantBoolValue: entry.ConstBoolValue,
+            IsConstantNonInt: entry.IsConst && !entry.HasConstInt && !entry.HasConstULong && !entry.HasConstFloat && !entry.HasConstBool,
             IsLValue: !entry.IsConst,
             IsImmutableLValue: entry.IsConst || entry.ParamRefKind == FastParamRefKind.In || entry.Type.IsReadOnlySpan,
             IsReadOnlyPointer: entry.Type.IsPointer && entry.IsReadOnlyPointee,
@@ -1641,10 +2078,15 @@ internal static class FastSafetyAnalyzer
 
         private bool TryEvalBuiltInOrTypeIdent(string name, bool allowTypeName, out ExprInfo info)
         {
-            if (plan.HasStaticCudaCallsUsing && TryEvalCudaCoordinateIdent(name, out info))
+            if (method.HasStaticCudaCallsUsing && TryEvalCudaCoordinateIdent(name, out info))
+            {
+                RecordReferencedSimpleName(name);
                 return true;
+            }
             if (allowTypeName && IsKnownStaticTypeName(name))
             {
+                if (!IsCSharpKeywordTypeName(name))
+                    RecordReferencedSimpleName(name);
                 info = new ExprInfo(FastType.VoidType, TypeName: name);
                 return true;
             }
@@ -1684,12 +2126,12 @@ internal static class FastSafetyAnalyzer
 
         private bool IsKnownStaticTypeName(string name) => name switch
         {
+            "double" or "float" or "sbyte" or "byte" or
+            "short" or "ushort" or "char" or "int" or "uint" or "long" or "ulong" => true,
             "Math" or "MathF" or "BitConverter" or
-            "double" or "Double" or "float" or "Single" or
-            "sbyte" or "SByte" or "byte" or "Byte" or
-            "short" or "Int16" or "ushort" or "UInt16" or "char" or "Char" or
-            "int" or "Int32" or "uint" or "UInt32" or "long" or "Int64" or "ulong" or "UInt64" => true,
-            "CudaCalls" => plan.HasFunctionsUsing || plan.HasStaticCudaCallsUsing,
+            "Boolean" or "SByte" or "Byte" or "Int16" or "UInt16" or "Char" or
+            "Int32" or "UInt32" or "Int64" or "UInt64" or "Single" or "Double" => method.HasSystemUsing,
+            "CudaCalls" => method.HasFunctionsUsing,
             _ => false
         };
 
@@ -1719,15 +2161,17 @@ internal static class FastSafetyAnalyzer
             }
             if (!CheckBoundedAccess(target, 0) ||
                 !TryResolveStruct(plan, target.Type.StructName, out var structSym) ||
+                !IsStructAccessibleFromMethod(structSym, method) ||
                 !structSym.FieldsByName.TryGetValue(member.MemberName, out var field))
             {
                 return false;
             }
+            var isImmutable = target.IsReadOnlyPointer || field.IsReadOnly;
             info = new ExprInfo(
                 field.Type,
                 IsLValue: true,
-                IsImmutableLValue: target.IsReadOnlyPointer,
-                IsValidAtomicTarget: !target.IsReadOnlyPointer && !target.PointsToLocal && !target.IsStackAlloc,
+                IsImmutableLValue: isImmutable,
+                IsValidAtomicTarget: !isImmutable && !target.PointsToLocal && !target.IsStackAlloc,
                 IsReadOnlyPointer: field.Type.IsPointer && target.IsReadOnlyPointer,
                 IsGlobalPointer: field.Type.IsPointer && target.IsGlobalPointer,
                 IsGlobalMemoryLocation: target.IsGlobalPointer,
@@ -1786,6 +2230,7 @@ internal static class FastSafetyAnalyzer
             info = default;
             if (!target.Type.IsStruct ||
                 !TryResolveStruct(plan, target.Type.StructName, out var structSym) ||
+                !IsStructAccessibleFromMethod(structSym, method) ||
                 !structSym.FieldsByName.TryGetValue(member.MemberName, out var field))
             {
                 return false;
@@ -1798,11 +2243,12 @@ internal static class FastSafetyAnalyzer
             {
                 return false;
             }
+            var isImmutable = target.IsImmutableLValue || field.IsReadOnly;
             info = new ExprInfo(
                 field.Type,
                 IsLValue: target.IsLValue,
-                IsImmutableLValue: target.IsImmutableLValue,
-                IsValidAtomicTarget: target.IsValidAtomicTarget,
+                IsImmutableLValue: isImmutable,
+                IsValidAtomicTarget: target.IsValidAtomicTarget && !field.IsReadOnly,
                 IsReadOnlyPointer: field.Type.IsPointer && target.IsImmutableLValue,
                 IsGlobalPointer: field.Type.IsPointer && target.IsGlobalMemoryLocation,
                 IsGlobalMemoryLocation: target.IsGlobalMemoryLocation,
@@ -1821,32 +2267,130 @@ internal static class FastSafetyAnalyzer
             info = default;
             if (string.Equals(typeName, "CudaCalls", StringComparison.Ordinal))
                 return TryEvalCudaCoordinateIdent(memberName, out info);
-            if (string.Equals(typeName, "Math", StringComparison.Ordinal) && memberName is "E" or "PI" or "Tau")
+            if (string.Equals(typeName, "Math", StringComparison.Ordinal) &&
+                TryGetMathDoubleConstant(memberName, out var mathDouble))
             {
-                info = new ExprInfo(FastType.DoubleType, IsConstantNonInt: true);
+                info = new ExprInfo(FastType.DoubleType, IsConstantFloat: true, ConstantDoubleValue: mathDouble);
                 return true;
             }
-            if (string.Equals(typeName, "MathF", StringComparison.Ordinal) && memberName is "E" or "PI" or "Tau")
+            if (string.Equals(typeName, "MathF", StringComparison.Ordinal) &&
+                TryGetMathFloatConstant(memberName, out var mathFloat))
             {
-                info = new ExprInfo(FastType.FloatType, IsConstantNonInt: true);
+                info = new ExprInfo(FastType.FloatType, IsConstantFloat: true, ConstantDoubleValue: mathFloat);
                 return true;
             }
-            if (typeName is "double" or "Double" && IsFloatConstantName(memberName))
+            if (typeName is "double" or "Double" && TryGetDoubleConstant(memberName, out var dblConst))
             {
-                info = new ExprInfo(FastType.DoubleType, IsConstantNonInt: true);
+                info = new ExprInfo(FastType.DoubleType, IsConstantFloat: true, ConstantDoubleValue: dblConst);
                 return true;
             }
-            if (typeName is "float" or "Single" && IsFloatConstantName(memberName))
+            if (typeName is "float" or "Single" && TryGetFloatConstant(memberName, out var fltConst))
             {
-                info = new ExprInfo(FastType.FloatType, IsConstantNonInt: true);
+                info = new ExprInfo(FastType.FloatType, IsConstantFloat: true, ConstantDoubleValue: fltConst);
                 return true;
             }
             return TryEvalIntegralBoundConstant(typeName, memberName, out info);
         }
 
-        private static bool IsFloatConstantName(string name) => name is
-            "Epsilon" or "MaxValue" or "MinValue" or "NaN" or
-            "NegativeInfinity" or "NegativeZero" or "PositiveInfinity";
+        private static bool TryGetMathDoubleConstant(string name, out double value)
+        {
+            switch (name)
+            {
+                case "E":
+                    value = Math.E;
+                    return true;
+                case "PI":
+                    value = Math.PI;
+                    return true;
+                case "Tau":
+                    value = Math.Tau;
+                    return true;
+                default:
+                    value = 0.0;
+                    return false;
+            }
+        }
+
+        private static bool TryGetMathFloatConstant(string name, out float value)
+        {
+            switch (name)
+            {
+                case "E":
+                    value = MathF.E;
+                    return true;
+                case "PI":
+                    value = MathF.PI;
+                    return true;
+                case "Tau":
+                    value = MathF.Tau;
+                    return true;
+                default:
+                    value = 0.0f;
+                    return false;
+            }
+        }
+
+        private static bool TryGetDoubleConstant(string name, out double value)
+        {
+            switch (name)
+            {
+                case "Epsilon":
+                    value = double.Epsilon;
+                    return true;
+                case "MaxValue":
+                    value = double.MaxValue;
+                    return true;
+                case "MinValue":
+                    value = double.MinValue;
+                    return true;
+                case "NaN":
+                    value = double.NaN;
+                    return true;
+                case "NegativeInfinity":
+                    value = double.NegativeInfinity;
+                    return true;
+                case "NegativeZero":
+                    value = double.NegativeZero;
+                    return true;
+                case "PositiveInfinity":
+                    value = double.PositiveInfinity;
+                    return true;
+                default:
+                    value = 0.0;
+                    return false;
+            }
+        }
+
+        private static bool TryGetFloatConstant(string name, out float value)
+        {
+            switch (name)
+            {
+                case "Epsilon":
+                    value = float.Epsilon;
+                    return true;
+                case "MaxValue":
+                    value = float.MaxValue;
+                    return true;
+                case "MinValue":
+                    value = float.MinValue;
+                    return true;
+                case "NaN":
+                    value = float.NaN;
+                    return true;
+                case "NegativeInfinity":
+                    value = float.NegativeInfinity;
+                    return true;
+                case "NegativeZero":
+                    value = float.NegativeZero;
+                    return true;
+                case "PositiveInfinity":
+                    value = float.PositiveInfinity;
+                    return true;
+                default:
+                    value = 0.0f;
+                    return false;
+            }
+        }
 
         private static bool TryEvalIntegralBoundConstant(string typeName, string memberName, out ExprInfo info)
         {
@@ -1857,8 +2401,8 @@ internal static class FastSafetyAnalyzer
             if (typeName is "ulong" or "UInt64")
             {
                 info = isMin
-                    ? new ExprInfo(FastType.ULongType, IsConstantInt: true, ConstantIntValue: 0)
-                    : new ExprInfo(FastType.ULongType, IsConstantNonInt: true);
+                    ? new ExprInfo(FastType.ULongType, IsConstantInt: true, ConstantIntValue: 0, IsConstantULong: true, ConstantULongValue: 0)
+                    : new ExprInfo(FastType.ULongType, IsConstantULong: true, ConstantULongValue: ulong.MaxValue);
                 return true;
             }
             (FastType? type, long value) = typeName switch
@@ -1875,7 +2419,13 @@ internal static class FastSafetyAnalyzer
             };
             if (type is null)
                 return false;
-            info = new ExprInfo(type, IsConstantInt: true, ConstantIntValue: value);
+            var isUInt = type.Kind == FastPrimitiveKind.UInt;
+            info = new ExprInfo(
+                type,
+                IsConstantInt: true,
+                ConstantIntValue: value,
+                IsConstantULong: isUInt,
+                ConstantULongValue: isUInt ? (ulong)value : 0);
             return true;
         }
 
@@ -1963,7 +2513,9 @@ internal static class FastSafetyAnalyzer
                 return false;
             info = new ExprInfo(
                 FastType.BoolType,
-                IsConstantNonInt: op.IsConstantNonInt,
+                IsConstantBool: op.IsConstantBool,
+                ConstantBoolValue: op.IsConstantBool && !op.ConstantBoolValue,
+                IsConstantNonInt: !op.IsConstantBool && op.IsConstantNonInt,
                 IsThreadVarying: op.IsThreadVarying,
                 IsIntraBlockVarying: op.IsIntraBlockVarying,
                 MayBeThreadVarying: op.MayBeThreadVarying,
@@ -1976,36 +2528,90 @@ internal static class FastSafetyAnalyzer
             info = default;
             if (!TryEvalExpr(unary.Operand, out var op) || !TryPromoteUnaryNumeric(unary.Operator, op.Type, out var resultType))
                 return false;
-            var isConstInt = false;
-            var constVal = 0L;
-            if (op.IsConstantInt && resultType.IsInteger)
-            {
-                if (!TryFoldConstantUnaryInt(unary.Operator, op.ConstantIntValue, out constVal))
-                    return false;
-                isConstInt = true;
-            }
-            info = new ExprInfo(
+            var baseInfo = new ExprInfo(
                 resultType,
-                IsConstantInt: isConstInt,
-                ConstantIntValue: constVal,
-                IsConstantNonInt: !isConstInt && (op.IsConstantNonInt || op.IsConstantInt),
                 IsThreadVarying: op.IsThreadVarying,
                 IsIntraBlockVarying: op.IsIntraBlockVarying,
                 MayBeThreadVarying: op.MayBeThreadVarying,
                 MayBeIntraBlockVarying: op.MayBeIntraBlockVarying);
+            return TryApplyConstantUnaryResult(unary.Operator, resultType, op, baseInfo, out info);
+        }
+
+        private static bool TryApplyConstantUnaryResult(
+            FastTokenKind opKind,
+            FastType resultType,
+            in ExprInfo op,
+            in ExprInfo baseInfo,
+            out ExprInfo info)
+        {
+            if (resultType.Kind == FastPrimitiveKind.ULong && op.IsConstantULong)
+            {
+                var uval = opKind == FastTokenKind.Tilde ? ~op.ConstantULongValue : op.ConstantULongValue;
+                var fitsSigned = uval <= long.MaxValue;
+                info = baseInfo with
+                {
+                    IsConstantInt = fitsSigned,
+                    ConstantIntValue = fitsSigned ? (long)uval : 0,
+                    IsConstantULong = true,
+                    ConstantULongValue = uval
+                };
+                return true;
+            }
+            if (op.IsConstantInt && resultType.IsInteger)
+            {
+                if (!TryFoldConstantUnaryInt(opKind, resultType.Kind, op.ConstantIntValue, out var constVal))
+                {
+                    info = default;
+                    return false;
+                }
+                var isUInt = resultType.Kind == FastPrimitiveKind.UInt && constVal >= 0;
+                info = baseInfo with
+                {
+                    IsConstantInt = true,
+                    ConstantIntValue = constVal,
+                    IsConstantULong = isUInt,
+                    ConstantULongValue = isUInt ? (ulong)constVal : 0
+                };
+                return true;
+            }
+            if (op.IsConstantFloat && resultType.IsFloatingPoint)
+            {
+                var dval = opKind == FastTokenKind.Minus
+                    ? (resultType.Kind == FastPrimitiveKind.Float ? -(float)op.ConstantDoubleValue : -op.ConstantDoubleValue)
+                    : op.ConstantDoubleValue;
+                info = baseInfo with { IsConstantFloat = true, ConstantDoubleValue = dval };
+                return true;
+            }
+            info = baseInfo with { IsConstantNonInt = IsConstScalar(op) };
             return true;
         }
 
-        private static bool TryFoldConstantUnaryInt(FastTokenKind op, long value, out long result)
+        private static bool TryFoldConstantUnaryInt(
+            FastTokenKind op,
+            FastPrimitiveKind resultKind,
+            long value,
+            out long result)
         {
             result = 0;
+            if (op == FastTokenKind.Minus)
+            {
+                if (resultKind == FastPrimitiveKind.Int && value == int.MinValue)
+                    return false;
+                if (resultKind == FastPrimitiveKind.Long && value == long.MinValue)
+                    return false;
+            }
             try
             {
                 result = op switch
                 {
                     FastTokenKind.Plus => value,
                     FastTokenKind.Minus => checked(-value),
-                    FastTokenKind.Tilde => ~value,
+                    FastTokenKind.Tilde => resultKind switch
+                    {
+                        FastPrimitiveKind.Int => ~(int)value,
+                        FastPrimitiveKind.UInt => ~(uint)value,
+                        _ => ~value
+                    },
                     _ => 0
                 };
                 return true;
@@ -2078,7 +2684,10 @@ internal static class FastSafetyAnalyzer
         {
             var current = UnwrapParens(operandExpr);
             if (current is FastIdentExpr ident && activeVars.TryGetValue(ident.Name, out var entry))
+            {
                 entry.IsAssigned = true;
+                entry.IsCanonicalSingleThreadIndex = false;
+            }
         }
 
         private bool TryEvalIncrementDecrement(FastUnaryExpr unary, out ExprInfo info)
@@ -2091,10 +2700,12 @@ internal static class FastSafetyAnalyzer
                 return false;
             if (!CheckGlobalWriteRace(op))
                 return false;
-            if (isValidPointer && UnwrapParens(unary.Operand) is FastIdentExpr ident &&
+            if (UnwrapParens(unary.Operand) is FastIdentExpr ident &&
                 activeVars.TryGetValue(ident.Name, out var entry))
             {
-                StepLocalPointer(entry, unary.Operator == FastTokenKind.PlusPlus ? 1L : -1L);
+                entry.IsCanonicalSingleThreadIndex = false;
+                if (isValidPointer)
+                    StepLocalPointer(entry, unary.Operator == FastTokenKind.PlusPlus ? 1L : -1L);
             }
             info = new ExprInfo(
                 op.Type,
@@ -2126,14 +2737,20 @@ internal static class FastSafetyAnalyzer
             info = default;
             if (binary.Operator is FastTokenKind.AmpAmp or FastTokenKind.PipePipe)
                 return TryEvalShortCircuitBinary(binary, out info);
+            if (binary.Operator is FastTokenKind.EqEq or FastTokenKind.BangEq or
+                    FastTokenKind.Lt or FastTokenKind.LtEq or FastTokenKind.Gt or FastTokenKind.GtEq &&
+                AreSyntacticallySameSimpleRef(binary.Left, binary.Right))
+            {
+                return false;
+            }
             if (!TryEvalExpr(binary.Left, out var left) || !TryEvalExpr(binary.Right, out var right))
                 return false;
 
             return binary.Operator switch
             {
-                FastTokenKind.EqEq or FastTokenKind.BangEq => TryEvalEqualityBinary(left, right, out info),
+                FastTokenKind.EqEq or FastTokenKind.BangEq => TryEvalEqualityBinary(binary.Operator, left, right, out info),
                 FastTokenKind.Lt or FastTokenKind.LtEq or FastTokenKind.Gt or FastTokenKind.GtEq =>
-                    TryEvalRelationalBinary(left, right, out info),
+                    TryEvalRelationalBinary(binary.Operator, left, right, out info),
                 FastTokenKind.Shl or FastTokenKind.Shr or FastTokenKind.UShr =>
                     TryEvalShiftBinary(binary.Operator, left, right, out info),
                 FastTokenKind.Amp or FastTokenKind.Pipe or FastTokenKind.Caret =>
@@ -2153,16 +2770,33 @@ internal static class FastSafetyAnalyzer
             if (!TryEvalExpr(binary.Right, out var right) || !IsBoolType(right.Type))
                 return false;
             JoinWithSnapshot(beforeRight);
-            info = CombineFlowFlags(FastType.BoolType, left, right, left.IsConstantNonInt && right.IsConstantNonInt);
+            var isConstBool = left.IsConstantBool && right.IsConstantBool;
+            var constBoolVal = isConstBool && (binary.Operator == FastTokenKind.AmpAmp
+                ? left.ConstantBoolValue && right.ConstantBoolValue
+                : left.ConstantBoolValue || right.ConstantBoolValue);
+            var isConstNonInt = !isConstBool && IsConstScalar(left) && IsConstScalar(right);
+            info = CombineFlowFlags(FastType.BoolType, left, right, isConstNonInt) with
+            {
+                IsConstantBool = isConstBool,
+                ConstantBoolValue = constBoolVal
+            };
             return true;
         }
 
-        private static bool TryEvalEqualityBinary(in ExprInfo left, in ExprInfo right, out ExprInfo info)
+        private static bool TryEvalEqualityBinary(FastTokenKind op, in ExprInfo left, in ExprInfo right, out ExprInfo info)
         {
             info = default;
             if (IsBoolType(left.Type) && IsBoolType(right.Type))
             {
-                info = CombineFlowFlags(FastType.BoolType, left, right, left.IsConstantNonInt && right.IsConstantNonInt);
+                var isConstBool = left.IsConstantBool && right.IsConstantBool;
+                var constBoolVal = isConstBool && (op == FastTokenKind.EqEq
+                    ? left.ConstantBoolValue == right.ConstantBoolValue
+                    : left.ConstantBoolValue != right.ConstantBoolValue);
+                info = CombineFlowFlags(FastType.BoolType, left, right, !isConstBool && IsConstScalar(left) && IsConstScalar(right)) with
+                {
+                    IsConstantBool = isConstBool,
+                    ConstantBoolValue = constBoolVal
+                };
                 return true;
             }
             if ((left.Type.IsPointer || left.IsNullLiteral) && (right.Type.IsPointer || right.IsNullLiteral))
@@ -2172,11 +2806,13 @@ internal static class FastSafetyAnalyzer
             }
             if (!TryPromoteBinaryNumeric(left, right, out _))
                 return false;
+            if (IsUselessIntegralConstantComparison(op, left, right))
+                return false;
             info = CombineFlowFlags(FastType.BoolType, left, right, IsConstScalar(left) && IsConstScalar(right));
             return true;
         }
 
-        private bool TryEvalRelationalBinary(in ExprInfo left, in ExprInfo right, out ExprInfo info)
+        private bool TryEvalRelationalBinary(FastTokenKind op, in ExprInfo left, in ExprInfo right, out ExprInfo info)
         {
             info = default;
             if (left.Type.IsPointer && right.Type.IsPointer && !left.IsNullLiteral && !right.IsNullLiteral &&
@@ -2187,8 +2823,91 @@ internal static class FastSafetyAnalyzer
             }
             if (!TryPromoteBinaryNumeric(left, right, out _))
                 return false;
+            if (IsUselessIntegralConstantComparison(op, left, right))
+                return false;
             info = CombineFlowFlags(FastType.BoolType, left, right, IsConstScalar(left) && IsConstScalar(right));
             return true;
+        }
+
+        private static bool IsUselessIntegralConstantComparison(FastTokenKind op, in ExprInfo left, in ExprInfo right)
+        {
+            if (left.Type.IsInteger && !IsConstScalar(left) && (right.IsConstantInt || right.IsConstantULong))
+                return IsConstantOutOfRangeOrTrivial(op, left.Type.Kind, right, varOnLeft: true);
+            if (right.Type.IsInteger && !IsConstScalar(right) && (left.IsConstantInt || left.IsConstantULong))
+                return IsConstantOutOfRangeOrTrivial(op, right.Type.Kind, left, varOnLeft: false);
+            return false;
+        }
+
+        private static bool IsConstantOutOfRangeOrTrivial(
+            FastTokenKind op,
+            FastPrimitiveKind varKind,
+            in ExprInfo constOp,
+            bool varOnLeft)
+        {
+            if (constOp.IsConstantInt)
+            {
+                if (!IsConstantIntInTargetRange(constOp.ConstantIntValue, varKind))
+                    return true;
+            }
+            else if (constOp.IsConstantULong && !IsConstantULongInTargetRange(constOp.ConstantULongValue, varKind))
+            {
+                return true;
+            }
+            var normOp = varOnLeft ? op : FlipRelationalOp(op);
+            if (normOp == FastTokenKind.Lt && IsConstantEqualMin(constOp, varKind))
+                return true;
+            if (normOp == FastTokenKind.Gt && IsConstantEqualMax(constOp, varKind))
+                return true;
+            return false;
+        }
+
+        private static FastTokenKind FlipRelationalOp(FastTokenKind op) => op switch
+        {
+            FastTokenKind.Lt => FastTokenKind.Gt,
+            FastTokenKind.LtEq => FastTokenKind.GtEq,
+            FastTokenKind.Gt => FastTokenKind.Lt,
+            FastTokenKind.GtEq => FastTokenKind.LtEq,
+            _ => op
+        };
+
+        private static bool IsConstantEqualMin(in ExprInfo constOp, FastPrimitiveKind varKind)
+        {
+            if (constOp.IsConstantInt)
+            {
+                return varKind switch
+                {
+                    FastPrimitiveKind.SByte => constOp.ConstantIntValue == sbyte.MinValue,
+                    FastPrimitiveKind.Byte or FastPrimitiveKind.UShort or FastPrimitiveKind.Char or
+                        FastPrimitiveKind.UInt or FastPrimitiveKind.ULong => constOp.ConstantIntValue == 0,
+                    FastPrimitiveKind.Short => constOp.ConstantIntValue == short.MinValue,
+                    FastPrimitiveKind.Int => constOp.ConstantIntValue == int.MinValue,
+                    FastPrimitiveKind.Long => constOp.ConstantIntValue == long.MinValue,
+                    _ => false
+                };
+            }
+            return constOp.IsConstantULong && constOp.ConstantULongValue == 0 &&
+                varKind is FastPrimitiveKind.Byte or FastPrimitiveKind.UShort or FastPrimitiveKind.Char or
+                    FastPrimitiveKind.UInt or FastPrimitiveKind.ULong;
+        }
+
+        private static bool IsConstantEqualMax(in ExprInfo constOp, FastPrimitiveKind varKind)
+        {
+            if (constOp.IsConstantInt)
+            {
+                return varKind switch
+                {
+                    FastPrimitiveKind.SByte => constOp.ConstantIntValue == sbyte.MaxValue,
+                    FastPrimitiveKind.Byte => constOp.ConstantIntValue == byte.MaxValue,
+                    FastPrimitiveKind.Short => constOp.ConstantIntValue == short.MaxValue,
+                    FastPrimitiveKind.UShort or FastPrimitiveKind.Char => constOp.ConstantIntValue == ushort.MaxValue,
+                    FastPrimitiveKind.Int => constOp.ConstantIntValue == int.MaxValue,
+                    FastPrimitiveKind.UInt => constOp.ConstantIntValue == uint.MaxValue,
+                    FastPrimitiveKind.Long => constOp.ConstantIntValue == long.MaxValue,
+                    _ => false
+                };
+            }
+            return constOp.IsConstantULong && varKind == FastPrimitiveKind.ULong &&
+                constOp.ConstantULongValue == ulong.MaxValue;
         }
 
         private bool TryEvalShiftBinary(FastTokenKind op, in ExprInfo left, in ExprInfo right, out ExprInfo info)
@@ -2207,12 +2926,38 @@ internal static class FastSafetyAnalyzer
             info = default;
             if (IsBoolType(left.Type) && IsBoolType(right.Type))
             {
-                info = CombineFlowFlags(FastType.BoolType, left, right, left.IsConstantNonInt && right.IsConstantNonInt);
+                var isConstBool = left.IsConstantBool && right.IsConstantBool;
+                var constBoolVal = isConstBool && op switch
+                {
+                    FastTokenKind.Amp => left.ConstantBoolValue & right.ConstantBoolValue,
+                    FastTokenKind.Pipe => left.ConstantBoolValue | right.ConstantBoolValue,
+                    FastTokenKind.Caret => left.ConstantBoolValue ^ right.ConstantBoolValue,
+                    _ => false
+                };
+                info = CombineFlowFlags(FastType.BoolType, left, right, !isConstBool && IsConstScalar(left) && IsConstScalar(right)) with
+                {
+                    IsConstantBool = isConstBool,
+                    ConstantBoolValue = constBoolVal
+                };
                 return true;
             }
             if (!left.Type.IsInteger || !right.Type.IsInteger || !TryPromoteBinaryInteger(left, right, out var resultType))
                 return false;
+            if (op == FastTokenKind.Pipe &&
+                (IsSignExtendedBitwiseOrOperand(left, resultType) || IsSignExtendedBitwiseOrOperand(right, resultType)))
+            {
+                return false;
+            }
             return BuildNumericBinaryResult(op, resultType, left, right, out info);
+        }
+
+        private static bool IsSignExtendedBitwiseOrOperand(in ExprInfo operand, FastType resultType)
+        {
+            if (operand.IsSignExtendedCast)
+                return true;
+            return !IsConstScalar(operand) &&
+                operand.Type.IsSignedInteger &&
+                GetIntegerBitWidth(resultType.Kind) > GetIntegerBitWidth(operand.Type.Kind);
         }
 
         private bool TryEvalArithmeticBinary(FastTokenKind op, in ExprInfo left, in ExprInfo right, out ExprInfo info)
@@ -2232,23 +2977,51 @@ internal static class FastSafetyAnalyzer
             in ExprInfo right,
             out ExprInfo info)
         {
-            var isConstInt = false;
-            var constVal = 0L;
-            if (resultType.IsInteger && left.IsConstantInt && right.IsConstantInt)
+            var baseInfo = CombineFlowFlags(resultType, left, right, false);
+            if (resultType.Kind == FastPrimitiveKind.ULong && TryGetConstantULong(left, out var leftU) &&
+                ((op is FastTokenKind.Shl or FastTokenKind.Shr or FastTokenKind.UShr && right.IsConstantInt) ||
+                 TryGetConstantULong(right, out _)))
             {
-                if (!TryFoldConstantBinaryInt(op, resultType.Kind, left.ConstantIntValue, right.ConstantIntValue, out constVal))
+                if (!TryFoldConstantBinaryULong(op, leftU, right, out var constULongVal))
                 {
                     info = default;
                     return false;
                 }
-                isConstInt = true;
+                var fitsSigned = constULongVal <= long.MaxValue;
+                info = baseInfo with
+                {
+                    IsConstantInt = fitsSigned,
+                    ConstantIntValue = fitsSigned ? (long)constULongVal : 0,
+                    IsConstantULong = true,
+                    ConstantULongValue = constULongVal
+                };
+                return true;
             }
-            var isConstNonInt = !isConstInt && IsConstScalar(left) && IsConstScalar(right);
-            info = CombineFlowFlags(resultType, left, right, isConstNonInt) with
+            if (resultType.IsInteger && left.IsConstantInt && right.IsConstantInt)
             {
-                IsConstantInt = isConstInt,
-                ConstantIntValue = constVal
-            };
+                if (!TryFoldConstantBinaryInt(op, resultType.Kind, left.ConstantIntValue, right.ConstantIntValue, out var constVal))
+                {
+                    info = default;
+                    return false;
+                }
+                var isUInt = resultType.Kind == FastPrimitiveKind.UInt && constVal >= 0;
+                info = baseInfo with
+                {
+                    IsConstantInt = true,
+                    ConstantIntValue = constVal,
+                    IsConstantULong = isUInt,
+                    ConstantULongValue = isUInt ? (ulong)constVal : 0
+                };
+                return true;
+            }
+            if (resultType.IsFloatingPoint &&
+                TryGetConstantDouble(left, out var leftD) && TryGetConstantDouble(right, out var rightD) &&
+                TryFoldConstantBinaryFloat(op, resultType.Kind, leftD, rightD, out var constDoubleVal))
+            {
+                info = baseInfo with { IsConstantFloat = true, ConstantDoubleValue = constDoubleVal };
+                return true;
+            }
+            info = baseInfo with { IsConstantNonInt = IsConstScalar(left) && IsConstScalar(right) };
             return true;
         }
 
@@ -2320,12 +3093,15 @@ internal static class FastSafetyAnalyzer
             MayBeThreadVarying: left.MayBeThreadVarying || right.MayBeThreadVarying,
             MayBeIntraBlockVarying: left.MayBeIntraBlockVarying || right.MayBeIntraBlockVarying);
 
-        private static bool IsConstScalar(in ExprInfo info) => info.IsConstantInt || info.IsConstantNonInt;
+        private static bool IsConstScalar(in ExprInfo info) =>
+            info.IsConstantInt || info.IsConstantULong || info.IsConstantFloat || info.IsConstantBool || info.IsConstantNonInt;
 
         private bool TryEvalAssign(FastAssignExpr assign, out ExprInfo info)
         {
             info = default;
             var isSimple = assign.Operator == FastTokenKind.Assign;
+            if (isSimple && AreSyntacticallySameSimpleRef(assign.Target, assign.Value))
+                return false;
             if (!TryEvalExpr(assign.Target, out var target, isWriteTarget: isSimple) ||
                 !TryEvalExpr(assign.Value, out var value))
             {
@@ -2334,26 +3110,35 @@ internal static class FastSafetyAnalyzer
             if (!target.IsLValue || target.IsImmutableLValue || !CheckGlobalWriteRace(target))
                 return false;
             if (isSimple)
-                return TryEvalSimpleAssign(assign.Target, target, value, out info);
+                return TryEvalSimpleAssign(assign.Target, assign.Value, target, value, out info);
             return TryEvalCompoundAssign(assign, target, value, out info);
         }
 
-        private bool TryEvalSimpleAssign(FastExpr targetExpr, in ExprInfo target, in ExprInfo value, out ExprInfo info)
+        private bool TryEvalSimpleAssign(
+            FastExpr targetExpr,
+            FastExpr valueExpr,
+            in ExprInfo target,
+            in ExprInfo value,
+            out ExprInfo info)
         {
             info = default;
             if (!IsImplicitlyConvertible(plan, value, target.Type))
                 return false;
-            if (!TryApplySimpleAssignSideEffects(targetExpr, target, value))
+            if (!TryApplySimpleAssignSideEffects(targetExpr, valueExpr, target, value))
                 return false;
             info = value with { Type = target.Type, IsLValue = false, IsImmutableLValue = false };
             return true;
         }
 
-        private bool TryApplySimpleAssignSideEffects(FastExpr targetExpr, in ExprInfo target, in ExprInfo value)
+        private bool TryApplySimpleAssignSideEffects(
+            FastExpr targetExpr,
+            FastExpr valueExpr,
+            in ExprInfo target,
+            in ExprInfo value)
         {
             var unwrapped = UnwrapParens(targetExpr);
             if (unwrapped is FastIdentExpr ident && activeVars.TryGetValue(ident.Name, out var entry))
-                return TryAssignLocalEntry(entry, value);
+                return TryAssignLocalEntry(entry, valueExpr, value);
 
             if (target.Type.IsPointer)
             {
@@ -2368,7 +3153,7 @@ internal static class FastSafetyAnalyzer
             return true;
         }
 
-        private bool TryAssignLocalEntry(VarEntry entry, in ExprInfo value)
+        private bool TryAssignLocalEntry(VarEntry entry, FastExpr valueExpr, in ExprInfo value)
         {
             if (entry.Type.IsPointer && value.IsReadOnlyPointer && !entry.IsReadOnlyPointee && loopDepth > 0)
                 return false;
@@ -2384,6 +3169,7 @@ internal static class FastSafetyAnalyzer
             entry.IsIntraBlockVarying = value.IsIntraBlockVarying;
             entry.MayBeThreadVarying |= value.MayBeThreadVarying;
             entry.MayBeIntraBlockVarying |= value.MayBeIntraBlockVarying;
+            entry.IsCanonicalSingleThreadIndex = IsCanonicalSingleThreadIndex(valueExpr, allowNegative: false);
             if (entry.Type.IsPointer)
                 UpdateAssignedPointerEntry(entry, value);
             return true;
@@ -2440,9 +3226,14 @@ internal static class FastSafetyAnalyzer
             var binOp = MapCompoundToBinary(assign.Operator);
             if (binOp == FastTokenKind.Eof || !TryEvalCompoundNumeric(binOp, target, value, out var resultType))
                 return false;
-            if (!IsImplicitlyConvertible(plan, new ExprInfo(resultType), target.Type) &&
-                !IsImplicitlyConvertible(plan, value, target.Type) &&
-                !(target.Type.IsInteger && resultType.Kind == FastPrimitiveKind.Int && IsSmallInteger(target.Type.Kind)))
+            if (binOp is not (FastTokenKind.Shl or FastTokenKind.Shr or FastTokenKind.UShr) &&
+                !IsImplicitlyConvertible(plan, new ExprInfo(resultType), target.Type) &&
+                !IsImplicitlyConvertible(plan, value, target.Type))
+            {
+                return false;
+            }
+            if (binOp == FastTokenKind.Pipe &&
+                (IsSignExtendedBitwiseOrOperand(target, resultType) || IsSignExtendedBitwiseOrOperand(value, resultType)))
             {
                 return false;
             }
@@ -2498,6 +3289,7 @@ internal static class FastSafetyAnalyzer
                 entry.IsIntraBlockVarying |= value.IsIntraBlockVarying;
                 entry.MayBeThreadVarying |= value.MayBeThreadVarying;
                 entry.MayBeIntraBlockVarying |= value.MayBeIntraBlockVarying;
+                entry.IsCanonicalSingleThreadIndex = false;
             }
         }
 
@@ -2537,8 +3329,11 @@ internal static class FastSafetyAnalyzer
             if (!TryResolveTernaryType(whenTrue, whenFalse, out var resultType))
                 return false;
 
+            var isConstBoolTernary = IsBoolType(resultType) &&
+                IsConstScalar(cond) && IsConstScalar(whenTrue) && IsConstScalar(whenFalse);
             info = new ExprInfo(
                 resultType,
+                IsConstantNonInt: isConstBoolTernary,
                 IsReadOnlyPointer: whenTrue.IsReadOnlyPointer || whenFalse.IsReadOnlyPointer,
                 IsGlobalPointer: whenTrue.IsGlobalPointer || whenFalse.IsGlobalPointer,
                 IsThreadVarying: cond.IsThreadVarying || whenTrue.IsThreadVarying || whenFalse.IsThreadVarying,
@@ -2587,7 +3382,7 @@ internal static class FastSafetyAnalyzer
         private bool TryEvalCast(FastCastExpr cast, out ExprInfo info)
         {
             info = default;
-            if (!TryResolveTypeRef(plan, cast.TargetType, out var target) ||
+            if (!TryResolveLocalTypeRef(cast.TargetType, out var target) ||
                 (!target.IsPointer && target.Kind == FastPrimitiveKind.Void) ||
                 !TryEvalExpr(cast.Operand, out var src) || src.TypeName is not null)
             {
@@ -2610,25 +3405,92 @@ internal static class FastSafetyAnalyzer
             }
             if (AreSameType(plan, src.Type, target) || (src.Type.IsNumeric && target.IsNumeric))
             {
+                if (!IsConstantCastInRange(src, target))
+                    return false;
                 info = BuildScalarCastInfo(src, target);
                 return true;
             }
             return false;
         }
 
+        private static bool IsConstantCastInRange(in ExprInfo src, FastType target)
+        {
+            if (!target.IsInteger || !IsConstScalar(src))
+                return true;
+            if (src.IsConstantInt)
+                return IsConstantIntInTargetRange(src.ConstantIntValue, target.Kind);
+            if (src.IsConstantULong)
+                return IsConstantULongInTargetRange(src.ConstantULongValue, target.Kind);
+            if (src.IsConstantFloat)
+                return IsConstantFloatInTargetRange(src.ConstantDoubleValue, target.Kind);
+            return false;
+        }
+
         private static ExprInfo BuildScalarCastInfo(in ExprInfo src, FastType target)
         {
-            var keepConstInt = src.IsConstantInt && target.IsInteger &&
-                (target.Kind != FastPrimitiveKind.ULong || src.ConstantIntValue >= 0);
-            return new ExprInfo(
+            var isSignExtendedCast = !IsConstScalar(src) && target.IsInteger &&
+                ((src.Type.IsSignedInteger && GetIntegerBitWidth(target.Kind) > GetIntegerBitWidth(src.Type.Kind)) ||
+                 (src.IsSignExtendedCast && GetIntegerBitWidth(target.Kind) >= GetIntegerBitWidth(src.Type.Kind)));
+            var result = new ExprInfo(
                 target,
-                IsConstantInt: keepConstInt,
-                ConstantIntValue: keepConstInt ? src.ConstantIntValue : 0,
-                IsConstantNonInt: !keepConstInt && IsConstScalar(src),
+                IsSignExtendedCast: isSignExtendedCast,
                 IsThreadVarying: src.IsThreadVarying,
                 IsIntraBlockVarying: src.IsIntraBlockVarying,
                 MayBeThreadVarying: src.MayBeThreadVarying,
                 MayBeIntraBlockVarying: src.MayBeIntraBlockVarying);
+            if (!IsConstScalar(src))
+                return result;
+            return ApplyConstantCastValues(result, src, target);
+        }
+
+        private static ExprInfo ApplyConstantCastValues(in ExprInfo baseInfo, in ExprInfo src, FastType target)
+        {
+            if (target.IsInteger)
+            {
+                if (src.IsConstantInt)
+                {
+                    var isUnsignedWide = target.Kind is FastPrimitiveKind.UInt or FastPrimitiveKind.ULong;
+                    return baseInfo with
+                    {
+                        IsConstantInt = true,
+                        ConstantIntValue = src.ConstantIntValue,
+                        IsConstantULong = isUnsignedWide,
+                        ConstantULongValue = isUnsignedWide ? (ulong)src.ConstantIntValue : 0
+                    };
+                }
+                if (src.IsConstantULong)
+                {
+                    var fitsSigned = src.ConstantULongValue <= long.MaxValue;
+                    var isUnsignedWide = target.Kind is FastPrimitiveKind.UInt or FastPrimitiveKind.ULong;
+                    return baseInfo with
+                    {
+                        IsConstantInt = fitsSigned,
+                        ConstantIntValue = fitsSigned ? (long)src.ConstantULongValue : 0,
+                        IsConstantULong = isUnsignedWide,
+                        ConstantULongValue = isUnsignedWide ? src.ConstantULongValue : 0
+                    };
+                }
+                if (src.IsConstantFloat)
+                {
+                    var truncated = (long)src.ConstantDoubleValue;
+                    var isUnsignedWide = target.Kind is FastPrimitiveKind.UInt or FastPrimitiveKind.ULong;
+                    return baseInfo with
+                    {
+                        IsConstantInt = true,
+                        ConstantIntValue = truncated,
+                        IsConstantULong = isUnsignedWide,
+                        ConstantULongValue = isUnsignedWide ? (ulong)truncated : 0
+                    };
+                }
+            }
+            if (target.IsFloatingPoint && TryGetConstantDouble(src, out var dblVal))
+            {
+                var narrowed = target.Kind == FastPrimitiveKind.Float ? (float)dblVal : dblVal;
+                return baseInfo with { IsConstantFloat = true, ConstantDoubleValue = narrowed };
+            }
+            if (IsBoolType(target) && src.IsConstantBool)
+                return baseInfo with { IsConstantBool = true, ConstantBoolValue = src.ConstantBoolValue };
+            return baseInfo with { IsConstantNonInt = true };
         }
 
         private bool TryEvalPointerCast(in ExprInfo src, FastType target, out ExprInfo info)
@@ -2671,12 +3533,18 @@ internal static class FastSafetyAnalyzer
         private bool TryEvalDefault(FastDefaultExpr def, out ExprInfo info)
         {
             info = default;
-            if (def.Type is null || !TryResolveTypeRef(plan, def.Type, out var target) ||
+            if (def.Type is null || !TryResolveLocalTypeRef(def.Type, out var target) ||
                 target.IsReadOnlySpan || (!target.IsPointer && target.Kind == FastPrimitiveKind.Void))
             {
                 return false;
             }
-            info = new ExprInfo(target, IsConstantInt: target.IsInteger, IsConstantNonInt: !target.IsInteger && !target.IsPointer);
+            info = new ExprInfo(
+                target,
+                IsConstantInt: target.IsInteger,
+                IsConstantULong: target.Kind is FastPrimitiveKind.UInt or FastPrimitiveKind.ULong,
+                IsConstantFloat: target.IsFloatingPoint,
+                IsConstantBool: IsBoolType(target),
+                IsConstantNonInt: !target.IsInteger && !target.IsFloatingPoint && !IsBoolType(target) && !target.IsPointer);
             return true;
         }
 
@@ -2685,7 +3553,7 @@ internal static class FastSafetyAnalyzer
             info = default;
             if (loopDepth > 0)
                 return false;
-            if (!TryResolveTypeRef(plan, alloc.ElementType, out var elemType) ||
+            if (!TryResolveLocalTypeRef(alloc.ElementType, out var elemType) ||
                 elemType.IsPointer || elemType.IsReadOnlySpan ||
                 elemType.Kind is FastPrimitiveKind.Void or FastPrimitiveKind.CudaUint3 or FastPrimitiveKind.CudaDim3)
             {
@@ -2750,10 +3618,21 @@ internal static class FastSafetyAnalyzer
             info = default;
             if (call.Callee is FastIdentExpr ident)
             {
-                if (plan.HasStaticCudaCallsUsing && TryEvalCudaBuiltinCall(ident.Name, call.Arguments, out info, out var handled))
+                if (activeVars.ContainsKey(ident.Name))
+                    return false;
+                if (method.HasStaticCudaCallsUsing && TryEvalCudaBuiltinCall(ident.Name, call.Arguments, out info, out var handled))
+                {
+                    if (handled)
+                        RecordReferencedSimpleName(ident.Name);
                     return handled;
-                if (plan.FunctionsByName.TryGetValue(ident.Name, out var target))
+                }
+                if (plan.FunctionsByName.TryGetValue(ident.Name, out var target) &&
+                    string.Equals(target.ContainingClass, method.ContainingClass, StringComparison.Ordinal) &&
+                    string.Equals(target.Namespace, method.Namespace, StringComparison.Ordinal))
+                {
+                    RecordReferencedSimpleName(ident.Name);
                     return TryEvalModuleCall(target, call.Arguments, out info);
+                }
                 return false;
             }
             if (call.Callee is FastMemberExpr { IsArrow: false, Target: FastIdentExpr targetIdent } member &&
@@ -2888,7 +3767,13 @@ internal static class FastSafetyAnalyzer
             if (!TryEvalExpr(arg.Expression, out argInfo))
                 return false;
             if (param.RefKind is FastParamRefKind.Ref or FastParamRefKind.Out)
-                return ValidateRefOutCallArg(param, argInfo);
+            {
+                if (!ValidateRefOutCallArg(param, argInfo))
+                    return false;
+                if (UnwrapParens(arg.Expression) is FastIdentExpr argIdent && activeVars.TryGetValue(argIdent.Name, out var argEntry))
+                    argEntry.IsCanonicalSingleThreadIndex = false;
+                return true;
+            }
             if (param.RefKind == FastParamRefKind.In)
                 return ValidateInCallArg(param, arg, argInfo);
             if (!IsImplicitlyConvertible(plan, argInfo, param.Type))
@@ -2942,11 +3827,12 @@ internal static class FastSafetyAnalyzer
         private bool TryEvalQualifiedCall(string typeName, string methodName, FastCallArg[] args, out ExprInfo info)
         {
             info = default;
-            if (string.Equals(typeName, "CudaCalls", StringComparison.Ordinal) &&
-                (plan.HasFunctionsUsing || plan.HasStaticCudaCallsUsing))
-            {
+            if (!IsKnownStaticTypeName(typeName))
+                return false;
+            if (!IsCSharpKeywordTypeName(typeName))
+                RecordReferencedSimpleName(typeName);
+            if (string.Equals(typeName, "CudaCalls", StringComparison.Ordinal))
                 return TryEvalCudaBuiltinCall(methodName, args, out info, out var handled) && handled;
-            }
             if (string.Equals(typeName, "Math", StringComparison.Ordinal))
                 return TryEvalMathCall(methodName, args, out info);
             if (string.Equals(typeName, "MathF", StringComparison.Ordinal))
@@ -3159,13 +4045,13 @@ internal static class FastSafetyAnalyzer
                 return IsSingleThreadGuard(andOp.Left) || IsSingleThreadGuard(andOp.Right);
             if (unwrapped is FastBinaryExpr { Operator: FastTokenKind.EqEq } eq)
             {
-                return (IsPureIntraBlockVarying(eq.Left, mayBe: false) && TryInspectConstInt(eq.Right, out _)) ||
-                    (IsPureIntraBlockVarying(eq.Right, mayBe: false) && TryInspectConstInt(eq.Left, out _));
+                return (IsCanonicalSingleThreadIndex(eq.Left) && TryInspectConstInt(eq.Right, out _)) ||
+                    (IsCanonicalSingleThreadIndex(eq.Right) && TryInspectConstInt(eq.Left, out _));
             }
             if (unwrapped is FastBinaryExpr { Operator: FastTokenKind.Lt } lt)
-                return IsPureIntraBlockVarying(lt.Left, mayBe: false) && TryInspectConstInt(lt.Right, out var bound) && bound == 1;
+                return IsCanonicalSingleThreadIndex(lt.Left, allowNegative: false) && TryInspectConstInt(lt.Right, out var bound) && bound == 1;
             if (unwrapped is FastBinaryExpr { Operator: FastTokenKind.LtEq } le)
-                return IsPureIntraBlockVarying(le.Left, mayBe: false) && TryInspectConstInt(le.Right, out var bound) && bound == 0;
+                return IsCanonicalSingleThreadIndex(le.Left, allowNegative: false) && TryInspectConstInt(le.Right, out var bound) && bound == 0;
             return false;
         }
 
@@ -3176,15 +4062,83 @@ internal static class FastSafetyAnalyzer
                 return IsSingleThreadDisqualifyingGuard(orOp.Left) || IsSingleThreadDisqualifyingGuard(orOp.Right);
             if (unwrapped is FastBinaryExpr { Operator: FastTokenKind.BangEq } ne)
             {
-                return (IsPureIntraBlockVarying(ne.Left, mayBe: false) && TryInspectConstInt(ne.Right, out _)) ||
-                    (IsPureIntraBlockVarying(ne.Right, mayBe: false) && TryInspectConstInt(ne.Left, out _));
+                return (IsCanonicalSingleThreadIndex(ne.Left) && TryInspectConstInt(ne.Right, out _)) ||
+                    (IsCanonicalSingleThreadIndex(ne.Right) && TryInspectConstInt(ne.Left, out _));
             }
             if (unwrapped is FastBinaryExpr { Operator: FastTokenKind.Gt } gt)
-                return IsPureIntraBlockVarying(gt.Left, mayBe: false) && TryInspectConstInt(gt.Right, out var bound) && bound == 0;
+                return IsCanonicalSingleThreadIndex(gt.Left, allowNegative: false) && TryInspectConstInt(gt.Right, out var bound) && bound == 0;
             if (unwrapped is FastBinaryExpr { Operator: FastTokenKind.GtEq } ge)
-                return IsPureIntraBlockVarying(ge.Left, mayBe: false) && TryInspectConstInt(ge.Right, out var bound) && bound == 1;
+                return IsCanonicalSingleThreadIndex(ge.Left, allowNegative: false) && TryInspectConstInt(ge.Right, out var bound) && bound == 1;
             return unwrapped is FastUnaryExpr { Operator: FastTokenKind.Bang, IsPostfix: false } notOp &&
                 IsSingleThreadGuard(notOp.Operand);
+        }
+
+        private bool IsCanonicalSingleThreadIndex(FastExpr expr, bool allowNegative = true) => UnwrapParens(expr) switch
+        {
+            FastIdentExpr ident when activeVars.TryGetValue(ident.Name, out var entry) =>
+                entry.IsCanonicalSingleThreadIndex,
+            FastMemberExpr { IsArrow: false, MemberName: "x" or "y" or "z" } member =>
+                IsThreadIdxExpr(member.Target),
+            FastCastExpr cast => IsCanonicalSingleThreadIndex(cast.Operand, allowNegative),
+            FastUnaryExpr { Operator: FastTokenKind.Plus, IsPostfix: false } unary =>
+                IsCanonicalSingleThreadIndex(unary.Operand, allowNegative),
+            FastUnaryExpr { Operator: FastTokenKind.Minus, IsPostfix: false } unary when allowNegative =>
+                IsCanonicalSingleThreadIndex(unary.Operand, allowNegative: true),
+            FastBinaryExpr { Operator: FastTokenKind.Plus } binary =>
+                (IsCanonicalSingleThreadIndex(binary.Left, allowNegative) && IsIntraBlockUniformExpr(binary.Right)) ||
+                (IsIntraBlockUniformExpr(binary.Left) && IsCanonicalSingleThreadIndex(binary.Right, allowNegative)),
+            FastBinaryExpr { Operator: FastTokenKind.Minus } binary when allowNegative =>
+                (IsCanonicalSingleThreadIndex(binary.Left, allowNegative: true) && IsIntraBlockUniformExpr(binary.Right)) ||
+                (IsIntraBlockUniformExpr(binary.Left) && IsCanonicalSingleThreadIndex(binary.Right, allowNegative: true)),
+            FastBinaryExpr { Operator: FastTokenKind.Star } binary =>
+                (IsCanonicalSingleThreadIndex(binary.Left, allowNegative) && IsNonZeroIntraBlockUniformExpr(binary.Right)) ||
+                (IsNonZeroIntraBlockUniformExpr(binary.Left) && IsCanonicalSingleThreadIndex(binary.Right, allowNegative)),
+            _ => false
+        };
+
+        private bool IsThreadIdxExpr(FastExpr expr) => UnwrapParens(expr) switch
+        {
+            FastIdentExpr { Name: "threadIdx" } when method.HasStaticCudaCallsUsing => true,
+            FastMemberExpr { IsArrow: false, Target: FastIdentExpr { Name: "CudaCalls" }, MemberName: "threadIdx" }
+                when method.HasFunctionsUsing => true,
+            _ => false
+        };
+
+        private bool IsIntraBlockUniformExpr(FastExpr expr) => UnwrapParens(expr) switch
+        {
+            FastLiteralExpr => true,
+            FastIdentExpr { Name: "blockIdx" or "blockDim" or "gridDim" } when method.HasStaticCudaCallsUsing => true,
+            FastIdentExpr ident when activeVars.TryGetValue(ident.Name, out var entry) => !entry.MayBeIntraBlockVarying,
+            FastMemberExpr { IsArrow: false, Target: FastIdentExpr { Name: "CudaCalls" }, MemberName: "blockIdx" or "blockDim" or "gridDim" }
+                when method.HasFunctionsUsing => true,
+            FastMemberExpr { IsArrow: false } member => IsIntraBlockUniformExpr(member.Target),
+            FastCastExpr cast => IsIntraBlockUniformExpr(cast.Operand),
+            FastUnaryExpr { Operator: FastTokenKind.Plus or FastTokenKind.Minus or FastTokenKind.Tilde, IsPostfix: false } unary =>
+                IsIntraBlockUniformExpr(unary.Operand),
+            FastBinaryExpr binary =>
+                IsIntraBlockUniformExpr(binary.Left) && IsIntraBlockUniformExpr(binary.Right),
+            _ => false
+        };
+
+        private bool IsNonZeroIntraBlockUniformExpr(FastExpr expr) =>
+            IsIntraBlockUniformExpr(expr) && !(TryInspectConstInt(expr, out var value) && value == 0);
+
+        private bool AreSyntacticallySameSimpleRef(FastExpr left, FastExpr right)
+        {
+            var lhs = UnwrapParens(left);
+            var rhs = UnwrapParens(right);
+            if (lhs is FastIdentExpr leftIdent && rhs is FastIdentExpr rightIdent)
+            {
+                return string.Equals(leftIdent.Name, rightIdent.Name, StringComparison.Ordinal) &&
+                    activeVars.ContainsKey(leftIdent.Name);
+            }
+            if (lhs is FastMemberExpr leftMember && rhs is FastMemberExpr rightMember)
+            {
+                return leftMember.IsArrow == rightMember.IsArrow &&
+                    string.Equals(leftMember.MemberName, rightMember.MemberName, StringComparison.Ordinal) &&
+                    AreSyntacticallySameSimpleRef(leftMember.Target, rightMember.Target);
+            }
+            return false;
         }
 
         private bool TryInspectConstInt(FastExpr expr, out long value)
@@ -3203,7 +4157,7 @@ internal static class FastSafetyAnalyzer
                     return true;
                 case FastUnaryExpr { Operator: FastTokenKind.Plus or FastTokenKind.Minus or FastTokenKind.Tilde, IsPostfix: false } unary
                     when TryInspectConstInt(unary.Operand, out var inner):
-                    return TryFoldConstantUnaryInt(unary.Operator, inner, out value);
+                    return TryFoldConstantUnaryInt(unary.Operator, FastPrimitiveKind.Long, inner, out value);
                 case FastCastExpr cast when TryInspectConstInt(cast.Operand, out value):
                     return true;
                 default:
@@ -3216,9 +4170,9 @@ internal static class FastSafetyAnalyzer
         {
             FastIdentExpr ident when activeVars.TryGetValue(ident.Name, out var entry) =>
                 mayBe ? entry.MayBeIntraBlockVarying : entry.IsIntraBlockVarying,
-            FastIdentExpr { Name: "threadIdx" } when plan.HasStaticCudaCallsUsing => true,
+            FastIdentExpr { Name: "threadIdx" } when method.HasStaticCudaCallsUsing => true,
             FastMemberExpr { IsArrow: false, Target: FastIdentExpr { Name: "CudaCalls" }, MemberName: "threadIdx" }
-                when plan.HasFunctionsUsing || plan.HasStaticCudaCallsUsing => true,
+                when method.HasFunctionsUsing => true,
             FastMemberExpr { IsArrow: false } member => IsPureIntraBlockVarying(member.Target, mayBe),
             FastCastExpr cast => IsPureIntraBlockVarying(cast.Operand, mayBe),
             FastUnaryExpr { IsPostfix: false } unary => IsPureIntraBlockVarying(unary.Operand, mayBe),
