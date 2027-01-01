@@ -8,9 +8,9 @@ public sealed class CudaOriginalOrCopyTests
 {
     private const string Pairs = nameof(CudaOriginalOrCopyTests);
 
-    // The cases use, at depth 1, 2 and 3 (a C itself, a C in an O, and a C in a struct in an O):
-    // on a variable of type C, a property getter that changes the struct, a setter, a compound assignment, ++, a method,
-    // an indexer and a reference argument; on a readonly variable and on a value, every member works on a copy of it.
+    // The cases use, at depth 1, 2 and 3 (a C itself, a C in an O, and a C in a struct in an O): on a variable of type
+    // C, a property getter that changes the struct, a setter, a compound assignment, ++, a method, an indexer and a
+    // reference argument; on a readonly variable and on a value, every member works on a copy of it.
     public static TheoryData<string> Cases => CudaTranslationPairs.Cases(Pairs);
 
     [Theory]

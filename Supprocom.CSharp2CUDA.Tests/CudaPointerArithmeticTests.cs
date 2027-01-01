@@ -9,9 +9,9 @@ public sealed class CudaPointerArithmeticTests
 {
     private const string Pairs = nameof(CudaPointerArithmeticTests);
 
-    // The "forms" cases use every form on one element type, reading an int through the pointer. The pointer fields are set
-    // through their address, and the auto-property from a field: assigning a pointer into local storage to a field or
-    // property directly is refused as an escape of that storage.
+    // The "forms" cases use every form on one element type, reading an int through the pointer. The pointer fields are
+    // set through their address, and the auto-property from a field: assigning a pointer into local storage to a field
+    // or property directly is refused as an escape of that storage.
     public static TheoryData<string> Cases => CudaTranslationPairs.Cases(Pairs);
 
     [Theory]
