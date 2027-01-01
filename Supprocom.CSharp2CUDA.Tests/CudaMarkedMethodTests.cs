@@ -276,7 +276,8 @@ public sealed class CudaMarkedMethodTests
         var d52Matches = result.Diagnostics.Where(static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal)).ToArray();
         Assert.True(
             d52Matches.Length == 1,
-            $"Expected 1 CS2CUDA052 diagnostic, got {d52Matches.Length}: " + string.Join(Environment.NewLine, result.Diagnostics));
+            $"Expected 1 CS2CUDA052 diagnostic, got {d52Matches.Length}: " +
+                string.Join(Environment.NewLine, result.Diagnostics));
         var d52 = d52Matches[0];
         Assert.Equal(DiagnosticSeverity.Info, d52.Severity);
         CudaTestCompiler.AssertContains(result.Source, "csharp2cuda_thread()", "csharp2cuda_threads()");
@@ -302,7 +303,8 @@ public sealed class CudaMarkedMethodTests
         var d54Matches = result.Diagnostics.Where(static d => string.Equals(d.Id, "CS2CUDA054", StringComparison.Ordinal)).ToArray();
         Assert.True(
             d54Matches.Length == 1,
-            $"Expected 1 CS2CUDA054 diagnostic, got {d54Matches.Length}: " + string.Join(Environment.NewLine, result.Diagnostics));
+            $"Expected 1 CS2CUDA054 diagnostic, got {d54Matches.Length}: " +
+                string.Join(Environment.NewLine, result.Diagnostics));
         var diag = d54Matches[0];
         Assert.Equal(
             "'b' needs its value from the step before (line 9), so the loop over 'i' can't run in any order. Remove Cuda.AnyOrder().",
