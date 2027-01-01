@@ -26,8 +26,8 @@ public sealed class CudaTranspilerTests
     {
         var (first, second) = TranspileCatalogTwice(catalog);
 
-        Assert.True(first.Succeeded, FormatDiagnostics(first.Diagnostics));
-        Assert.True(second.Succeeded, FormatDiagnostics(second.Diagnostics));
+        CudaTestCompiler.Translated(first);
+        CudaTestCompiler.Translated(second);
         Assert.NotEmpty(first.Source);
         Assert.DoesNotContain("csharp2cuda_invalid", first.Source, StringComparison.Ordinal);
         Assert.Equal(first.Source, second.Source);
@@ -58,12 +58,12 @@ public sealed class CudaTranspilerTests
             {
                 var result = Translation(catalog, index);
 
-                Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+                CudaTestCompiler.Translated(result);
                 AppendDeviceCatalog(builder, result.Source, entryPoint);
             }
 
             var dispatch = Translation("DeviceDispatch", index);
-            Assert.True(dispatch.Succeeded, FormatDiagnostics(dispatch.Diagnostics));
+            CudaTestCompiler.Translated(dispatch);
             builder.Append('\n').Append(dispatch.Source);
             modules[index] = builder.ToString();
         }
@@ -98,267 +98,64 @@ public sealed class CudaTranspilerTests
                 CudaTranspiler.TranspileFiles([sourcePath], compilationOptions));
         })).Value;
 
-    private const string TranspileProducesExactReferenceNumericHelpersSource1 = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class ScalarModule
-            {
-                public struct MathBlockSlot
-                {
-                    public double scalar_value;
-                    public ulong data_pointer;
-                    public ulong scratch_pointer;
-                    public int boolean_value;
-                    public int valid;
-                    public int rows;
-                    public int columns;
-                    public int count;
-                    public int capacity;
-                }
-
-                [CudaDevice]
-                private static double mathblocks_positive_infinity()
-                {
-                    return BitConverter.Int64BitsToDouble(unchecked((long)0x7ff0000000000000UL));
-                }
-
-                [CudaDevice]
-                private static double mathblocks_quiet_nan()
-                {
-                    return BitConverter.Int64BitsToDouble(unchecked((long)0x7ff8000000000000UL));
-                }
-
-                [CudaDevice]
-                private static double mathblocks_square_root(double value)
-                {
-                    if (value == 0.0 || (double.IsInfinity(value) && value > 0.0))
-                        return value;
-                    if (value < 0.0 || double.IsNaN(value))
-                        return mathblocks_quiet_nan();
-
-                    double scaled = value;
-                    double correction = 1.0;
-                    ulong bits = (ulong)BitConverter.DoubleToInt64Bits(scaled);
-                    if ((bits & 0x7ff0000000000000UL) == 0UL)
-                    {
-                        scaled *= BitConverter.Int64BitsToDouble(unchecked((long)0x4350000000000000UL));
-                        correction = BitConverter.Int64BitsToDouble(unchecked((long)0x3e40000000000000UL));
-                        bits = (ulong)BitConverter.DoubleToInt64Bits(scaled);
-                    }
-
-                    double estimate = BitConverter.Int64BitsToDouble((long)((bits >> 1) + 0x1ff8000000000000UL));
-                    for (int iteration = 0; iteration < 7; iteration++)
-                        estimate = 0.5 * (estimate + scaled / estimate);
-                    return estimate * correction;
-                }
-            }
-            """;
-
-    [Fact]
-    public void TranspileProducesExactReferenceNumericHelpers()
-    {
-        const string source = TranspileProducesExactReferenceNumericHelpersSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("struct MathBlockSlot;", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
-            "__device__ double mathblocks_square_root(double value);",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains("__longlong_as_double", result.Source, StringComparison.Ordinal);
-        Assert.Contains("9218868437227405312ull", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_u64_shr(bits, 1)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("isinf(value)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("isnan(value)", result.Source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void TranspileProducesExactKernelIntrinsics()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-            [TranspileToCUDA]
-            internal static unsafe class KernelModule
+        var cuda = CudaTestCompiler.TranslateModule("""
+            public struct MathBlockSlot
             {
-                public struct MathBlockSlot
-                {
-                    public int valid;
-                }
-
-                [CudaGlobal]
-                private static void mathblocks_kernel(
-                    [CudaReadOnly] MathBlockSlot** inputs,
-                    MathBlockSlot* output)
-                {
-                    int thread = (int)threadIdx.x;
-                    if (blockIdx.x != 0)
-                        return;
-
-                    MathBlockSlot* first = inputs[0];
-                    __syncthreads();
-                    atomicExch(ref output->valid, 0);
-                }
+                public int valid;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("(threadIdx).x", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(blockIdx).x", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const MathBlockSlot* first", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__syncthreads()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("atomicExch(", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileRejectsManagedAllocation()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
+            [CudaGlobal]
+            private static void mathblocks_kernel(
+                [CudaReadOnly] MathBlockSlot** inputs,
+                MathBlockSlot* output)
             {
-                [CudaDevice]
-                private static void invalid_method()
-                {
-                    _ = new object();
-                }
+                int thread = (int)threadIdx.x;
+                if (blockIdx.x != 0)
+                    return;
+
+                MathBlockSlot* first = inputs[0];
+                __syncthreads();
+                atomicExch(ref output->valid, 0);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA030", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void TranspileAcceptsMutableReferenceParameter()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
-            {
-                [CudaDevice]
-                private static void invalid_method(ref int value)
-                {
-                    value++;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("int* value", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_post_increment", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileLowersDynamicStackAllocation()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class ValidModule
-            {
-                [CudaDevice]
-                private static double valid_method(int count)
-                {
-                    double* values = stackalloc double[count];
-                    return values[0];
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("#include <alloca.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("alloca(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("sizeof(double)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("< 0)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("asm volatile(\"trap;\");", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileRejectsUninitializedReadOnlyStackAllocation()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
-            {
-                [CudaDevice]
-                private static double invalid_method()
-                {
-                    ReadOnlySpan<double> values = stackalloc double[3];
-                    return values[0];
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+            """, usings: "using static Supprocom.CSharp2CUDA.Functions.CudaCalls;");
+        CudaTestCompiler.AssertContains(
+            cuda,
+            "(threadIdx).x",
+            "(blockIdx).x",
+            "const MathBlockSlot* first",
+            "__syncthreads()",
+            "atomicExch(");
     }
 
     [Fact]
     public void TranspileRewritesCallsToValidatedCudaName()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
+        var cuda = CudaTestCompiler.TranslateModule("""
+            [CudaDevice(Name = FunctionNames.Add)]
+            private static int Add(int left, int right)
+            {
+                return left + right;
+            }
 
+            [CudaDevice]
+            private static int CallAdd(int left, int right)
+            {
+                return Add(left, right);
+            }
+            """, types: """
             internal static class FunctionNames
             {
                 public const string Add = "cuda_add";
             }
-
-            [TranspileToCUDA]
-            internal static class ValidModule
-            {
-                [CudaDevice(Name = FunctionNames.Add)]
-                private static int Add(int left, int right)
-                {
-                    return left + right;
-                }
-
-                [CudaDevice]
-                private static int CallAdd(int left, int right)
-                {
-                    return Add(left, right);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
+            """);
+        CudaTestCompiler.AssertContains(
+            cuda,
             "__device__ int cuda_add(int left, int right);",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "return csharp2cuda_i32_add(left, right);",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains("return cuda_add(left, right);", result.Source, StringComparison.Ordinal);
+            "return cuda_add(left, right);");
     }
 
     [Fact]
@@ -388,41 +185,31 @@ public sealed class CudaTranspilerTests
             }
             """;
 
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("return cuda_add(left, right);", result.Source, StringComparison.Ordinal);
+        var cuda = CudaTestCompiler.Translate(source);
+        Assert.Contains("return cuda_add(left, right);", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileRejectsConstantCudaNameInjection()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
+        var result = CudaTestCompiler.Transpile(CudaTestCompiler.Module("""
+            [CudaDevice(Name = FunctionNames.Injection)]
+            private static int Safe()
+            {
+                return 1;
+            }
 
+            [CudaGlobal(Name = FunctionNames.Injection)]
+            private static void Kernel()
+            {
+            }
+            """, types: """
             internal static class FunctionNames
             {
                 public const string Injection =
                     "safe() { return 1; }\n__device__ int injected";
             }
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
-            {
-                [CudaDevice(Name = FunctionNames.Injection)]
-                private static int Safe()
-                {
-                    return 1;
-                }
-
-                [CudaGlobal(Name = FunctionNames.Injection)]
-                private static void Kernel()
-                {
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
+            """));
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.Source);
@@ -438,25 +225,15 @@ public sealed class CudaTranspilerTests
     [InlineData("invalid.name")]
     public void TranspileRejectsInvalidCudaName(string name)
     {
-        var source = $$"""
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
+        var result = CudaTestCompiler.Transpile(CudaTestCompiler.Module($$"""
+            [CudaDevice(Name = "{{name}}")]
+            private static int Safe()
             {
-                [CudaDevice(Name = "{{name}}")]
-                private static int Safe()
-                {
-                    return 1;
-                }
+                return 1;
             }
-            """;
+            """));
 
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA010", StringComparison.Ordinal));
+        AssertNoSource(result, "CS2CUDA010");
     }
 
     [Theory]
@@ -468,66 +245,48 @@ public sealed class CudaTranspilerTests
     {
         var result = TranspileDeviceMethod(returnType, parameters, statements);
 
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+        AssertNoSource(result, "CS2CUDA005");
     }
 
     [Fact]
     public void TranspileAcceptsIntegralRemainder()
     {
-        var result = TranspileDeviceMethod(
+        var cuda = CudaTestCompiler.Translated(TranspileDeviceMethod(
             "int",
             "int left, int right",
-            "return left % right;");
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("return left % right;", result.Source, StringComparison.Ordinal);
+            "return left % right;"));
+        Assert.Contains("return left % right;", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileUsesExactSystemCharWidth()
     {
-        var result = TranspileDeviceMethod(
+        var cuda = CudaTestCompiler.Translated(TranspileDeviceMethod(
             "char",
             "char value",
-            "return value;");
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
+            "return value;"));
+        CudaTestCompiler.AssertContains(
+            cuda,
             "__device__ unsigned short Test(unsigned short value)",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "static_assert(sizeof(unsigned short) == 2",
-            result.Source,
-            StringComparison.Ordinal);
+            "static_assert(sizeof(unsigned short) == 2");
     }
 
     [Fact]
     public void TranspileRejectsInvalidIdentifiersAcrossDeclarations()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
+        var result = CudaTestCompiler.Transpile(CudaTestCompiler.Module("""
+            public struct @class
             {
-                public struct @class
-                {
-                    public int @template;
-                }
-
-                [CudaDevice]
-                private static int Test(int @class)
-                {
-                    int @template = @class;
-                    return @template;
-                }
+                public int @template;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
+            [CudaDevice]
+            private static int Test(int @class)
+            {
+                int @template = @class;
+                return @template;
+            }
+            """));
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.Source);
@@ -539,115 +298,38 @@ public sealed class CudaTranspilerTests
     [Fact]
     public void TranspileNormalizesEscapedSafeIdentifiers()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class ValidModule
+        var cuda = CudaTestCompiler.TranslateModule("""
+            [CudaDevice]
+            private static int Echo(int @value)
             {
-                [CudaDevice]
-                private static int Echo(int @value)
-                {
-                    int @result = @value;
-                    return @result;
-                }
+                int @result = @value;
+                return @result;
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("Echo(int value)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int result = value;", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("@", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileRejectsUnmappedRuntimeOverload()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
-            {
-                [CudaDevice]
-                private static double Read(double value)
-                {
-                    return Math.Log(value, 2.0);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA026", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void TranspilePreservesPublicConversionIntrinsics()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class ConversionModule
-            {
-                [CudaDevice]
-                private static bool ToBoolean(int value)
-                {
-                    return (value != 0) == true;
-                }
-
-                [CudaDevice]
-                private static ulong Shift(long value)
-                {
-                    return unchecked((ulong)value) >> 1;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("!= (0)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(unsigned long long)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_u64_shr", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda, "Echo(int value)", "int result = value;");
+        Assert.DoesNotContain("@", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileDeclaresFunctionsBeforeDefinitions()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class ForwardModule
+        var cuda = CudaTestCompiler.TranslateModule("""
+            [CudaDevice]
+            private static int Call(int value)
             {
-                [CudaDevice]
-                private static int Call(int value)
-                {
-                    return Later(value);
-                }
-
-                [CudaDevice]
-                private static int Later(int value)
-                {
-                    return value;
-                }
+                return Later(value);
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var prototype = result.Source.IndexOf(
+            [CudaDevice]
+            private static int Later(int value)
+            {
+                return value;
+            }
+            """);
+        var prototype = cuda.IndexOf(
             "__device__ int Later(int value);",
             StringComparison.Ordinal);
-        var definition = result.Source.IndexOf(
+        var definition = cuda.IndexOf(
             "__device__ int Later(int value)",
             prototype + 1,
             StringComparison.Ordinal);
@@ -656,250 +338,45 @@ public sealed class CudaTranspilerTests
     }
 
     [Fact]
-    public void TranspileRejectsDuplicateEmittedSignature()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class DuplicateModule
-            {
-                [CudaDevice(Name = "same")]
-                private static int First(int value)
-                {
-                    return value;
-                }
-
-                [CudaDevice(Name = "same")]
-                private static int Second(int value)
-                {
-                    return value;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA011", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void TranspileMaterializesOptionalParameter()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class OptionalModule
-            {
-                [CudaDevice]
-                private static int Add(int value = 1)
-                {
-                    return value;
-                }
-
-                [CudaDevice]
-                private static int Call()
-                {
-                    return Add();
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("Add(1)", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void TranspileNormalizesNumericSeparators()
     {
-        var result = TranspileDeviceMethod("int", "", "return 1_000;");
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("return 1000;", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("1_000", result.Source, StringComparison.Ordinal);
+        var cuda = CudaTestCompiler.Translated(TranspileDeviceMethod("int", "", "return 1_000;"));
+        Assert.Contains("return 1000;", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("1_000", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileLowersEnumToItsFixedUnderlyingType()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = CudaTestCompiler.TranslateModule("""
+            [CudaDevice]
+            private static Mode Read(Mode value)
+            {
+                return value;
+            }
+            """, types: """
             internal enum Mode
             {
                 First
             }
-
-            [TranspileToCUDA]
-            internal static class EnumModule
-            {
-                [CudaDevice]
-                private static Mode Read(Mode value)
-                {
-                    return value;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+            """);
         Assert.Contains(
             "__device__ int Read(int value)",
-            result.Source,
+            cuda,
             StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileRejectsStaticStructField()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class StaticFieldModule
-            {
-                public struct Data
-                {
-                    public static int Value;
-                }
-
-                [CudaDevice]
-                private static int Read()
-                {
-                    return Data.Value;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void TranspileLowersSignedOverflowAndMaskedShift()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class IntegerModule
-            {
-                [CudaDevice]
-                private static int Add(int left, int right)
-                {
-                    return left + right;
-                }
-
-                [CudaDevice]
-                private static int Shift(int value, int count)
-                {
-                    return value << count;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("csharp2cuda_i32_add(left, right)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_shl(value, count)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(unsigned int)count & 31u", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileSequencesImpureCallArguments()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class OrderModule
-            {
-                [CudaDevice]
-                private static int Next(int* value)
-                {
-                    return (*value)++;
-                }
-
-                [CudaDevice]
-                private static int Pair(int left, int right)
-                {
-                    return left + right;
-                }
-
-                [CudaDevice]
-                private static int Read(int* value)
-                {
-                    return Pair(Next(value), Next(value));
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        AssertAppearsInOrder(
-            result.Source,
-            "csharp2cuda_temp_0 = Next(value);",
-            "csharp2cuda_temp_1 = Next(value);",
-            "Pair(csharp2cuda_temp_0, csharp2cuda_temp_1)");
     }
 
     [Fact]
     public void TranspileAcceptsExactUnqualifiedRuntimeConstant()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            using static System.Math;
-
-            [TranspileToCUDA]
-            internal static class ConstantModule
+        var cuda = CudaTestCompiler.TranslateModule("""
+            [CudaDevice]
+            private static double Read()
             {
-                [CudaDevice]
-                private static double Read()
-                {
-                    return PI;
-                }
+                return PI;
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("3.141592653589793", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileRejectsPointerSubtraction()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class PointerModule
-            {
-                [CudaDevice]
-                private static long Difference(int* left, int* right)
-                {
-                    return left - right;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
+            """, usings: "using static System.Math;");
+        Assert.Contains("3.141592653589793", cuda, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -913,55 +390,17 @@ public sealed class CudaTranspilerTests
             $"int {identifier}",
             $"return {identifier};");
 
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA010", StringComparison.Ordinal));
+        AssertNoSource(result, "CS2CUDA010");
     }
 
     [Fact]
     public void TranspilePromotesMixedConditionalNumericTypes()
     {
-        var result = TranspileDeviceMethod(
+        var cuda = CudaTestCompiler.Translated(TranspileDeviceMethod(
             "long",
             "bool condition",
-            "return condition ? -1 : 1u;");
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("long long", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileSequencesSimpleAssignmentTargetBeforeValue()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class AssignmentModule
-            {
-                [CudaDevice]
-                private static int Next(int* state)
-                {
-                    return (*state)++;
-                }
-
-                [CudaDevice]
-                private static void Write(int* output, int* state)
-                {
-                    output[Next(state)] = Next(state);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        AssertAppearsInOrder(
-            result.Source,
-            "csharp2cuda_temp_0 = Next(state);",
-            "csharp2cuda_temp_1 = &((output)[csharp2cuda_temp_0]);",
-            "csharp2cuda_temp_2 = Next(state);",
-            "*(csharp2cuda_temp_1) = csharp2cuda_temp_2");
+            "return condition ? -1 : 1u;"));
+        Assert.Contains("long long", cuda, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -969,160 +408,26 @@ public sealed class CudaTranspilerTests
     [InlineData("double")]
     public void TranspileSequencesNativeBinaryOperands(string type)
     {
-        var source = $$"""
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class BinaryModule
+        var cuda = CudaTestCompiler.TranslateModule($$"""
+            [CudaDevice]
+            private static {{type}} Next({{type}}* state)
             {
-                [CudaDevice]
-                private static {{type}} Next({{type}}* state)
-                {
-                    return (*state)++;
-                }
-
-                [CudaDevice]
-                private static {{type}} Read({{type}}* state)
-                {
-                    return Next(state) - Next(state);
-                }
+                return (*state)++;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+            [CudaDevice]
+            private static {{type}} Read({{type}}* state)
+            {
+                return Next(state) - Next(state);
+            }
+            """);
         AssertAppearsInOrder(
-            result.Source,
+            cuda,
             "csharp2cuda_temp_0 = Next(state);",
             "csharp2cuda_temp_1 = Next(state);",
 string.Equals(type, "double"
 , StringComparison.Ordinal) ? "__dsub_rn(csharp2cuda_temp_0, csharp2cuda_temp_1)"
                 : "csharp2cuda_temp_0) - (csharp2cuda_temp_1");
-    }
-
-    [Fact]
-    public void TranspileSequencesCompoundAssignmentTargetAndRead()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class CompoundModule
-            {
-                [CudaDevice]
-                private static int Next(int* state)
-                {
-                    return (*state)++;
-                }
-
-                [CudaDevice]
-                private static void Write(int* output, int* state)
-                {
-                    output[Next(state)] += *state;
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        AssertAppearsInOrder(
-            result.Source,
-            "csharp2cuda_temp_0 = Next(state);",
-            "csharp2cuda_temp_1 = &((output)[csharp2cuda_temp_0]);",
-            "csharp2cuda_temp_2 = *(csharp2cuda_temp_1);",
-            "csharp2cuda_temp_3 = *(state);",
-            "*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3)");
-    }
-
-    [Fact]
-    public void TranspileSequencesExternalFunctionOperands()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class ExternalModule
-            {
-                [CudaExternal]
-                private static int Next() => throw new NotSupportedException();
-
-                [CudaDevice]
-                private static int Read()
-                {
-                    return Next() - Next();
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        AssertAppearsInOrder(
-            result.Source,
-            "csharp2cuda_temp_0 = Next();",
-            "csharp2cuda_temp_1 = Next();",
-            "csharp2cuda_i32_sub(csharp2cuda_temp_0, csharp2cuda_temp_1)");
-    }
-
-    [Fact]
-    public void TranspileAcceptsExplicitlyPureExternalFunctionOperands()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class ExternalModule
-            {
-                [CudaExternal(IsPure = true)]
-                private static int Sample() => throw new NotSupportedException();
-
-                [CudaDevice]
-                private static int Read()
-                {
-                    return Sample() - Sample();
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
-            "csharp2cuda_i32_sub(Sample(), Sample())",
-            result.Source,
-            StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TranspileRejectsPureExternalWritablePointer()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class ExternalModule
-            {
-                [CudaExternal(IsPure = true)]
-                private static int Read(int* value) => throw new NotSupportedException();
-
-                [CudaDevice]
-                private static int Call(int* value)
-                {
-                    return Read(value);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1155,23 +460,19 @@ string.Equals(type, "double"
 
         var result = CudaTestCompiler.Transpile(compilation);
 
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, "CS2CUDA012", StringComparison.Ordinal));
+        AssertNoSource(result, "CS2CUDA012");
     }
 
-    private const string TranspileAppliesEveryIntegralComparisonPromotionSource1 = """
+    [Fact]
+    public void TranspileAppliesEveryIntegralComparisonPromotion()
+    {
+        var source = new StringBuilder("""
             using Supprocom.CSharp2CUDA;
 
             [TranspileToCUDA]
             internal static class ComparisonModule
             {
-            """;
-
-    [Fact]
-    public void TranspileAppliesEveryIntegralComparisonPromotion()
-    {
-        var source = new StringBuilder(TranspileAppliesEveryIntegralComparisonPromotionSource1);
+            """);
         var expectedDefinitions = new List<string>();
         var methodIndex = 0;
 
@@ -1208,35 +509,22 @@ string.Equals(type, "double"
         }
         source.AppendLine("}");
 
-        var result = CudaTestCompiler.Transpile(source.ToString());
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        var cuda = CudaTestCompiler.Translate(source.ToString());
         Assert.Equal(336, expectedDefinitions.Count);
         for (var index = 0; index < expectedDefinitions.Count; index++)
         {
             Assert.Contains(
                 $"__device__ bool Compare{index}(",
-                result.Source,
+                cuda,
                 StringComparison.Ordinal);
         }
-        Assert.Contains("((long long)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((unsigned long long)", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda, "((long long)", "((unsigned long long)");
     }
 
-    private const string TranspilePreservesExactMathMinMaxBitsSource3 = """
-            static __device__ __forceinline__ double csharp2cuda_f64_minimum(double left, double right)
-            {
-                if (left != right)
-                {
-                    if (!isnan(left))
-                        return left < right ? left : right;
-                    return left;
-                }
-                return signbit(left) ? left : right;
-            }
-            """;
-
-    private const string TranspilePreservesExactMathMinMaxBitsSource2 = """
+    [Fact]
+    public void TranspilePreservesExactMathMinMaxBits()
+    {
+        const string maximumHelper = """
             static __device__ __forceinline__ double csharp2cuda_f64_maximum(double left, double right)
             {
                 if (left != right)
@@ -1248,48 +536,37 @@ string.Equals(type, "double"
                 return signbit(right) ? left : right;
             }
             """;
-
-    private const string TranspilePreservesExactMathMinMaxBitsSource1 = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class FloatingModule
+        const string minimumHelper = """
+            static __device__ __forceinline__ double csharp2cuda_f64_minimum(double left, double right)
             {
-                [CudaDevice]
-                private static double Maximum(double left, double right)
+                if (left != right)
                 {
-                    return Math.Max(left, right);
+                    if (!isnan(left))
+                        return left < right ? left : right;
+                    return left;
                 }
-
-                [CudaDevice]
-                private static double Minimum(double left, double right)
-                {
-                    return Math.Min(left, right);
-                }
+                return signbit(left) ? left : right;
             }
             """;
+        var cuda = CudaTestCompiler.TranslateModule("""
+            [CudaDevice]
+            private static double Maximum(double left, double right)
+            {
+                return Math.Max(left, right);
+            }
 
-    [Fact]
-    public void TranspilePreservesExactMathMinMaxBits()
-    {
-        const string source = TranspilePreservesExactMathMinMaxBitsSource1;
-        const string maximumHelper = TranspilePreservesExactMathMinMaxBitsSource2;
-        const string minimumHelper = TranspilePreservesExactMathMinMaxBitsSource3;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(maximumHelper, result.Source, StringComparison.Ordinal);
-        Assert.Contains(minimumHelper, result.Source, StringComparison.Ordinal);
-        Assert.Contains(
+            [CudaDevice]
+            private static double Minimum(double left, double right)
+            {
+                return Math.Min(left, right);
+            }
+            """);
+        CudaTestCompiler.AssertContains(
+            cuda,
+            maximumHelper,
+            minimumHelper,
             "return csharp2cuda_f64_maximum(left, right);",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "return csharp2cuda_f64_minimum(left, right);",
-            result.Source,
-            StringComparison.Ordinal);
+            "return csharp2cuda_f64_minimum(left, right);");
 
         const ulong positiveZeroBits = 0x0000000000000000UL;
         const ulong negativeZeroBits = 0x8000000000000000UL;
@@ -1330,6 +607,288 @@ string.Equals(type, "double"
         }
     }
 
+    [Theory]
+    [InlineData("CS2CUDA030", """
+        [CudaDevice]
+        private static void invalid_method()
+        {
+            _ = new object();
+        }
+        """)]
+    [InlineData("CS2CUDA005", """
+        [CudaDevice]
+        private static double invalid_method()
+        {
+            ReadOnlySpan<double> values = stackalloc double[3];
+            return values[0];
+        }
+        """)]
+    [InlineData("CS2CUDA026", """
+        [CudaDevice]
+        private static double Read(double value)
+        {
+            return Math.Log(value, 2.0);
+        }
+        """)]
+    [InlineData("CS2CUDA011", """
+        [CudaDevice(Name = "same")]
+        private static int First(int value)
+        {
+            return value;
+        }
+
+        [CudaDevice(Name = "same")]
+        private static int Second(int value)
+        {
+            return value;
+        }
+        """)]
+    [InlineData("CS2CUDA005", """
+        public struct Data
+        {
+            public static int Value;
+        }
+
+        [CudaDevice]
+        private static int Read()
+        {
+            return Data.Value;
+        }
+        """)]
+    [InlineData("CS2CUDA005", """
+        [CudaDevice]
+        private static long Difference(int* left, int* right)
+        {
+            return left - right;
+        }
+        """)]
+    [InlineData("CS2CUDA005", """
+        [CudaExternal(IsPure = true)]
+        private static int Read(int* value) => throw new NotSupportedException();
+
+        [CudaDevice]
+        private static int Call(int* value)
+        {
+            return Read(value);
+        }
+        """)]
+    public void TranspileRefusesTheConstruct(string diagnosticId, string members) =>
+        AssertNoSource(CudaTestCompiler.Transpile(CudaTestCompiler.Module(members)), diagnosticId);
+
+    [Theory]
+    [InlineData("""
+        public struct MathBlockSlot
+        {
+            public double scalar_value;
+            public ulong data_pointer;
+            public ulong scratch_pointer;
+            public int boolean_value;
+            public int valid;
+            public int rows;
+            public int columns;
+            public int count;
+            public int capacity;
+        }
+
+        [CudaDevice]
+        private static double mathblocks_positive_infinity()
+        {
+            return BitConverter.Int64BitsToDouble(unchecked((long)0x7ff0000000000000UL));
+        }
+
+        [CudaDevice]
+        private static double mathblocks_quiet_nan()
+        {
+            return BitConverter.Int64BitsToDouble(unchecked((long)0x7ff8000000000000UL));
+        }
+
+        [CudaDevice]
+        private static double mathblocks_square_root(double value)
+        {
+            if (value == 0.0 || (double.IsInfinity(value) && value > 0.0))
+                return value;
+            if (value < 0.0 || double.IsNaN(value))
+                return mathblocks_quiet_nan();
+
+            double scaled = value;
+            double correction = 1.0;
+            ulong bits = (ulong)BitConverter.DoubleToInt64Bits(scaled);
+            if ((bits & 0x7ff0000000000000UL) == 0UL)
+            {
+                scaled *= BitConverter.Int64BitsToDouble(unchecked((long)0x4350000000000000UL));
+                correction = BitConverter.Int64BitsToDouble(unchecked((long)0x3e40000000000000UL));
+                bits = (ulong)BitConverter.DoubleToInt64Bits(scaled);
+            }
+
+            double estimate = BitConverter.Int64BitsToDouble((long)((bits >> 1) + 0x1ff8000000000000UL));
+            for (int iteration = 0; iteration < 7; iteration++)
+                estimate = 0.5 * (estimate + scaled / estimate);
+            return estimate * correction;
+        }
+        """,
+        "struct MathBlockSlot;",
+        "__device__ double mathblocks_square_root(double value);",
+        "__longlong_as_double",
+        "9218868437227405312ull",
+        "csharp2cuda_u64_shr(bits, 1)",
+        "isinf(value)",
+        "isnan(value)")]
+    [InlineData("""
+        [CudaDevice]
+        private static void invalid_method(ref int value)
+        {
+            value++;
+        }
+        """,
+        "int* value",
+        "csharp2cuda_i32_post_increment")]
+    [InlineData("""
+        [CudaDevice]
+        private static double valid_method(int count)
+        {
+            double* values = stackalloc double[count];
+            return values[0];
+        }
+        """,
+        "#include <alloca.h>",
+        "alloca(",
+        "sizeof(double)",
+        "< 0)",
+        "asm volatile(\"trap;\");")]
+    [InlineData("""
+        [CudaDevice]
+        private static bool ToBoolean(int value)
+        {
+            return (value != 0) == true;
+        }
+
+        [CudaDevice]
+        private static ulong Shift(long value)
+        {
+            return unchecked((ulong)value) >> 1;
+        }
+        """,
+        "!= (0)",
+        "(unsigned long long)",
+        "csharp2cuda_u64_shr")]
+    [InlineData("""
+        [CudaDevice]
+        private static int Add(int value = 1)
+        {
+            return value;
+        }
+
+        [CudaDevice]
+        private static int Call()
+        {
+            return Add();
+        }
+        """,
+        "Add(1)")]
+    [InlineData("""
+        [CudaDevice]
+        private static int Add(int left, int right)
+        {
+            return left + right;
+        }
+
+        [CudaDevice]
+        private static int Shift(int value, int count)
+        {
+            return value << count;
+        }
+        """,
+        "csharp2cuda_i32_add(left, right)",
+        "csharp2cuda_i32_shl(value, count)",
+        "(unsigned int)count & 31u")]
+    [InlineData("""
+        [CudaExternal(IsPure = true)]
+        private static int Sample() => throw new NotSupportedException();
+
+        [CudaDevice]
+        private static int Read()
+        {
+            return Sample() - Sample();
+        }
+        """,
+        "csharp2cuda_i32_sub(Sample(), Sample())")]
+    public void TranspileEmits(string members, params string[] expected) =>
+        CudaTestCompiler.AssertContains(CudaTestCompiler.TranslateModule(members), expected);
+
+    [Theory]
+    [InlineData("""
+        [CudaDevice]
+        private static int Next(int* value)
+        {
+            return (*value)++;
+        }
+
+        [CudaDevice]
+        private static int Pair(int left, int right)
+        {
+            return left + right;
+        }
+
+        [CudaDevice]
+        private static int Read(int* value)
+        {
+            return Pair(Next(value), Next(value));
+        }
+        """,
+        "csharp2cuda_temp_0 = Next(value);",
+        "csharp2cuda_temp_1 = Next(value);",
+        "Pair(csharp2cuda_temp_0, csharp2cuda_temp_1)")]
+    [InlineData("""
+        [CudaDevice]
+        private static int Next(int* state)
+        {
+            return (*state)++;
+        }
+
+        [CudaDevice]
+        private static void Write(int* output, int* state)
+        {
+            output[Next(state)] = Next(state);
+        }
+        """,
+        "csharp2cuda_temp_0 = Next(state);",
+        "csharp2cuda_temp_1 = &((output)[csharp2cuda_temp_0]);",
+        "csharp2cuda_temp_2 = Next(state);",
+        "*(csharp2cuda_temp_1) = csharp2cuda_temp_2")]
+    [InlineData("""
+        [CudaDevice]
+        private static int Next(int* state)
+        {
+            return (*state)++;
+        }
+
+        [CudaDevice]
+        private static void Write(int* output, int* state)
+        {
+            output[Next(state)] += *state;
+        }
+        """,
+        "csharp2cuda_temp_0 = Next(state);",
+        "csharp2cuda_temp_1 = &((output)[csharp2cuda_temp_0]);",
+        "csharp2cuda_temp_2 = *(csharp2cuda_temp_1);",
+        "csharp2cuda_temp_3 = *(state);",
+        "*(csharp2cuda_temp_1) = csharp2cuda_i32_add(csharp2cuda_temp_2, csharp2cuda_temp_3)")]
+    [InlineData("""
+        [CudaExternal]
+        private static int Next() => throw new NotSupportedException();
+
+        [CudaDevice]
+        private static int Read()
+        {
+            return Next() - Next();
+        }
+        """,
+        "csharp2cuda_temp_0 = Next();",
+        "csharp2cuda_temp_1 = Next();",
+        "csharp2cuda_i32_sub(csharp2cuda_temp_0, csharp2cuda_temp_1)")]
+    public void TranspileSequences(string members, params string[] fragments) =>
+        AssertAppearsInOrder(CudaTestCompiler.TranslateModule(members), fragments);
+
     private static void AppendDeviceCatalog(
         StringBuilder builder,
         string source,
@@ -1364,23 +923,13 @@ string.Equals(type, "double"
     private static CudaTranspilationResult TranspileDeviceMethod(
         string returnType,
         string parameters,
-        string statements)
-    {
-        var source = $$"""
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static class TestModule
+        string statements) => CudaTestCompiler.Transpile(CudaTestCompiler.Module($$"""
+            [CudaDevice]
+            private static {{returnType}} Test({{parameters}})
             {
-                [CudaDevice]
-                private static {{returnType}} Test({{parameters}})
-                {
-                    {{statements}}
-                }
+                {{statements}}
             }
-            """;
-        return CudaTestCompiler.Transpile(source);
-    }
+            """));
 
     private static Dictionary<string, MetadataReference>.ValueCollection GetCompilationReferences()
     {
@@ -1406,9 +955,13 @@ string.Equals(type, "double"
         }
     }
 
-    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
-        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
-            diagnostic.ToString()));
+    private static void AssertNoSource(CudaTranspilationResult result, string diagnosticId)
+    {
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.Source);
+        Assert.Contains(
+            result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, diagnosticId, StringComparison.Ordinal));
+    }
 
     private static IntegralType? GetIntegralPromotion(IntegralType left, IntegralType right)
     {
