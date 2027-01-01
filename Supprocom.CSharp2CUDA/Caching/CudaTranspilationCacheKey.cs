@@ -72,24 +72,6 @@ internal static class CudaTranspilationCacheKey
         CSharpCompilationOptions compilationOptions,
         IReadOnlyList<string> referencePaths,
         CudaTranspilationOptions options,
-        out string key) =>
-        TryComputeForSources(
-            sources,
-            parseOptions,
-            assemblyName,
-            compilationOptions,
-            referencePaths,
-            options,
-            out key,
-            precomputedReferenceBytes: null);
-
-    public static bool TryComputeForSources(
-        IReadOnlyList<SourceInput> sources,
-        CSharpParseOptions parseOptions,
-        string assemblyName,
-        CSharpCompilationOptions compilationOptions,
-        IReadOnlyList<string> referencePaths,
-        CudaTranspilationOptions options,
         out string key,
         byte[]? precomputedReferenceBytes)
     {

@@ -86,18 +86,6 @@ internal static partial class CudaFunctionsMetadata
     internal static bool IsFunctionsNamespace(INamespaceSymbol? ns) =>
         IsFunctionsNamespaceSymbol(ns);
 
-    internal static bool MatchesNamespace(INamespaceSymbol? ns, string first) =>
-        ns is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: true } &&
-        string.Equals(ns.Name, first, StringComparison.Ordinal);
-
-    internal static bool MatchesNamespace(INamespaceSymbol? ns, string first, string second, string third) =>
-        ns is { IsGlobalNamespace: false } &&
-        string.Equals(ns.Name, third, StringComparison.Ordinal) &&
-        ns.ContainingNamespace is { IsGlobalNamespace: false } middle &&
-        string.Equals(middle.Name, second, StringComparison.Ordinal) &&
-        middle.ContainingNamespace is { IsGlobalNamespace: false, ContainingNamespace.IsGlobalNamespace: true } root &&
-        string.Equals(root.Name, first, StringComparison.Ordinal);
-
     internal static bool MatchesFunctionsType(INamedTypeSymbol? type, string typeName) =>
         type is { ContainingType: null, Arity: 0 } &&
         string.Equals(type.Name, typeName, StringComparison.Ordinal) &&

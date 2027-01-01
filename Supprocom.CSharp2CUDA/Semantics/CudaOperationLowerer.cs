@@ -4433,45 +4433,6 @@ internal sealed partial class CudaOperationLowerer(
             capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation()), ref prefix).Code;
     }
 
-    private string LowerCaptureArgument(
-        CudaCapturePlan capture,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
-    {
-        if (function.TryGetCapture(capture.Symbol, out var forwarded))
-        {
-            if (capture.ByReference)
-                return forwarded.ByReference
-                    ? forwarded.EmittedName
-                    : $"&({forwarded.EmittedName})";
-            var code = forwarded.ByReference
-                ? $"*({forwarded.EmittedName})"
-                : forwarded.EmittedName;
-            return MaterializeValue(new CudaValueIr(
-                code,
-                capture.Type,
-                CudaEffectIr.Read,
-                true,
-                capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation()), prefix).Code;
-        }
-
-        var name = GetIdentifierCached(capture.Symbol);
-        var sourceIsReference = capture.Symbol switch
-        {
-            IParameterSymbol parameter => parameter.RefKind != RefKind.None && !IsGridConstantParameter(function, parameter),
-            ILocalSymbol local => local.RefKind != RefKind.None,
-            _ => false
-        };
-        if (capture.ByReference)
-            return sourceIsReference ? name : $"&({name})";
-        var valueCode = sourceIsReference ? $"*({name})" : name;
-        return MaterializeValue(new CudaValueIr(
-            valueCode,
-            capture.Type,
-            CudaEffectIr.Read,
-            true,
-            capture.Symbol.Locations.FirstOrDefault() ?? function.Syntax.GetLocation()), prefix).Code;
-    }
-
     private string LowerExpandedParamsArgument(
         IArgumentOperation argument,
         IParameterSymbol parameter,
@@ -6933,15 +6894,6 @@ internal sealed partial class CudaOperationLowerer(
         if (!place.IsAddressPinned)
             return MaterializeAddressCode(place, ref prefix);
         prefix.AddRange(place.Prefix);
-        return place.AddressCode;
-    }
-
-    private string PinAddress(CudaPlaceIr place, ImmutableArray<CudaStatementIr>.Builder prefix)
-    {
-        if (!place.IsAddressPinned)
-            return MaterializeAddress(place, prefix).Code;
-        if (!place.Prefix.IsEmpty)
-            prefix.AddRange(place.Prefix);
         return place.AddressCode;
     }
 
@@ -10089,35 +10041,6 @@ internal sealed partial class CudaOperationLowerer(
         }
     }
 
-    private void PinEarlierOperands(
-        List<OperandSlot> earlier,
-        IOperation next,
-        ImmutableArray<CudaStatementIr>.Builder prefix,
-        bool directOnly = false)
-    {
-        if (earlier.Count == 0 || !MayOperationWrite(next))
-            return;
-        CudaOperandAccess? later = null;
-        foreach (ref var slot in CollectionsMarshal.AsSpan(earlier))
-        {
-            var value = slot.Value;
-            if (slot.FixedCode is not null || !CanBeAffectedByLaterOperand(slot.Operation, value))
-                continue;
-            later ??= OperandOrder.Analyze(next);
-            if (!later.Writes)
-                return;
-            var earlierAccess = slot.Access ??= OperandOrder.Analyze(slot.Operation);
-            if (!OperandOrder.CanChange(earlierAccess, later, directOnly))
-                continue;
-            slot.Value = PinValue(
-                value with
-                {
-                    PointsToReadOnly = value.PointsToReadOnly || IsReadOnlyPointerExpression(slot.Operation)
-                },
-                prefix);
-        }
-    }
-
     private CudaValueIr PinValue(
         CudaValueIr value,
         ref ImmutableArray<CudaStatementIr> prefix)
@@ -10156,17 +10079,6 @@ internal sealed partial class CudaOperationLowerer(
             return value;
         value = value with { Type = type };
         return DeclareTemporary(TemporaryTypeName(type, value), value, ref prefix);
-    }
-
-    private CudaValueIr PinValue(
-        CudaValueIr value,
-        ImmutableArray<CudaStatementIr>.Builder prefix)
-    {
-        var type = ResolveType(value.Type) ?? value.Type;
-        if (type is null)
-            return value;
-        value = value with { Type = type };
-        return DeclareTemporary(TemporaryTypeName(type, value), value, prefix);
     }
 
     private CudaValueIr MaterializeForReuse(

@@ -96,27 +96,6 @@ public sealed class CudaTranspilationCache
         }
     }
 
-    internal bool TryGet(
-        string key,
-        ImmutableArray<SyntaxTree> trees,
-        out CudaTranspilationResult result,
-        out string? diskError) =>
-        TryGet(key, () => trees, out result, out diskError);
-
-    internal bool TryGet(
-        string key,
-        Func<ImmutableArray<SyntaxTree>> treesProvider,
-        out CudaTranspilationResult result,
-        out string? diskError)
-    {
-        if (TryGetCached(key, treesProvider, out result, out diskError))
-            return true;
-
-        _ = Interlocked.Increment(ref misses);
-        result = null!;
-        return false;
-    }
-
     internal CudaTranspilationResult GetOrCompute(
         string key,
         Func<ImmutableArray<SyntaxTree>> treesProvider,

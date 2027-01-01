@@ -18,36 +18,6 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
     private ConcurrentDictionary<string, CachedPath>? pathCache;
 
     public bool TryMapDirective(
-        Location location,
-        out int sourceLine,
-        [NotNullWhen(true)] out string? directiveSuffix)
-    {
-        if (ReferenceEquals(location, Location.None) || location.SourceTree is not { } tree)
-        {
-            sourceLine = 0;
-            directiveSuffix = null;
-            return false;
-        }
-
-        var entry = GetTreeEntry(tree);
-        if (!entry.HasLineMappings)
-        {
-            if (entry.DirectiveSuffix is not { } suffix || entry.Lines is not { } lines)
-            {
-                sourceLine = 0;
-                directiveSuffix = null;
-                return false;
-            }
-
-            sourceLine = lines.IndexOf(location.SourceSpan.Start) + 1;
-            directiveSuffix = suffix;
-            return true;
-        }
-
-        return TryMapLineMappedLocation(location, out sourceLine, out directiveSuffix);
-    }
-
-    public bool TryMapDirective(
         SyntaxNode syntax,
         out int sourceLine,
         [NotNullWhen(true)] out string? directiveSuffix)

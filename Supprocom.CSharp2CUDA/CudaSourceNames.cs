@@ -52,14 +52,6 @@ internal sealed class CudaSourceNames
         }
     }
 
-    public IReadOnlyList<SimpleNameSyntax> Named(string name)
-    {
-        ref var bucket = ref CollectionsMarshal.GetValueRefOrNullRef(byName, name);
-        if (Unsafe.IsNullRef(ref bucket))
-            return [];
-        return bucket.Nodes is { } list ? list : [bucket.SingleNode];
-    }
-
     public ReadOnlySpan<SimpleNameSyntax> NamedSpan(string name)
     {
         ref var bucket = ref CollectionsMarshal.GetValueRefOrNullRef(byName, name);

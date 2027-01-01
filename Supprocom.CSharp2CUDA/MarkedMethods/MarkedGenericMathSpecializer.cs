@@ -336,19 +336,6 @@ internal static class MarkedGenericMathSpecializer
     public static string FormatBoxStructName(string cudaName) =>
         $"c2c_box_{SanitizeIdentifier(cudaName)}";
 
-    public static string FormatConcreteCudaType(ITypeSymbol type, MarkedContext context)
-    {
-        if (IsUserInterface(type) && type is INamedTypeSymbol iface)
-            return $"{FormatInterfaceHandleName(iface)}*";
-        if (type is INamedTypeSymbol cls && context.ClassPlans.TryGetValue(cls, out var plan))
-            return plan.NeedsHeap ? $"{plan.CudaName}*" : plan.CudaName;
-        if (type is INamedTypeSymbol st && context.StructNames.TryGetValue(st, out var structName))
-            return structName;
-        if (type is IArrayTypeSymbol arr)
-            return $"{FormatConcreteCudaType(arr.ElementType, context)}*";
-        return FormatSpecialCudaType(type);
-    }
-
     public static string FormatSpecialCudaType(ITypeSymbol type) =>
         CudaPrimitiveTypes.Name(type.SpecialType) ?? SanitizeIdentifier(type.Name);
 
