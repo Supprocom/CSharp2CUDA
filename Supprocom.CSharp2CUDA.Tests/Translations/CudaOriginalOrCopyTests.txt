@@ -124,7 +124,7 @@ public static unsafe class MeaningModule
 
     public static int Case(int a, int b)
     {
-        {{body}}
+        {{C#}}
     }
 
     [CudaGlobal(Name = "k")]
