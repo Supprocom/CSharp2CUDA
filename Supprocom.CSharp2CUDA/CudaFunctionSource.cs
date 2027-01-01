@@ -357,33 +357,6 @@ internal sealed class CudaFunctionSource
     public bool IsWarmedFor(RoslynCompilation compilation) =>
         operationCache is { } cached && ReferenceEquals(cached.Compilation, compilation);
 
-    public void AttachPreboundOperations(
-        SemanticModel model,
-        IOperation? rootMemberOperation,
-        ImmutableArray<IOperation> preboundRoots)
-    {
-        var compilation = model.Compilation;
-        var existing = operationCache;
-        if (existing is not null &&
-            ReferenceEquals(existing.Compilation, compilation) &&
-            (existing.RootMemberOperation is not null || rootMemberOperation is null))
-        {
-            return;
-        }
-
-        lock (cacheLock)
-        {
-            if (operationCache is { } cached &&
-                ReferenceEquals(cached.Compilation, compilation) &&
-                (cached.RootMemberOperation is not null || rootMemberOperation is null))
-            {
-                return;
-            }
-
-            operationCache = CollectOperationData(model, rootMemberOperation, preboundRoots);
-        }
-    }
-
     public IOperation? GetRootMemberOperation(SemanticModel model)
     {
         var cached = operationCache;

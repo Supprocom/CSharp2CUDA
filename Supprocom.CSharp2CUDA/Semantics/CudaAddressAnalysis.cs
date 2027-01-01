@@ -1617,10 +1617,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
     {
         if (initializerGraphs is not null && initializerGraphs.TryGetValue(clause, out var graph))
             return graph;
-        IOperation? operation = null;
-        if (plan.CompilationAnalysis is { } analysis && analysis.TryGetRootOperation(clause, out var prebound))
-            operation = prebound;
-        operation ??= function.Model.GetOperation(clause);
+        var operation = function.Model.GetOperation(clause);
         graph = operation switch
         {
             IFieldInitializerOperation field => ControlFlowGraph.Create(field),
@@ -1833,7 +1830,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return AnalyzeStructuredBody(body, symbol.ReturnsByRef || symbol.ReturnsByRefReadonly, stack);
     }
 
-    private IBlockOperation? ResolveStructuredBody(CudaFunctionPlan function)
+    private static IBlockOperation? ResolveStructuredBody(CudaFunctionPlan function)
     {
         if (FindEnclosingMember(function.Syntax.Node) is not { } member ||
             !ReferenceEquals(member, function.Syntax.Node))
@@ -2846,28 +2843,11 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return null;
     }
 
-    private IOperation? ResolveRootOperation(CudaFunctionPlan function, SyntaxNode member, SemanticModel model)
+    private static IOperation? ResolveRootOperation(CudaFunctionPlan function, SyntaxNode member, SemanticModel model)
     {
         IOperation? operation = null;
         if (ReferenceEquals(member, function.Syntax.Node))
             operation = function.Syntax.GetRootMemberOperation(model);
-        if (operation is null && plan.CompilationAnalysis is { } analysis)
-        {
-            if (analysis.TryGetRootOperation(member, out var prebound))
-            {
-                operation = prebound;
-            }
-            else if (member is PropertyDeclarationSyntax { ExpressionBody: { } propArrow } &&
-                analysis.TryGetRootOperation(propArrow, out var propOp))
-            {
-                operation = propOp;
-            }
-            else if (member is IndexerDeclarationSyntax { ExpressionBody: { } indexerArrow } &&
-                analysis.TryGetRootOperation(indexerArrow, out var indexerOp))
-            {
-                operation = indexerOp;
-            }
-        }
         if (operation is null && !ReferenceEquals(member, function.Syntax.Node))
             operation = function.Syntax.GetRootMemberOperation(model);
         operation ??= model.GetOperation(member) ??
@@ -2882,7 +2862,7 @@ internal sealed partial class CudaAddressAnalysis(CudaEmissionPlan plan, Immutab
         return operation;
     }
 
-    private (IMethodSymbol? Declared, ControlFlowGraph? Graph) BuildRootGraph(
+    private static (IMethodSymbol? Declared, ControlFlowGraph? Graph) BuildRootGraph(
         CudaFunctionPlan function,
         SyntaxNode member)
     {

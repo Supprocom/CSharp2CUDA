@@ -434,8 +434,7 @@ internal sealed partial class CudaEmissionPlan
         IReadOnlyList<TypeDeclarationSyntax> topLevelStructs,
         CudaTranspilationOptions options,
         ImmutableArray<Diagnostic>.Builder diagnostics,
-        CudaCompilationAnalysis? compilationAnalysis = null,
-        CudaCompilationAnalysis.ChunkedDiagnosticsPlan? chunkedDiagnostics = null)
+        CudaCompilationAnalysis? compilationAnalysis = null)
     {
         var plan = new CudaEmissionPlan(
             compilation,
@@ -444,7 +443,7 @@ internal sealed partial class CudaEmissionPlan
             options,
             diagnostics,
             compilationAnalysis);
-        plan.Build(chunkedDiagnostics);
+        plan.Build();
         return plan;
     }
 
@@ -1525,23 +1524,12 @@ internal sealed partial class CudaEmissionPlan
         set => usesInlineArrayIndex = value;
     }
 
-    private void Build(CudaCompilationAnalysis.ChunkedDiagnosticsPlan? chunkedDiagnostics)
+    private void Build()
     {
         var structures = new List<CudaStructPlan>();
         var functions = new List<CudaFunctionPlan>();
         var constants = new List<CudaConstantArrayPlan>();
-        if (chunkedDiagnostics is null)
-        {
-            BuildDeclarationsAndPreWarm(structures, functions, constants);
-        }
-        else if (!BuildDeclarationsAndPreWarmWithChunkedDiagnostics(
-            chunkedDiagnostics,
-            structures,
-            functions,
-            constants))
-        {
-            return;
-        }
+        BuildDeclarationsAndPreWarm(structures, functions, constants);
 
         RegisterFunctionBodyDeclarations(functions);
         DiscoverReachableFunctions(functions);
@@ -1612,159 +1600,6 @@ internal sealed partial class CudaEmissionPlan
 
         RegisterTopLevelStructs(unitPreWarm.TopLevelStructSymbols, structures);
         PreWarmFunctionOperations(functions);
-    }
-
-    private bool BuildDeclarationsAndPreWarmWithChunkedDiagnostics(
-        CudaCompilationAnalysis.ChunkedDiagnosticsPlan chunkedDiagnostics,
-        List<CudaStructPlan> structures,
-        List<CudaFunctionPlan> functions,
-        List<CudaConstantArrayPlan> constants)
-    {
-        Exception? phase1Exception = null;
-        try
-        {
-            RegisterDeclarationsWithoutNestedParallel(structures, functions, constants);
-        }
-#pragma warning disable CA1031 // Speculative planning runs before Roslyn diagnostics finish; errors are discarded when compiler errors exist and rethrown otherwise.
-        catch (Exception ex)
-        {
-            phase1Exception = ex;
-        }
-#pragma warning restore CA1031
-
-        var capturedException = RunFlatChunkedPreWarm(
-            chunkedDiagnostics,
-            functions,
-            phase1Exception);
-
-        _ = chunkedDiagnostics.Complete(out var hasCompilerErrors, out _);
-        if (hasCompilerErrors)
-            return false;
-
-        if (capturedException is not null)
-            ExceptionDispatchInfo.Capture(capturedException).Throw();
-
-        return true;
-    }
-
-    private void RegisterDeclarationsWithoutNestedParallel(
-        List<CudaStructPlan> structures,
-        List<CudaFunctionPlan> functions,
-        List<CudaConstantArrayPlan> constants)
-    {
-        RegisterParameters(unitMemberSymbols: null);
-        foreach (var unit in Units)
-        {
-            RegisterUnitMembers(
-                unit,
-                preScannedLocalKernels: false,
-                unitLocalKernels: null,
-                memberSymbols: null,
-                structures,
-                functions,
-                constants);
-        }
-        RegisterTopLevelStructs(topLevelStructSymbols: null, structures);
-    }
-
-    private List<CudaFunctionPlan>? CollectWarmableFunctions(List<CudaFunctionPlan> functions)
-    {
-        List<CudaFunctionPlan>? warmable = null;
-        foreach (ref readonly var function in CollectionsMarshal.AsSpan(functions))
-        {
-            if (!IsFunctionOperationWarmSkipped(function))
-            {
-                warmable ??= new List<CudaFunctionPlan>(functions.Count);
-                warmable.Add(function);
-            }
-        }
-        return warmable;
-    }
-
-    private Exception? RunFlatChunkedPreWarm(
-        CudaCompilationAnalysis.ChunkedDiagnosticsPlan chunkedDiagnostics,
-        List<CudaFunctionPlan> functions,
-        Exception? phase1Exception)
-    {
-        var warmable = phase1Exception is null ? CollectWarmableFunctions(functions) : null;
-        var diagCount = chunkedDiagnostics.ChunkCount;
-        var warmableCount = warmable?.Count ?? 0;
-        var totalItems = 1 + diagCount + warmableCount;
-        var speculativeException = phase1Exception;
-        var nextItem = -1;
-        var ignoreAccessibility = compilationAnalysis is null;
-        var singleUnitTree = Units.Length == 1 && ReferenceEquals(Units[0].Model.Compilation, compilation)
-            ? Units[0].Syntax.SyntaxTree
-            : null;
-        var reusableSingleUnitModel = singleUnitTree is not null ? Units[0].Model : null;
-
-        _ = Parallel.For<ThreadSemanticModels>(
-            0,
-            totalItems,
-            ParallelConfig.Default,
-            static () => default,
-            (_, _, threadModels) =>
-            {
-                var itemIndex = Interlocked.Increment(ref nextItem);
-                if (itemIndex == 0)
-                {
-                    chunkedDiagnostics.RunDeclarationDiagnostics();
-                    return threadModels;
-                }
-
-                var chunkIndex = itemIndex - 1;
-                if (chunkIndex < diagCount)
-                {
-                    chunkedDiagnostics.RunChunk(chunkIndex);
-                    return threadModels;
-                }
-
-                WarmFunctionInFlatPreWarm(
-                    warmable![chunkIndex - diagCount],
-                    ignoreAccessibility,
-                    singleUnitTree,
-                    ref reusableSingleUnitModel,
-                    ref threadModels,
-                    ref speculativeException);
-                return threadModels;
-            },
-            static _ => { });
-
-        return Volatile.Read(ref speculativeException);
-    }
-
-    private void WarmFunctionInFlatPreWarm(
-        CudaFunctionPlan function,
-        bool ignoreAccessibility,
-        SyntaxTree? singleUnitTree,
-        ref SemanticModel? reusableSingleUnitModel,
-        ref ThreadSemanticModels threadModels,
-        ref Exception? speculativeException)
-    {
-        if (Volatile.Read(ref speculativeException) is not null)
-            return;
-
-        try
-        {
-            if (TryAttachPreboundFunctionOperations(function))
-                return;
-
-            var threadModel = threadModels.GetOrCreate(
-                compilation,
-                function.Syntax.Node.SyntaxTree,
-                ignoreAccessibility,
-                singleUnitTree,
-                ref reusableSingleUnitModel);
-
-            _ = function.Syntax.GetFlatOperations(threadModel);
-            function.Model = threadModel;
-        }
-#pragma warning disable CA1031 // Speculative pre-warming runs concurrently with Roslyn diagnostics; errors are discarded when compiler errors exist and rethrown otherwise.
-        catch (Exception ex)
-        {
-            _ = Interlocked.CompareExchange(ref speculativeException, ex, null);
-        }
-#pragma warning restore CA1031
     }
 
     private void RegisterTopLevelStructs(
@@ -2068,11 +1903,8 @@ internal sealed partial class CudaEmissionPlan
             (index, _, threadModels) =>
             {
                 var function = functions[index];
-                if (IsFunctionOperationWarmSkipped(function) ||
-                    TryAttachPreboundFunctionOperations(function))
-                {
+                if (IsFunctionOperationWarmSkipped(function))
                     return threadModels;
-                }
 
                 var threadModel = threadModels.GetOrCreate(
                     compilation,
@@ -2095,33 +1927,10 @@ internal sealed partial class CudaEmissionPlan
 
     private void WarmFunctionOperations(CudaFunctionPlan function)
     {
-        if (IsFunctionOperationWarmSkipped(function) ||
-            TryAttachPreboundFunctionOperations(function))
-        {
+        if (IsFunctionOperationWarmSkipped(function))
             return;
-        }
 
         _ = function.Syntax.GetFlatOperations(function.Model);
-    }
-
-    private bool TryAttachPreboundFunctionOperations(CudaFunctionPlan function)
-    {
-        if (compilationAnalysis is null ||
-            !compilationAnalysis.TryGetOperationBlocks(function.DefinitionSymbol, out var blocks) ||
-            blocks.IsDefaultOrEmpty)
-        {
-            return false;
-        }
-
-        IOperation? rootMemberOp = null;
-        if (compilationAnalysis.TryGetRootOperation(function.Syntax.Node, out var candidateRoot) ||
-            (function.Syntax.ExpressionBody is { } arrow &&
-                compilationAnalysis.TryGetRootOperation(arrow, out candidateRoot)))
-        {
-            rootMemberOp = candidateRoot;
-        }
-        function.Syntax.AttachPreboundOperations(function.Model, rootMemberOp, blocks);
-        return true;
     }
 
     private struct ThreadSemanticModels
@@ -5980,7 +5789,7 @@ internal sealed partial class CudaEmissionPlan
     private bool IsStorageHandleType(ITypeSymbol? type) =>
         type is IPointerTypeSymbol || IsArrayViewType(type);
 
-    private void CollectDirectCaptures(
+    private static void CollectDirectCaptures(
         List<CudaFunctionPlan> localFunctions,
         Dictionary<CudaFunctionPlan, Dictionary<ISymbol, bool>> captures)
     {
@@ -6204,7 +6013,7 @@ internal sealed partial class CudaEmissionPlan
     // A captured variable that has a second name (a ref, or a ref parameter of a local function) can change
     // while the local function runs, or be changed through it, so a copy taken at the call would not do.
     // C# does not allow a pointer to a captured variable (CS1686).
-    private HashSet<ISymbol>? GetAliasedSymbolsInMember(
+    private static HashSet<ISymbol>? GetAliasedSymbolsInMember(
         SyntaxNode member,
         SemanticModel model,
         Dictionary<SyntaxNode, HashSet<ISymbol>?> cache)
@@ -6212,10 +6021,7 @@ internal sealed partial class CudaEmissionPlan
         if (cache.TryGetValue(member, out var cached))
             return cached;
 
-        var root = compilationAnalysis is not null &&
-            compilationAnalysis.TryGetRootOperation(member, out var preboundRoot)
-                ? preboundRoot
-                : model.GetOperation(member);
+        var root = model.GetOperation(member);
         HashSet<ISymbol>? aliased = null;
         if (root is not null)
         {

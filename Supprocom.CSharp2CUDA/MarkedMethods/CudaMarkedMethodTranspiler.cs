@@ -590,7 +590,7 @@ internal static class CudaMarkedMethodTranspiler
     private static void InspectSyntaxRoot(SyntaxNode body, MarkedMethodPlan temp, MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
         CheckUnsupportedCheckedSyntax(body, temp.Model, context);
-        if (context.GetRootOperation(body, temp.Model) is not { } root)
+        if (temp.Model.GetOperation(body) is not { } root)
             return;
         foreach (var node in root.DescendantsAndSelf())
             InspectNode(node, temp, context, queue);
@@ -1111,7 +1111,7 @@ internal static class CudaMarkedMethodTranspiler
             if (body is null)
                 continue;
             CheckUnsupportedCheckedSyntax(body, current.Model, context);
-            var root = context.GetRootOperation(body, current.Model);
+            var root = current.Model.GetOperation(body);
             if (root is null)
                 continue;
 
@@ -2807,7 +2807,7 @@ internal static class CudaMarkedMethodTranspiler
                 method.UsesError = true;
         }
         var body = (SyntaxNode?)method.Syntax.Body ?? method.Syntax.ExpressionBody?.Expression;
-        if (body is null || context.GetRootOperation(body, method.Model) is not { } root)
+        if (body is null || method.Model.GetOperation(body) is not { } root)
             return;
         var written = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
         List<MarkedCallArgEdge>? argEdges = null;

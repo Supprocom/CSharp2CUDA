@@ -291,7 +291,6 @@ public static class CudaTranspiler
         var result = TranspileUncached(
             minimalCompilation,
             options,
-            precomputedAnalysis: null,
             allowReferenceReuse: false,
             out var hasMissingReferenceError);
         if (hasMissingReferenceError)
@@ -303,7 +302,6 @@ public static class CudaTranspiler
             result = TranspileUncached(
                 fullCompilation,
                 options,
-                precomputedAnalysis: null,
                 allowReferenceReuse: false,
                 out _);
         }
@@ -464,29 +462,34 @@ public static class CudaTranspiler
         var cache = options.Cache ?? CudaTranspilationCache.Default;
         var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
         if (!cacheEnabled)
-            return TranspileUncached(compilation, options, precomputedAnalysis: null);
+            return TranspileUncached(compilation, options, allowReferenceReuse: true, out _);
 
-        CudaCompilationAnalysis? precomputedAnalysis = null;
+        // A tree-options provider can change the compiler's diagnostics without changing the cache key,
+        // so with one the compiler reads first and a result with diagnostics is never taken from the cache.
+        CudaCompilationAnalysis? reading = null;
         if (compilation.Options.SyntaxTreeOptionsProvider is not null)
         {
-            var analysis = CudaCompilationAnalysis.Analyze(compilation);
-            if (!analysis.VisibleCompilerDiagnostics.IsEmpty)
-                return TranspileUncached(compilation, options, analysis);
-            precomputedAnalysis = analysis;
+            reading = CudaCompilationAnalysis.Read(compilation);
+            if (!reading.VisibleCompilerDiagnostics.IsEmpty)
+                return Translate(reading, options);
         }
+
+        CudaTranspilationResult Compute() => reading is null
+            ? TranspileUncached(compilation, options, allowReferenceReuse: true, out _)
+            : Translate(reading, options);
 
         if (CudaTranspilationCacheKey.TryCompute(compilation, options, out var cacheKey))
         {
             var result = cache.GetOrCompute(
                 cacheKey,
                 () => compilation.SyntaxTrees,
-                () => (TranspileUncached(compilation, options, precomputedAnalysis), compilation.SyntaxTrees),
+                () => (Compute(), compilation.SyntaxTrees),
                 out var diskError);
             if (diskError is not null && cache.DiskCacheDirectory is { } diskDirectory)
                 return AppendCacheWarning(result, diskDirectory, diskError);
             return result;
         }
-        return TranspileUncached(compilation, options, precomputedAnalysis);
+        return Compute();
     }
 
     private static CudaTranspilationResult AppendCacheWarning(
@@ -505,37 +508,17 @@ public static class CudaTranspiler
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
-        CudaCompilationAnalysis? precomputedAnalysis = null) =>
-        TranspileUncached(
-            compilation,
-            options,
-            precomputedAnalysis,
-            allowReferenceReuse: true,
-            out _);
-
-    private static CudaTranspilationResult TranspileUncached(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        CudaCompilationAnalysis? precomputedAnalysis,
         bool allowReferenceReuse,
         out bool hasMissingReferenceError)
     {
-        if (precomputedAnalysis is not null)
-            return TranspileWithPrecomputedAnalysis(compilation, options, precomputedAnalysis, out hasMissingReferenceError);
-
-        var hasEarlyErrors = compilation.Options.CheckOverflow ||
-            CudaCompilationAnalysis.HasParseErrors(compilation);
-        if (!hasEarlyErrors &&
-            allowReferenceReuse &&
+        if (allowReferenceReuse &&
+            !compilation.Options.CheckOverflow &&
+            !CudaCompilationAnalysis.HasParseErrors(compilation) &&
             TryCreatePrunedCompilation(compilation, out var pruned))
         {
-            var prunedPrepared = PrepareCompilationForReferenceReuse(pruned);
-            var prunedResult = TranspilePrepared(
-                prunedPrepared,
-                options,
-                hasEarlyErrors: false,
-                out var prunedHasMissingReferenceError);
-            if (!HasErrorOrUnusedUsingDiagnostic(prunedResult, prunedHasMissingReferenceError))
+            var prunedReading = CudaCompilationAnalysis.Read(PrepareCompilationForReferenceReuse(pruned));
+            var prunedResult = Translate(prunedReading, options);
+            if (!HasErrorOrUnusedUsingDiagnostic(prunedResult, prunedReading.HasMissingReferenceError))
             {
                 hasMissingReferenceError = false;
                 return prunedResult;
@@ -545,46 +528,26 @@ public static class CudaTranspiler
         if (allowReferenceReuse)
             compilation = PrepareCompilationForReferenceReuse(compilation);
 
-        return TranspilePrepared(compilation, options, hasEarlyErrors, out hasMissingReferenceError);
+        var reading = CudaCompilationAnalysis.Read(compilation);
+        hasMissingReferenceError = reading.HasMissingReferenceError;
+        return Translate(reading, options);
     }
 
-    private static CudaTranspilationResult TranspilePrepared(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        bool hasEarlyErrors,
-        out bool hasMissingReferenceError)
+    /// <summary>
+    /// The one route of every translation. The compiler has read the compilation once; its diagnostics come first, and the
+    /// translator works on the bodies that reading bound.
+    /// </summary>
+    private static CudaTranspilationResult Translate(CudaCompilationAnalysis reading, CudaTranspilationOptions options)
     {
-        if (hasEarlyErrors)
-        {
-            var compilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
-                compilation,
-                out _,
-                out hasMissingReferenceError);
-            return CreateEarlyErrorResult(compilerDiagnostics, compilation.Options.CheckOverflow);
-        }
+        var diagnostics = reading.VisibleCompilerDiagnostics.ToBuilder();
+        var checkedOverflow = reading.Compilation.Options.CheckOverflow;
+        if (checkedOverflow)
+            diagnostics.Add(Diagnostic.Create(CudaDiagnostics.CheckedOverflowCompilation, Location.None));
+        if (reading.HasCompilerErrors || checkedOverflow)
+            return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
 
-        if (compilation.SyntaxTrees.Length >= 8)
-        {
-            if (CudaCompilationAnalysis.TryAnalyzeSinglePass(compilation) is { } singlePassAnalysis)
-            {
-                return TranspileWithPrecomputedAnalysis(
-                    singlePassAnalysis.Compilation,
-                    options,
-                    singlePassAnalysis,
-                    out hasMissingReferenceError);
-            }
-
-            return TranspileSequentially(compilation, options, out hasMissingReferenceError);
-        }
-
-        return TranspileConcurrently(compilation, options, out hasMissingReferenceError);
+        return RunTranspilationPipeline(reading.Compilation, options, reading, diagnostics);
     }
-
-    private static CSharpCompilation CreatePipelineCompilation(CSharpCompilation compilation) =>
-        compilation.Options.NullableContextOptions == NullableContextOptions.Disable
-            ? compilation
-            : compilation.WithOptions(
-                compilation.Options.WithNullableContextOptions(NullableContextOptions.Disable));
 
     private static bool HasErrorOrUnusedUsingDiagnostic(
         CudaTranspilationResult result,
@@ -1140,319 +1103,6 @@ public static class CudaTranspiler
         }
     }
 
-    private static CudaTranspilationResult TranspileSequentially(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        out bool hasMissingReferenceError)
-    {
-        var visibleCompilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
-            compilation,
-            out var hasCompilerErrors,
-            out hasMissingReferenceError);
-        if (hasCompilerErrors)
-            return new CudaTranspilationResult(string.Empty, visibleCompilerDiagnostics);
-
-        var pipelineCompilation = CreatePipelineCompilation(compilation);
-        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(pipelineCompilation);
-        var c2cDiagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var transpilerResult = RunTranspilationPipeline(
-            pipelineCompilation,
-            options,
-            modelAnalysis,
-            c2cDiagnostics);
-        return MergeCompilerDiagnostics(visibleCompilerDiagnostics, transpilerResult);
-    }
-
-    private static CudaTranspilationResult TranspileWithPrecomputedAnalysis(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        CudaCompilationAnalysis analysis,
-        out bool hasMissingReferenceError)
-    {
-        hasMissingReferenceError = false;
-        var diagnostics = analysis.VisibleCompilerDiagnostics.ToBuilder();
-        if (compilation.Options.CheckOverflow)
-        {
-            diagnostics.Add(Diagnostic.Create(
-                CudaDiagnostics.CheckedOverflowCompilation,
-                Location.None));
-        }
-        if (analysis.HasCompilerErrors || compilation.Options.CheckOverflow)
-        {
-            hasMissingReferenceError = analysis.HasMissingReferenceError;
-            return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
-        }
-
-        return RunTranspilationPipeline(analysis.Compilation, options, analysis, diagnostics);
-    }
-
-    private static CudaTranspilationResult CreateEarlyErrorResult(
-        ImmutableArray<Diagnostic> compilerDiagnostics,
-        bool appendCheckedOverflow)
-    {
-        if (!appendCheckedOverflow)
-            return new CudaTranspilationResult(string.Empty, compilerDiagnostics);
-
-        var diagnostics = compilerDiagnostics.Add(Diagnostic.Create(
-            CudaDiagnostics.CheckedOverflowCompilation,
-            Location.None));
-        return new CudaTranspilationResult(string.Empty, diagnostics);
-    }
-
-    private static CudaTranspilationResult TranspileConcurrently(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        out bool hasMissingReferenceError)
-    {
-        if (CudaCompilationAnalysis.TryPrepareChunkedDiagnostics(compilation, out var diagPlan))
-        {
-            return TranspileWithFlatChunkedDiagnostics(
-                compilation,
-                options,
-                diagPlan,
-                out hasMissingReferenceError);
-        }
-
-        return TranspileWithParallelInvoke(compilation, options, out hasMissingReferenceError);
-    }
-
-    private static CudaTranspilationResult TranspileWithParallelInvoke(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        out bool hasMissingReferenceError)
-    {
-        hasMissingReferenceError = false;
-        var pipelineCompilation = CreatePipelineCompilation(compilation);
-        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(pipelineCompilation);
-
-        ImmutableArray<Diagnostic> visibleCompilerDiagnostics = [];
-        var hasCompilerErrors = false;
-        var compilerMissingReference = false;
-        CudaTranspilationResult? transpilerResult = null;
-        Exception? transpilerException = null;
-
-        Parallel.Invoke(
-            () => visibleCompilerDiagnostics = CudaCompilationAnalysis.GetVisibleCompilerDiagnostics(
-                compilation,
-                out hasCompilerErrors,
-                out compilerMissingReference),
-            () =>
-            {
-                try
-                {
-                    var c2cDiagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-                    transpilerResult = RunTranspilationPipeline(
-                        pipelineCompilation,
-                        options,
-                        modelAnalysis,
-                        c2cDiagnostics);
-                }
-#pragma warning disable CA1031 // Speculative transpilation runs concurrently with Roslyn diagnostics; errors are discarded when compiler errors exist and rethrown otherwise.
-                catch (Exception ex)
-                {
-                    transpilerException = ex;
-                }
-#pragma warning restore CA1031
-            });
-
-        if (hasCompilerErrors)
-        {
-            hasMissingReferenceError = compilerMissingReference;
-            return new CudaTranspilationResult(string.Empty, visibleCompilerDiagnostics);
-        }
-
-        if (Volatile.Read(ref transpilerException) is { } capturedException)
-            ExceptionDispatchInfo.Capture(capturedException).Throw();
-
-        return MergeCompilerDiagnostics(visibleCompilerDiagnostics, transpilerResult!);
-    }
-
-    private static CudaTranspilationResult TranspileWithFlatChunkedDiagnostics(
-        CSharpCompilation compilation,
-        CudaTranspilationOptions options,
-        CudaCompilationAnalysis.ChunkedDiagnosticsPlan diagPlan,
-        out bool hasMissingReferenceError)
-    {
-        var pipelineCompilation = CreatePipelineCompilation(compilation);
-        var modelAnalysis = CudaCompilationAnalysis.CreateForModels(pipelineCompilation);
-        var c2cDiagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-
-        INamedTypeSymbol? attribute;
-        List<MethodDeclarationSyntax> markedMethods;
-        try
-        {
-            attribute = modelAnalysis.Catalog.TranspileToCUDAAttributeType;
-            markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
-                pipelineCompilation,
-                attribute,
-                validateInvalidTargets: true,
-                c2cDiagnostics,
-                compilationAnalysis: modelAnalysis);
-        }
-#pragma warning disable CA1031 // Speculative transpilation runs before Roslyn diagnostics finish; errors are discarded when compiler errors exist and rethrown otherwise.
-        catch (Exception)
-        {
-            if (TryCompleteCompilerErrors(diagPlan, out var errorResult, out hasMissingReferenceError))
-                return errorResult;
-            throw;
-        }
-#pragma warning restore CA1031
-
-        if (markedMethods.Count > 0)
-        {
-            return TranspileMarkedMethodsWithChunkedDiagnostics(
-                markedMethods,
-                attribute,
-                options,
-                modelAnalysis,
-                c2cDiagnostics,
-                diagPlan,
-                out hasMissingReferenceError);
-        }
-
-        return TranspileClassUnitsWithChunkedDiagnostics(
-            attribute,
-            options,
-            modelAnalysis,
-            c2cDiagnostics,
-            diagPlan,
-            out hasMissingReferenceError);
-    }
-
-    private static CudaTranspilationResult TranspileMarkedMethodsWithChunkedDiagnostics(
-        List<MethodDeclarationSyntax> markedMethods,
-        INamedTypeSymbol? attribute,
-        CudaTranspilationOptions options,
-        CudaCompilationAnalysis modelAnalysis,
-        ImmutableArray<Diagnostic>.Builder c2cDiagnostics,
-        CudaCompilationAnalysis.ChunkedDiagnosticsPlan diagPlan,
-        out bool hasMissingReferenceError)
-    {
-        hasMissingReferenceError = false;
-        var pipelineCompilation = modelAnalysis.Compilation;
-        CudaTranspilationResult? markedResult = null;
-        Exception? markedException = null;
-
-        Parallel.Invoke(
-            diagPlan.ExecuteAll,
-            () =>
-            {
-                try
-                {
-                    markedResult = TryHandleMarkedMethods(
-                        pipelineCompilation,
-                        markedMethods,
-                        attribute,
-                        options,
-                        modelAnalysis,
-                        c2cDiagnostics);
-                }
-#pragma warning disable CA1031 // Speculative transpilation runs concurrently with Roslyn diagnostics; errors are discarded when compiler errors exist and rethrown otherwise.
-                catch (Exception ex)
-                {
-                    markedException = ex;
-                }
-#pragma warning restore CA1031
-            });
-
-        var visible = diagPlan.Complete(out var hasCompilerErrors, out var compilerMissingRef);
-        if (hasCompilerErrors)
-        {
-            hasMissingReferenceError = compilerMissingRef;
-            return new CudaTranspilationResult(string.Empty, visible);
-        }
-
-        if (Volatile.Read(ref markedException) is { } capturedException)
-            ExceptionDispatchInfo.Capture(capturedException).Throw();
-
-        if (Volatile.Read(ref markedResult) is { } resolvedMarkedResult)
-            return MergeCompilerDiagnostics(visible, resolvedMarkedResult);
-
-        var fallbackResult = RunClassUnitsPipeline(
-            pipelineCompilation,
-            attribute,
-            options,
-            modelAnalysis,
-            c2cDiagnostics);
-        return MergeCompilerDiagnostics(visible, fallbackResult);
-    }
-
-    private static CudaTranspilationResult TranspileClassUnitsWithChunkedDiagnostics(
-        INamedTypeSymbol? attribute,
-        CudaTranspilationOptions options,
-        CudaCompilationAnalysis modelAnalysis,
-        ImmutableArray<Diagnostic>.Builder c2cDiagnostics,
-        CudaCompilationAnalysis.ChunkedDiagnosticsPlan diagPlan,
-        out bool hasMissingReferenceError)
-    {
-        hasMissingReferenceError = false;
-        var pipelineCompilation = modelAnalysis.Compilation;
-        TranslationUnitSelection selection;
-        CudaEmissionPlan? plan = null;
-        try
-        {
-            selection = FindTranslationUnits(
-                pipelineCompilation,
-                attribute,
-                options.TranspileAttributedClassesOnly,
-                modelAnalysis,
-                c2cDiagnostics);
-            if (selection.Units.Count > 0)
-            {
-                plan = CudaEmissionPlan.Create(
-                    pipelineCompilation,
-                    selection.Units,
-                    selection.Structures,
-                    options,
-                    c2cDiagnostics,
-                    compilationAnalysis: modelAnalysis,
-                    chunkedDiagnostics: diagPlan);
-            }
-        }
-#pragma warning disable CA1031 // Speculative transpilation runs before Roslyn diagnostics finish; errors are discarded when compiler errors exist and rethrown otherwise.
-        catch (Exception)
-        {
-            if (TryCompleteCompilerErrors(diagPlan, out var errorResult, out hasMissingReferenceError))
-                return errorResult;
-            throw;
-        }
-#pragma warning restore CA1031
-
-        if (plan is null)
-            diagPlan.ExecuteAll();
-
-        var visible = diagPlan.Complete(out var hasCompilerErrors, out var compilerMissingRef);
-        if (hasCompilerErrors)
-        {
-            hasMissingReferenceError = compilerMissingRef;
-            return new CudaTranspilationResult(string.Empty, visible);
-        }
-
-        var result = plan is null
-            ? EmptyUnitsResult(options, c2cDiagnostics)
-            : EmitPlannedClassUnits(plan, selection, options, c2cDiagnostics);
-        return MergeCompilerDiagnostics(visible, result);
-    }
-
-    private static bool TryCompleteCompilerErrors(
-        CudaCompilationAnalysis.ChunkedDiagnosticsPlan diagPlan,
-        out CudaTranspilationResult errorResult,
-        out bool hasMissingReferenceError)
-    {
-        diagPlan.ExecuteAll();
-        var visible = diagPlan.Complete(out var hasCompilerErrors, out var compilerMissingRef);
-        if (hasCompilerErrors)
-        {
-            hasMissingReferenceError = compilerMissingRef;
-            errorResult = new CudaTranspilationResult(string.Empty, visible);
-            return true;
-        }
-
-        hasMissingReferenceError = false;
-        errorResult = null!;
-        return false;
-    }
-
     private static CudaTranspilationResult RunTranspilationPipeline(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
@@ -1487,35 +1137,6 @@ public static class CudaTranspiler
         if (selection.Units.Count == 0)
             return EmptyUnitsResult(options, diagnostics);
         return EmitClassUnits(compilation, selection, options, diagnostics, analysis);
-    }
-
-    private static CudaTranspilationResult MergeCompilerDiagnostics(
-        ImmutableArray<Diagnostic> visibleCompilerDiagnostics,
-        CudaTranspilationResult transpilerResult)
-    {
-        if (visibleCompilerDiagnostics.IsEmpty)
-            return transpilerResult;
-
-        var c2cDiagnostics = transpilerResult.Diagnostics;
-        ImmutableArray<Diagnostic> mergedDiagnostics;
-        if (c2cDiagnostics.IsEmpty)
-        {
-            mergedDiagnostics = visibleCompilerDiagnostics;
-        }
-        else
-        {
-            var merged = ImmutableArray.CreateBuilder<Diagnostic>(
-                visibleCompilerDiagnostics.Length + c2cDiagnostics.Length);
-            merged.AddRange(visibleCompilerDiagnostics);
-            merged.AddRange(c2cDiagnostics);
-            mergedDiagnostics = merged.MoveToImmutable();
-        }
-
-        return new CudaTranspilationResult(
-            transpilerResult.Source,
-            mergedDiagnostics,
-            requestedOutputPath: transpilerResult.RequestedOutputPath,
-            entryPoints: transpilerResult.EntryPoints);
     }
 
     private static CudaTranspilationResult EmptyUnitsResult(

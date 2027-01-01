@@ -219,16 +219,6 @@ internal sealed class MarkedContext(
         return model;
     }
 
-    public IOperation? GetRootOperation(SyntaxNode body, SemanticModel model)
-    {
-        if (CompilationAnalysis is not null &&
-            CompilationAnalysis.TryGetRootOperation(body, out var prebound))
-        {
-            return prebound;
-        }
-        return model.GetOperation(body);
-    }
-
     public int GetLineNumber(SyntaxNode node) =>
         GetLineNumber(node.SyntaxTree, node.SpanStart);
 
