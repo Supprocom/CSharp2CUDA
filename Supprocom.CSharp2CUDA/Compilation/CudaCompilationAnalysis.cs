@@ -60,19 +60,6 @@ internal sealed class CudaCompilationAnalysis
         return new CudaCompilationAnalysis(read, visibleDiagnostics, hasCompilerErrors, hasMissingReferenceError, boundBodies);
     }
 
-    public static bool HasParseErrors(CSharpCompilation compilation)
-    {
-        if (!AnyTreeContainsParseDiagnostics(compilation))
-            return false;
-
-        foreach (var diagnostic in compilation.GetParseDiagnostics())
-        {
-            if (diagnostic.Severity == DiagnosticSeverity.Error)
-                return true;
-        }
-        return false;
-    }
-
     public SemanticModel GetSemanticModel(SyntaxTree tree)
     {
         if (ReferenceEquals(tree, singleTree) && singleModel is not null)
@@ -86,16 +73,6 @@ internal sealed class CudaCompilationAnalysis
     {
         var created = new CudaSymbolCatalog(compilation);
         return Interlocked.CompareExchange(ref catalog, created, null) ?? created;
-    }
-
-    private static bool AnyTreeContainsParseDiagnostics(CSharpCompilation compilation)
-    {
-        foreach (var tree in compilation.SyntaxTrees)
-        {
-            if (tree.GetRoot().ContainsDiagnostics)
-                return true;
-        }
-        return false;
     }
 
     private static void CreateSemanticModels(
