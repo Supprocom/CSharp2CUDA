@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -162,56 +163,56 @@ public sealed class CudaFunctionsInteropSafetyTests
             """,
             new CudaTranspilationOptions { EmitLineDirectives = false });
 
-    private static string Format(CudaTranspilationResult result) =>
-        string.Join(Environment.NewLine, result.Diagnostics.Select(static d => d.ToString()));
-
     [Fact]
     public void FloatFtzAddInCudaGlobalEmitsExactFtzPtx()
     {
-        var result = TranspileGlobalKernel("""
+        var cuda = Translated(TranspileGlobalKernel("""
             output[0] = CudaFloatFtz.__fadd_rn(1e-45f, 0f);
             _ = ptr;
             _ = stream;
-            """);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fadd_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("add.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__fadd_rn(", result.Source, StringComparison.Ordinal);
+            """));
+        AssertContains(
+            cuda,
+            "#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"",
+            "csharp2cuda_ftz_fadd_rn(",
+            "add.rn.ftz.f32");
+        Assert.DoesNotContain("__fadd_rn(", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void FloatFtzSqrtInCudaGlobalEmitsExactFtzPtx()
     {
-        var result = TranspileGlobalKernel("""
+        var cuda = Translated(TranspileGlobalKernel("""
             float x = output[0];
             output[0] = CudaFloatFtz.sqrtf(x);
             _ = ptr;
             _ = stream;
-            """);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fsqrt_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("sqrt.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("sqrtf(", result.Source, StringComparison.Ordinal);
+            """));
+        AssertContains(
+            cuda,
+            "#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"",
+            "csharp2cuda_ftz_fsqrt_rn(",
+            "sqrt.rn.ftz.f32");
+        Assert.DoesNotContain("sqrtf(", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void FloatFtzInMarkedMethodEmitsExactFtzPtx()
     {
-        var result = TranspileMarkedMethods("""
+        var cuda = Translated(TranspileMarkedMethods("""
             [TranspileToCUDA]
             public static float AddAndSqrtFtz(float x) =>
                 CudaFloatFtz.sqrtf(CudaFloatFtz.__fadd_rn(x, 1e-45f));
-            """);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fadd_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("add.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fsqrt_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("sqrt.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__fadd_rn(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("sqrtf(", result.Source, StringComparison.Ordinal);
+            """));
+        AssertContains(
+            cuda,
+            "#error \"CSharp2CUDA output requires --use_fast_math=false --prec-div=true --prec-sqrt=true --ftz=false\"",
+            "csharp2cuda_ftz_fadd_rn(",
+            "add.rn.ftz.f32",
+            "csharp2cuda_ftz_fsqrt_rn(",
+            "sqrt.rn.ftz.f32");
+        Assert.DoesNotContain("__fadd_rn(", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("sqrtf(", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -222,7 +223,7 @@ public sealed class CudaFunctionsInteropSafetyTests
             _ = ptr;
             _ = stream;
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        AssertRefused(result, "CS2CUDA005");
         Assert.DoesNotContain("__unknown_ftz_op", result.Source, StringComparison.Ordinal);
     }
 
@@ -233,14 +234,14 @@ public sealed class CudaFunctionsInteropSafetyTests
             [TranspileToCUDA]
             public static float UnknownFtz(float x) => CudaFloatFtz.__unknown_ftz_op(x);
             """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
+        AssertRefused(result, "CS2CUDA061");
         Assert.DoesNotContain("__unknown_ftz_op", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void MarkedMethodTranslatesFunctionsSqrtMakeFloat3PopcAndMalloc()
     {
-        var result = TranspileMarkedMethods("""
+        var cuda = Translated(TranspileMarkedMethods("""
             [TranspileToCUDA]
             public static double[] SqrtLoop(double[] a)
             {
@@ -264,13 +265,8 @@ public sealed class CudaFunctionsInteropSafetyTests
                 void* p = CudaCalls.malloc(16);
                 CudaCalls.free(p);
             }
-            """);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("sqrt(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("make_float3(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__popc(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("malloc(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("free(", result.Source, StringComparison.Ordinal);
+            """));
+        AssertContains(cuda, "sqrt(", "make_float3(", "__popc(", "malloc(", "free(");
     }
 
     [Theory]
@@ -286,19 +282,18 @@ public sealed class CudaFunctionsInteropSafetyTests
     public void HostOnlyRuntimeApiCallsAreRefusedInCudaGlobal(string callStatement)
     {
         ArgumentNullException.ThrowIfNull(callStatement);
-        var result = TranspileGlobalKernel($$"""
+        AssertRefused(TranspileGlobalKernel($$"""
             {{callStatement}}
             _ = output;
             _ = ptr;
             _ = stream;
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+            """), "CS2CUDA005");
     }
 
     [Fact]
     public void HostOnlyRuntimeApiCallIsRefusedInMarkedMethod()
     {
-        var result = TranspileMarkedMethods("""
+        AssertRefused(TranspileMarkedMethods("""
             [TranspileToCUDA]
             public static unsafe int TryMallocPitch()
             {
@@ -306,32 +301,27 @@ public sealed class CudaFunctionsInteropSafetyTests
                 nuint pitch;
                 return CudaCalls.cudaMallocPitch(out p, out pitch, 64, 4);
             }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
+            """), "CS2CUDA061");
     }
 
     [Fact]
     public void SupportedDeviceRuntimeCallsStillTranslateInCudaGlobal()
     {
-        var result = TranspileGlobalKernel("""
+        var cuda = Translated(TranspileGlobalKernel("""
             void* buf;
             int e1 = CudaCalls.cudaMalloc(out buf, 64);
             int e2 = CudaCalls.cudaMemcpyAsync(buf, ptr, 64, 3, stream);
             int e3 = CudaCalls.cudaFree(buf);
             int e4 = CudaCalls.cudaGetLastError();
             output[0] = e1 + e2 + e3 + e4;
-            """);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("cudaMalloc(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaMemcpyAsync(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaFree(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaGetLastError()", result.Source, StringComparison.Ordinal);
+            """));
+        AssertContains(cuda, "cudaMalloc(", "cudaMemcpyAsync(", "cudaFree(", "cudaGetLastError()");
     }
 
     [Fact]
     public void DeviceRuntimeEnumParametersEmitCudaEnumTypesNotInt()
     {
-        var result = TranspileGlobalKernel(
+        var cuda = Translated(TranspileGlobalKernel(
             """
             int e1 = CudaCalls.cudaDeviceGetLimit(out ulong limit, cudaLimit.cudaLimitMallocHeapSize);
             int e2 = CudaCalls.cudaDeviceGetAttribute(out int attr, cudaDeviceAttr.cudaDevAttrMaxThreadsPerBlock, 0);
@@ -340,20 +330,21 @@ public sealed class CudaFunctionsInteropSafetyTests
             attrOut[0] = attr + (cacheCfg == cudaFuncCache.cudaFuncCachePreferNone ? 1 : 0);
             errOut[0] = e1 + e2 + e3;
             """,
-            "ulong* limitOut, int* attrOut, int* errOut");
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("cudaDeviceGetLimit(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(", cudaLimitMallocHeapSize)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaDeviceGetAttribute(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(", cudaDevAttrMaxThreadsPerBlock,", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaFuncCache cacheCfg", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaDeviceGetCacheConfig(((cudaFuncCache*)(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("cudaDeviceGetCacheConfig(((int*)(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("(int)(cudaLimitMallocHeapSize)", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("(int)(cudaDevAttrMaxThreadsPerBlock)", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("enum cudaLimit", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("enum cudaDeviceAttr", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("enum cudaFuncCache", result.Source, StringComparison.Ordinal);
+            "ulong* limitOut, int* attrOut, int* errOut"));
+        AssertContains(
+            cuda,
+            "cudaDeviceGetLimit(",
+            ", cudaLimitMallocHeapSize)",
+            "cudaDeviceGetAttribute(",
+            ", cudaDevAttrMaxThreadsPerBlock,",
+            "cudaFuncCache cacheCfg",
+            "cudaDeviceGetCacheConfig(((cudaFuncCache*)(");
+        Assert.DoesNotContain("cudaDeviceGetCacheConfig(((int*)(", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("(int)(cudaLimitMallocHeapSize)", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("(int)(cudaDevAttrMaxThreadsPerBlock)", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("enum cudaLimit", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("enum cudaDeviceAttr", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("enum cudaFuncCache", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -393,12 +384,10 @@ public sealed class CudaFunctionsInteropSafetyTests
             .RemoveAllSyntaxTrees()
             .AddSyntaxTrees(kernelTree)
             .AddReferences(metadataRef);
-        var result = CudaTestCompiler.Transpile(kernelCompilation, new CudaTranspilationOptions
+        var cuda = Translate(kernelCompilation, new CudaTranspilationOptions
         {
             EmitLineDirectives = false
         });
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("__popc(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("float4", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "__popc(", "float4");
     }
 }
