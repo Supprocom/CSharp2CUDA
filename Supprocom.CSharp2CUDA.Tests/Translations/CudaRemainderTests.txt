@@ -7,7 +7,7 @@ using Supprocom.CSharp2CUDA;
 [TranspileToCUDA]
 internal static unsafe class RemainderModule
 {
-{{kernel}}
+{{C#}}
 }
 
 === case rem_i32
