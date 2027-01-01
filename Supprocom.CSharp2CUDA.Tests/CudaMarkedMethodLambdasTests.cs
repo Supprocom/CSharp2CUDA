@@ -657,11 +657,11 @@ public sealed class CudaMarkedMethodLambdasTests
         return (context, analysis);
     }
 
-    // The members stand in one marked class; a source that brings its own class is taken as it is.
+    // The members stand in one class without a mark; a source that brings its own class is taken as it is.
     private static (MarkedContext Context, MarkedLambdaAnalysisResult Analysis) AnalyzeSource(string source)
     {
         if (!source.StartsWith("using ", StringComparison.Ordinal))
-            source = CudaTestCompiler.Module(source);
+            source = CudaTestCompiler.Methods(source);
         var compilation = CudaTestCompiler.CreateCompilation(source);
         var compileErrors = compilation.GetDiagnostics()
             .Where(static d => d.Severity == DiagnosticSeverity.Error)
