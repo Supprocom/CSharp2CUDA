@@ -1529,7 +1529,7 @@ internal sealed partial class CudaEmissionPlan
         var structures = new List<CudaStructPlan>();
         var functions = new List<CudaFunctionPlan>();
         var constants = new List<CudaConstantArrayPlan>();
-        BuildDeclarationsAndPreWarm(structures, functions, constants);
+        BuildDeclarations(structures, functions, constants);
 
         RegisterFunctionBodyDeclarations(functions);
         DiscoverReachableFunctions(functions);
@@ -1578,398 +1578,16 @@ internal sealed partial class CudaEmissionPlan
         LowerBodies();
     }
 
-    private void BuildDeclarationsAndPreWarm(
+    private void BuildDeclarations(
         List<CudaStructPlan> structures,
         List<CudaFunctionPlan> functions,
         List<CudaConstantArrayPlan> constants)
     {
-        var unitPreWarm = PreWarmUnitSymbols();
-        RegisterParameters(unitPreWarm.UnitMemberSymbols);
-
-        for (var unitIndex = 0; unitIndex < Units.Length; unitIndex++)
-        {
-            RegisterUnitMembers(
-                Units[unitIndex],
-                unitPreWarm.PreScannedLocalKernels,
-                unitPreWarm.UnitLocalKernels?[unitIndex],
-                unitPreWarm.UnitMemberSymbols?[unitIndex],
-                structures,
-                functions,
-                constants);
-        }
-
-        RegisterTopLevelStructs(unitPreWarm.TopLevelStructSymbols, structures);
-        PreWarmFunctionOperations(functions);
-    }
-
-    private void RegisterTopLevelStructs(
-        INamedTypeSymbol?[]? topLevelStructSymbols,
-        List<CudaStructPlan> structures)
-    {
+        RegisterParameters();
+        foreach (var unit in Units)
+            RegisterUnitMembers(unit, structures, functions, constants);
         for (var index = 0; index < topLevelStructs.Count; index++)
-        {
-            var structure = topLevelStructs[index];
-            RegisterStruct(
-                GetSemanticModel(structure),
-                structure,
-                structures,
-                preResolvedDefinitionSymbol: topLevelStructSymbols?[index]);
-        }
-    }
-
-    private UnitPreWarmData PreWarmUnitSymbols()
-    {
-        var unitCount = Units.Length;
-        if (unitCount >= 2)
-        {
-            var unitLocalKernels = new List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[unitCount];
-            var unitMemberSymbols = new ISymbol?[unitCount][];
-            var topLevelStructSymbols = topLevelStructs.Count > 0
-                ? new INamedTypeSymbol?[topLevelStructs.Count]
-                : null;
-            var totalWork = unitCount + topLevelStructs.Count;
-            _ = Parallel.For(0, totalWork, ParallelConfig.Default, index =>
-            {
-                if (index < unitCount)
-                {
-                    unitLocalKernels[index] = PreWarmSingleUnit(
-                        Units[index],
-                        out unitMemberSymbols[index]);
-                }
-                else
-                {
-                    var structIndex = index - unitCount;
-                    topLevelStructSymbols![structIndex] = PreWarmTopLevelStruct(topLevelStructs[structIndex]);
-                }
-            });
-            return new UnitPreWarmData(
-                PreScannedLocalKernels: true,
-                unitLocalKernels,
-                unitMemberSymbols,
-                topLevelStructSymbols);
-        }
-
-        if (unitCount == 1 && Units[0].Syntax.Members.Count >= 16)
-        {
-            var singleUnitLocalKernels = PreWarmLargeSingleUnit(Units[0], out var singleUnitMemberSymbols);
-            var topLevelStructSymbols = PreWarmTopLevelStructs();
-            return new UnitPreWarmData(
-                PreScannedLocalKernels: true,
-                singleUnitLocalKernels is null ? null : [singleUnitLocalKernels],
-                [singleUnitMemberSymbols],
-                topLevelStructSymbols);
-        }
-
-        return new UnitPreWarmData(
-            PreScannedLocalKernels: false,
-            UnitLocalKernels: null,
-            UnitMemberSymbols: null,
-            PreWarmTopLevelStructs());
-    }
-
-    private INamedTypeSymbol?[]? PreWarmTopLevelStructs()
-    {
-        if (topLevelStructs.Count < 4)
-            return null;
-        var resolvedSymbols = new INamedTypeSymbol?[topLevelStructs.Count];
-        _ = Parallel.For(0, topLevelStructs.Count, ParallelConfig.Default, index =>
-            resolvedSymbols[index] = PreWarmTopLevelStruct(topLevelStructs[index]));
-        return resolvedSymbols;
-    }
-
-    private INamedTypeSymbol? PreWarmTopLevelStruct(TypeDeclarationSyntax structure)
-    {
-        var symbol = GetSemanticModel(structure).GetDeclaredSymbol(structure);
-        if (symbol is not null &&
-            (structure.AttributeLists.Count > 0 || structure.Modifiers.Any(SyntaxKind.PartialKeyword)))
-        {
-            _ = symbol.GetAttributes();
-        }
-        return symbol;
-    }
-
-    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmSingleUnit(
-        CudaUnitPlan unit,
-        out ISymbol?[] memberSymbols)
-    {
-        var model = unit.Model;
-        _ = model.GetDeclaredSymbol(unit.Syntax);
-        var members = unit.Syntax.Members;
-        if (members.Count == 0)
-        {
-            memberSymbols = [];
-            return null;
-        }
-        memberSymbols = new ISymbol?[members.Count];
-        return PreWarmUnitMemberRange(model, members, 0, members.Count, memberSymbols);
-    }
-
-    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmLargeSingleUnit(
-        CudaUnitPlan unit,
-        out ISymbol?[] memberSymbols)
-    {
-        var model = unit.Model;
-        if (model.GetDeclaredSymbol(unit.Syntax) is { } unitSymbol)
-            _ = unitSymbol.GetMembers();
-        var members = unit.Syntax.Members;
-        var memberCount = members.Count;
-        memberSymbols = new ISymbol?[memberCount];
-        var chunkCount = Math.Min(Environment.ProcessorCount, (memberCount + 7) / 8);
-        if (chunkCount <= 1)
-            return PreWarmUnitMemberRange(model, members, 0, memberCount, memberSymbols);
-
-        var chunkResults = new List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[chunkCount];
-        var chunkSize = (memberCount + chunkCount - 1) / chunkCount;
-        var targetMemberSymbols = memberSymbols;
-        _ = Parallel.For(0, chunkCount, ParallelConfig.Default, chunkIndex =>
-        {
-            var start = chunkIndex * chunkSize;
-            var end = Math.Min(start + chunkSize, memberCount);
-            if (start < end)
-            {
-                chunkResults[chunkIndex] = PreWarmUnitMemberRange(
-                    model,
-                    members,
-                    start,
-                    end,
-                    targetMemberSymbols);
-            }
-        });
-        return MergeLocalKernelChunks(chunkResults);
-    }
-
-    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? MergeLocalKernelChunks(
-        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[] chunks)
-    {
-        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? merged = null;
-        foreach (var chunk in chunks)
-        {
-            if (chunk is null)
-                continue;
-            if (merged is null)
-                merged = chunk;
-            else
-                merged.AddRange(chunk);
-        }
-        return merged;
-    }
-
-    private static List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? PreWarmUnitMemberRange(
-        SemanticModel model,
-        SyntaxList<MemberDeclarationSyntax> members,
-        int start,
-        int end,
-        ISymbol?[] memberSymbols)
-    {
-        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? candidates = null;
-        for (var memberIndex = start; memberIndex < end; memberIndex++)
-        {
-            var member = members[memberIndex];
-            if (member is not (EnumDeclarationSyntax or DelegateDeclarationSyntax))
-                CollectMemberLocalKernelCandidates(member, memberIndex, ref candidates);
-            memberSymbols[memberIndex] = WarmUnitMemberSymbol(model, member);
-        }
-        return candidates;
-    }
-
-    private static ISymbol? WarmUnitMemberSymbol(SemanticModel model, MemberDeclarationSyntax member)
-    {
-        switch (member)
-        {
-            case MethodDeclarationSyntax method:
-                if ((method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)) &&
-                    model.GetDeclaredSymbol(method) is { } methodSymbol)
-                {
-                    _ = methodSymbol.GetAttributes();
-                    return methodSymbol;
-                }
-                return null;
-            case TypeDeclarationSyntax type:
-                INamedTypeSymbol? typeSymbol = null;
-                if (type is StructDeclarationSyntax or
-                    RecordDeclarationSyntax { ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword })
-                {
-                    typeSymbol = model.GetDeclaredSymbol(type);
-                    if (typeSymbol is not null &&
-                        (type.AttributeLists.Count > 0 || type.Modifiers.Any(SyntaxKind.PartialKeyword)))
-                    {
-                        _ = typeSymbol.GetAttributes();
-                    }
-                }
-                WarmNestedTypeKernelSymbols(model, type);
-                return typeSymbol;
-            case FieldDeclarationSyntax field:
-                if (field.AttributeLists.Count > 0)
-                {
-                    var variables = field.Declaration.Variables;
-                    if (variables.Count == 1)
-                    {
-                        var fieldSymbol = model.GetDeclaredSymbol(variables[0]);
-                        if (fieldSymbol is not null)
-                            _ = fieldSymbol.GetAttributes();
-                        return fieldSymbol;
-                    }
-                    foreach (var variable in variables)
-                    {
-                        if (model.GetDeclaredSymbol(variable) is { } fieldSymbol)
-                            _ = fieldSymbol.GetAttributes();
-                    }
-                }
-                else if (field.Declaration.Variables.Count == 1 &&
-                    field.Declaration.Variables[0].Initializer is not null &&
-                    field.Modifiers.Any(SyntaxKind.StaticKeyword) &&
-                    field.Modifiers.Any(SyntaxKind.ReadOnlyKeyword))
-                {
-                    return model.GetDeclaredSymbol(field.Declaration.Variables[0]);
-                }
-                return null;
-            default:
-                return null;
-        }
-    }
-
-    private static void WarmNestedTypeKernelSymbols(SemanticModel model, TypeDeclarationSyntax type)
-    {
-        foreach (var nested in type.Members)
-        {
-            if (nested is MethodDeclarationSyntax method &&
-                (method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)))
-            {
-                if (model.GetDeclaredSymbol(method) is { } nestedSymbol)
-                    _ = nestedSymbol.GetAttributes();
-            }
-            else if (nested is TypeDeclarationSyntax nestedType)
-            {
-                WarmNestedTypeKernelSymbols(model, nestedType);
-            }
-        }
-    }
-
-    private void PreWarmFunctionOperations(List<CudaFunctionPlan> functions)
-    {
-        CudaFunctionPlan? first = null;
-        CudaFunctionPlan? second = null;
-        CudaFunctionPlan? third = null;
-        var runParallel = false;
-        foreach (ref readonly var function in CollectionsMarshal.AsSpan(functions))
-        {
-            if (IsFunctionOperationWarmSkipped(function))
-                continue;
-            if (first is null)
-            {
-                first = function;
-            }
-            else if (second is null)
-            {
-                second = function;
-            }
-            else if (third is null)
-            {
-                third = function;
-            }
-            else
-            {
-                runParallel = true;
-                break;
-            }
-        }
-        if (first is null)
-            return;
-        if (!runParallel)
-        {
-            WarmFunctionOperations(first);
-            if (second is not null)
-                WarmFunctionOperations(second);
-            if (third is not null)
-                WarmFunctionOperations(third);
-            return;
-        }
-
-        PreWarmFunctionOperationsParallel(functions);
-    }
-
-    private void PreWarmFunctionOperationsParallel(List<CudaFunctionPlan> functions)
-    {
-        var ignoreAccessibility = compilationAnalysis is null;
-        var singleUnitTree = Units.Length == 1 && ReferenceEquals(Units[0].Model.Compilation, compilation)
-            ? Units[0].Syntax.SyntaxTree
-            : null;
-        var reusableSingleUnitModel = singleUnitTree is not null ? Units[0].Model : null;
-        _ = Parallel.For<ThreadSemanticModels>(
-            0,
-            functions.Count,
-            ParallelConfig.Default,
-            static () => default,
-            (index, _, threadModels) =>
-            {
-                var function = functions[index];
-                if (IsFunctionOperationWarmSkipped(function))
-                    return threadModels;
-
-                var threadModel = threadModels.GetOrCreate(
-                    compilation,
-                    function.Syntax.Node.SyntaxTree,
-                    ignoreAccessibility,
-                    singleUnitTree,
-                    ref reusableSingleUnitModel);
-
-                function.Syntax.GetFlatOperations(threadModel);
-                function.Model = threadModel;
-                return threadModels;
-            },
-            static _ => { });
-    }
-
-    private bool IsFunctionOperationWarmSkipped(CudaFunctionPlan function) =>
-        function.IsExternal ||
-        function.HasAsmAttribute ||
-        function.Syntax.IsWarmedFor(compilation);
-
-    private void WarmFunctionOperations(CudaFunctionPlan function)
-    {
-        if (IsFunctionOperationWarmSkipped(function))
-            return;
-
-        _ = function.Syntax.GetFlatOperations(function.Model);
-    }
-
-    private struct ThreadSemanticModels
-    {
-        private SyntaxTree? firstTree;
-        private SemanticModel? firstModel;
-        private Dictionary<SyntaxTree, SemanticModel>? extraModels;
-
-        public SemanticModel GetOrCreate(
-            CSharpCompilation compilation,
-            SyntaxTree tree,
-            bool ignoreAccessibility,
-            SyntaxTree? singleUnitTree,
-            ref SemanticModel? reusableSingleUnitModel)
-        {
-            if (firstModel is not null && ReferenceEquals(firstTree, tree))
-                return firstModel;
-
-            if (extraModels is not null && extraModels.TryGetValue(tree, out var cached))
-                return cached;
-
-            var created = ReferenceEquals(tree, singleUnitTree)
-                ? Interlocked.Exchange(ref reusableSingleUnitModel, null)
-                : null;
-            created ??= compilation.GetSemanticModel(tree, ignoreAccessibility);
-
-            if (firstTree is null)
-            {
-                firstTree = tree;
-                firstModel = created;
-            }
-            else
-            {
-                extraModels ??= new Dictionary<SyntaxTree, SemanticModel>(4);
-                extraModels.Add(tree, created);
-            }
-
-            return created;
-        }
+            RegisterStruct(GetSemanticModel(topLevelStructs[index]), topLevelStructs[index], structures);
     }
 
     private void ValidateFunctions()
@@ -2341,51 +1959,26 @@ internal sealed partial class CudaEmissionPlan
 
     private void RegisterUnitMembers(
         CudaUnitPlan unit,
-        bool preScannedLocalKernels,
-        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>? unitLocalKernels,
-        ISymbol?[]? memberSymbols,
         List<CudaStructPlan> structures,
         List<CudaFunctionPlan> functions,
         List<CudaConstantArrayPlan> constants)
     {
         ValidateUnit(unit);
-        var localKernelCursor = 0;
         var members = unit.Syntax.Members;
         for (var memberIndex = 0; memberIndex < members.Count; memberIndex++)
         {
             var member = members[memberIndex];
             if (member is TypeDeclarationSyntax type)
                 RegisterNestedTypeKernels(unit.Model, type, functions);
-            if (preScannedLocalKernels)
-            {
-                if (unitLocalKernels is not null)
-                {
-                    while (localKernelCursor < unitLocalKernels.Count &&
-                        unitLocalKernels[localKernelCursor].MemberIndex == memberIndex)
-                    {
-                        ReportLocalKernelIfGlobal(unit.Model, unitLocalKernels[localKernelCursor].Local);
-                        localKernelCursor++;
-                    }
-                }
-            }
-            else if (member is not (EnumDeclarationSyntax or DelegateDeclarationSyntax))
-            {
+            if (member is not (EnumDeclarationSyntax or DelegateDeclarationSyntax))
                 ScanMemberForLocalKernels(unit.Model, member);
-            }
-            RegisterUnitMember(
-                unit,
-                member,
-                memberSymbols?[memberIndex],
-                structures,
-                functions,
-                constants);
+            RegisterUnitMember(unit, member, structures, functions, constants);
         }
     }
 
     private void RegisterUnitMember(
         CudaUnitPlan unit,
         MemberDeclarationSyntax member,
-        ISymbol? preResolvedSymbol,
         List<CudaStructPlan> structures,
         List<CudaFunctionPlan> functions,
         List<CudaConstantArrayPlan> constants)
@@ -2393,25 +1986,17 @@ internal sealed partial class CudaEmissionPlan
         switch (member)
         {
             case StructDeclarationSyntax structure:
-                RegisterStruct(
-                    unit.Model,
-                    structure,
-                    structures,
-                    preResolvedDefinitionSymbol: preResolvedSymbol as INamedTypeSymbol);
+                RegisterStruct(unit.Model, structure, structures);
                 break;
             case RecordDeclarationSyntax
             {
                 ClassOrStructKeyword.RawKind: (int)SyntaxKind.StructKeyword
             } record:
-                RegisterStruct(
-                    unit.Model,
-                    record,
-                    structures,
-                    preResolvedDefinitionSymbol: preResolvedSymbol as INamedTypeSymbol);
+                RegisterStruct(unit.Model, record, structures);
                 break;
             case MethodDeclarationSyntax method:
                 if ((method.AttributeLists.Count > 0 || method.Modifiers.Any(SyntaxKind.PartialKeyword)) &&
-                    (preResolvedSymbol as IMethodSymbol ?? unit.Model.GetDeclaredSymbol(method)) is { } methodSymbol)
+                    unit.Model.GetDeclaredSymbol(method) is { } methodSymbol)
                 {
                     var attributes = ReadFunctionRegistrationAttributes(methodSymbol);
                     if (attributes.HasContract &&
@@ -2434,17 +2019,14 @@ internal sealed partial class CudaEmissionPlan
                 }
                 else
                 {
-                    var preResolvedField = preResolvedSymbol as IFieldSymbol;
-                    if (HasCudaConstantContract(unit.Model, field, preResolvedField))
+                    if (HasCudaConstantContract(unit.Model, field))
                     {
-                        if (ShouldRegisterConstantArray(unit.Model, field, preResolvedField))
+                        if (ShouldRegisterConstantArray(unit.Model, field))
                             RegisterConstantArray(unit, field, constants);
                         else
                             RegisterDeviceVariable(unit.Model, field);
                     }
-                    else if (preResolvedField is not null && field.Declaration.Variables.Count == 1
-                        ? TryGetDeviceVariableKind(preResolvedField, out _, out _)
-                        : HasDeviceVariableAttribute(unit.Model, field))
+                    else if (HasDeviceVariableAttribute(unit.Model, field))
                     {
                         RegisterDeviceVariable(unit.Model, field);
                     }
@@ -2579,15 +2161,11 @@ internal sealed partial class CudaEmissionPlan
         _ => false
     };
 
-    private bool ShouldRegisterConstantArray(
-        SemanticModel model,
-        FieldDeclarationSyntax syntax,
-        IFieldSymbol? preResolvedField = null)
+    private bool ShouldRegisterConstantArray(SemanticModel model, FieldDeclarationSyntax syntax)
     {
         if (syntax.Declaration.Variables.Count != 1)
             return syntax.Declaration.Type is ArrayTypeSyntax;
-        var symbol = preResolvedField ??
-            model.GetDeclaredSymbol(syntax.Declaration.Variables[0]) as IFieldSymbol;
+        var symbol = model.GetDeclaredSymbol(syntax.Declaration.Variables[0]) as IFieldSymbol;
         if (symbol is not { Type: IArrayTypeSymbol arrayType } ||
             GetAttribute(symbol, ConstantAttributeName) is not { } constantAttribute)
         {
@@ -2702,18 +2280,15 @@ internal sealed partial class CudaEmissionPlan
 
     // Parameters are registered before any function: a function declared above a parameter may use it in a shape
     // position.
-    private void RegisterParameters(ISymbol?[][]? unitMemberSymbols)
+    private void RegisterParameters()
     {
         List<CudaParameterPlan>? parameters = null;
-        for (var unitIndex = 0; unitIndex < Units.Length; unitIndex++)
+        foreach (var unit in Units)
         {
-            var unit = Units[unitIndex];
-            var memberSymbols = unitMemberSymbols?[unitIndex];
-            var members = unit.Syntax.Members;
-            for (var memberIndex = 0; memberIndex < members.Count; memberIndex++)
+            foreach (var member in unit.Syntax.Members)
             {
-                if (members[memberIndex] is FieldDeclarationSyntax { AttributeLists.Count: > 0 } field &&
-                    HasCudaParameterContract(unit.Model, field, memberSymbols?[memberIndex] as IFieldSymbol))
+                if (member is FieldDeclarationSyntax { AttributeLists.Count: > 0 } field &&
+                    HasCudaParameterContract(unit.Model, field))
                 {
                     RegisterParameter(unit, field, parameters ??= []);
                 }
@@ -2734,15 +2309,10 @@ internal sealed partial class CudaEmissionPlan
         Parameters = [.. parameters];
     }
 
-    private bool HasCudaParameterContract(
-        SemanticModel model,
-        FieldDeclarationSyntax syntax,
-        IFieldSymbol? preResolvedField = null)
+    private bool HasCudaParameterContract(SemanticModel model, FieldDeclarationSyntax syntax)
     {
         if (syntax.AttributeLists.Count == 0)
             return false;
-        if (preResolvedField is not null && syntax.Declaration.Variables.Count == 1)
-            return GetAttribute(preResolvedField, ParameterAttributeName) is not null;
         foreach (var variable in syntax.Declaration.Variables)
         {
             if (model.GetDeclaredSymbol(variable) is IFieldSymbol symbol &&
@@ -8868,15 +8438,10 @@ internal sealed partial class CudaEmissionPlan
             hasAsmAttribute);
     }
 
-    private bool HasCudaConstantContract(
-        SemanticModel model,
-        FieldDeclarationSyntax syntax,
-        IFieldSymbol? preResolvedField = null)
+    private bool HasCudaConstantContract(SemanticModel model, FieldDeclarationSyntax syntax)
     {
         if (syntax.AttributeLists.Count == 0)
             return false;
-        if (preResolvedField is not null && syntax.Declaration.Variables.Count == 1)
-            return GetAttribute(preResolvedField, ConstantAttributeName) is not null;
         foreach (var variable in syntax.Declaration.Variables)
         {
             if (model.GetDeclaredSymbol(variable) is IFieldSymbol symbol &&
@@ -8887,12 +8452,6 @@ internal sealed partial class CudaEmissionPlan
         }
         return false;
     }
-
-    private readonly record struct UnitPreWarmData(
-        bool PreScannedLocalKernels,
-        List<(int MemberIndex, LocalFunctionStatementSyntax Local)>?[]? UnitLocalKernels,
-        ISymbol?[][]? UnitMemberSymbols,
-        INamedTypeSymbol?[]? TopLevelStructSymbols);
 
     private readonly record struct FunctionRegistrationAttributes(
         bool HasContract,
@@ -8984,7 +8543,6 @@ internal sealed partial class CudaEmissionPlan
 
             if (newlyRegistered.Count > 0)
             {
-                PreWarmFunctionOperations(newlyRegistered);
                 RegisterFunctionBodyDeclarations(newlyRegistered);
                 newlyRegistered.Clear();
             }

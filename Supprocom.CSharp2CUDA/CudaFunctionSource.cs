@@ -354,9 +354,6 @@ internal sealed class CudaFunctionSource
     public ImmutableArray<ITypeSymbol> GetNonPrimitiveTypes(SemanticModel model) =>
         GetOperationData(model).NonPrimitiveTypes;
 
-    public bool IsWarmedFor(RoslynCompilation compilation) =>
-        operationCache is { } cached && ReferenceEquals(cached.Compilation, compilation);
-
     public IOperation? GetRootMemberOperation(SemanticModel model)
     {
         var cached = operationCache;
