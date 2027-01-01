@@ -20,13 +20,11 @@ internal sealed class CudaCompilationAnalysis
         CSharpCompilation compilation,
         ImmutableArray<Diagnostic> visibleCompilerDiagnostics,
         bool hasCompilerErrors,
-        bool hasMissingReferenceError,
         int boundBodies)
     {
         this.compilation = compilation;
         VisibleCompilerDiagnostics = visibleCompilerDiagnostics;
         HasCompilerErrors = hasCompilerErrors;
-        HasMissingReferenceError = hasMissingReferenceError;
         BoundBodies = boundBodies;
         CreateSemanticModels(compilation, out singleTree, out singleModel, out semanticModels);
     }
@@ -40,8 +38,6 @@ internal sealed class CudaCompilationAnalysis
 
     public bool HasCompilerErrors { get; }
 
-    public bool HasMissingReferenceError { get; }
-
     /// <summary>How many bound bodies the compiler handed over to the semantic models.</summary>
     public int BoundBodies { get; }
 
@@ -52,12 +48,9 @@ internal sealed class CudaCompilationAnalysis
     public static CudaCompilationAnalysis Read(CSharpCompilation compilation)
     {
         var read = CompilerEventQueue.Attach(compilation, out var events);
-        var visibleDiagnostics = FilterVisibleDiagnostics(
-            read.GetDiagnostics(),
-            out var hasCompilerErrors,
-            out var hasMissingReferenceError);
+        var visibleDiagnostics = FilterVisibleDiagnostics(read.GetDiagnostics(), out var hasCompilerErrors);
         var boundBodies = CompilerEventQueue.KeepBoundBodies(events);
-        return new CudaCompilationAnalysis(read, visibleDiagnostics, hasCompilerErrors, hasMissingReferenceError, boundBodies);
+        return new CudaCompilationAnalysis(read, visibleDiagnostics, hasCompilerErrors, boundBodies);
     }
 
     public SemanticModel GetSemanticModel(SyntaxTree tree)
@@ -108,11 +101,9 @@ internal sealed class CudaCompilationAnalysis
 
     private static ImmutableArray<Diagnostic> FilterVisibleDiagnostics(
         ImmutableArray<Diagnostic> source,
-        out bool hasCompilerErrors,
-        out bool hasMissingReferenceError)
+        out bool hasCompilerErrors)
     {
         hasCompilerErrors = false;
-        hasMissingReferenceError = false;
         if (source.IsEmpty)
             return source;
 
@@ -139,17 +130,10 @@ internal sealed class CudaCompilationAnalysis
 
             builder?.Add(diagnostic);
             if (diagnostic.Severity == DiagnosticSeverity.Error)
-            {
                 hasCompilerErrors = true;
-                if (IsMissingReferenceDiagnostic(diagnostic.Id))
-                    hasMissingReferenceError = true;
-            }
             index++;
         }
 
         return builder is null ? source : builder.ToImmutable();
     }
-
-    private static bool IsMissingReferenceDiagnostic(string diagnosticId) =>
-        diagnosticId is "CS0012" or "CS0103" or "CS0234" or "CS0246" or "CS0518" or "CS0656" or "CS1061" or "CS1069" or "CS1705";
 }

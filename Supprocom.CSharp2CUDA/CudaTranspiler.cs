@@ -19,7 +19,6 @@ public static class CudaTranspiler
     private const int MaxCachedSyntaxTrees = 512;
     private const int MaxCachedBaseCompilations = 16;
     private const int ParallelParseThreshold = 4;
-    private const int ParallelReferenceLoadThreshold = 4;
 
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase
@@ -28,8 +27,8 @@ public static class CudaTranspiler
         ? StringComparison.OrdinalIgnoreCase
         : StringComparison.Ordinal;
 
-    private static readonly ConcurrentDictionary<string, MetadataReference> ImmutableReferenceCache = new(PathComparer);
-    private static readonly ConcurrentDictionary<ReferenceFileKey, MetadataReference> ReferenceCache = new();
+    private static readonly ConcurrentDictionary<string, PortableExecutableReference> ImmutableReferenceCache = new(PathComparer);
+    private static readonly ConcurrentDictionary<ReferenceFileKey, PortableExecutableReference> ReferenceCache = new();
     private static readonly BoundedCache<SyntaxTreeKey, SyntaxTree> SyntaxTreeCache = new(MaxCachedSyntaxTrees);
     private static readonly BoundedCache<BaseCompilationKey, CSharpCompilation> BaseCompilationCache = new(MaxCachedBaseCompilations);
 
@@ -43,22 +42,6 @@ public static class CudaTranspiler
             : Path.GetFullPath(typeof(TranspileToCUDAAttribute).Assembly.Location);
     private static readonly string? ProductAssemblyFileName =
         ProductAssemblyPath is null ? null : Path.GetFileName(ProductAssemblyPath);
-
-    private static readonly HashSet<string> MinimalCoreAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "System.Private.CoreLib",
-        "System.Runtime",
-        "System.Numerics.Vectors",
-        "System.Runtime.CompilerServices.Unsafe",
-        "System.Memory",
-        "System.Runtime.InteropServices",
-        "System.Collections",
-        "System.Linq",
-        "System.Threading",
-        "System.Buffers",
-        "System.Numerics",
-        "Supprocom.CSharp2CUDA.Functions"
-    };
 
     private const string DefaultAssemblyName = "Supprocom.CSharp2CUDA.Input";
 
@@ -82,10 +65,8 @@ public static class CudaTranspiler
         new(CreateDefaultReferencePathSet, LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<byte[]?> DefaultReferenceKeyBytes =
         new(ComputeDefaultReferenceKeyBytes, LazyThreadSafetyMode.ExecutionAndPublication);
-    private static readonly Lazy<DefaultCompilationBundle> MinimalBundle =
-        new(CreateMinimalBundle, LazyThreadSafetyMode.ExecutionAndPublication);
-    private static readonly Lazy<DefaultCompilationBundle> FullBundle =
-        new(CreateFullBundle, LazyThreadSafetyMode.ExecutionAndPublication);
+    private static readonly Lazy<PlatformReferences> Platform =
+        new(CreatePlatformReferences, LazyThreadSafetyMode.ExecutionAndPublication);
 
     internal const string TranspileAttributeName =
         "Supprocom.CSharp2CUDA.TranspileToCUDAAttribute";
@@ -121,18 +102,18 @@ public static class CudaTranspiler
         var extraReferencePaths = ResolveExtraReferencePathsOnly(compilationOptions);
 
         ImmutableArray<SyntaxTree> trees = [];
-        if (!MinimalBundle.IsValueCreated)
+        if (!Platform.IsValueCreated)
         {
             Parallel.Invoke(
                 () => trees = ReadAndParseUncachedFiles(paths, parseOptions),
-                static () => _ = MinimalBundle.Value);
+                static () => _ = Platform.Value);
         }
         else
         {
             trees = ReadAndParseUncachedFiles(paths, parseOptions);
         }
 
-        return TranspileBundleTrees(trees, extraReferencePaths, options);
+        return TranspileTrees(trees, extraReferencePaths, options);
     }
 
     private static ImmutableArray<SyntaxTree> ReadAndParseUncachedFiles(
@@ -222,34 +203,25 @@ public static class CudaTranspiler
         CudaTranspilationOptions options)
     {
         ImmutableArray<SyntaxTree> trees = [];
-        if (!MinimalBundle.IsValueCreated)
+        if (!Platform.IsValueCreated)
         {
             Parallel.Invoke(
                 () => trees = ParseCachedSourceInputs(sources, parseOptions),
-                static () => _ = MinimalBundle.Value);
+                static () => _ = Platform.Value);
         }
         else
         {
             trees = ParseCachedSourceInputs(sources, parseOptions);
         }
 
-        return (TranspileBundleTrees(trees, extraReferencePaths, options), trees);
+        return (TranspileTrees(trees, extraReferencePaths, options), trees);
     }
 
-    private static CudaTranspilationResult TranspileBundleTrees(
+    private static CudaTranspilationResult TranspileTrees(
         ImmutableArray<SyntaxTree> trees,
         ImmutableArray<string> extraReferencePaths,
-        CudaTranspilationOptions options)
-    {
-        var minimal = CudaCompilationAnalysis.Read(
-            CreateCompilationFromBundle(MinimalBundle.Value, trees, extraReferencePaths));
-        if (!minimal.HasMissingReferenceError)
-            return Translate(minimal, options);
-
-        return Translate(
-            CudaCompilationAnalysis.Read(CreateCompilationFromBundle(FullBundle.Value, trees, extraReferencePaths)),
-            options);
-    }
+        CudaTranspilationOptions options) =>
+        Translate(CudaCompilationAnalysis.Read(CreateCompilation(trees, extraReferencePaths)), options);
 
     private static ImmutableArray<SyntaxTree> ParseCachedSourceInputs(
         List<CudaTranspilationCacheKey.SourceInput> sources,
@@ -289,49 +261,94 @@ public static class CudaTranspiler
         return parsed;
     }
 
-    private static CSharpCompilation CreateCompilationFromBundle(
-        DefaultCompilationBundle bundle,
+    // The compilation of the files: against the platform's assemblies that their text can reach, chosen before the
+    // compiler reads anything, and against every reference the caller gave with what those refer to.
+    private static CSharpCompilation CreateCompilation(
         ImmutableArray<SyntaxTree> syntaxTrees,
         ImmutableArray<string> extraReferencePaths)
     {
-        if (extraReferencePaths.IsEmpty)
-            return bundle.BaseCompilation.AddSyntaxTrees(syntaxTrees);
-
-        var addedReferences = ImmutableArray.CreateBuilder<MetadataReference>(extraReferencePaths.Length);
-        var addedReferenceKeys = ImmutableArray.CreateBuilder<ReferenceFileKey>(extraReferencePaths.Length);
+        var platform = Platform.Value;
+        var added = new List<MetadataReference>(extraReferencePaths.Length);
+        var addedKeys = ImmutableArray.CreateBuilder<ReferenceFileKey>(extraReferencePaths.Length);
+        var always = new List<int>();
         foreach (var path in extraReferencePaths)
         {
-            if (!bundle.ReferencePathSet.Contains(path))
+            if (platform.IndexByPath.TryGetValue(path, out var platformIndex))
             {
-                addedReferences.Add(GetCachedReference(path, out var referenceKey));
-                addedReferenceKeys.Add(referenceKey);
+                always.Add(platformIndex);
+                continue;
+            }
+
+            var reference = GetCachedReference(path, out var referenceKey);
+            added.Add(reference);
+            addedKeys.Add(referenceKey);
+            foreach (var referenced in ReadReferencedAssemblies(reference))
+            {
+                if (platform.Choice.TryGetAssembly(referenced, out var referencedIndex))
+                    always.Add(referencedIndex);
             }
         }
 
-        if (addedReferences.Count == 0)
-            return bundle.BaseCompilation.AddSyntaxTrees(syntaxTrees);
+        var chosen = platform.Choice.Choose(CollectIdentifiers(syntaxTrees), always);
+        var key = new BaseCompilationKey(FormatChosen(chosen), BuildAddedReferencesKey(addedKeys.ToImmutable()));
+        if (!BaseCompilationCache.TryGet(key, out var baseCompilation))
+        {
+            var references = new List<MetadataReference>(platform.References.Length + added.Count);
+            for (var index = 0; index < chosen.Length; index++)
+            {
+                if (chosen[index])
+                    references.Add(platform.References[index]);
+            }
 
-        var baseCompilation = GetOrCreateExtendedBaseCompilation(
-            bundle,
-            addedReferences.ToImmutable(),
-            addedReferenceKeys.ToImmutable());
+            references.AddRange(added);
+            baseCompilation = CSharpCompilation.Create(DefaultAssemblyName, syntaxTrees: null, references, DefaultRoslynOptions);
+            BaseCompilationCache.Set(key, baseCompilation);
+        }
+
         return baseCompilation.AddSyntaxTrees(syntaxTrees);
     }
 
-    private static CSharpCompilation GetOrCreateExtendedBaseCompilation(
-        DefaultCompilationBundle bundle,
-        ImmutableArray<MetadataReference> addedReferences,
-        ImmutableArray<ReferenceFileKey> addedReferenceKeys)
+    // Every identifier the text writes, those of documentation comments and directives too. Text that a directive
+    // switches off is not among them.
+    private static HashSet<string> CollectIdentifiers(ImmutableArray<SyntaxTree> syntaxTrees)
     {
-        var key = new BaseCompilationKey(
-            bundle.Kind,
-            BuildAddedReferencesKey(addedReferenceKeys));
-        if (BaseCompilationCache.TryGet(key, out var cached))
-            return cached;
-        var created = bundle.BaseCompilation.AddReferences(addedReferences);
-        BaseCompilationCache.Set(key, created);
-        return created;
+        var identifiers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var tree in syntaxTrees)
+        {
+            foreach (var token in tree.GetRoot().DescendantTokens(descendIntoTrivia: true))
+            {
+                if (token.IsKind(SyntaxKind.IdentifierToken))
+                    _ = identifiers.Add(token.ValueText);
+            }
+        }
+
+        return identifiers;
     }
+
+    private static string FormatChosen(bool[] chosen) =>
+        string.Create(chosen.Length, chosen, static (text, flags) =>
+        {
+            for (var index = 0; index < text.Length; index++)
+                text[index] = flags[index] ? '1' : '0';
+        });
+
+    // The assemblies that a caller's reference refers to. A file that isn't a .NET assembly refers to none; the compiler
+    // reports it (CS0009) when it reads it.
+    private static ImmutableArray<string> ReadReferencedAssemblies(PortableExecutableReference reference)
+    {
+        try
+        {
+            return ReferenceNames.ReadReferencedAssemblies(ReadMetadata(reference));
+        }
+        catch (BadImageFormatException)
+        {
+            return [];
+        }
+    }
+
+    // Every reference here is made from a file as an assembly. Its first module holds the assembly's own tables.
+    private static System.Reflection.Metadata.MetadataReader ReadMetadata(PortableExecutableReference reference) =>
+        ((AssemblyMetadata)reference.GetMetadata()).GetModules()[0].GetMetadataReader();
 
     private static string BuildAddedReferencesKey(ImmutableArray<ReferenceFileKey> referenceKeys)
     {
@@ -1027,30 +1044,6 @@ public static class CudaTranspiler
         return new ResolvedReferences(cacheKeyPaths, extraPaths.ToImmutable(), UseDefaultReferenceKeyBytes: false);
     }
 
-    private static ImmutableArray<string> ComputeMinimalReferencePaths()
-    {
-        var seen = new HashSet<string>(PathComparer);
-        var paths = ImmutableArray.CreateBuilder<string>(MinimalCoreAssemblyNames.Count + 1);
-        if (RuntimeDirectory is not null &&
-            AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string trustedAssemblies)
-        {
-            foreach (var path in trustedAssemblies.Split(Path.PathSeparator))
-            {
-                if (!MinimalCoreAssemblyNames.Contains(Path.GetFileNameWithoutExtension(path)))
-                    continue;
-                if (!string.Equals(Path.GetDirectoryName(path), RuntimeDirectory, PathComparison))
-                    continue;
-                var fullPath = Path.GetFullPath(path);
-                if (seen.Add(fullPath))
-                    paths.Add(fullPath);
-            }
-        }
-
-        if (ProductAssemblyPath is not null && seen.Add(ProductAssemblyPath))
-            paths.Add(ProductAssemblyPath);
-        return paths.Count == paths.Capacity ? paths.MoveToImmutable() : paths.ToImmutable();
-    }
-
     private static ImmutableArray<string> ComputeDefaultReferencePaths()
     {
         var paths = new Dictionary<string, string>(PathComparer);
@@ -1080,47 +1073,32 @@ public static class CudaTranspiler
             ? bytes
             : null;
 
-    private static DefaultCompilationBundle CreateMinimalBundle() =>
-        CreateCompilationBundle("minimal", ComputeMinimalReferencePaths());
-
-    private static DefaultCompilationBundle CreateFullBundle() =>
-        CreateCompilationBundle("full", DefaultReferencePaths.Value);
-
-    private static DefaultCompilationBundle CreateCompilationBundle(
-        string kind,
-        ImmutableArray<string> referencePaths)
+    // Every assembly of the platform with what C# text can reach in it. Reading their metadata is the cost of the
+    // first translation in a process; the references are the ones the compilations use, so nothing is read twice.
+    private static PlatformReferences CreatePlatformReferences()
     {
-        ImmutableArray<MetadataReference> references;
-        if (referencePaths.Length >= ParallelReferenceLoadThreshold)
+        var paths = DefaultReferencePaths.Value;
+        var references = new MetadataReference[paths.Length];
+        var names = new ReferenceNames[paths.Length];
+        _ = Parallel.For(0, paths.Length, index =>
         {
-            var loaded = new MetadataReference[referencePaths.Length];
-            _ = Parallel.For(0, referencePaths.Length, index =>
-                loaded[index] = GetCachedImmutableReference(referencePaths[index]));
-            references = ImmutableCollectionsMarshal.AsImmutableArray(loaded);
-        }
-        else
-        {
-            var builder = ImmutableArray.CreateBuilder<MetadataReference>(referencePaths.Length);
-            foreach (var path in referencePaths)
-                builder.Add(GetCachedImmutableReference(path));
-            references = builder.MoveToImmutable();
-        }
-
-        var baseCompilation = CSharpCompilation.Create(
-            DefaultAssemblyName,
-            syntaxTrees: null,
-            references,
-            DefaultRoslynOptions);
-        return new DefaultCompilationBundle(
-            kind,
-            new HashSet<string>(referencePaths, PathComparer),
-            baseCompilation);
+            var reference = GetCachedImmutableReference(paths[index]);
+            references[index] = reference;
+            names[index] = ReferenceNames.Read(ReadMetadata(reference));
+        });
+        var indexByPath = new Dictionary<string, int>(paths.Length, PathComparer);
+        for (var index = 0; index < paths.Length; index++)
+            indexByPath[paths[index]] = index;
+        return new PlatformReferences(
+            ImmutableCollectionsMarshal.AsImmutableArray(references),
+            indexByPath,
+            new ReferenceChoice(ImmutableCollectionsMarshal.AsImmutableArray(names)));
     }
 
-    private static MetadataReference GetCachedImmutableReference(string fullPath) =>
+    private static PortableExecutableReference GetCachedImmutableReference(string fullPath) =>
         ImmutableReferenceCache.GetOrAdd(fullPath, CreateTrustedMetadataReferenceFromFile);
 
-    private static MetadataReference GetCachedReference(string fullPath, out ReferenceFileKey fileKey)
+    private static PortableExecutableReference GetCachedReference(string fullPath, out ReferenceFileKey fileKey)
     {
         if (ImmutableReferenceCache.TryGetValue(fullPath, out var immutableCached))
         {
@@ -1166,20 +1144,20 @@ public static class CudaTranspiler
             string.Equals(directory, RuntimeDirectory, PathComparison);
     }
 
-    private static MetadataReference CreateTrustedMetadataReferenceFromFile(string fullPath) =>
+    private static PortableExecutableReference CreateTrustedMetadataReferenceFromFile(string fullPath) =>
         MetadataReference.CreateFromFile(fullPath);
 
-    private static MetadataReference CreateMetadataReferenceFromFile(string fullPath)
+    private static PortableExecutableReference CreateMetadataReferenceFromFile(string fullPath)
     {
         if (!File.Exists(fullPath))
             throw new FileNotFoundException("The metadata reference does not exist.", fullPath);
         return MetadataReference.CreateFromFile(fullPath);
     }
 
-    private sealed record DefaultCompilationBundle(
-        string Kind,
-        HashSet<string> ReferencePathSet,
-        CSharpCompilation BaseCompilation);
+    private sealed record PlatformReferences(
+        ImmutableArray<MetadataReference> References,
+        Dictionary<string, int> IndexByPath,
+        ReferenceChoice Choice);
 
     private readonly record struct ResolvedReferences(
         IReadOnlyList<string> CacheKeyReferencePaths,
@@ -1198,8 +1176,8 @@ public static class CudaTranspiler
         string ParseOptionsKey);
 
     private readonly record struct BaseCompilationKey(
-        string BundleKind,
-        string ReferencesKey);
+        string ChosenPlatformReferences,
+        string AddedReferences);
 
     private sealed class BoundedCache<TKey, TValue>(int maxEntries)
         where TKey : notnull
