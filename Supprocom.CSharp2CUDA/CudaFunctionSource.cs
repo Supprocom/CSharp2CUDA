@@ -408,7 +408,7 @@ internal sealed class CudaFunctionSource
             if (operationCache is { } existing && ReferenceEquals(existing.Compilation, model.Compilation))
                 return existing;
 
-            var data = CollectOperationData(model, rootMemberOperation: null, preboundRoots: default);
+            var data = CollectOperationData(model);
             operationCache = data;
             return data;
         }
@@ -459,35 +459,19 @@ internal sealed class CudaFunctionSource
     private static int EstimateOperationCapacity(int totalSpanChars) =>
         Math.Clamp((totalSpanChars / 14) + 16, InitialOperationCapacity, MaxInitialOperationCapacity);
 
-    private CachedOperationData CollectOperationData(
-        SemanticModel model,
-        IOperation? rootMemberOperation,
-        ImmutableArray<IOperation> preboundRoots)
+    private CachedOperationData CollectOperationData(SemanticModel model)
     {
         var roots = operationRoots ?? BuildOperationRoots();
         if (roots.Length == 0)
-            return CreateEmptyOperationData(model.Compilation, WalkToRootOperation(rootMemberOperation));
+            return CreateEmptyOperationData(model.Compilation, rootMemberOperation: null);
 
         if (roots.Length == 1 &&
             Node is not (ConstructorDeclarationSyntax or RecordDeclarationSyntax))
         {
-            return CollectSingleBodyOperationData(
-                model,
-                roots[0],
-                rootMemberOperation,
-                preboundRoots);
+            return CollectSingleBodyOperationData(model, roots[0]);
         }
 
-        if (rootMemberOperation is null && preboundRoots.IsDefaultOrEmpty)
-            rootMemberOperation = TryResolveMemberRootOperation(model);
-
-        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
-        return CollectMultiRootOperationData(
-            model,
-            roots,
-            rootMemberOperation,
-            resolvedRootMember,
-            preboundRoots);
+        return CollectMultiRootOperationData(model, roots, TryResolveMemberRootOperation(model));
     }
 
     private IOperation? TryResolveMemberRootOperation(SemanticModel model) => Node switch
@@ -502,23 +486,16 @@ internal sealed class CudaFunctionSource
         _ => null
     };
 
-    private CachedOperationData CollectSingleBodyOperationData(
-        SemanticModel model,
-        SyntaxNode bodySyntax,
-        IOperation? rootMemberOperation,
-        ImmutableArray<IOperation> preboundRoots)
+    private CachedOperationData CollectSingleBodyOperationData(SemanticModel model, SyntaxNode bodySyntax)
     {
-        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
-        var rootOperation = ResolveRootOperation(model, bodySyntax, rootMemberOperation, preboundRoots);
+        IOperation? resolvedRootMember = null;
+        var rootOperation = model.GetOperation(bodySyntax);
         if (rootOperation is null)
         {
-            if (rootMemberOperation is null && preboundRoots.IsDefaultOrEmpty)
-            {
-                rootMemberOperation = TryResolveMemberRootOperation(model);
-                resolvedRootMember = WalkToRootOperation(rootMemberOperation);
-                if (rootMemberOperation is not null)
-                    rootOperation = TryMatchFromMemberRoot(bodySyntax, rootMemberOperation);
-            }
+            var rootMemberOperation = TryResolveMemberRootOperation(model);
+            resolvedRootMember = WalkToRootOperation(rootMemberOperation);
+            if (rootMemberOperation is not null)
+                rootOperation = TryMatchFromMemberRoot(bodySyntax, rootMemberOperation);
 
             if (rootOperation is null)
             {
@@ -554,10 +531,9 @@ internal sealed class CudaFunctionSource
     private CachedOperationData CollectMultiRootOperationData(
         SemanticModel model,
         SyntaxNode[] roots,
-        IOperation? rootMemberOperation,
-        IOperation? resolvedRootMember,
-        ImmutableArray<IOperation> preboundRoots)
+        IOperation? rootMemberOperation)
     {
+        var resolvedRootMember = WalkToRootOperation(rootMemberOperation);
         var bodySyntax = (SyntaxNode?)Body ?? OperationBodyExpression;
         var estimatedCapacity = EstimateOperationCapacity(roots);
         var scratch = RentWalkScratch();
@@ -571,7 +547,7 @@ internal sealed class CudaFunctionSource
 
             foreach (var rootSyntax in roots)
             {
-                var rootOperation = ResolveRootOperation(model, rootSyntax, rootMemberOperation ?? resolvedRootMember, preboundRoots);
+                var rootOperation = ResolveRootOperation(model, rootSyntax, rootMemberOperation ?? resolvedRootMember);
                 if (rootOperation is null)
                 {
                     hasAllRootOperations = false;
@@ -612,22 +588,7 @@ internal sealed class CudaFunctionSource
     private static IOperation? ResolveRootOperation(
         SemanticModel model,
         SyntaxNode rootSyntax,
-        IOperation? rootMemberOperation,
-        ImmutableArray<IOperation> preboundRoots)
-    {
-        if (rootMemberOperation is not null || !preboundRoots.IsDefaultOrEmpty)
-        {
-            var matched = TryMatchPreboundRoot(rootSyntax, rootMemberOperation, preboundRoots);
-            if (matched is not null)
-                return matched;
-        }
-        return model.GetOperation(rootSyntax);
-    }
-
-    private static IOperation? TryMatchPreboundRoot(
-        SyntaxNode rootSyntax,
-        IOperation? rootMemberOperation,
-        ImmutableArray<IOperation> preboundRoots)
+        IOperation? rootMemberOperation)
     {
         if (rootMemberOperation is not null &&
             TryMatchFromMemberRoot(rootSyntax, rootMemberOperation) is { } fromMember)
@@ -635,16 +596,7 @@ internal sealed class CudaFunctionSource
             return fromMember;
         }
 
-        if (preboundRoots.IsDefaultOrEmpty)
-            return null;
-
-        foreach (var candidate in preboundRoots)
-        {
-            if (TryMatchFromMemberRoot(rootSyntax, candidate) is { } matched)
-                return matched;
-        }
-
-        return null;
+        return model.GetOperation(rootSyntax);
     }
 
     private static IOperation? TryMatchFromMemberRoot(SyntaxNode rootSyntax, IOperation rootMemberOperation)
