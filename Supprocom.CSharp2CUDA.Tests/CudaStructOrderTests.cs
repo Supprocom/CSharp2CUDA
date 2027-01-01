@@ -53,6 +53,11 @@ public sealed unsafe class CudaStructOrderTests
         Assert.Equal(expected.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
     }
 
+    // Each shape's Cpu.Offset_name returns where .NET keeps that member: the address of a field (of a readonly one through
+    // Unsafe), or the first byte a property's setter changes.
+    // The misaligned cases are on members that Pack = 1 leaves at addresses their types do not allow. An in argument is a
+    // copy where the callee writes nothing and returns no address, and so is the instance of such a readonly member.
+    // A version without struct methods refuses a module that declares one, so only the cases that call them do.
     public static TheoryData<string> Cases => CudaTranslationPairs.Cases(Pairs);
 
     [Theory]
