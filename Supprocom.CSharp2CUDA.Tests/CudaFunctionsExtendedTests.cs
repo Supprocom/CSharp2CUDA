@@ -538,171 +538,159 @@ public sealed class CudaFunctionsExtendedTests
         }
         """;
 
-    private static CudaTranspilationResult TranspileModule(string moduleCode)
+    private static CudaTranspilationResult TranspileModule(string members) => CudaTestCompiler.Transpile(
+        $$"""
+        using System;
+        using Supprocom.CSharp2CUDA;
+        using Supprocom.CSharp2CUDA.Functions;
+
+        {{Stubs}}
+
+        [TranspileToCUDA]
+        public static unsafe class Module
+        {
+            {{members}}
+        }
+        """,
+        new CudaTranspilationOptions { EmitLineDirectives = false });
+
+    private static string Translate(string members) => CudaTestCompiler.Translated(TranspileModule(members));
+
+    private static CudaTranspilationResult AssertTemplateRefusal(string members)
     {
-        var source = $$"""
-            using System;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            {{moduleCode}}
-            """;
-        return CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
+        var result = TranspileModule(members);
+        Assert.False(result.Succeeded);
+        Assert.Contains(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
+        return result;
     }
 
     [Fact]
     public void Float128OperatorsConversionsAndFp128CallsIncludeHeader()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class Float128Module
+        var result = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(double* output, __float128 a, __float128 b)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(double* output, __float128 a, __float128 b)
-                {
-                    __float128 c = a + b - (-a);
-                    c = c * (__float128)2.0 / (__float128)3;
-                    c++;
-                    var sum = CudaCalls.__nv_fp128_add(c, CudaCalls.__nv_fp128_sin(b));
-                    if (sum >= a && sum < b)
-                        output[0] = (double)sum;
-                }
+                __float128 c = a + b - (-a);
+                c = c * (__float128)2.0 / (__float128)3;
+                c++;
+                var sum = CudaCalls.__nv_fp128_add(c, CudaCalls.__nv_fp128_sin(b));
+                if (sum >= a && sum < b)
+                    output[0] = (double)sum;
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <crt/device_fp128_functions.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_fp128_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_fp128_sin(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<double>(", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include <crt/device_fp128_functions.h>",
+            "__nv_fp128_add(",
+            "__nv_fp128_sin(",
+            "static_cast<double>(");
     }
 
     [Fact]
     public void StdComplexFloatAndDoubleOperatorsConversionsAndHeadersWork()
     {
-        var floatResult = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class ComplexFloatModule
+        var floatResult = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(float* output, float x, float y)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(float* output, float x, float y)
-                {
-                    var z1 = new CudaComplexFloat(x, y);
-                    var z2 = new CudaComplexFloat(x) + 1.0f;
-                    var z3 = CudaCalls.sin(2.0f + (-z1) * z2);
-                    var d = CudaCalls.exp((CudaComplexDouble)z3);
-                    output[0] = z3.real() + z3.imag() + CudaCalls.abs(CudaCalls.polar(x, y)) + (float)d.real();
-                }
+                var z1 = new CudaComplexFloat(x, y);
+                var z2 = new CudaComplexFloat(x) + 1.0f;
+                var z3 = CudaCalls.sin(2.0f + (-z1) * z2);
+                var d = CudaCalls.exp((CudaComplexDouble)z3);
+                output[0] = z3.real() + z3.imag() + CudaCalls.abs(CudaCalls.polar(x, y)) + (float)d.real();
             }
             """);
-        Assert.True(floatResult.Succeeded, string.Join(Environment.NewLine, floatResult.Diagnostics));
-        Assert.Contains("#include <cuda/std/complex>", floatResult.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("#include <cuda_fp16.h>", floatResult.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::std::complex<float>(", floatResult.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<cuda::std::complex<double>>(", floatResult.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::std::sin(", floatResult.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::std::exp(", floatResult.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::std::polar(", floatResult.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::std::abs(", floatResult.Source, StringComparison.Ordinal);
+        Assert.Contains("#include <cuda/std/complex>", floatResult, StringComparison.Ordinal);
+        Assert.DoesNotContain("#include <cuda_fp16.h>", floatResult, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            floatResult,
+            "cuda::std::complex<float>(",
+            "static_cast<cuda::std::complex<double>>(",
+            "cuda::std::sin(",
+            "cuda::std::exp(",
+            "cuda::std::polar(",
+            "cuda::std::abs(");
     }
 
     [Fact]
     public void StdComplexHalfAndBFloat16IncludePrecisionHeaders()
     {
-        var halfBfResult = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class ComplexHalfBfModule
+        var halfBfResult = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(Half* outH, BFloat16* outB, Half h, BFloat16 b)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(Half* outH, BFloat16* outB, Half h, BFloat16 b)
-                {
-                    var zh = new CudaComplexHalf(h, h);
-                    var zh2 = (zh + zh - zh) * zh / zh;
-                    var zb = new CudaComplexBFloat16(b, b);
-                    var zb2 = (zb + zb - zb) * zb / zb;
-                    outH[0] = zh2.real();
-                    outB[0] = zb2.imag();
-                }
+                var zh = new CudaComplexHalf(h, h);
+                var zh2 = (zh + zh - zh) * zh / zh;
+                var zb = new CudaComplexBFloat16(b, b);
+                var zb2 = (zb + zb - zb) * zb / zb;
+                outH[0] = zh2.real();
+                outB[0] = zb2.imag();
             }
             """);
-        Assert.True(halfBfResult.Succeeded, string.Join(Environment.NewLine, halfBfResult.Diagnostics));
-        Assert.Contains("#include <cuda/std/complex>", halfBfResult.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp16.h>", halfBfResult.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_bf16.h>", halfBfResult.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::std::complex<__half>(", halfBfResult.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::std::complex<__nv_bfloat16>(", halfBfResult.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            halfBfResult,
+            "#include <cuda/std/complex>",
+            "#include <cuda_fp16.h>",
+            "#include <cuda_bf16.h>",
+            "cuda::std::complex<__half>(",
+            "cuda::std::complex<__nv_bfloat16>(");
     }
 
     [Fact]
     public void TexturesAndSurfacesDeviceCallsAndEnumConstantsWork()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class TextureSurfaceModule
+        var result = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(
+                float* output,
+                cudaTextureObject_t tex,
+                cudaSurfaceObject_t surf,
+                cudaChannelFormatKind* kindOut,
+                CUarraySparseSubresourceType* sparseOut)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(
-                    float* output,
-                    cudaTextureObject_t tex,
-                    cudaSurfaceObject_t surf,
-                    cudaChannelFormatKind* kindOut,
-                    CUarraySparseSubresourceType* sparseOut)
-                {
-                    kindOut[0] = cudaChannelFormatKind.cudaChannelFormatKindSignedBlockCompressed4;
-                    sparseOut[0] = CUarraySparseSubresourceType.CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL;
-                    output[0] = CudaCalls.tex2D(tex, 0.5f, 0.5f) + CudaCalls.surf2Dread(surf, 0, 0);
-                }
+                kindOut[0] = cudaChannelFormatKind.cudaChannelFormatKindSignedBlockCompressed4;
+                sparseOut[0] = CUarraySparseSubresourceType.CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL;
+                output[0] = CudaCalls.tex2D(tex, 0.5f, 0.5f) + CudaCalls.surf2Dread(surf, 0, 0);
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaChannelFormatKindSignedBlockCompressed4", result.Source, StringComparison.Ordinal);
-        Assert.Contains("CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL", result.Source, StringComparison.Ordinal);
-        Assert.Contains("tex2D(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("surf2Dread(", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include <cuda.h>",
+            "cudaChannelFormatKindSignedBlockCompressed4",
+            "CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL",
+            "tex2D(",
+            "surf2Dread(");
     }
 
     [Fact]
     public void HostOnlyTextureDriverAndTensorMapApisAreRefusedInDeviceCode()
     {
         var texCreate = TranspileModule("""
-            [TranspileToCUDA]
-            public static class HostTexCreateModule
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    cudaTextureObject_t created;
-                    _ = CudaCalls.cudaCreateTextureObject(out created, cudaChannelFormatKind.cudaChannelFormatKindSignedBlockCompressed4);
-                }
+                cudaTextureObject_t created;
+                _ = CudaCalls.cudaCreateTextureObject(out created, cudaChannelFormatKind.cudaChannelFormatKindSignedBlockCompressed4);
             }
             """);
         CudaTestCompiler.AssertRefused(texCreate, "CS2CUDA005");
 
         var sparseMap = TranspileModule("""
-            [TranspileToCUDA]
-            public static class HostSparseMapModule
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    _ = CudaCalls.cuMemMapArrayAsync(CUarraySparseSubresourceType.CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL);
-                }
+                _ = CudaCalls.cuMemMapArrayAsync(CUarraySparseSubresourceType.CU_ARRAY_SPARSE_SUBRESOURCE_TYPE_SPARSE_LEVEL);
             }
             """);
         CudaTestCompiler.AssertRefused(sparseMap, "CS2CUDA005");
 
         var tmaEncode = TranspileModule("""
-            [TranspileToCUDA]
-            public static class HostTensorMapEncodeModule
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    CUtensorMap map;
-                    _ = CudaCalls.cuTensorMapEncodeTiled(out map, CUtensorMapDataType.CU_TENSOR_MAP_DATA_TYPE_FLOAT32);
-                }
+                CUtensorMap map;
+                _ = CudaCalls.cuTensorMapEncodeTiled(out map, CUtensorMapDataType.CU_TENSOR_MAP_DATA_TYPE_FLOAT32);
             }
             """);
         CudaTestCompiler.AssertRefused(tmaEncode, "CS2CUDA005");
@@ -711,192 +699,174 @@ public sealed class CudaFunctionsExtendedTests
     [Fact]
     public void WmmaFragmentsAndSyncOpsIncludeMmaHeader()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class WmmaModule
+        var result = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(float* aPtr, float* bPtr, float* cPtr)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(float* aPtr, float* bPtr, float* cPtr)
-                {
-                    fragment<matrix_a, m16n16k16, float, row_major> a = default;
-                    fragment<matrix_b, m16n16k16, float, col_major> b = default;
-                    fragment<accumulator, m16n16k16, float, no_layout> c = default;
-                    CudaCalls.fill_fragment(ref c, 0f);
-                    CudaCalls.load_matrix_sync(ref a, aPtr, 16u);
-                    CudaCalls.load_matrix_sync(ref b, bPtr, 16u);
-                    CudaCalls.mma_sync(ref c, in a, in b, in c);
-                    CudaCalls.bmma_sync(ref c, in a, in b, in c);
-                    CudaCalls.store_matrix_sync(cPtr, in c, 16u);
-                }
+                fragment<matrix_a, m16n16k16, float, row_major> a = default;
+                fragment<matrix_b, m16n16k16, float, col_major> b = default;
+                fragment<accumulator, m16n16k16, float, no_layout> c = default;
+                CudaCalls.fill_fragment(ref c, 0f);
+                CudaCalls.load_matrix_sync(ref a, aPtr, 16u);
+                CudaCalls.load_matrix_sync(ref b, bPtr, 16u);
+                CudaCalls.mma_sync(ref c, in a, in b, in c);
+                CudaCalls.bmma_sync(ref c, in a, in b, in c);
+                CudaCalls.store_matrix_sync(cPtr, in c, 16u);
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <mma.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("nvcuda::wmma::mma_sync(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("nvcuda::wmma::experimental::bmma_sync(", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include <mma.h>",
+            "nvcuda::wmma::mma_sync(",
+            "nvcuda::wmma::experimental::bmma_sync(");
     }
 
     [Fact]
     public void TileOperatorsAndViewsIncludeTileHeader()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class TileOpsModule
+        var result = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(Memory<float> data, int* flag)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(Memory<float> data, int* flag)
-                {
-                    var shape = new extents(4, 4);
-                    var span = new tensor_span<float>(data, shape);
-                    var view = new partition_view<float>(span, shape);
-                    _ = view;
-                    var a = CudaCalls.zeros<float, Dim16>();
-                    var b = a + 1.0f;
-                    var c = (2.0f + a) * b - a / b;
-                    var eq = c == a;
-                    var neq = c != b;
-                    var lt = a < b;
-                    var le = a <= b;
-                    var gt = a > b;
-                    var ge = a >= b;
-                    _ = eq;
-                    _ = neq;
-                    _ = lt;
-                    _ = le;
-                    _ = gt;
-                    _ = ge;
-                    flag[0] = 1;
-                }
+                var shape = new extents(4, 4);
+                var span = new tensor_span<float>(data, shape);
+                var view = new partition_view<float>(span, shape);
+                _ = view;
+                var a = CudaCalls.zeros<float, Dim16>();
+                var b = a + 1.0f;
+                var c = (2.0f + a) * b - a / b;
+                var eq = c == a;
+                var neq = c != b;
+                var lt = a < b;
+                var le = a <= b;
+                var gt = a > b;
+                var ge = a >= b;
+                _ = eq;
+                _ = neq;
+                _ = lt;
+                _ = le;
+                _ = gt;
+                _ = ge;
+                flag[0] = 1;
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include \"cuda_tile.h\"", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::tiles::extents{", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::tiles::tensor_span{", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::tiles::partition_view{", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::tiles::zeros<cuda::tiles::tile<float, 16>>()", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include \"cuda_tile.h\"",
+            "cuda::tiles::extents{",
+            "cuda::tiles::tensor_span{",
+            "cuda::tiles::partition_view{",
+            "cuda::tiles::zeros<cuda::tiles::tile<float, 16>>()");
     }
 
     [Fact]
     public void CooperativeGroupsCollectivesAndClusterGroupIncludeAllSubHeaders()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class CgModule
+        var result = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(int* dst, int* src, int val)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* dst, int* src, int val)
-                {
-                    var cluster = CudaCalls.this_cluster();
-                    var block = CudaCalls.this_thread_block();
-                    var op = default(plus<int>);
-                    int r = CudaCalls.reduce(cluster, val, op);
-                    CudaCalls.reduce_store_async(block, dst, r, op);
-                    int s1 = CudaCalls.inclusive_scan(block, r, op);
-                    int s2 = CudaCalls.exclusive_scan_update(block, ref dst[0], s1, op);
-                    CudaCalls.memcpy_async(block, dst, src, 16);
-                    CudaCalls.wait_prior(block, 0);
-                    cluster.sync();
-                    dst[1] = s2;
-                }
+                var cluster = CudaCalls.this_cluster();
+                var block = CudaCalls.this_thread_block();
+                var op = default(plus<int>);
+                int r = CudaCalls.reduce(cluster, val, op);
+                CudaCalls.reduce_store_async(block, dst, r, op);
+                int s1 = CudaCalls.inclusive_scan(block, r, op);
+                int s2 = CudaCalls.exclusive_scan_update(block, ref dst[0], s1, op);
+                CudaCalls.memcpy_async(block, dst, src, 16);
+                CudaCalls.wait_prior(block, 0);
+                cluster.sync();
+                dst[1] = s2;
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cooperative_groups.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cooperative_groups/reduce.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cooperative_groups/scan.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cooperative_groups/memcpy_async.h>", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include <cooperative_groups.h>",
+            "#include <cooperative_groups/reduce.h>",
+            "#include <cooperative_groups/scan.h>",
+            "#include <cooperative_groups/memcpy_async.h>");
     }
 
     [Fact]
     public void PrintfAssertBreakptProfTriggerStreamLaunchAndDeviceGraphsWork()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class RuntimeAndGraphModule
-            {
-                [CudaGlobal(Name = "child")]
-                public static void Child(int* outPtr) => outPtr[0] = 7;
+        var result = Translate("""
+            [CudaGlobal(Name = "child")]
+            public static void Child(int* outPtr) => outPtr[0] = 7;
 
-                [CudaGlobal(Name = "parent")]
-                public static void Parent(int* outPtr, cudaStream_t stream, cudaGraphExec_t? graphExec)
-                {
-                    CudaCalls.printf("val=%d\n", outPtr[0]);
-                    CudaCalls.assert(outPtr != null);
-                    CudaCalls.__brkpt();
-                    CudaCalls.__prof_trigger(1);
-                    CudaCalls.launch(new dim3(1u), new dim3(1u), 0, stream, () => Child(outPtr));
-                    var handle = new cudaGraphConditionalHandle(1u);
-                    CudaCalls.cudaGraphSetConditional(handle, 0u);
-                    _ = CudaCalls.cudaGraphLaunch(graphExec, stream);
-                }
+            [CudaGlobal(Name = "parent")]
+            public static void Parent(int* outPtr, cudaStream_t stream, cudaGraphExec_t? graphExec)
+            {
+                CudaCalls.printf("val=%d\n", outPtr[0]);
+                CudaCalls.assert(outPtr != null);
+                CudaCalls.__brkpt();
+                CudaCalls.__prof_trigger(1);
+                CudaCalls.launch(new dim3(1u), new dim3(1u), 0, stream, () => Child(outPtr));
+                var handle = new cudaGraphConditionalHandle(1u);
+                CudaCalls.cudaGraphSetConditional(handle, 0u);
+                _ = CudaCalls.cudaGraphLaunch(graphExec, stream);
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <stdio.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <assert.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__brkpt()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__prof_trigger(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("child<<<(dim3(((unsigned int)(1u)))), (dim3(((unsigned int)(1u)))), (0), (stream)>>>(outPtr)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaGraphConditionalHandle handle = cudaGraphConditionalHandle(((unsigned int)(1u)));", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaGraphSetConditional(handle,", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cudaGraphLaunch(graphExec, stream)", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include <stdio.h>",
+            "#include <assert.h>",
+            "__brkpt()",
+            "__prof_trigger(",
+            "child<<<(dim3(((unsigned int)(1u)))), (dim3(((unsigned int)(1u)))), " +
+                "(0), (stream)>>>(outPtr)",
+            "cudaGraphConditionalHandle handle = cudaGraphConditionalHandle(((unsigned int)(1u)));",
+            "cudaGraphSetConditional(handle,",
+            "cudaGraphLaunch(graphExec, stream)");
     }
 
     [Fact]
     public void AsyncSyncPrimitivesTmaAndPtxEmitConcreteTemplatesAndHeaders()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class SyncTmaPtxModule
+        var result = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(void* dst, void* src, nuint bytes, in CUtensorMap map, __mbarrier_t* mbar, CudaBarrier* bar)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(void* dst, void* src, nuint bytes, in CUtensorMap map, __mbarrier_t* mbar, CudaBarrier* bar)
-                {
-                    CudaCalls.__mbarrier_init(ref *mbar, 1u);
-                    long maxBar = CudaBarrier.max();
-                    _ = maxBar;
-                    var bsem = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
-                    bsem.acquire();
-                    bsem.release();
-                    var csem = new CudaCountingSemaphore(cuda_thread_scope.device, 0, 8);
-                    csem.release(1);
-                    var align = new aligned_size_t(16, bytes);
-                    var pipe = CudaCalls.make_pipeline();
-                    CudaCalls.memcpy_async(dst, src, align, ref pipe);
-                    CudaCalls.memcpy_async(dst, src, new aligned_size_t(16, bytes), ref pipe);
-                    CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 0, ref *bar);
-                    CudaCalls.fence_proxy_async_shared_cta();
-                    CudaCalls.fence_proxy_async();
-                }
+                CudaCalls.__mbarrier_init(ref *mbar, 1u);
+                long maxBar = CudaBarrier.max();
+                _ = maxBar;
+                var bsem = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
+                bsem.acquire();
+                bsem.release();
+                var csem = new CudaCountingSemaphore(cuda_thread_scope.device, 0, 8);
+                csem.release(1);
+                var align = new aligned_size_t(16, bytes);
+                var pipe = CudaCalls.make_pipeline();
+                CudaCalls.memcpy_async(dst, src, align, ref pipe);
+                CudaCalls.memcpy_async(dst, src, new aligned_size_t(16, bytes), ref pipe);
+                CudaCalls.cp_async_bulk_tensor_2d_global_to_shared(dst, in map, 0, 0, ref *bar);
+                CudaCalls.fence_proxy_async_shared_cta();
+                CudaCalls.fence_proxy_async();
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_awbarrier_primitives.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/semaphore>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/barrier>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/pipeline>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/ptx>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda.h>", result.Source, StringComparison.Ordinal);
-        Assert.Matches(@"cuda::binary_semaphore<cuda::thread_scope_block> bsem = cuda::binary_semaphore<cuda::thread_scope_block>\(\(\(ptrdiff_t\)\((\(\(ptrdiff_t\)\()?1(\)\))?\)\)\);", result.Source);
-        Assert.Matches(@"cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?> csem = cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?>\(\(\(ptrdiff_t\)\((\(\(ptrdiff_t\)\()?0(\)\))?\)\)\);", result.Source);
-        Assert.Matches(@"cuda::aligned_size_t<16(u|ull)?> align = cuda::aligned_size_t<16(u|ull)?>\(\(\(size_t\)\(bytes\)\)\);", result.Source);
-        Assert.Contains("cuda::barrier<cuda::thread_scope_block>::max()", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include <cuda_awbarrier_primitives.h>",
+            "#include <cuda/semaphore>",
+            "#include <cuda/barrier>",
+            "#include <cuda/pipeline>",
+            "#include <cuda/ptx>",
+            "#include <cuda.h>");
+        Assert.Matches(@"cuda::binary_semaphore<cuda::thread_scope_block> bsem = cuda::binary_semaphore<cuda::thread_scope_block>\(\(\(ptrdiff_t\)\((\(\(ptrdiff_t\)\()?1(\)\))?\)\)\);", result);
+        Assert.Matches(@"cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?> csem = cuda::counting_semaphore<cuda::thread_scope_device, 8(LL)?>\(\(\(ptrdiff_t\)\((\(\(ptrdiff_t\)\()?0(\)\))?\)\)\);", result);
+        Assert.Matches(@"cuda::aligned_size_t<16(u|ull)?> align = cuda::aligned_size_t<16(u|ull)?>\(\(\(size_t\)\(bytes\)\)\);", result);
+        Assert.Contains("cuda::barrier<cuda::thread_scope_block>::max()", result, StringComparison.Ordinal);
     }
 
     [Fact]
     public void InvalidPipelineSharedStateReportsSingleTemplateDiagnostic()
     {
         var badPipe = TranspileModule("""
-            [TranspileToCUDA]
-            public static class BadPipeModule
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    var state = new CudaPipelineSharedState(0);
-                    _ = state;
-                }
+                var state = new CudaPipelineSharedState(0);
+                _ = state;
             }
             """);
         Assert.False(badPipe.Succeeded);
@@ -907,143 +877,106 @@ public sealed class CudaFunctionsExtendedTests
     [Fact]
     public void LibcuWarpLaneMaskShuffleResultMemoryArchTraitsAndReadOnlyMemoryWork()
     {
-        var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class LibcuModule
+        var result = Translate("""
+            [CudaGlobal(Name = "k")]
+            public static void K(int* output, ReadOnlyMemory<float> roMem, float* raw)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* output, ReadOnlyMemory<float> roMem, float* raw)
-                {
-                    var defaultMask = new lane_mask();
-                    var customMask = new lane_mask(0xFFu);
-                    var allMask = lane_mask.all();
-                    uint bits = (uint)defaultMask + (uint)customMask + (uint)allMask;
-                    int shuffledDefault = CudaCalls.warp_shuffle_idx(output[0], 0);
-                    int shuffledHalf = CudaCalls.warp_shuffle_idx(output[0], 1, 16);
-                    bool matched = CudaCalls.warp_match_all(shuffledDefault, allMask);
-                    float* aligned = CudaCalls.assume_aligned(16, raw);
-                    int reinterpreted = CudaCalls.bit_cast<int, float>(aligned[0]);
-                    CudaCalls.atomic_thread_fence(cuda_memory_order.release, cuda_thread_scope.device);
-                    var traits = CudaCalls.current_arch_traits();
-                    bool isGlobal = CudaCalls.is_address_from(raw, cuda_device_address_space.global);
-                    bool objGlobal = CudaCalls.is_object_from(ref output[0], cuda_device_address_space.global);
-                    float* roPtr = CudaCalls.make_ptr(roMem);
-                    if (matched && isGlobal && objGlobal && traits.max_threads_per_block > 0 && roPtr != null)
-                        output[0] = (int)bits + shuffledHalf + reinterpreted;
-                    else
-                        CudaCalls.terminate();
-                }
+                var defaultMask = new lane_mask();
+                var customMask = new lane_mask(0xFFu);
+                var allMask = lane_mask.all();
+                uint bits = (uint)defaultMask + (uint)customMask + (uint)allMask;
+                int shuffledDefault = CudaCalls.warp_shuffle_idx(output[0], 0);
+                int shuffledHalf = CudaCalls.warp_shuffle_idx(output[0], 1, 16);
+                bool matched = CudaCalls.warp_match_all(shuffledDefault, allMask);
+                float* aligned = CudaCalls.assume_aligned(16, raw);
+                int reinterpreted = CudaCalls.bit_cast<int, float>(aligned[0]);
+                CudaCalls.atomic_thread_fence(cuda_memory_order.release, cuda_thread_scope.device);
+                var traits = CudaCalls.current_arch_traits();
+                bool isGlobal = CudaCalls.is_address_from(raw, cuda_device_address_space.global);
+                bool objGlobal = CudaCalls.is_object_from(ref output[0], cuda_device_address_space.global);
+                float* roPtr = CudaCalls.make_ptr(roMem);
+                if (matched && isGlobal && objGlobal && traits.max_threads_per_block > 0 && roPtr != null)
+                    output[0] = (int)bits + shuffledHalf + reinterpreted;
+                else
+                    CudaCalls.terminate();
             }
             """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda/warp>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/std/memory>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/std/bit>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/std/exception>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/atomic>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/devices>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/memory>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::device::lane_mask::all()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<uint32_t>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::device::warp_shuffle_idx<32>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cuda::device::warp_shuffle_idx<16>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<int>(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("static_cast<T>(", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(
+            result,
+            "#include <cuda/warp>",
+            "#include <cuda/std/memory>",
+            "#include <cuda/std/bit>",
+            "#include <cuda/std/exception>",
+            "#include <cuda/atomic>",
+            "#include <cuda/devices>",
+            "#include <cuda/memory>",
+            "cuda::device::lane_mask::all()",
+            "static_cast<uint32_t>(",
+            "cuda::device::warp_shuffle_idx<32>(",
+            "cuda::device::warp_shuffle_idx<16>(",
+            "static_cast<int>(");
+        Assert.DoesNotContain("static_cast<T>(", result, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TemplateConstructorTypesRefuseNonConstructorUses()
     {
-        var semParam = TranspileModule("""
-            [TranspileToCUDA]
-            public static class SemParamModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(CudaBinarySemaphore s) => s.release();
-            }
+        var semParam = AssertTemplateRefusal("""
+            [CudaGlobal(Name = "k")]
+            public static void K(CudaBinarySemaphore s) => s.release();
             """);
-        Assert.False(semParam.Succeeded);
-        Assert.Contains(semParam.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
         Assert.DoesNotContain("cuda::binary_semaphore<cuda::thread_scope_block>", semParam.Source, StringComparison.Ordinal);
 
-        var uninitCounting = TranspileModule("""
-            [TranspileToCUDA]
-            public static class UninitCountModule
+        var uninitCounting = AssertTemplateRefusal("""
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    CudaCountingSemaphore s;
-                    s = new CudaCountingSemaphore(cuda_thread_scope.block, 0);
-                    _ = s;
-                }
+                CudaCountingSemaphore s;
+                s = new CudaCountingSemaphore(cuda_thread_scope.block, 0);
+                _ = s;
             }
             """);
-        Assert.False(uninitCounting.Succeeded);
-        Assert.Contains(uninitCounting.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
         Assert.DoesNotContain("cuda::counting_semaphore<cuda::thread_scope_block>", uninitCounting.Source, StringComparison.Ordinal);
 
-        var alignedField = TranspileModule("""
-            [TranspileToCUDA]
-            public static class AlignedFieldModule
-            {
-                public struct Holder { public aligned_size_t Align; }
-                [CudaGlobal(Name = "k")]
-                public static void K(Holder h) { _ = h; }
-            }
+        var alignedField = AssertTemplateRefusal("""
+            public struct Holder { public aligned_size_t Align; }
+            [CudaGlobal(Name = "k")]
+            public static void K(Holder h) { _ = h; }
             """);
-        Assert.False(alignedField.Succeeded);
-        Assert.Contains(alignedField.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
         Assert.DoesNotContain("cuda::aligned_size_t<1>", alignedField.Source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TemplateConstructorTypesRefuseCopiesAndReassignment()
     {
-        var semCopy = TranspileModule("""
-            [TranspileToCUDA]
-            public static class SemCopyModule
+        AssertTemplateRefusal("""
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    var s1 = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
-                    var s2 = s1;
-                    s2.release();
-                }
+                var s1 = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
+                var s2 = s1;
+                s2.release();
             }
             """);
-        Assert.False(semCopy.Succeeded);
-        Assert.Contains(semCopy.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
 
-        var alignCopy = TranspileModule("""
-            [TranspileToCUDA]
-            public static unsafe class AlignCopyModule
+        AssertTemplateRefusal("""
+            [CudaGlobal(Name = "k")]
+            public static void K(void* dst, void* src, nuint bytes)
             {
-                [CudaGlobal(Name = "k")]
-                public static void K(void* dst, void* src, nuint bytes)
-                {
-                    var a1 = new aligned_size_t(16, bytes);
-                    var a2 = a1;
-                    var pipe = CudaCalls.make_pipeline();
-                    CudaCalls.memcpy_async(dst, src, a2, ref pipe);
-                }
+                var a1 = new aligned_size_t(16, bytes);
+                var a2 = a1;
+                var pipe = CudaCalls.make_pipeline();
+                CudaCalls.memcpy_async(dst, src, a2, ref pipe);
             }
             """);
-        Assert.False(alignCopy.Succeeded);
-        Assert.Contains(alignCopy.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA072", StringComparison.Ordinal));
 
         var semReassign = TranspileModule("""
-            [TranspileToCUDA]
-            public static class SemReassignModule
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    var s = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
-                    s = new CudaBinarySemaphore(cuda_thread_scope.block, 0);
-                    s.release();
-                }
+                var s = new CudaBinarySemaphore(cuda_thread_scope.block, 1);
+                s = new CudaBinarySemaphore(cuda_thread_scope.block, 0);
+                s.release();
             }
             """);
         Assert.False(semReassign.Succeeded);
@@ -1053,16 +986,12 @@ public sealed class CudaFunctionsExtendedTests
     public void TileUnsignedRightShiftOperatorIsRefused()
     {
         var result = TranspileModule("""
-            [TranspileToCUDA]
-            public static class TileUshrModule
+            [CudaGlobal(Name = "k")]
+            public static void K()
             {
-                [CudaGlobal(Name = "k")]
-                public static void K()
-                {
-                    var a = CudaCalls.zeros<int, Dim16>();
-                    var b = a >>> 1;
-                    _ = b;
-                }
+                var a = CudaCalls.zeros<int, Dim16>();
+                var b = a >>> 1;
+                _ = b;
             }
             """);
         Assert.False(result.Succeeded);
