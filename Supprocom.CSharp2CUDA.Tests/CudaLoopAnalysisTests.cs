@@ -1098,33 +1098,31 @@ public sealed class CudaLoopAnalysisTests
     [Fact]
     public void NoiseMapCollapsesYXAndUsesOneRoundNonEscapingWrites()
     {
-        const string source = """
-            namespace Sample;
+        var result = Analyze("""
+                namespace Sample;
 
-            public static class OpenSimplexNoise
-            {
-                public static double Evaluate(byte[] perm, byte[] perm2D, double x, double y)
+                public static class OpenSimplexNoise
                 {
-                    int xi = (int)x & 255;
-                    int yi = (int)y & 255;
-                    return perm[xi] + perm2D[yi];
+                    public static double Evaluate(byte[] perm, byte[] perm2D, double x, double y)
+                    {
+                        int xi = (int)x & 255;
+                        int yi = (int)y & 255;
+                        return perm[xi] + perm2D[yi];
+                    }
                 }
-            }
 
-            public static class Noise
-            {
-                public static double[] NoiseMap(byte[] perm, byte[] perm2D, int size)
+                public static class Noise
                 {
-                    var map = new double[size * size];
-                    for (int y = 0; y < size; y++)
-                        for (int x = 0; x < size; x++)
-                            map[y * size + x] = OpenSimplexNoise.Evaluate(perm, perm2D, x * 0.01, y * 0.01);
-                    return map;
+                    public static double[] NoiseMap(byte[] perm, byte[] perm2D, int size)
+                    {
+                        var map = new double[size * size];
+                        for (int y = 0; y < size; y++)
+                            for (int x = 0; x < size; x++)
+                                map[y * size + x] = OpenSimplexNoise.Evaluate(perm, perm2D, x * 0.01, y * 0.01);
+                        return map;
+                    }
                 }
-            }
-            """;
-
-        var result = Analyze(source, "NoiseMap");
+                """, "NoiseMap");
         var outer = Only(result.TopLevelLoops);
         var inner = Only(outer.ChildLoops);
 
@@ -1140,22 +1138,20 @@ public sealed class CudaLoopAnalysisTests
     [Fact]
     public void ScaleValuesProvenIndependentNoExceptionRound()
     {
-        const string source = """
-            namespace Sample;
+        var loop = Only(Analyze("""
+                namespace Sample;
 
-            public static class Ops
-            {
-                public static double[] Scale(double[] values, double factor)
+                public static class Ops
                 {
-                    var result = new double[values.Length];
-                    for (int i = 0; i < values.Length; i++)
-                        result[i] = values[i] * factor;
-                    return result;
+                    public static double[] Scale(double[] values, double factor)
+                    {
+                        var result = new double[values.Length];
+                        for (int i = 0; i < values.Length; i++)
+                            result[i] = values[i] * factor;
+                        return result;
+                    }
                 }
-            }
-            """;
-
-        var loop = Only(Analyze(source, "Scale").TopLevelLoops);
+                """, "Scale").TopLevelLoops);
 
         Assert.True(loop.Induction.IsCanonical);
         Assert.True(loop.Induction.HasUnitStep);
@@ -1225,10 +1221,7 @@ public sealed class CudaLoopAnalysisTests
         var diff = Only(Analyze(source, "DifferentIndex").TopLevelLoops);
         Assert.Equal(CudaLoopVerdict.PossibleNotProven, diff.Verdict);
         Assert.Equal(CudaLoopDiagnosticKind.Cs2Cuda052PossibleNotProven, diff.DiagnosticKind);
-        Assert.Contains(diff.Reasons, static r =>
-            r.Kind == CudaLoopReasonKind.ArrayAliasDifferentIndex &&
-            r.SymbolNames.Contains("dst", StringComparer.Ordinal) &&
-            r.SymbolNames.Contains("src", StringComparer.Ordinal));
+        AssertReason(diff, CudaLoopReasonKind.ArrayAliasDifferentIndex, "dst", "src");
 
         var distinct = Only(Analyze(source, "DistinctValueTypes").TopLevelLoops);
         Assert.Equal(CudaLoopVerdict.ProvenIndependent, distinct.Verdict);
@@ -1268,17 +1261,11 @@ public sealed class CudaLoopAnalysisTests
 
         var diff = Only(Analyze(source, "OverlappingDiffIndex").TopLevelLoops);
         Assert.Equal(CudaLoopVerdict.PossibleNotProven, diff.Verdict);
-        Assert.Contains(diff.Reasons, static r =>
-            r.Kind == CudaLoopReasonKind.SpanMayOverlap &&
-            r.SymbolNames.Contains("dst", StringComparer.Ordinal) &&
-            r.SymbolNames.Contains("src", StringComparer.Ordinal));
+        AssertReason(diff, CudaLoopReasonKind.SpanMayOverlap, "dst", "src");
 
         var same = Only(Analyze(source, "OverlappingSameIndex").TopLevelLoops);
         Assert.Equal(CudaLoopVerdict.PossibleNotProven, same.Verdict);
-        Assert.Contains(same.Reasons, static r =>
-            r.Kind == CudaLoopReasonKind.SpanMayOverlap &&
-            r.SymbolNames.Contains("dst", StringComparer.Ordinal) &&
-            r.SymbolNames.Contains("src", StringComparer.Ordinal));
+        AssertReason(same, CudaLoopReasonKind.SpanMayOverlap, "dst", "src");
 
         var local = Only(Analyze(source, "LocalFromSpan").TopLevelLoops);
         Assert.Equal(CudaLoopVerdict.ProvenIndependent, local.Verdict);
@@ -1304,10 +1291,7 @@ public sealed class CudaLoopAnalysisTests
         Assert.Equal(CudaLoopVerdict.PossibleNotProven, defaultLoop.Verdict);
         Assert.Equal(CudaLoopExecutionMode.SequentialWithFinding, defaultLoop.ExecutionMode);
         Assert.Equal(CudaLoopDiagnosticKind.Cs2Cuda052PossibleNotProven, defaultLoop.DiagnosticKind);
-        Assert.Contains(defaultLoop.Reasons, static r =>
-            r.Kind == CudaLoopReasonKind.IndirectWrite &&
-            r.SymbolNames.Contains("target", StringComparer.Ordinal) &&
-            r.SymbolNames.Contains("index", StringComparer.Ordinal));
+        AssertReason(defaultLoop, CudaLoopReasonKind.IndirectWrite, "target", "index");
 
         var asWritten = Only(Analyze(source, "Scatter", [new("i", CudaLoopOrderKind.AsWritten)]).TopLevelLoops);
         Assert.Equal(CudaLoopExecutionMode.SequentialQuiet, asWritten.ExecutionMode);
@@ -1487,28 +1471,26 @@ public sealed class CudaLoopAnalysisTests
     [Fact]
     public void MatmulCollapsesIJAndSuppressesCs2Cuda062OnInnerK()
     {
-        const string source = """
-            namespace Sample;
+        var result = Analyze("""
+                namespace Sample;
 
-            public static class Matrix
-            {
-                public static double[,] Multiply(double[,] a, double[,] b, int n)
+                public static class Matrix
                 {
-                    var r = new double[n, n];
-                    for (int i = 0; i < n; i++)
-                        for (int j = 0; j < n; j++)
-                        {
-                            double sum = 0;
-                            for (int k = 0; k < n; k++)
-                                sum += a[i, k] * b[k, j];
-                            r[i, j] = sum;
-                        }
-                    return r;
+                    public static double[,] Multiply(double[,] a, double[,] b, int n)
+                    {
+                        var r = new double[n, n];
+                        for (int i = 0; i < n; i++)
+                            for (int j = 0; j < n; j++)
+                            {
+                                double sum = 0;
+                                for (int k = 0; k < n; k++)
+                                    sum += a[i, k] * b[k, j];
+                                r[i, j] = sum;
+                            }
+                        return r;
+                    }
                 }
-            }
-            """;
-
-        var result = Analyze(source, "Multiply");
+                """, "Multiply");
         var iLoop = Only(result.TopLevelLoops);
         var jLoop = Only(iLoop.ChildLoops);
         var kLoop = Only(jLoop.ChildLoops);
@@ -1649,7 +1631,6 @@ public sealed class CudaLoopAnalysisTests
         Assert.Equal(CudaLoopVerdict.LoopCarriedDependency, Only(Analyze(RewritesSource, "InstanceFieldWrite").TopLevelLoops).Verdict);
     }
 
-
     [Fact]
     public void Blocker1OriginTrackerCounterexamples()
     {
@@ -1762,20 +1743,15 @@ public sealed class CudaLoopAnalysisTests
         Assert.DoesNotContain(Analyze(ReviewBlockersSource, "FusionNegativeBothCanThrow").CrossLoopRewrites, static r => r.Kind == CudaLoopRewriteKind.LoopFusion);
     }
 
-    private static T Only<T>(ImmutableArray<T> items)
-    {
-        if (items.Length != 1)
-            Assert.Fail($"Expected exactly 1 item, found {items.Length}.");
-        return items[0];
-    }
+    private static T Only<T>(ImmutableArray<T> items) => Assert.Single(items);
 
-    private static T Only<T>(ImmutableArray<T> items, Func<T, bool> predicate)
-    {
-        var matches = items.Where(predicate).ToArray();
-        if (matches.Length != 1)
-            Assert.Fail($"Expected exactly 1 matching item, found {matches.Length}.");
-        return matches[0];
-    }
+    private static T Only<T>(ImmutableArray<T> items, Predicate<T> predicate) => Assert.Single(items, predicate);
+
+    private static void AssertReason(CudaLoopInfo loop, CudaLoopReasonKind kind, string first, string second) =>
+        Assert.Contains(loop.Reasons, r =>
+            r.Kind == kind &&
+            r.SymbolNames.Contains(first, StringComparer.Ordinal) &&
+            r.SymbolNames.Contains(second, StringComparer.Ordinal));
 
     private static CudaLoopAnalysisResult Analyze(
         string source,
