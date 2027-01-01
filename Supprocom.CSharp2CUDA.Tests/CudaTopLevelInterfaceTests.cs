@@ -1,4 +1,5 @@
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -411,15 +412,11 @@ public sealed class CudaTopLevelInterfaceTests
     [InlineData(true)]
     public void TopLevelStaticAbstractInterfaceProducesByteIdenticalCudaToNested(bool attributedClassesOnly)
     {
-        var topLevel = Transpile(StaticAbstractGlobalTopLevel, attributedClassesOnly);
-        var nested = Transpile(StaticAbstractGlobalNested, attributedClassesOnly);
+        var topLevel = Translated(Transpile(StaticAbstractGlobalTopLevel, attributedClassesOnly));
+        var nested = Translated(Transpile(StaticAbstractGlobalNested, attributedClassesOnly));
 
-        AssertSucceeded(topLevel);
-        AssertSucceeded(nested);
-        Assert.Equal(nested.Source, topLevel.Source);
-        Assert.Contains("extern \"C\" __global__ void Run(int* output)", topLevel.Source, StringComparison.Ordinal);
-        Assert.Contains("_Module_G_", topLevel.Source, StringComparison.Ordinal);
-        Assert.Contains("_Twice_Do_", topLevel.Source, StringComparison.Ordinal);
+        Assert.Equal(nested, topLevel);
+        AssertContains(topLevel, "extern \"C\" __global__ void Run(int* output)", "_Module_G_", "_Twice_Do_");
     }
 
     [Theory]
@@ -427,15 +424,12 @@ public sealed class CudaTopLevelInterfaceTests
     [InlineData(true)]
     public void NamespaceScopedStaticAbstractInterfaceProducesByteIdenticalCudaToNested(bool attributedClassesOnly)
     {
-        var blockScoped = Transpile(StaticAbstractNamespaceTopLevel, attributedClassesOnly);
-        var fileScoped = Transpile(StaticAbstractNamespaceFileScoped, attributedClassesOnly);
-        var nested = Transpile(StaticAbstractNamespaceNested, attributedClassesOnly);
+        var blockScoped = Translated(Transpile(StaticAbstractNamespaceTopLevel, attributedClassesOnly));
+        var fileScoped = Translated(Transpile(StaticAbstractNamespaceFileScoped, attributedClassesOnly));
+        var nested = Translated(Transpile(StaticAbstractNamespaceNested, attributedClassesOnly));
 
-        AssertSucceeded(blockScoped);
-        AssertSucceeded(fileScoped);
-        AssertSucceeded(nested);
-        Assert.Equal(nested.Source, blockScoped.Source);
-        Assert.Equal(nested.Source, fileScoped.Source);
+        Assert.Equal(nested, blockScoped);
+        Assert.Equal(nested, fileScoped);
     }
 
     [Theory]
@@ -443,15 +437,11 @@ public sealed class CudaTopLevelInterfaceTests
     [InlineData(true)]
     public void TopLevelInstanceInterfaceProducesByteIdenticalCudaToNested(bool attributedClassesOnly)
     {
-        var topLevel = Transpile(InstanceGlobalTopLevel, attributedClassesOnly);
-        var nested = Transpile(InstanceGlobalNested, attributedClassesOnly);
+        var topLevel = Translated(Transpile(InstanceGlobalTopLevel, attributedClassesOnly));
+        var nested = Translated(Transpile(InstanceGlobalNested, attributedClassesOnly));
 
-        AssertSucceeded(topLevel);
-        AssertSucceeded(nested);
-        Assert.Equal(nested.Source, topLevel.Source);
-        Assert.Contains("extern \"C\" __global__ void Run(int* output)", topLevel.Source, StringComparison.Ordinal);
-        Assert.Contains("_Module_Apply_", topLevel.Source, StringComparison.Ordinal);
-        Assert.Contains("_One_Up_", topLevel.Source, StringComparison.Ordinal);
+        Assert.Equal(nested, topLevel);
+        AssertContains(topLevel, "extern \"C\" __global__ void Run(int* output)", "_Module_Apply_", "_One_Up_");
     }
 
     [Theory]
@@ -459,12 +449,10 @@ public sealed class CudaTopLevelInterfaceTests
     [InlineData(true)]
     public void NamespaceScopedInstanceInterfaceProducesByteIdenticalCudaToNested(bool attributedClassesOnly)
     {
-        var topLevel = Transpile(InstanceNamespaceTopLevel, attributedClassesOnly);
-        var nested = Transpile(InstanceNamespaceNested, attributedClassesOnly);
+        var topLevel = Translated(Transpile(InstanceNamespaceTopLevel, attributedClassesOnly));
+        var nested = Translated(Transpile(InstanceNamespaceNested, attributedClassesOnly));
 
-        AssertSucceeded(topLevel);
-        AssertSucceeded(nested);
-        Assert.Equal(nested.Source, topLevel.Source);
+        Assert.Equal(nested, topLevel);
     }
 
     [Theory]
@@ -472,19 +460,14 @@ public sealed class CudaTopLevelInterfaceTests
     [InlineData(true)]
     public void StructImplementingTopLevelMarkerInterfaceTranslatesCleanly(bool attributedClassesOnly)
     {
-        var globalTopLevel = Transpile(MarkerGlobalTopLevel, attributedClassesOnly);
-        var globalNested = Transpile(MarkerGlobalNested, attributedClassesOnly);
-        var namespaceTopLevel = Transpile(MarkerNamespaceTopLevel, attributedClassesOnly);
-        var namespaceNested = Transpile(MarkerNamespaceNested, attributedClassesOnly);
+        var globalTopLevel = Translated(Transpile(MarkerGlobalTopLevel, attributedClassesOnly));
+        var globalNested = Translated(Transpile(MarkerGlobalNested, attributedClassesOnly));
+        var namespaceTopLevel = Translated(Transpile(MarkerNamespaceTopLevel, attributedClassesOnly));
+        var namespaceNested = Translated(Transpile(MarkerNamespaceNested, attributedClassesOnly));
 
-        AssertSucceeded(globalTopLevel);
-        AssertSucceeded(globalNested);
-        AssertSucceeded(namespaceTopLevel);
-        AssertSucceeded(namespaceNested);
-        Assert.Equal(globalNested.Source, globalTopLevel.Source);
-        Assert.Equal(namespaceNested.Source, namespaceTopLevel.Source);
-        Assert.Contains("struct Tagged", globalTopLevel.Source, StringComparison.Ordinal);
-        Assert.Contains("int V;", globalTopLevel.Source, StringComparison.Ordinal);
+        Assert.Equal(globalNested, globalTopLevel);
+        Assert.Equal(namespaceNested, namespaceTopLevel);
+        AssertContains(globalTopLevel, "struct Tagged", "int V;");
     }
 
     [Theory]
@@ -494,7 +477,7 @@ public sealed class CudaTopLevelInterfaceTests
     {
         var result = Transpile(InterfaceTypedLocalCall, attributedClassesOnly);
 
-        CudaTestCompiler.AssertRefused(result);
+        AssertRefused(result);
         Assert.Empty(result.Source);
         Assert.DoesNotContain(
             result.Diagnostics,
@@ -514,7 +497,7 @@ public sealed class CudaTopLevelInterfaceTests
     {
         var result = Transpile(InterfaceTypedParameterCall, attributedClassesOnly);
 
-        CudaTestCompiler.AssertRefused(result);
+        AssertRefused(result);
         Assert.Empty(result.Source);
         Assert.DoesNotContain(
             result.Diagnostics,
@@ -534,7 +517,4 @@ public sealed class CudaTopLevelInterfaceTests
             ? CudaTestCompiler.Transpile(source, options)
             : CudaTranspiler.Transpile(CudaTestCompiler.CreateCompilation(source), options);
     }
-
-    private static void AssertSucceeded(CudaTranspilationResult result) =>
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
 }
