@@ -1,5 +1,6 @@
 using System.Globalization;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -61,9 +62,6 @@ public sealed class CudaParameterTests
         return list[0];
     }
 
-    private static string Describe(CudaTranspilationResult result) =>
-        string.Join(Environment.NewLine, result.Diagnostics.Select(static diagnostic => diagnostic.ToString()));
-
     private static void AssertFailsWith(CudaTranspilationResult result, string id)
     {
         Assert.False(result.Succeeded);
@@ -85,24 +83,20 @@ public sealed class CudaParameterTests
     [Fact]
     public void BakedByInitializerEmitsTheLiteralAndNoSymbol()
     {
-        var result = CudaTestCompiler.Transpile(Module(ReadKernel));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("= 128);", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__constant__", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Rows", result.Source, StringComparison.Ordinal);
+        var cuda = Translate(Module(ReadKernel));
+        AssertContains(cuda, "= 128);");
+        Assert.DoesNotContain("__constant__", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("Rows", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void BakedBySpecializationOverridesTheInitializer()
     {
-        var result = CudaTestCompiler.Transpile(
+        var cuda = Translate(
             Module(ReadKernel),
             Options(Spec(Rows, 64)));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("= 64);", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("= 128);", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "= 64);");
+        Assert.DoesNotContain("= 128);", cuda, StringComparison.Ordinal);
     }
 
     public static TheoryData<string, string, string> PrimitiveLiterals => new()
@@ -126,28 +120,24 @@ public sealed class CudaParameterTests
     [MemberData(nameof(PrimitiveLiterals))]
     public void BakedParametersFormatEveryPrimitiveType(string type, string initializer, string expected)
     {
-        var result = CudaTestCompiler.Transpile(Typed(type, initializer));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains(expected, result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__constant__", result.Source, StringComparison.Ordinal);
+        var cuda = Translate(Typed(type, initializer));
+        Assert.Contains(expected, cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("__constant__", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void BakedParametersTakeTheirTypeFromTheSpecializationValue()
     {
-        var result = CudaTestCompiler.Transpile(
+        var cuda = Translate(
             Typed("double", string.Empty),
             Options(Spec("Demo.Layout.P", 0.1)));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("return 0.1;", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "return 0.1;");
     }
 
     [Fact]
     public void BakedParameterIsAcceptedInEveryShapePosition()
     {
-        var members = """
+        var cuda = Translate(Module("""
             [CudaGlobal]
             private static void Run(int* output)
             {
@@ -157,22 +147,8 @@ public sealed class CudaParameterTests
                 shared[0] = stack[0] + fixedArray[0];
                 output[0] = shared[0];
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("[128]", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void OtherNonConstantShapesKeepTheirDiagnostics()
-    {
-        var members = "[CudaGlobal] private static void Run(int* output, int n) { System.Span<int> shared = sharedArray<int>(\"shared_buf\", n); output[0] = 1; }";
-
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        AssertFailsWith(result, "CS2CUDA005");
+            """));
+        AssertContains(cuda, "[128]");
     }
 
     [Theory]
@@ -180,23 +156,21 @@ public sealed class CudaParameterTests
     [InlineData("Rows += 1;")]
     [InlineData("Rows++;")]
     [InlineData("Layout.Rows--;")]
-    public void WritingAParameterIsAnError(string statement)
-    {
-        var members = $"[CudaGlobal] private static void Run(int* output) {{ {statement} output[0] = 1; }}";
-
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        AssertFailsWith(result, "CS2CUDA020");
-    }
+    [InlineData("Bump(ref Rows);")]
+    [InlineData("Make(out Rows);")]
+    public void WritingAParameterIsAnError(string statement) =>
+        AssertFailsWith(
+            Transpile(Module(
+                "[CudaDevice] private static void Bump(ref int value) { value = 1; } " +
+                "[CudaDevice] private static void Make(out int value) { value = 1; } " +
+                $"[CudaGlobal] private static void Run(int* output) {{ {statement} output[0] = 1; }}")),
+            "CS2CUDA020");
 
     [Fact]
     public void ReadingAParameterInAnIndexIsNotAWrite()
     {
-        var members = "[CudaGlobal] private static void Run(int* output) { output[Rows - 127] = 1; }";
-
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        Assert.True(result.Succeeded, Describe(result));
+        Translate(Module(
+            "[CudaGlobal] private static void Run(int* output) { output[Rows - 127] = 1; }"));
     }
 
     [Fact]
@@ -204,7 +178,7 @@ public sealed class CudaParameterTests
     {
         var source = Module(ReadKernel).Replace("Rows = 128", "Rows", StringComparison.Ordinal);
 
-        var result = CudaTestCompiler.Transpile(source);
+        var result = Transpile(source);
 
         AssertFailsWith(result, "CS2CUDA048");
         Assert.Contains(Rows, result.Diagnostics.First(static item => string.Equals(item.Id, "CS2CUDA048", StringComparison.Ordinal)).GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
@@ -215,15 +189,14 @@ public sealed class CudaParameterTests
     {
         var source = Module(ReadKernel).Replace("Rows = 128", "Rows = System.Environment.ProcessorCount", StringComparison.Ordinal);
 
-        AssertFailsWith(CudaTestCompiler.Transpile(source), "CS2CUDA048");
-        var result = CudaTestCompiler.Transpile(source, Options(Spec(Rows, 8)));
-        Assert.True(result.Succeeded, Describe(result));
+        AssertFailsWith(Transpile(source), "CS2CUDA048");
+        Translate(source, Options(Spec(Rows, 8)));
     }
 
     [Fact]
     public void ASpecializationNamingNoParameterIsAnError() =>
         AssertInvalidSpecialization(
-            CudaTestCompiler.Transpile(Module(ReadKernel), Options(Spec("Demo.Layout.Nope", 1))),
+            Transpile(Module(ReadKernel), Options(Spec("Demo.Layout.Nope", 1))),
             "Demo.Layout.Nope");
 
     [Theory]
@@ -233,13 +206,13 @@ public sealed class CudaParameterTests
     [InlineData("1")]
     public void ASpecializationOfTheWrongTypeIsAnError(object value) =>
         AssertInvalidSpecialization(
-            CudaTestCompiler.Transpile(Module(ReadKernel), Options(Spec(Rows, value))),
+            Transpile(Module(ReadKernel), Options(Spec(Rows, value))),
             Rows);
 
     [Fact]
     public void ASpecializationNamingAnInvalidParameterReportsTheDeclaration()
     {
-        var result = CudaTestCompiler.Transpile(
+        var result = Transpile(
             Module(ReadKernel, attribute: "[CudaParameter]").Replace("public static int Rows", "public static readonly int Rows", StringComparison.Ordinal),
             Options(Spec(Rows, 1)));
 
@@ -251,11 +224,11 @@ public sealed class CudaParameterTests
     [Fact]
     public void KernelNamesUseAttributeOrMethodName()
     {
-        var plain = CudaTestCompiler.Transpile(Module(ReadKernel));
+        var plain = Transpile(Module(ReadKernel));
         Assert.Equal("Run", One(plain.EntryPoints).CudaName);
 
         var source = Module(ReadKernel).Replace("[CudaGlobal]", "[CudaGlobal(Name = \"from_attribute\")]", StringComparison.Ordinal);
-        var named = CudaTestCompiler.Transpile(source);
+        var named = Transpile(source);
         Assert.Equal("from_attribute", One(named.EntryPoints).CudaName);
     }
 
@@ -285,7 +258,7 @@ public sealed class CudaParameterTests
             }
             """;
 
-        var result = CudaTestCompiler.Transpile(source);
+        var result = Transpile(source);
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.Diagnostics, static diagnostic =>
@@ -303,7 +276,7 @@ public sealed class CudaParameterTests
     [Fact]
     public void ParameterDeclaredAfterTheKernelStillWorksInShapes()
     {
-        var source = """
+        Translate("""
             using Supprocom.CSharp2CUDA;
             using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
@@ -317,11 +290,7 @@ public sealed class CudaParameterTests
 
                 [CudaParameter] public static int Rows = 32;
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, Describe(result));
+            """);
     }
 
     private const string TwiceDevice =
@@ -330,34 +299,16 @@ public sealed class CudaParameterTests
     [Fact]
     public void ABakedParameterPassedToAnInParameterCompiles()
     {
-        var members = TwiceDevice +
-            "[CudaGlobal] private static void Run(int* output) { output[0] = Twice(in Rows); }";
-
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.DoesNotContain("&(Rows)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= 128;", result.Source, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("Bump(ref Rows);")]
-    [InlineData("Make(out Rows);")]
-    public void ARefOrOutParameterIsAWrite(string statement)
-    {
-        var members = "[CudaDevice] private static void Bump(ref int value) { value = 1; } " +
-            "[CudaDevice] private static void Make(out int value) { value = 1; } " +
-            $"[CudaGlobal] private static void Run(int* output) {{ {statement} output[0] = 1; }}";
-
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        AssertFailsWith(result, "CS2CUDA020");
+        var cuda = Translate(Module(
+            TwiceDevice + "[CudaGlobal] private static void Run(int* output) { output[0] = Twice(in Rows); }"));
+        Assert.DoesNotContain("&(Rows)", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "= 128;");
     }
 
     [Fact]
     public void FoldedExpressionsOfBakedParametersAreShapes()
     {
-        var members = """
+        var cuda = Translate(Module("""
             [CudaParameter] public static int Pad = 10;
             private const int Base = 4;
 
@@ -371,15 +322,8 @@ public sealed class CudaParameterTests
                 shared[0] = stack[0] + fixedArray[0] + negated[0];
                 output[0] = shared[0];
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("[256]", result.Source, StringComparison.Ordinal);
-        Assert.Contains("[138]", result.Source, StringComparison.Ordinal);
-        Assert.Contains("[85]", result.Source, StringComparison.Ordinal);
-        Assert.Contains("[8]", result.Source, StringComparison.Ordinal);
+            """));
+        AssertContains(cuda, "[256]", "[138]", "[85]", "[8]");
     }
 
     [Fact]
@@ -387,23 +331,23 @@ public sealed class CudaParameterTests
     {
         var members = "[CudaGlobal] private static void Run(int* output) { System.Span<int> shared = sharedArray<int>(\"shared_buf\", Rows * 3); shared[0] = 1; output[0] = shared[0]; }";
 
-        var result = CudaTestCompiler.Transpile(Module(members), Options(Spec(Rows, 5)));
-
-        Assert.True(result.Succeeded, Describe(result));
-        Assert.Contains("[15]", result.Source, StringComparison.Ordinal);
+        var cuda = Translate(Module(members), Options(Spec(Rows, 5)));
+        AssertContains(cuda, "[15]");
     }
 
     [Theory]
+    [InlineData("n")]
     [InlineData("int.MaxValue + Rows")]
     [InlineData("Rows / (Rows - 128)")]
     [InlineData("Rows % (128 - Rows)")]
     [InlineData("-(int.MinValue + Rows - 128)")]
     [InlineData("Rows * 100000000")]
-    public void OverflowAndDivisionByZeroAreNotConstants(string expression)
+    public void ShapesThatAreNotConstantsAreRefused(string expression)
     {
-        var members = $"[CudaGlobal] private static void Run(int* output) {{ System.Span<int> s = sharedArray<int>(\"s_buf\", {expression}); output[0] = 1; }}";
+        var members = "[CudaGlobal] private static void Run(int* output, int n) { " +
+            $"System.Span<int> s = sharedArray<int>(\"s_buf\", {expression}); output[0] = 1; }}";
 
-        var result = CudaTestCompiler.Transpile(Module(members));
+        var result = Transpile(Module(members));
 
         AssertFailsWith(result, "CS2CUDA005");
     }
@@ -418,9 +362,7 @@ public sealed class CudaParameterTests
             "[CudaDevice] private static void Bump(ref int value) { value++; } " +
             $"[CudaGlobal] private static void Run(int* output) {{ {body} }}";
 
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        Assert.True(result.Succeeded, Describe(result));
+        Translate(Module(members));
     }
 
     [Theory]
@@ -436,8 +378,6 @@ public sealed class CudaParameterTests
             "[CudaDevice] private static void Bump(ref int value) { value++; } " +
             $"[CudaGlobal] private static void Run(int* output) {{ {body} output[0] = 0; }}";
 
-        var result = CudaTestCompiler.Transpile(Module(members));
-
-        AssertFailsWith(result, "CS2CUDA020");
+        AssertFailsWith(Transpile(Module(members)), "CS2CUDA020");
     }
 }
