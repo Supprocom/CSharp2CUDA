@@ -420,20 +420,23 @@ public sealed class CudaMemoryWarningTests
         """);
 
     // Every warning of the id from an accepted translation.
-    private static Diagnostic[] Warnings(string source, string id)
+    private static Diagnostic[] Warnings(string source, string id) =>
+        Warnings(CudaTestCompiler.Transpile(source), id);
+
+    private static Diagnostic[] Warnings(CudaTranspilationResult result, string id)
     {
-        var result = CudaTestCompiler.Transpile(source);
         Assert.NotEmpty(CudaTestCompiler.Translated(result));
         return result.Diagnostics.Where(d => string.Equals(d.Id, id, StringComparison.Ordinal)).ToArray();
     }
 
     private static void AssertWarns(string source, string id, params ReadOnlySpan<string> expected)
     {
-        var matches = Warnings(source, id);
+        var result = CudaTestCompiler.Transpile(source);
+        var matches = Warnings(result, id);
         Assert.True(
             matches.Length == 1,
             $"Expected exactly one {id} warning, found {matches.Length}: " +
-            string.Join<Diagnostic>(Environment.NewLine, matches));
+            string.Join(Environment.NewLine, result.Diagnostics));
         var warning = matches[0];
         Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
         CudaTestCompiler.AssertContains(
