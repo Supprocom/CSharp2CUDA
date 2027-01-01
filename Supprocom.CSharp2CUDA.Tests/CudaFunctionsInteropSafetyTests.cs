@@ -384,10 +384,10 @@ public sealed class CudaFunctionsInteropSafetyTests
             .RemoveAllSyntaxTrees()
             .AddSyntaxTrees(kernelTree)
             .AddReferences(metadataRef);
-        var cuda = Translate(kernelCompilation, new CudaTranspilationOptions
+        var cuda = Translated(Transpile(kernelCompilation, new CudaTranspilationOptions
         {
             EmitLineDirectives = false
-        });
+        }));
         AssertContains(cuda, "__popc(", "float4");
     }
 }
