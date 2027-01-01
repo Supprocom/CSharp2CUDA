@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text;
@@ -284,6 +285,107 @@ public sealed class ReferenceChoiceTests
         var choice = new ReferenceChoice([ReadNames(File.ReadAllBytes(typeof(object).Assembly.Location)), ReadNames(image)]);
 
         AssertChosen(choice, [true, true], ["C", "a", "b"], []);
+    }
+
+    // The compiler finds a list of types by their full names, whatever the text says. Outside the core library that is
+    // where a choice by the text's names could miss an assembly. "dynamic" needs Microsoft.CSharp and the call sites,
+    // and has its own rule. An expression tree, a queryable and an immutable array are targets of a conversion: the
+    // text names the type, or a chosen assembly refers to it. A spread may be written through Enumerable, which its
+    // reading doesn't need. The programs "dynamic", "expression-tree", "collection-expressions" and "spreads" above
+    // compare each of these with every platform assembly. A compiler that adds a type fails this test, and whoever
+    // updates the list decides whether the choice needs a new rule.
+    private const string TypesTheCompilerFindsByItself = """
+        Microsoft.CSharp: Microsoft.CSharp.RuntimeBinder.Binder
+        Microsoft.CSharp: Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo
+        Microsoft.CSharp: Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags
+        Microsoft.CSharp: Microsoft.CSharp.RuntimeBinder.CSharpBinderFlags
+        System.Collections.Immutable: System.Collections.Immutable.ImmutableArray`1
+        System.Collections.Immutable: System.Runtime.InteropServices.ImmutableCollectionsMarshal
+        System.ComponentModel.Primitives: System.ComponentModel.DesignerSerializationVisibilityAttribute
+        System.Linq.Expressions: System.Linq.Expressions.BinaryExpression
+        System.Linq.Expressions: System.Linq.Expressions.ConditionalExpression
+        System.Linq.Expressions: System.Linq.Expressions.ConstantExpression
+        System.Linq.Expressions: System.Linq.Expressions.DefaultExpression
+        System.Linq.Expressions: System.Linq.Expressions.ElementInit
+        System.Linq.Expressions: System.Linq.Expressions.Expression
+        System.Linq.Expressions: System.Linq.Expressions.ExpressionType
+        System.Linq.Expressions: System.Linq.Expressions.Expression`1
+        System.Linq.Expressions: System.Linq.Expressions.InvocationExpression
+        System.Linq.Expressions: System.Linq.Expressions.LambdaExpression
+        System.Linq.Expressions: System.Linq.Expressions.ListInitExpression
+        System.Linq.Expressions: System.Linq.Expressions.MemberAssignment
+        System.Linq.Expressions: System.Linq.Expressions.MemberBinding
+        System.Linq.Expressions: System.Linq.Expressions.MemberExpression
+        System.Linq.Expressions: System.Linq.Expressions.MemberInitExpression
+        System.Linq.Expressions: System.Linq.Expressions.MemberListBinding
+        System.Linq.Expressions: System.Linq.Expressions.MemberMemberBinding
+        System.Linq.Expressions: System.Linq.Expressions.MethodCallExpression
+        System.Linq.Expressions: System.Linq.Expressions.NewArrayExpression
+        System.Linq.Expressions: System.Linq.Expressions.NewExpression
+        System.Linq.Expressions: System.Linq.Expressions.ParameterExpression
+        System.Linq.Expressions: System.Linq.Expressions.TypeBinaryExpression
+        System.Linq.Expressions: System.Linq.Expressions.UnaryExpression
+        System.Linq.Expressions: System.Linq.IQueryable
+        System.Linq.Expressions: System.Linq.IQueryable`1
+        System.Linq.Expressions: System.Runtime.CompilerServices.CallSite
+        System.Linq.Expressions: System.Runtime.CompilerServices.CallSiteBinder
+        System.Linq.Expressions: System.Runtime.CompilerServices.CallSite`1
+        System.Linq.Expressions: System.Runtime.CompilerServices.DynamicAttribute
+        System.Linq: System.Linq.Enumerable
+        System.ObjectModel: System.Collections.Specialized.INotifyCollectionChanged
+        System.ObjectModel: System.ComponentModel.INotifyPropertyChanged
+        System.Runtime.InteropServices: System.Runtime.CompilerServices.IDispatchConstantAttribute
+        System.Runtime.InteropServices: System.Runtime.CompilerServices.IUnknownConstantAttribute
+        System.Runtime.InteropServices: System.Runtime.InteropServices.ComAwareEventInfo
+        """;
+
+    private static readonly string[] OnlyVisualBasicNeeds = ["Microsoft.VisualBasic.Core", "System.Private.Xml.Linq"];
+
+    [Fact]
+    public void TheTypesTheCompilerFindsByItselfOutsideTheCoreLibraryAreTheKnownOnes()
+    {
+        var compilation = CSharpCompilation.Create("Empty", [], PlatformReferences());
+        var coreLibrary = compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly;
+        var found = new List<string>();
+        foreach (var name in NamesTheCompilerFindsByItself())
+        {
+            var assembly = compilation.GetTypeByMetadataName(name)?.ContainingAssembly;
+            if (assembly is not null &&
+                !SymbolEqualityComparer.Default.Equals(assembly, coreLibrary) &&
+                !OnlyVisualBasicNeeds.Contains(assembly.Name, StringComparer.Ordinal))
+            {
+                found.Add($"{assembly.Name}: {name}");
+            }
+        }
+
+        Assert.Equal(
+            TypesTheCompilerFindsByItself.ReplaceLineEndings("\n"),
+            string.Join('\n', found.Order(StringComparer.Ordinal)));
+    }
+
+    // The compiler's own list, read from the compiler: the names of its enumeration WellKnownType.
+    private static IEnumerable<string> NamesTheCompilerFindsByItself()
+    {
+        var compiler = typeof(Microsoft.CodeAnalysis.Compilation).Assembly;
+        var kinds = compiler.GetType("Microsoft.CodeAnalysis.WellKnownType", throwOnError: true)!;
+        var nameOf = compiler.GetType("Microsoft.CodeAnalysis.WellKnownTypes", throwOnError: true)!
+            .GetMethod("GetMetadataName", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, [kinds])!;
+        foreach (var kind in Enum.GetValues(kinds))
+        {
+            string? name;
+            try
+            {
+                name = nameOf.Invoke(null, [kind]) as string;
+            }
+            catch (TargetInvocationException)
+            {
+                // The enumeration's markers of its own range have no name.
+                continue;
+            }
+
+            if (!string.IsNullOrEmpty(name))
+                yield return name;
+        }
     }
 
     [Fact]
