@@ -282,7 +282,7 @@ internal sealed partial class CudaOperationLowerer
     {
         var value = MaterializeFunctionsLazy(LowerOperation(argument.Value), ref prefix).Code;
         var paramType = argument.Parameter?.Type;
-        if (paramType is not null && TryFormatPrimitiveSpecialType(paramType.SpecialType) is { } primitiveType)
+        if (paramType is not null && CudaPrimitiveTypes.Name(paramType.SpecialType) is { } primitiveType)
             return $"(({primitiveType})({value}))";
         var resolvedParam = paramType is not null ? ResolveType(paramType) ?? paramType : null;
         RecordFunctionsTypeHeaders(resolvedParam ?? ResolveType(argument.Value.Type));

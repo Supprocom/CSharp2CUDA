@@ -515,7 +515,7 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
 
     internal string FormatType(ITypeSymbol type)
     {
-        if (TryFormatPrimitiveSpecialType(type, out var primitive))
+        if (CudaPrimitiveTypes.Name(type.SpecialType) is { } primitive)
             return primitive;
         if (formattedTypes.TryGetValue(type, out var cached))
             return cached;
@@ -604,28 +604,6 @@ internal sealed partial class CudaMarkedMethodEmitter(MarkedContext context)
         }
         cudaType = string.Empty;
         return false;
-    }
-
-    private static bool TryFormatPrimitiveSpecialType(ITypeSymbol type, out string cudaType)
-    {
-        cudaType = type.SpecialType switch
-        {
-            SpecialType.System_Void => "void",
-            SpecialType.System_Boolean => "bool",
-            SpecialType.System_SByte => "signed char",
-            SpecialType.System_Byte => "unsigned char",
-            SpecialType.System_Int16 => "short",
-            SpecialType.System_UInt16 => "unsigned short",
-            SpecialType.System_Char => "unsigned short",
-            SpecialType.System_Int32 => "int",
-            SpecialType.System_UInt32 => "unsigned int",
-            SpecialType.System_Int64 => "long long",
-            SpecialType.System_UInt64 => "unsigned long long",
-            SpecialType.System_Single => "float",
-            SpecialType.System_Double => "double",
-            _ => string.Empty
-        };
-        return cudaType.Length > 0;
     }
 
     private void RenderMethod(MarkedMethodPlan method)

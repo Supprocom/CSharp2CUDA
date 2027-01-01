@@ -350,23 +350,7 @@ internal static class MarkedGenericMathSpecializer
     }
 
     public static string FormatSpecialCudaType(ITypeSymbol type) =>
-        type.SpecialType switch
-        {
-            SpecialType.System_Void => "void",
-            SpecialType.System_Boolean => "bool",
-            SpecialType.System_SByte => "signed char",
-            SpecialType.System_Byte => "unsigned char",
-            SpecialType.System_Int16 => "short",
-            SpecialType.System_UInt16 => "unsigned short",
-            SpecialType.System_Char => "unsigned short",
-            SpecialType.System_Int32 => "int",
-            SpecialType.System_UInt32 => "unsigned int",
-            SpecialType.System_Int64 => "long long",
-            SpecialType.System_UInt64 => "unsigned long long",
-            SpecialType.System_Single => "float",
-            SpecialType.System_Double => "double",
-            _ => SanitizeIdentifier(type.Name)
-        };
+        CudaPrimitiveTypes.Name(type.SpecialType) ?? SanitizeIdentifier(type.Name);
 
     public static GenericSpecializationPlan? RegisterClosedGenericMethod(
         IMethodSymbol constructedMethod,

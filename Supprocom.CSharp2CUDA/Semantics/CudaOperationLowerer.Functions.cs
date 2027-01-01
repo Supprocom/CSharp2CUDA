@@ -622,7 +622,7 @@ internal sealed partial class CudaOperationLowerer
             ? parameter.Type
             : ResolveType(parameter.Type) ?? parameter.Type;
         if (parameter.RefKind == RefKind.None &&
-            TryFormatPrimitiveSpecialType(parameterType.SpecialType) is { } primitiveCudaType)
+            CudaPrimitiveTypes.Name(parameterType.SpecialType) is { } primitiveCudaType)
         {
             var value = MaterializeFunctionsLazy(LowerOperation(operation), ref prefix).Code;
             if (parameter.Ordinal == 2 &&
@@ -900,7 +900,7 @@ internal sealed partial class CudaOperationLowerer
             ? parameter.Type
             : ResolveType(parameter.Type) ?? parameter.Type;
         var value = MaterializeFunctionsLazy(LowerOperation(operation), ref prefix).Code;
-        if (TryFormatPrimitiveSpecialType(parameterType.SpecialType) is { } primitiveCudaType)
+        if (CudaPrimitiveTypes.Name(parameterType.SpecialType) is { } primitiveCudaType)
             return $"(({primitiveCudaType})({value}))";
         var cudaType = FormatType(parameterType, false, operation.Syntax);
         return CudaFunctionsMetadata.IsScalarOrCLongCastType(parameterType)

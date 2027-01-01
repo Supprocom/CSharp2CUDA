@@ -1196,82 +1196,12 @@ internal sealed partial class CudaEmissionPlan
 
     private static string? TryFastFormatType(ITypeSymbol type, bool deepReadOnly)
     {
-        var specialType = type.SpecialType;
-        if (specialType != SpecialType.None)
-            return TryFastFormatSpecialType(type, specialType);
-        if (type is IPointerTypeSymbol pointer)
-        {
-            var pointed = pointer.PointedAtType;
-            var pointedSpecial = pointed.SpecialType;
-            if (pointedSpecial != SpecialType.None)
-            {
-                return deepReadOnly
-                    ? TryFastFormatReadOnlySpecialPointerType(pointed, pointedSpecial)
-                    : TryFastFormatMutableSpecialPointerType(pointed, pointedSpecial);
-            }
-        }
-        return null;
+        if (type.SpecialType != SpecialType.None)
+            return CudaPrimitiveTypes.Name(type);
+        return type is IPointerTypeSymbol { PointedAtType: { SpecialType: not SpecialType.None } pointed }
+            ? CudaPrimitiveTypes.PointerName(pointed, deepReadOnly)
+            : null;
     }
-
-    private static string? TryFastFormatSpecialType(ITypeSymbol type, SpecialType specialType) =>
-        specialType switch
-        {
-            SpecialType.System_Void => "void",
-            SpecialType.System_Boolean => "bool",
-            SpecialType.System_SByte => "signed char",
-            SpecialType.System_Byte => "unsigned char",
-            SpecialType.System_Int16 => "short",
-            SpecialType.System_UInt16 or SpecialType.System_Char => "unsigned short",
-            SpecialType.System_Int32 => "int",
-            SpecialType.System_UInt32 => "unsigned int",
-            SpecialType.System_Int64 => "long long",
-            SpecialType.System_UInt64 => "unsigned long long",
-            SpecialType.System_Single => "float",
-            SpecialType.System_Double => "double",
-            SpecialType.System_IntPtr when type.IsNativeIntegerType => "ptrdiff_t",
-            SpecialType.System_UIntPtr when type.IsNativeIntegerType => "size_t",
-            _ => null
-        };
-
-    private static string? TryFastFormatMutableSpecialPointerType(ITypeSymbol pointed, SpecialType specialType) =>
-        specialType switch
-        {
-            SpecialType.System_Void => "void*",
-            SpecialType.System_Boolean => "bool*",
-            SpecialType.System_SByte => "signed char*",
-            SpecialType.System_Byte => "unsigned char*",
-            SpecialType.System_Int16 => "short*",
-            SpecialType.System_UInt16 or SpecialType.System_Char => "unsigned short*",
-            SpecialType.System_Int32 => "int*",
-            SpecialType.System_UInt32 => "unsigned int*",
-            SpecialType.System_Int64 => "long long*",
-            SpecialType.System_UInt64 => "unsigned long long*",
-            SpecialType.System_Single => "float*",
-            SpecialType.System_Double => "double*",
-            SpecialType.System_IntPtr when pointed.IsNativeIntegerType => "ptrdiff_t*",
-            SpecialType.System_UIntPtr when pointed.IsNativeIntegerType => "size_t*",
-            _ => null
-        };
-
-    private static string? TryFastFormatReadOnlySpecialPointerType(ITypeSymbol pointed, SpecialType specialType) =>
-        specialType switch
-        {
-            SpecialType.System_Void => "const void*",
-            SpecialType.System_Boolean => "const bool*",
-            SpecialType.System_SByte => "const signed char*",
-            SpecialType.System_Byte => "const unsigned char*",
-            SpecialType.System_Int16 => "const short*",
-            SpecialType.System_UInt16 or SpecialType.System_Char => "const unsigned short*",
-            SpecialType.System_Int32 => "const int*",
-            SpecialType.System_UInt32 => "const unsigned int*",
-            SpecialType.System_Int64 => "const long long*",
-            SpecialType.System_UInt64 => "const unsigned long long*",
-            SpecialType.System_Single => "const float*",
-            SpecialType.System_Double => "const double*",
-            SpecialType.System_IntPtr when pointed.IsNativeIntegerType => "const ptrdiff_t*",
-            SpecialType.System_UIntPtr when pointed.IsNativeIntegerType => "const size_t*",
-            _ => null
-        };
 
     private string FormatTypeCore(
         ITypeSymbol type,
@@ -1337,23 +1267,8 @@ internal sealed partial class CudaEmissionPlan
 
         if (type.SpecialType != SpecialType.None)
         {
-            return type.SpecialType switch
-            {
-                SpecialType.System_Void => "void",
-                SpecialType.System_Boolean => "bool",
-                SpecialType.System_SByte => "signed char",
-                SpecialType.System_Byte => "unsigned char",
-                SpecialType.System_Int16 => "short",
-                SpecialType.System_UInt16 => "unsigned short",
-                SpecialType.System_Char => "unsigned short",
-                SpecialType.System_Int32 => "int",
-                SpecialType.System_UInt32 => "unsigned int",
-                SpecialType.System_Int64 => "long long",
-                SpecialType.System_UInt64 => "unsigned long long",
-                SpecialType.System_Single => "float",
-                SpecialType.System_Double => "double",
-                _ => ReportUnsupportedType(type, location, ref errorOccurred)
-            };
+            return CudaPrimitiveTypes.Name(type.SpecialType) ??
+                ReportUnsupportedType(type, location, ref errorOccurred);
         }
 
         if (type is INamedTypeSymbol named && structPlans.TryGetValue(named, out var structure))

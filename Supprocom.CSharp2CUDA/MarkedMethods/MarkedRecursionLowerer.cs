@@ -230,24 +230,9 @@ internal static class MarkedRecursionLowerer
         return general.LowerMutualDispatcher();
     }
 
-    public static string DefaultFormatType(ITypeSymbol type) => type.SpecialType switch
-    {
-        SpecialType.System_Void => "void",
-        SpecialType.System_Boolean => "bool",
-        SpecialType.System_SByte => "signed char",
-        SpecialType.System_Byte => "unsigned char",
-        SpecialType.System_Int16 => "short",
-        SpecialType.System_UInt16 => "unsigned short",
-        SpecialType.System_Char => "unsigned short",
-        SpecialType.System_Int32 => "int",
-        SpecialType.System_UInt32 => "unsigned int",
-        SpecialType.System_Int64 => "long long",
-        SpecialType.System_UInt64 => "unsigned long long",
-        SpecialType.System_Single => "float",
-        SpecialType.System_Double => "double",
-        SpecialType.System_String => "csharp2cuda_string",
-        _ => type.Name
-    };
+    public static string DefaultFormatType(ITypeSymbol type) => type.SpecialType == SpecialType.System_String
+        ? "csharp2cuda_string"
+        : CudaPrimitiveTypes.Name(type.SpecialType) ?? type.Name;
 
     private static List<MarkedMethodPlan> OrderMethods(IReadOnlyDictionary<IMethodSymbol, MarkedMethodPlan> methods)
     {

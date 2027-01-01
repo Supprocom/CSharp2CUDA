@@ -1068,7 +1068,7 @@ internal sealed partial class CudaOperationLowerer(
              IsReadOnlyPointerExpression(pointerInitOp));
         if (readOnlyPointer)
             (readOnlyPointerLocals ??= new(SymbolEqualityComparer.Default)).Add(local);
-        var localTypeName = TryFormatPrimitiveSpecialType(local.Type.SpecialType);
+        var localTypeName = CudaPrimitiveTypes.Name(local.Type.SpecialType);
         var isArrayView = false;
         if (localTypeName is null)
         {
@@ -5400,7 +5400,7 @@ internal sealed partial class CudaOperationLowerer(
             IsIntegral(targetSpecial) &&
             IsConstantThatRunTimeConversionChanges(conversion))
         {
-            var typeName = TryFormatPrimitiveSpecialType(targetSpecial)!;
+            var typeName = CudaPrimitiveTypes.Name(targetSpecial)!;
             return ValueExpression(new CudaValueIr(
                 $"(({typeName})({FormatConstant(conversion.ConstantValue.Value, targetType)}))",
                 targetType,
@@ -5412,7 +5412,7 @@ internal sealed partial class CudaOperationLowerer(
         var helper = GetArithmeticConversionHelper(sourceSpecial, targetSpecial);
         var code = helper is not null
             ? $"{helper}({value.Code})"
-            : $"(({TryFormatPrimitiveSpecialType(targetSpecial)!})({value.Code}))";
+            : $"(({CudaPrimitiveTypes.Name(targetSpecial)!})({value.Code}))";
         return new CudaExpressionIr(
             prefix,
             new CudaValueIr(
@@ -5956,7 +5956,7 @@ internal sealed partial class CudaOperationLowerer(
                 !hasCaptures &&
                 assignment.Type is not IPointerTypeSymbol &&
                 targetOp.Type is { SpecialType: not SpecialType.None } &&
-                TryFormatPrimitivePointerType(local.Type, false) is { } pointerTypeName)
+                CudaPrimitiveTypes.PointerName(local.Type, false) is { } pointerTypeName)
             {
                 return LowerSimplePrimitiveLocalAssignment(assignment, targetOp, local, pointerTypeName);
             }
@@ -10235,7 +10235,7 @@ internal sealed partial class CudaOperationLowerer(
                 ? $"{elementType} const*"
                 : $"const {elementType}*";
         }
-        else if (TryFormatPrimitivePointerType(place.Type, false) is { } primitivePointerType)
+        else if (CudaPrimitiveTypes.PointerName(place.Type, false) is { } primitivePointerType)
         {
             typeName = primitivePointerType;
         }
@@ -11456,82 +11456,6 @@ internal sealed partial class CudaOperationLowerer(
         SpecialType.System_IntPtr or
         SpecialType.System_UIntPtr;
 
-    private static string? TryFormatPrimitiveSpecialType(SpecialType specialType) => specialType switch
-    {
-        SpecialType.System_Void => "void",
-        SpecialType.System_Boolean => "bool",
-        SpecialType.System_SByte => "signed char",
-        SpecialType.System_Byte => "unsigned char",
-        SpecialType.System_Int16 => "short",
-        SpecialType.System_UInt16 => "unsigned short",
-        SpecialType.System_Char => "unsigned short",
-        SpecialType.System_Int32 => "int",
-        SpecialType.System_UInt32 => "unsigned int",
-        SpecialType.System_Int64 => "long long",
-        SpecialType.System_UInt64 => "unsigned long long",
-        SpecialType.System_Single => "float",
-        SpecialType.System_Double => "double",
-        _ => null
-    };
-
-    private static string? TryFormatPrimitivePointerSpecialType(SpecialType specialType) => specialType switch
-    {
-        SpecialType.System_Void => "void*",
-        SpecialType.System_Boolean => "bool*",
-        SpecialType.System_SByte => "signed char*",
-        SpecialType.System_Byte => "unsigned char*",
-        SpecialType.System_Int16 => "short*",
-        SpecialType.System_UInt16 => "unsigned short*",
-        SpecialType.System_Char => "unsigned short*",
-        SpecialType.System_Int32 => "int*",
-        SpecialType.System_UInt32 => "unsigned int*",
-        SpecialType.System_Int64 => "long long*",
-        SpecialType.System_UInt64 => "unsigned long long*",
-        SpecialType.System_Single => "float*",
-        SpecialType.System_Double => "double*",
-        _ => null
-    };
-
-    private static string? TryFormatReadOnlyPrimitivePointerSpecialType(SpecialType specialType) => specialType switch
-    {
-        SpecialType.System_Void => "const void*",
-        SpecialType.System_Boolean => "const bool*",
-        SpecialType.System_SByte => "const signed char*",
-        SpecialType.System_Byte => "const unsigned char*",
-        SpecialType.System_Int16 => "const short*",
-        SpecialType.System_UInt16 => "const unsigned short*",
-        SpecialType.System_Char => "const unsigned short*",
-        SpecialType.System_Int32 => "const int*",
-        SpecialType.System_UInt32 => "const unsigned int*",
-        SpecialType.System_Int64 => "const long long*",
-        SpecialType.System_UInt64 => "const unsigned long long*",
-        SpecialType.System_Single => "const float*",
-        SpecialType.System_Double => "const double*",
-        _ => null
-    };
-
-    private static string? TryFormatNativeIntegerType(ITypeSymbol type) => type.SpecialType switch
-    {
-        SpecialType.System_IntPtr when type.IsNativeIntegerType => "ptrdiff_t",
-        SpecialType.System_UIntPtr when type.IsNativeIntegerType => "size_t",
-        _ => null
-    };
-
-    private static string? TryFormatPrimitivePointerType(ITypeSymbol pointed, bool deepReadOnly)
-    {
-        var specialType = pointed.SpecialType;
-        var pointerName = deepReadOnly
-            ? TryFormatReadOnlyPrimitivePointerSpecialType(specialType)
-            : TryFormatPrimitivePointerSpecialType(specialType);
-        if (pointerName is not null)
-            return pointerName;
-        if (specialType == SpecialType.System_IntPtr && pointed.IsNativeIntegerType)
-            return deepReadOnly ? "const ptrdiff_t*" : "ptrdiff_t*";
-        if (specialType == SpecialType.System_UIntPtr && pointed.IsNativeIntegerType)
-            return deepReadOnly ? "const size_t*" : "size_t*";
-        return null;
-    }
-
     private string FormatType(ITypeSymbol type, bool deepReadOnly, Location location) =>
         FormatTypeCore(type, deepReadOnly, location, locationSyntax: null);
 
@@ -11544,20 +11468,20 @@ internal sealed partial class CudaOperationLowerer(
         Location? location,
         SyntaxNode? locationSyntax)
     {
-        if (TryFormatPrimitiveSpecialType(type.SpecialType) is { } directPrimitive)
+        if (CudaPrimitiveTypes.Name(type.SpecialType) is { } directPrimitive)
             return directPrimitive;
-        if (TryFormatNativeIntegerType(type) is { } directNativeInteger)
+        if (CudaPrimitiveTypes.NativeIntegerName(type) is { } directNativeInteger)
             return directNativeInteger;
         var resolved = ResolveType(type)!;
         if (!ReferenceEquals(resolved, type))
         {
-            if (TryFormatPrimitiveSpecialType(resolved.SpecialType) is { } primitive)
+            if (CudaPrimitiveTypes.Name(resolved.SpecialType) is { } primitive)
                 return primitive;
-            if (TryFormatNativeIntegerType(resolved) is { } resolvedNativeInteger)
+            if (CudaPrimitiveTypes.NativeIntegerName(resolved) is { } resolvedNativeInteger)
                 return resolvedNativeInteger;
         }
         if (resolved is IPointerTypeSymbol { PointedAtType.SpecialType: not SpecialType.None } pointer &&
-            TryFormatPrimitivePointerType(pointer.PointedAtType, deepReadOnly) is { } pointerName)
+            CudaPrimitiveTypes.PointerName(pointer.PointedAtType, deepReadOnly) is { } pointerName)
         {
             return pointerName;
         }

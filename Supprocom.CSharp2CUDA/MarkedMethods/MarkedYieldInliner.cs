@@ -1686,21 +1686,6 @@ internal static class MarkedYieldInliner
         }
         if (type is IArrayTypeSymbol arr)
             return FormatTypeDefault(arr.ElementType, context) + "*";
-        return type.SpecialType switch
-        {
-            SpecialType.System_Void => "void",
-            SpecialType.System_Boolean => "bool",
-            SpecialType.System_SByte => "signed char",
-            SpecialType.System_Byte => "unsigned char",
-            SpecialType.System_Int16 => "short",
-            SpecialType.System_UInt16 or SpecialType.System_Char => "unsigned short",
-            SpecialType.System_Int32 => "int",
-            SpecialType.System_UInt32 => "unsigned int",
-            SpecialType.System_Int64 => "long long",
-            SpecialType.System_UInt64 => "unsigned long long",
-            SpecialType.System_Single => "float",
-            SpecialType.System_Double => "double",
-            _ => type.Name
-        };
+        return CudaPrimitiveTypes.Name(type.SpecialType) ?? type.Name;
     }
 }
