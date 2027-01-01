@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Supprocom.CSharp2CUDA.MarkedMethods;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -118,16 +119,10 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqWhereSelectSumIntDecomposesAndFusesWithCheckedOverflow()
     {
-        const string source = """
-            using System.Linq;
-            public static class Sample
-            {
-                public static int Compute(int[] values) =>
-                    values.Where(v => v > 3).Select(v => v * 2).Sum();
-            }
-            """;
-
-        var (ctx, model, method, inv) = PrepareSingleLinqCall(source, "Compute");
+        var (ctx, model, method, inv) = PrepareSingleLinqCall(Module("""
+            public static int Compute(int[] values) =>
+                values.Where(v => v > 3).Select(v => v * 2).Sum();
+            """, usings: "using System.Linq;"), "Compute");
         Assert.True(MarkedLinqLowerer.TryDecomposeChain(inv, method, model, ctx, out var plan, out var refused));
         Assert.False(refused);
         Assert.NotNull(plan);
@@ -143,9 +138,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
         Assert.True(res.UsesCheckedIntHelpers);
         Assert.True(res.UsesError);
         var cuda = sb.ToString();
-        Assert.Contains("if (values == nullptr)", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add_checked(", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "if (values == nullptr)", "csharp2cuda_i32_mul(", "csharp2cuda_i32_add_checked(");
         Assert.Contains(ctx.Errors, static e => string.Equals(e.ExceptionName, "OverflowException", StringComparison.Ordinal));
         Assert.Contains(ctx.Errors, static e => string.Equals(e.ExceptionName, "ArgumentNullException", StringComparison.Ordinal));
     }
@@ -153,25 +146,19 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqSumLongUsesCheckedInt64HelperAndCheckedArithHelpersDefineBoth()
     {
-        const string source = """
-            using System.Linq;
-            public static class Sample
-            {
-                public static long Compute(long[] values) => values.Sum();
-            }
-            """;
-
-        var (ctx, model, method, inv) = PrepareSingleLinqCall(source, "Compute");
+        var (ctx, model, method, inv) = PrepareSingleLinqCall(Module("""
+            public static long Compute(long[] values) => values.Sum();
+            """, usings: "using System.Linq;"), "Compute");
         var sb = new StringBuilder();
         Assert.True(MarkedLinqLowerer.TryLowerLinqInvocation(inv, method, model, ctx, sb, "    ", out var res));
         Assert.NotNull(res);
         Assert.True(res.UsesCheckedIntHelpers);
         var cuda = sb.ToString();
-        Assert.Contains("long long c2c_sum_0 = 0LL;", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i64_add_checked(", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add_checked", MarkedLinqLowerer.CheckedArithHelpers, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i64_add_checked", MarkedLinqLowerer.CheckedArithHelpers, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_throw(error, ov_code);", MarkedLinqLowerer.CheckedArithHelpers, StringComparison.Ordinal);
+        AssertContains(cuda, "long long c2c_sum_0 = 0LL;", "csharp2cuda_i64_add_checked(");
+        AssertContains(MarkedLinqLowerer.CheckedArithHelpers,
+            "csharp2cuda_i32_add_checked",
+            "csharp2cuda_i64_add_checked",
+            "csharp2cuda_throw(error, ov_code);");
     }
 
     [Fact]
@@ -198,29 +185,20 @@ public sealed class CudaMarkedMethodLinqYieldTests
         Assert.Contains("__dadd_rn(", sb1.ToString(), StringComparison.Ordinal);
 
         var avgDoubleCuda = LowerSingleCall(source, "AvgDouble", out var ctx2);
-        Assert.Contains("__dadd_rn(", avgDoubleCuda, StringComparison.Ordinal);
-        Assert.Contains("__ddiv_rn(", avgDoubleCuda, StringComparison.Ordinal);
-        Assert.Contains("== 0LL)", avgDoubleCuda, StringComparison.Ordinal);
+        AssertContains(avgDoubleCuda, "__dadd_rn(", "__ddiv_rn(", "== 0LL)");
         Assert.Contains(ctx2.Errors, static e => string.Equals(e.ExceptionName, "InvalidOperationException", StringComparison.Ordinal));
 
         var avgFloatCuda = LowerSingleCall(source, "AvgFloat", out _);
-        Assert.Contains("(double)(", avgFloatCuda, StringComparison.Ordinal);
-        Assert.Contains("(float)__ddiv_rn(", avgFloatCuda, StringComparison.Ordinal);
+        AssertContains(avgFloatCuda, "(double)(", "(float)__ddiv_rn(");
     }
 
     [Fact]
     public void LinqEnumerableRangeWithSkipTakeAndFilterFusesIntoSingleLoop()
     {
-        const string source = """
-            using System.Linq;
-            public static class Sample
-            {
-                public static int Compute(int start, int count) =>
-                    Enumerable.Range(start, count).Where(x => x > 0).Skip(2).Take(5).Sum();
-            }
-            """;
-
-        var (ctx, model, method, inv) = PrepareSingleLinqCall(source, "Compute");
+        var (ctx, model, method, inv) = PrepareSingleLinqCall(Module("""
+            public static int Compute(int start, int count) =>
+                Enumerable.Range(start, count).Where(x => x > 0).Skip(2).Take(5).Sum();
+            """, usings: "using System.Linq;"), "Compute");
         Assert.True(MarkedLinqLowerer.TryDecomposeChain(inv, method, model, ctx, out var plan, out var refused));
         Assert.False(refused);
         Assert.NotNull(plan);
@@ -230,11 +208,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
         var sb = new StringBuilder();
         Assert.True(MarkedLinqLowerer.TryLowerLinqInvocation(inv, method, model, ctx, sb, "    ", out _));
         var cuda = sb.ToString();
-        Assert.Contains("2147483647LL", cuda, StringComparison.Ordinal);
-        Assert.Contains("c2c_skip_limit_", cuda, StringComparison.Ordinal);
-        Assert.Contains("c2c_take_limit_", cuda, StringComparison.Ordinal);
-        Assert.Contains("continue;", cuda, StringComparison.Ordinal);
-        Assert.Contains("break;", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "2147483647LL", "c2c_skip_limit_", "c2c_take_limit_", "continue;", "break;");
         Assert.Contains(ctx.Errors, static e => string.Equals(e.ExceptionName, "ArgumentOutOfRangeException", StringComparison.Ordinal));
     }
 
@@ -291,8 +265,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
         Assert.Contains("isnan(", LowerSingleCall(source, "MaxVal", out _), StringComparison.Ordinal);
 
         var aggSeedCuda = LowerSingleCall(source, "AggSeed", out var aggSeedCtx);
-        Assert.Contains("int c2c_agg_0 = 1;", aggSeedCuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", aggSeedCuda, StringComparison.Ordinal);
+        AssertContains(aggSeedCuda, "int c2c_agg_0 = 1;", "csharp2cuda_i32_mul(");
         Assert.DoesNotContain(aggSeedCtx.Errors, static e => string.Equals(e.ExceptionName, "InvalidOperationException", StringComparison.Ordinal));
 
         var aggUnseededCuda = LowerSingleCall(source, "AggUnseeded", out var aggUnseededCtx);
@@ -316,16 +289,13 @@ public sealed class CudaMarkedMethodLinqYieldTests
         var arrCuda = LowerSingleCall(source, "MaterializeArr", out var arrCtx);
         Assert.True(arrCtx.UsesMemoryArena);
         Assert.True(arrCtx.UsesListHelper);
-        Assert.Contains("csharp2cuda_list<int>", arrCuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_add(", arrCuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_new<int>(", arrCuda, StringComparison.Ordinal);
+        AssertContains(arrCuda, "csharp2cuda_list<int>", "csharp2cuda_add(", "csharp2cuda_new<int>(");
         Assert.Contains(arrCtx.Errors, static e => string.Equals(e.ExceptionName, "OutOfMemoryException", StringComparison.Ordinal));
 
         var listCuda = LowerSingleCall(source, "MaterializeList", out var listCtx);
         Assert.True(listCtx.UsesMemoryArena);
         Assert.True(listCtx.UsesListHelper);
-        Assert.Contains("csharp2cuda_list<int>", listCuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_add(", listCuda, StringComparison.Ordinal);
+        AssertContains(listCuda, "csharp2cuda_list<int>", "csharp2cuda_add(");
     }
 
     [Fact]
@@ -352,13 +322,10 @@ public sealed class CudaMarkedMethodLinqYieldTests
         Assert.Contains(".count - 1;", filteredRevCuda, StringComparison.Ordinal);
 
         var zipCuda = LowerSingleCall(source, "DotZip", out _);
-        Assert.Contains("c2c_zip_i_", zipCuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", zipCuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add_checked(", zipCuda, StringComparison.Ordinal);
+        AssertContains(zipCuda, "c2c_zip_i_", "csharp2cuda_i32_mul(", "csharp2cuda_i32_add_checked(");
 
         var smCuda = LowerSingleCall(source, "FlatTake", out _);
-        Assert.Contains("goto c2c_linq_end_", smCuda, StringComparison.Ordinal);
-        Assert.Contains("c2c_linq_end_", smCuda, StringComparison.Ordinal);
+        AssertContains(smCuda, "goto c2c_linq_end_", "c2c_linq_end_");
     }
 
     [Theory]
@@ -399,27 +366,19 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqForEachOverDeferredChainEmitsFusedLoopWithConsumerBody()
     {
-        const string source = """
-            using System.Linq;
-            public static class Sample
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Module("""
+            public static int Compute(int[] values)
             {
-                public static int Compute(int[] values)
-                {
-                    int total = 0;
-                    foreach (var x in values.Where(v => v > 0).Select(v => v * 2))
-                        total += x;
-                    return total;
-                }
+                int total = 0;
+                foreach (var x in values.Where(v => v > 0).Select(v => v * 2))
+                    total += x;
+                return total;
             }
-            """;
-
-        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(source, "Compute");
+            """, usings: "using System.Linq;"), "Compute");
         var sb = new StringBuilder();
         Assert.True(MarkedLinqLowerer.TryLowerLinqForEach(feStmt, methodSym, model, ctx, sb, "    "));
         var cuda = sb.ToString();
-        Assert.Contains("for (int ", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add(total,", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "for (int ", "csharp2cuda_i32_mul(", "csharp2cuda_i32_add(total,");
     }
 
     [Fact]
@@ -432,13 +391,14 @@ public sealed class CudaMarkedMethodLinqYieldTests
         Assert.True(MarkedYieldInliner.TryInlineForEach(feStmt, methodSym, model, ctx, sb, "    "));
         Assert.Empty(ctx.Diagnostics);
         var cuda = sb.ToString();
-        Assert.Contains("int c2c_arg_limit_", cuda, StringComparison.Ordinal);
-        Assert.Contains("for (int c2c_it_i_", cuda, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_yield_end_", cuda, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_yield_cont_", cuda, StringComparison.Ordinal);
-        Assert.Contains("c2c_yield_cont_", cuda, StringComparison.Ordinal);
-        Assert.Contains("c2c_yield_end_", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add(total,", cuda, StringComparison.Ordinal);
+        AssertContains(cuda,
+            "int c2c_arg_limit_",
+            "for (int c2c_it_i_",
+            "goto c2c_yield_end_",
+            "goto c2c_yield_cont_",
+            "c2c_yield_cont_",
+            "c2c_yield_end_",
+            "csharp2cuda_i32_add(total,");
     }
 
     [Fact]
@@ -449,32 +409,22 @@ public sealed class CudaMarkedMethodLinqYieldTests
         Assert.True(MarkedYieldInliner.TryInlineForEach(feStmt, methodSym, model, ctx, sb, "    "));
         Assert.Empty(ctx.Diagnostics);
         var cuda = sb.ToString();
-        Assert.Contains("continue;", cuda, StringComparison.Ordinal);
-        Assert.Contains("break;", cuda, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_yield_end_", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "continue;", "break;", "goto c2c_yield_end_", "csharp2cuda_i32_mul(");
     }
 
     [Fact]
     public void LinqOverYieldIteratorFusesWithoutIntermediateAllocation()
     {
-        const string source = """
-            using System.Collections.Generic;
-            using System.Linq;
-            public static class Sample
+        var (ctx, model, methodSym, inv) = PrepareSingleLinqCall(Module("""
+            private static IEnumerable<int> Gen(int n)
             {
-                private static IEnumerable<int> Gen(int n)
-                {
-                    for (int i = 0; i < n; i++)
-                        yield return i;
-                }
-
-                public static int Compute(int n) =>
-                    Gen(n).Where(v => v > 2).Select(v => v * 3).Sum();
+                for (int i = 0; i < n; i++)
+                    yield return i;
             }
-            """;
 
-        var (ctx, model, methodSym, inv) = PrepareSingleLinqCall(source, "Compute");
+            public static int Compute(int n) =>
+                Gen(n).Where(v => v > 2).Select(v => v * 3).Sum();
+            """, usings: "using System.Collections.Generic; using System.Linq;"), "Compute");
         Assert.True(MarkedLinqLowerer.TryDecomposeChain(inv, methodSym, model, ctx, out var plan, out var refused));
         Assert.False(refused);
         Assert.NotNull(plan);
@@ -486,9 +436,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
         Assert.False(res.UsesMemoryArena);
         Assert.True(res.UsesCheckedIntHelpers);
         var cuda = sb.ToString();
-        Assert.Contains("c2c_arg_n_", cuda, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_yield_cont_", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add_checked(", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "c2c_arg_n_", "goto c2c_yield_cont_", "csharp2cuda_i32_add_checked(");
     }
 
     [Fact]
@@ -507,56 +455,40 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void SelectManyInnerYieldBreakUsesDedicatedInnerExitSeparateFromOuterTakeExit()
     {
-        const string source = """
-            using System.Collections.Generic;
-            using System.Linq;
-            public static class Sample
+        var cuda = LowerSingleCall(Module("""
+            private static IEnumerable<int> UpToThree(int x)
             {
-                private static IEnumerable<int> UpToThree(int x)
+                for (int i = 0; i < x; i++)
                 {
-                    for (int i = 0; i < x; i++)
-                    {
-                        if (i >= 3) yield break;
-                        yield return i;
-                    }
+                    if (i >= 3) yield break;
+                    yield return i;
                 }
-
-                public static int Compute(int[] values) =>
-                    values.SelectMany(x => UpToThree(x)).Take(5).Sum();
             }
-            """;
 
-        var cuda = LowerSingleCall(source, "Compute", out _);
-        Assert.Contains("goto c2c_sm_inner_end_", cuda, StringComparison.Ordinal);
-        Assert.Contains("c2c_sm_inner_end_", cuda, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_linq_end_", cuda, StringComparison.Ordinal);
-        Assert.Contains("c2c_linq_end_", cuda, StringComparison.Ordinal);
+            public static int Compute(int[] values) =>
+                values.SelectMany(x => UpToThree(x)).Take(5).Sum();
+            """, usings: "using System.Collections.Generic; using System.Linq;"), "Compute", out _);
+        AssertContains(cuda, "goto c2c_sm_inner_end_", "c2c_sm_inner_end_", "goto c2c_linq_end_", "c2c_linq_end_");
     }
 
     [Fact]
     public void YieldInlinerLowersForLoopConditionGuardsInsideWhileTrueAfterLoopVarDeclaration()
     {
-        const string source = """
-            using System.Collections.Generic;
-            public static class Sample
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Module("""
+            private static IEnumerable<int> DivRange(int n, int d)
             {
-                private static IEnumerable<int> DivRange(int n, int d)
-                {
-                    for (int i = 0; i / d < n; i++)
-                        yield return i;
-                }
-
-                public static int Run(int n, int d)
-                {
-                    int sum = 0;
-                    foreach (var x in DivRange(n, d))
-                        sum += x;
-                    return sum;
-                }
+                for (int i = 0; i / d < n; i++)
+                    yield return i;
             }
-            """;
 
-        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(source, "Run");
+            public static int Run(int n, int d)
+            {
+                int sum = 0;
+                foreach (var x in DivRange(n, d))
+                    sum += x;
+                return sum;
+            }
+            """, usings: "using System.Collections.Generic;"), "Run");
         var sb = new StringBuilder();
         Assert.True(MarkedYieldInliner.TryInlineForEach(feStmt, methodSym, model, ctx, sb, "    "));
         Assert.Empty(ctx.Diagnostics);
@@ -607,33 +539,27 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void YieldInlinerRefusesPatternSwitchLabelWithCS2CUDA061InsteadOfDefault()
     {
-        const string source = """
-            using System.Collections.Generic;
-            public static class Sample
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Module("""
+            private static IEnumerable<int> Classify(int x)
             {
-                private static IEnumerable<int> Classify(int x)
+                switch (x)
                 {
-                    switch (x)
-                    {
-                        case > 0:
-                            yield return 1;
-                            break;
-                        default:
-                            yield return 0;
-                            break;
-                    }
-                }
-
-                public static int Run(int x)
-                {
-                    int s = 0;
-                    foreach (var v in Classify(x)) s += v;
-                    return s;
+                    case > 0:
+                        yield return 1;
+                        break;
+                    default:
+                        yield return 0;
+                        break;
                 }
             }
-            """;
 
-        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(source, "Run");
+            public static int Run(int x)
+            {
+                int s = 0;
+                foreach (var v in Classify(x)) s += v;
+                return s;
+            }
+            """, usings: "using System.Collections.Generic;"), "Run");
         var sb = new StringBuilder();
         Assert.True(MarkedYieldInliner.TryInlineForEach(feStmt, methodSym, model, ctx, sb, "    "));
         Assert.Contains(ctx.Diagnostics, static d => string.Equals(d.Id, CudaDiagnostics.NoTranslation.Id, StringComparison.Ordinal));
