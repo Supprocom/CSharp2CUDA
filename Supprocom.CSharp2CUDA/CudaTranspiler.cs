@@ -18,12 +18,8 @@ public static class CudaTranspiler
     private const int MaxCachedReferences = 1024;
     private const int MaxCachedSyntaxTrees = 512;
     private const int MaxCachedBaseCompilations = 16;
-    private const int MaxCachedReferenceReuseCompilations = 8;
     private const int ParallelParseThreshold = 4;
     private const int ParallelReferenceLoadThreshold = 4;
-    private const int ParallelMetadataPreloadThreshold = 8;
-    private const int BundleMetadataPreloadThreshold = 8;
-    private const int ReferenceReuseMinReferenceCount = 16;
     private const int PrunedReferenceMinCount = 40;
     private const int PrunedReferenceMinReduction = 20;
 
@@ -38,7 +34,6 @@ public static class CudaTranspiler
     private static readonly ConcurrentDictionary<ReferenceFileKey, MetadataReference> ReferenceCache = new();
     private static readonly BoundedCache<SyntaxTreeKey, SyntaxTree> SyntaxTreeCache = new(MaxCachedSyntaxTrees);
     private static readonly BoundedCache<BaseCompilationKey, CSharpCompilation> BaseCompilationCache = new(MaxCachedBaseCompilations);
-    private static readonly CompilationReferenceReuseCache ReferenceReuseCache = new(MaxCachedReferenceReuseCompilations);
 
     private static readonly string? RuntimeDirectory =
         string.IsNullOrWhiteSpace(typeof(object).Assembly.Location)
@@ -291,7 +286,7 @@ public static class CudaTranspiler
         var result = TranspileUncached(
             minimalCompilation,
             options,
-            allowReferenceReuse: false,
+            pruneReferences: false,
             out var hasMissingReferenceError);
         if (hasMissingReferenceError)
         {
@@ -302,7 +297,7 @@ public static class CudaTranspiler
             result = TranspileUncached(
                 fullCompilation,
                 options,
-                allowReferenceReuse: false,
+                pruneReferences: false,
                 out _);
         }
         return result;
@@ -462,7 +457,7 @@ public static class CudaTranspiler
         var cache = options.Cache ?? CudaTranspilationCache.Default;
         var cacheEnabled = cache.MaxMemoryEntries > 0 || cache.DiskCacheDirectory is not null;
         if (!cacheEnabled)
-            return TranspileUncached(compilation, options, allowReferenceReuse: true, out _);
+            return TranspileUncached(compilation, options, pruneReferences: true, out _);
 
         // A tree-options provider can change the compiler's diagnostics without changing the cache key,
         // so with one the compiler reads first and a result with diagnostics is never taken from the cache.
@@ -475,7 +470,7 @@ public static class CudaTranspiler
         }
 
         CudaTranspilationResult Compute() => reading is null
-            ? TranspileUncached(compilation, options, allowReferenceReuse: true, out _)
+            ? TranspileUncached(compilation, options, pruneReferences: true, out _)
             : Translate(reading, options);
 
         if (CudaTranspilationCacheKey.TryCompute(compilation, options, out var cacheKey))
@@ -508,15 +503,15 @@ public static class CudaTranspiler
     private static CudaTranspilationResult TranspileUncached(
         CSharpCompilation compilation,
         CudaTranspilationOptions options,
-        bool allowReferenceReuse,
+        bool pruneReferences,
         out bool hasMissingReferenceError)
     {
-        if (allowReferenceReuse &&
+        if (pruneReferences &&
             !compilation.Options.CheckOverflow &&
             !CudaCompilationAnalysis.HasParseErrors(compilation) &&
             TryCreatePrunedCompilation(compilation, out var pruned))
         {
-            var prunedReading = CudaCompilationAnalysis.Read(PrepareCompilationForReferenceReuse(pruned));
+            var prunedReading = CudaCompilationAnalysis.Read(pruned);
             var prunedResult = Translate(prunedReading, options);
             if (!HasErrorOrUnusedUsingDiagnostic(prunedResult, prunedReading.HasMissingReferenceError))
             {
@@ -524,9 +519,6 @@ public static class CudaTranspiler
                 return prunedResult;
             }
         }
-
-        if (allowReferenceReuse)
-            compilation = PrepareCompilationForReferenceReuse(compilation);
 
         var reading = CudaCompilationAnalysis.Read(compilation);
         hasMissingReferenceError = reading.HasMissingReferenceError;
@@ -1018,44 +1010,6 @@ public static class CudaTranspiler
         }
     }
 
-    private static CSharpCompilation PrepareCompilationForReferenceReuse(CSharpCompilation compilation)
-    {
-        var externalReferences = compilation.ExternalReferences;
-        if (externalReferences.Length < ReferenceReuseMinReferenceCount ||
-            compilation.ScriptCompilationInfo is not null ||
-            !HasOnlyRegularSyntaxTrees(compilation.SyntaxTrees))
-        {
-            return compilation;
-        }
-
-        var options = compilation.Options;
-        var fingerprint = CompilationReferenceReuseCache.ComputeFingerprint(externalReferences, options);
-        if (ReferenceReuseCache.TryGet(externalReferences, options, fingerprint, out var cachedBase))
-            return ApplyCompilationShape(cachedBase, compilation);
-
-        PreloadExecutableMetadata(externalReferences);
-        var baseCompilation = CSharpCompilation.Create(
-            compilation.AssemblyName,
-            syntaxTrees: null,
-            externalReferences,
-            options);
-        _ = baseCompilation.Assembly;
-        var storedBase = ReferenceReuseCache.GetOrAdd(externalReferences, options, fingerprint, baseCompilation);
-        return ApplyCompilationShape(storedBase, compilation);
-    }
-
-    private static CSharpCompilation ApplyCompilationShape(
-        CSharpCompilation baseCompilation,
-        CSharpCompilation compilation)
-    {
-        var reusableBase = string.Equals(baseCompilation.AssemblyName, compilation.AssemblyName, StringComparison.Ordinal)
-            ? baseCompilation
-            : baseCompilation.WithAssemblyName(compilation.AssemblyName);
-        return compilation.SyntaxTrees.IsEmpty
-            ? reusableBase
-            : reusableBase.AddSyntaxTrees(compilation.SyntaxTrees);
-    }
-
     private static bool HasOnlyRegularSyntaxTrees(ImmutableArray<SyntaxTree> syntaxTrees)
     {
         foreach (var tree in syntaxTrees)
@@ -1064,43 +1018,6 @@ public static class CudaTranspiler
                 return false;
         }
         return true;
-    }
-
-    private static void PreloadExecutableMetadata(
-        ImmutableArray<MetadataReference> references,
-        int minReferenceCount = ParallelMetadataPreloadThreshold)
-    {
-        if (references.Length < minReferenceCount || Environment.ProcessorCount <= 1)
-            return;
-
-        _ = Parallel.For(0, references.Length, index =>
-            TryPreloadExecutableMetadata(references[index]));
-    }
-
-    private static void TryPreloadExecutableMetadata(MetadataReference reference)
-    {
-        if (reference is not PortableExecutableReference pe)
-            return;
-
-        try
-        {
-            _ = pe.GetMetadata();
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-        catch (BadImageFormatException)
-        {
-        }
-        catch (NotSupportedException)
-        {
-        }
-        catch (ObjectDisposedException)
-        {
-        }
     }
 
     private static CudaTranspilationResult RunTranspilationPipeline(
@@ -1767,8 +1684,6 @@ public static class CudaTranspiler
             references = builder.MoveToImmutable();
         }
 
-        PreloadExecutableMetadata(references, BundleMetadataPreloadThreshold);
-
         var baseCompilation = CSharpCompilation.Create(
             DefaultAssemblyName,
             syntaxTrees: null,
@@ -1919,116 +1834,6 @@ public static class CudaTranspiler
         }
 
         private readonly record struct CacheItem(TKey Key, TValue Value);
-    }
-
-    private sealed class CompilationReferenceReuseCache(int maxEntries)
-    {
-        private readonly Lock gate = new();
-        private readonly Entry[] entries = new Entry[maxEntries];
-        private int count;
-
-        public static int ComputeFingerprint(
-            ImmutableArray<MetadataReference> references,
-            CSharpCompilationOptions options) =>
-            HashCode.Combine(
-                references.Length,
-                RuntimeHelpers.GetHashCode(references[0]),
-                RuntimeHelpers.GetHashCode(references[references.Length / 2]),
-                RuntimeHelpers.GetHashCode(references[^1]),
-                options.GetHashCode());
-
-        public bool TryGet(
-            ImmutableArray<MetadataReference> references,
-            CSharpCompilationOptions options,
-            int fingerprint,
-            out CSharpCompilation baseCompilation)
-        {
-            lock (gate)
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    var entry = entries[i];
-                    if (entry.Fingerprint == fingerprint && Matches(entry, references, options))
-                    {
-                        Promote(i);
-                        baseCompilation = entry.BaseCompilation;
-                        return true;
-                    }
-                }
-            }
-            baseCompilation = null!;
-            return false;
-        }
-
-        public CSharpCompilation GetOrAdd(
-            ImmutableArray<MetadataReference> references,
-            CSharpCompilationOptions options,
-            int fingerprint,
-            CSharpCompilation baseCompilation)
-        {
-            lock (gate)
-            {
-                for (var i = 0; i < count; i++)
-                {
-                    var entry = entries[i];
-                    if (entry.Fingerprint == fingerprint && Matches(entry, references, options))
-                    {
-                        Promote(i);
-                        return entry.BaseCompilation;
-                    }
-                }
-
-                int shiftEnd;
-                if (count < entries.Length)
-                {
-                    shiftEnd = count;
-                    count++;
-                }
-                else
-                {
-                    shiftEnd = entries.Length - 1;
-                }
-
-                for (var i = shiftEnd; i > 0; i--)
-                    entries[i] = entries[i - 1];
-                entries[0] = new Entry(fingerprint, references, options, baseCompilation);
-                return baseCompilation;
-            }
-        }
-
-        private void Promote(int index)
-        {
-            if (index == 0)
-                return;
-
-            var entry = entries[index];
-            for (var i = index; i > 0; i--)
-                entries[i] = entries[i - 1];
-            entries[0] = entry;
-        }
-
-        private static bool Matches(
-            Entry entry,
-            ImmutableArray<MetadataReference> references,
-            CSharpCompilationOptions options)
-        {
-            if (entry.References.Length != references.Length || !entry.Options.Equals(options))
-                return false;
-
-            for (var i = 0; i < references.Length; i++)
-            {
-                if (!ReferenceEquals(entry.References[i], references[i]))
-                    return false;
-            }
-
-            return true;
-        }
-
-        private readonly record struct Entry(
-            int Fingerprint,
-            ImmutableArray<MetadataReference> References,
-            CSharpCompilationOptions Options,
-            CSharpCompilation BaseCompilation);
     }
 
     private struct TranslationUnitScanState(
