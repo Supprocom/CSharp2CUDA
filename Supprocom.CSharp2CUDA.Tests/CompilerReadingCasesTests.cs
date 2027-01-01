@@ -66,6 +66,16 @@ public sealed class CompilerReadingCasesTests
     }
 
     [Fact]
+    public void TheReadingGivesTheSameModelForATreeEveryTime()
+    {
+        var reading = Compilation.CudaCompilationAnalysis.Read(Create(Kernel, OutputKind.DynamicallyLinkedLibrary));
+        var tree = reading.Compilation.SyntaxTrees[0];
+
+        Assert.Same(reading.GetSemanticModel(tree), reading.GetSemanticModel(tree));
+        Assert.Same(reading.GetSemanticModel(tree), reading.Compilation.GetSemanticModel(tree));
+    }
+
+    [Fact]
     public void AProgramWithoutEntryPointReportsWhatTheCompilerReports()
     {
         var compilation = Create(Kernel, OutputKind.ConsoleApplication);

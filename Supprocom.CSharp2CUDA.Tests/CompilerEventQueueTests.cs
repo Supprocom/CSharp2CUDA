@@ -59,6 +59,18 @@ public sealed class CompilerEventQueueTests
     }
 
     [Fact]
+    public void ACompilerThatHandsBackNoCSharpCompilationIsAnErrorThatNamesTheMember()
+    {
+        var found = CompilerEventQueue.CompilerMembers.Find(typeof(Microsoft.CodeAnalysis.Compilation).Assembly);
+        var handsBackItsArgument = typeof(CompilerEventQueueTests).GetMethod(nameof(HandBack), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var changed = found with { WithEventQueue = handsBackItsArgument };
+
+        var error = Assert.Throws<NotSupportedException>(() => changed.Attach(CudaTestCompiler.CreateCompilation("class C { }"), out _));
+
+        Assert.Contains("'Microsoft.CodeAnalysis.Compilation.WithEventQueue'", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EveryNameLookedUpIsListed()
     {
         var compiler = typeof(Microsoft.CodeAnalysis.Compilation).Assembly;
@@ -77,6 +89,8 @@ public sealed class CompilerEventQueueTests
             }
         }
     }
+
+    private static object HandBack(object queue) => queue;
 
     // <dotnet>/shared/Microsoft.NETCore.App/<version>/ is where the runtime is; the SDKs are in <dotnet>/sdk/<version>/.
     private static string[] FindSdkCompilers()

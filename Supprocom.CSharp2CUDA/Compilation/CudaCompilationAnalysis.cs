@@ -10,33 +10,24 @@ namespace Supprocom.CSharp2CUDA.Compilation;
 /// </summary>
 internal sealed class CudaCompilationAnalysis
 {
-    private readonly CSharpCompilation compilation;
-    private readonly SyntaxTree? singleTree;
-    private readonly SemanticModel? singleModel;
-    private readonly Dictionary<SyntaxTree, SemanticModel>? semanticModels;
     private CudaSymbolCatalog? catalog;
 
-    private CudaCompilationAnalysis(
-        CSharpCompilation compilation,
-        ImmutableArray<Diagnostic> visibleCompilerDiagnostics,
-        bool hasCompilerErrors,
-        int boundBodies)
+    private CudaCompilationAnalysis(CSharpCompilation compilation, ImmutableArray<Diagnostic> visibleCompilerDiagnostics, int boundBodies)
     {
-        this.compilation = compilation;
+        Compilation = compilation;
         VisibleCompilerDiagnostics = visibleCompilerDiagnostics;
-        HasCompilerErrors = hasCompilerErrors;
         BoundBodies = boundBodies;
-        CreateSemanticModels(compilation, out singleTree, out singleModel, out semanticModels);
     }
 
     /// <summary>The compilation as the compiler read it. Its semantic models hold the bound bodies.</summary>
-    public CSharpCompilation Compilation => compilation;
+    public CSharpCompilation Compilation { get; }
 
     public CudaSymbolCatalog Catalog => Volatile.Read(ref catalog) ?? InitializeCatalog();
 
     public ImmutableArray<Diagnostic> VisibleCompilerDiagnostics { get; }
 
-    public bool HasCompilerErrors { get; }
+    public bool HasCompilerErrors =>
+        VisibleCompilerDiagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 
     /// <summary>How many bound bodies the compiler handed over to the semantic models.</summary>
     public int BoundBodies { get; }
@@ -47,93 +38,17 @@ internal sealed class CudaCompilationAnalysis
     /// </summary>
     public static CudaCompilationAnalysis Read(CSharpCompilation compilation)
     {
-        var read = CompilerEventQueue.Attach(compilation, out var events);
-        var visibleDiagnostics = FilterVisibleDiagnostics(read.GetDiagnostics(), out var hasCompilerErrors);
-        var boundBodies = CompilerEventQueue.KeepBoundBodies(events);
-        return new CudaCompilationAnalysis(read, visibleDiagnostics, hasCompilerErrors, boundBodies);
+        var read = CompilerEventQueue.Attach(compilation, out var keepBoundBodies);
+        var visible = read.GetDiagnostics().RemoveAll(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Hidden);
+        return new CudaCompilationAnalysis(read, visible, keepBoundBodies());
     }
 
-    public SemanticModel GetSemanticModel(SyntaxTree tree)
-    {
-        if (ReferenceEquals(tree, singleTree) && singleModel is not null)
-            return singleModel;
-        if (semanticModels is not null && semanticModels.TryGetValue(tree, out var model))
-            return model;
-        return compilation.GetSemanticModel(tree, ignoreAccessibility: false);
-    }
+    /// <summary>The model of the tree that holds its bound bodies: the compilation's model cache gives the same one each time.</summary>
+    public SemanticModel GetSemanticModel(SyntaxTree tree) => Compilation.GetSemanticModel(tree, ignoreAccessibility: false);
 
     private CudaSymbolCatalog InitializeCatalog()
     {
-        var created = new CudaSymbolCatalog(compilation);
+        var created = new CudaSymbolCatalog(Compilation);
         return Interlocked.CompareExchange(ref catalog, created, null) ?? created;
-    }
-
-    private static void CreateSemanticModels(
-        CSharpCompilation targetCompilation,
-        out SyntaxTree? singleTree,
-        out SemanticModel? singleModel,
-        out Dictionary<SyntaxTree, SemanticModel>? semanticModels)
-    {
-        var syntaxTrees = targetCompilation.SyntaxTrees;
-        if (syntaxTrees.Length == 0)
-        {
-            singleTree = null;
-            singleModel = null;
-            semanticModels = null;
-            return;
-        }
-
-        if (syntaxTrees.Length == 1)
-        {
-            singleTree = syntaxTrees[0];
-            singleModel = targetCompilation.GetSemanticModel(singleTree, ignoreAccessibility: false);
-            semanticModels = null;
-            return;
-        }
-
-        singleTree = null;
-        singleModel = null;
-        var collectedModels = new Dictionary<SyntaxTree, SemanticModel>(syntaxTrees.Length);
-        foreach (var tree in syntaxTrees)
-            collectedModels[tree] = targetCompilation.GetSemanticModel(tree, ignoreAccessibility: false);
-        semanticModels = collectedModels;
-    }
-
-    private static ImmutableArray<Diagnostic> FilterVisibleDiagnostics(
-        ImmutableArray<Diagnostic> source,
-        out bool hasCompilerErrors)
-    {
-        hasCompilerErrors = false;
-        if (source.IsEmpty)
-            return source;
-
-        ImmutableArray<Diagnostic>.Builder? builder = null;
-        var index = 0;
-        foreach (var diagnostic in source)
-        {
-            if (diagnostic.Severity == DiagnosticSeverity.Hidden)
-            {
-                if (builder is null)
-                {
-                    builder = ImmutableArray.CreateBuilder<Diagnostic>(source.Length - 1);
-                    var copied = 0;
-                    foreach (var prior in source)
-                    {
-                        if (copied++ >= index)
-                            break;
-                        builder.Add(prior);
-                    }
-                }
-                index++;
-                continue;
-            }
-
-            builder?.Add(diagnostic);
-            if (diagnostic.Severity == DiagnosticSeverity.Error)
-                hasCompilerErrors = true;
-            index++;
-        }
-
-        return builder is null ? source : builder.ToImmutable();
     }
 }

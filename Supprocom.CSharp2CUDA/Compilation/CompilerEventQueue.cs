@@ -20,35 +20,12 @@ internal static class CompilerEventQueue
         static () => CompilerMembers.Find(typeof(Microsoft.CodeAnalysis.Compilation).Assembly),
         LazyThreadSafetyMode.ExecutionAndPublication);
 
-    /// <summary>Returns the compilation with a new event queue and model cache, and the queue.</summary>
-    public static CSharpCompilation Attach(CSharpCompilation compilation, out object events)
-    {
-        var members = Members.Value;
-        events = members.NewQueue.Invoke(null);
-        var withModelCache = members.WithSemanticModelProvider.Invoke(compilation, [members.NewModelProvider.Invoke(null)]);
-        return (CSharpCompilation)members.WithEventQueue.Invoke(withModelCache, [events])!;
-    }
-
     /// <summary>
-    /// Empties the queue. Reading an event's model is what stores its bound body in the compilation's semantic model.
-    /// Returns how many bodies were stored.
+    /// Returns the compilation with a new event queue and model cache, and the function that empties that queue after
+    /// the compiler has read.
     /// </summary>
-    public static int KeepBoundBodies(object events)
-    {
-        var members = Members.Value;
-        var kept = 0;
-        var next = new object?[1];
-        while ((bool)members.TryDequeue.Invoke(events, next)!)
-        {
-            if (members.SymbolDeclaredEvent.IsInstanceOfType(next[0]) &&
-                members.ModelWithBoundBody.GetValue(next[0]) is not null)
-            {
-                kept++;
-            }
-        }
-
-        return kept;
-    }
+    public static CSharpCompilation Attach(CSharpCompilation compilation, out Func<int> keepBoundBodies) =>
+        Members.Value.Attach(compilation, out keepBoundBodies);
 
     /// <summary>The compiler's members behind <see cref="CompilerEventQueue"/>, found by name in one compiler assembly.</summary>
     internal sealed record CompilerMembers(
@@ -67,18 +44,22 @@ internal static class CompilerEventQueue
         private const string ModelProvider = Diagnostics + "CachingSemanticModelProvider";
         private const string SymbolDeclared = Diagnostics + "SymbolDeclaredCompilationEvent";
         private const string Compilation = "Microsoft.CodeAnalysis.Compilation";
+        private const string TryDequeueName = "TryDequeue";
+        private const string ModelWithBoundBodyName = "SemanticModelWithCachedBoundNodes";
+        private const string WithSemanticModelProviderName = "WithSemanticModelProvider";
+        private const string WithEventQueueName = "WithEventQueue";
 
         /// <summary>Every name looked up, as the error and the tests report them.</summary>
         public static readonly IReadOnlyList<string> Names =
         [
             Queue,
-            Queue + ".TryDequeue",
+            $"{Queue}.{TryDequeueName}",
             Event,
             ModelProvider,
             SymbolDeclared,
-            SymbolDeclared + ".SemanticModelWithCachedBoundNodes",
-            Compilation + ".WithSemanticModelProvider",
-            Compilation + ".WithEventQueue",
+            $"{SymbolDeclared}.{ModelWithBoundBodyName}",
+            $"{Compilation}.{WithSemanticModelProviderName}",
+            $"{Compilation}.{WithEventQueueName}",
         ];
 
         /// <param name="compiler">The assembly Microsoft.CodeAnalysis of the compiler to look in.</param>
@@ -91,40 +72,55 @@ internal static class CompilerEventQueue
             var queue = FindType(compiler, Queue).MakeGenericType(compilationEvent);
             var modelProvider = FindType(compiler, ModelProvider);
             var symbolDeclared = FindType(compiler, SymbolDeclared);
-            var modelWithBoundBody = symbolDeclared.GetProperty("SemanticModelWithCachedBoundNodes", AnyInstance);
+            var modelWithBoundBody = symbolDeclared.GetProperty(ModelWithBoundBodyName, AnyInstance);
 
             return new CompilerMembers(
                 queue.GetConstructor(AnyInstance, Type.EmptyTypes) ?? throw Missing(compiler, Queue),
                 modelProvider.GetConstructor(AnyInstance, Type.EmptyTypes) ?? throw Missing(compiler, ModelProvider),
-                FindMethod(compiler, compilation, "WithSemanticModelProvider", modelProvider, compilation),
-                FindMethod(compiler, compilation, "WithEventQueue", queue, compilation),
-                FindMethod(compiler, queue, "TryDequeue", compilationEvent, typeof(bool)),
+                FindMethod(compiler, compilation, Compilation, WithSemanticModelProviderName, modelProvider, compilation),
+                FindMethod(compiler, compilation, Compilation, WithEventQueueName, queue, compilation),
+                FindMethod(compiler, queue, Queue, TryDequeueName, compilationEvent.MakeByRefType(), typeof(bool)),
                 symbolDeclared,
                 modelWithBoundBody is not null && semanticModel.IsAssignableFrom(modelWithBoundBody.PropertyType)
                     ? modelWithBoundBody
-                    : throw Missing(compiler, SymbolDeclared + ".SemanticModelWithCachedBoundNodes"));
+                    : throw Missing(compiler, $"{SymbolDeclared}.{ModelWithBoundBodyName}"));
+        }
+
+        /// <summary>
+        /// Returns the compilation with a new event queue and model cache, and the function that empties that queue.
+        /// Reading an event's model is what stores its bound body in the compilation's semantic model; the function
+        /// returns how many bodies were stored.
+        /// </summary>
+        public CSharpCompilation Attach(CSharpCompilation compilation, out Func<int> keepBoundBodies)
+        {
+            var events = NewQueue.Invoke(null);
+            keepBoundBodies = () => KeepBoundBodies(events);
+            var withModelCache = WithSemanticModelProvider.Invoke(compilation, [NewModelProvider.Invoke(null)]);
+            return WithEventQueue.Invoke(withModelCache, [events]) as CSharpCompilation
+                ?? throw Missing(WithEventQueue.Module.Assembly, $"{Compilation}.{WithEventQueueName}");
+        }
+
+        private int KeepBoundBodies(object events)
+        {
+            var kept = 0;
+            object?[] next = [null];
+            while (TryDequeue.Invoke(events, next) is true)
+            {
+                if (SymbolDeclaredEvent.IsInstanceOfType(next[0]) && ModelWithBoundBody.GetValue(next[0]) is not null)
+                    kept++;
+            }
+
+            return kept;
         }
 
         private static Type FindType(Assembly compiler, string name) =>
             compiler.GetType(name, throwOnError: false) ?? throw Missing(compiler, name);
 
-        // The method of that name with one parameter that takes the argument, by value or as an out parameter.
-        private static MethodInfo FindMethod(Assembly compiler, Type type, string name, Type argument, Type returns)
-        {
-            foreach (var method in type.GetMethods(AnyInstance))
-            {
-                if (string.Equals(method.Name, name, StringComparison.Ordinal) &&
-                    returns.IsAssignableFrom(method.ReturnType) &&
-                    method.GetParameters() is [var parameter] &&
-                    (parameter.ParameterType.IsByRef ? parameter.ParameterType.GetElementType()! : parameter.ParameterType)
-                        .IsAssignableFrom(argument))
-                {
-                    return method;
-                }
-            }
-
-            throw Missing(compiler, $"{type.FullName!.Split('[')[0]}.{name}");
-        }
+        // The method of that name which takes the one argument and returns the type.
+        private static MethodInfo FindMethod(Assembly compiler, Type type, string typeName, string name, Type argument, Type returns) =>
+            type.GetMethod(name, AnyInstance, [argument]) is { } method && returns.IsAssignableFrom(method.ReturnType)
+                ? method
+                : throw Missing(compiler, $"{typeName}.{name}");
 
         private static NotSupportedException Missing(Assembly compiler, string name)
         {
