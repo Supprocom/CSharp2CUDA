@@ -8,10 +8,11 @@ public sealed class CudaReadOnlyWriteTests
 {
     private const string Pairs = nameof(CudaReadOnlyWriteTests);
 
-    private const string Types =
-        "internal unsafe struct Holder { public int* P; public int X; public void Put() => P[0] = 1; public void Set() => X = 1; " +
-        "public int Get() => X; public readonly int Peek() => X; } " +
-        "internal unsafe struct Box { public int* P; public Box(int* p) { P = p; } }";
+    public static TheoryData<string> Cases => CudaTranslationPairs.Cases(Pairs);
+
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void TranslatesAUseThatOnlyReads(string name) => CudaTranslationPairs.AssertPair(Pairs, name);
 
     public static TheoryData<string> RefusedCases() => new()
     {
@@ -72,68 +73,17 @@ public sealed class CudaReadOnlyWriteTests
         "result[0] = Read((Holder*)(byte*)input); static int Read([CudaReadOnly] Holder* p) => p->Get();",
     };
 
-    public static TheoryData<string, string> AcceptedCases() => new()
-    {
-        { "read_only_parameter_to_a_read_only_parameter", "result[0] = Read(input); static int Read([CudaReadOnly] int* p) => p[0];" },
-        { "read_through_a_cast", "byte* q = (byte*)input; result[0] = q[0];" },
-        { "cast_passed_on_and_only_read", "result[0] = Read((byte*)input); static int Read(byte* p) => p[0];" },
-        { "value_copied_and_changed", "int v = input[0]; v++; result[0] = v;" },
-        { "pointer_bound_again_before_the_write", "int* p = (int*)(byte*)input; p = result; p[0] = 1;" },
-        { "write_beside_a_read_only_view_of_the_same_memory", "Run(result, result); static void Run([CudaReadOnly] int* q, int* w) { w[1] = q[0]; w[0] = 2; }" },
-        { "write_beside_a_read_only_span_of_the_same_memory", "ReadOnlySpan<int> t = new ReadOnlySpan<int>(result, 4); result[0] = t[1]; result[1] = 3;" },
-        { "read_only_span_copied_to_a_writable_one", "new ReadOnlySpan<int>(result, 4).CopyTo(new Span<int>(result + 4, 4));" },
-        { "struct_copied_from_read_only_memory_and_changed", "Holder h = *(Holder*)(byte*)input; h.Set(); result[0] = h.X;" },
-        { "readonly_method_through_a_read_only_pointer", "result[0] = Read((Holder*)result); static int Read([CudaReadOnly] Holder* p) => (*p).Peek();" },
-        { "readonly_method_of_a_read_only_element", "result[0] = Read((Holder*)result); static int Read([CudaReadOnly] Holder* p) => p[1].Peek();" },
-    };
-
     [Theory]
     [MemberData(nameof(RefusedCases))]
-    public void TranspileRefusesAWriteToReadOnlyMemory(string body)
-    {
-        var result = CudaTestCompiler.Transpile(Source(body));
-
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
-    }
+    public void TranspileRefusesAWriteToReadOnlyMemory(string body) =>
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(Source(body)), "CS2CUDA031");
 
     [Theory]
     [MemberData(nameof(UnsupportedCases))]
-    public void TranspileRefusesAUseOfReadOnlyMemoryThatHasNoTranslation(string body)
-    {
-        var result = CudaTestCompiler.Transpile(Source(body));
+    public void TranspileRefusesAUseOfReadOnlyMemoryThatHasNoTranslation(string body) =>
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(Source(body)), "CS2CUDA005");
 
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
-    }
-
-    [Theory]
-    [MemberData(nameof(AcceptedCases))]
-    public void TranslatesAUseThatOnlyReads(string name, string body)
-    {
-        CudaTranslationPairs.AssertPair(Pairs, name, body, CudaTestCompiler.Transpile(Source(body)));
-    }
-
-    [Fact]
-    public void EveryTranslationPairIsUsed()
-    {
-        CudaTranslationPairs.AssertFrame(Pairs, Source("{{body}}"));
-        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, AcceptedCases().Select(static row => (string)row[0]));
-    }
-
-    private static string Source(string body) => $$"""
-        using System;
-        using Supprocom.CSharp2CUDA;
-
-        {{Types}}
-
-        [TranspileToCUDA]
-        public static unsafe class MeaningModule
-        {
-            [CudaGlobal(Name = "k")]
-            private static void K([CudaReadOnly] int* input, int* result)
-            {
-                int a = result[2];
-                {{body}}
-            }
-        }
-        """;
+    // The frame of the translated cases around another body.
+    private static string Source(string body) =>
+        CudaTranslationPairs.Read(Pairs)["frame"]["C#"].Replace("{{C#}}", body, StringComparison.Ordinal);
 }

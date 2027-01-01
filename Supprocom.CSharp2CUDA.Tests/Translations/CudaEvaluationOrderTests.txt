@@ -39,7 +39,7 @@ internal static unsafe class OrderModule
 
     public static int Case(int a, int b)
     {
-{{body}}
+{{C#}}
     }
 
     [CudaGlobal(Name = "k")]
