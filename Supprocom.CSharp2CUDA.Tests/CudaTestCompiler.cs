@@ -138,20 +138,29 @@ namespace Supprocom.CSharp2CUDA.Tests
             Translated(Transpile(source, options));
 
         // For a test that needs one marked class and doesn't care about its name.
-        public static string Module(string members, string types = "", string usings = "") => $$"""
+        public static string Module(string members, string types = "", string usings = "") =>
+            Class("[TranspileToCUDA]\ninternal static unsafe class Module", members, types, usings);
+
+        public static string TranslateModule(string members, string types = "", string usings = "") =>
+            Translate(Module(members, types, usings));
+
+        // The same for marked methods: their class has no mark of its own.
+        public static string Methods(string members, string types = "", string usings = "") =>
+            Class("public static class Module", members, types, usings);
+
+        public static string TranslateMethods(string members, string types = "", string usings = "") =>
+            Translate(Methods(members, types, usings));
+
+        private static string Class(string declaration, string members, string types, string usings) => $$"""
             using System;
             using Supprocom.CSharp2CUDA;
             {{usings}}
             {{types}}
-            [TranspileToCUDA]
-            internal static unsafe class Module
+            {{declaration}}
             {
                 {{members}}
             }
             """;
-
-        public static string TranslateModule(string members, string types = "", string usings = "") =>
-            Translate(Module(members, types, usings));
 
         public static void AssertContains(string source, params ReadOnlySpan<string> expected)
         {

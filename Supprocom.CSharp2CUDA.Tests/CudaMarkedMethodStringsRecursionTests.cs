@@ -119,7 +119,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void StringCallClassificationAcceptsOrdinalOperations()
     {
-        var (context, method) = BuildSingleMethodContext(Module("""
+        var (context, method) = BuildSingleMethodContext(Methods("""
             public static int Check(string a, string b, string c)
             {
                 var eq = string.Equals(a, b, StringComparison.Ordinal);
@@ -161,7 +161,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void StringGetHashCodeAndCultureSensitiveComparisonsAreRefusedWithCs2Cuda061()
     {
-        var (context, method) = BuildSingleMethodContext(Module("""
+        var (context, method) = BuildSingleMethodContext(Methods("""
             public static int Bad(string a, string b)
             {
                 var h1 = a.GetHashCode();
@@ -184,7 +184,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void CallGraphSccAnalysisClassifiesNonRecursiveTailGeneralAndMutualRecursion()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int Leaf(int x) => x + 1;
             public static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
             public static int Fib(int n) => n < 2 ? n : Fib(n - 1) + Fib(n - 2);
@@ -215,7 +215,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void DirectTailRecursionLowersExpressionBodyToPlainWhileTrueLoop()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
             """));
         var analysis = Analyze(context);
@@ -240,7 +240,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void DirectTailRecursionLowersBlockBodyToPlainWhileTrueLoop()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int FactTail(int n, int acc)
             {
                 if (n <= 1)
@@ -266,7 +266,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void GeneralRecursionLowersFibonacciToExplicitCallFrameStateMachine()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int Fib(int n) => n < 2 ? n : Fib(n - 1) + Fib(n - 2);
             """));
         var analysis = Analyze(context);
@@ -296,7 +296,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void GeneralRecursionLiftsBlockLocalsIntoCallFrameStruct()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int Fact(int n)
             {
                 if (n <= 1)
@@ -320,7 +320,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void MutualRecursionLowersToSharedCallFrameAndDispatcher()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static bool IsEven(int n) => n == 0 ? true : IsOdd(n - 1);
             public static bool IsOdd(int n) => n == 0 ? false : IsEven(n - 1);
             """));
@@ -349,7 +349,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void NonTailSelfCallsInsideNestedArgOrTryAreClassifiedAsGeneralRecursion()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int Nested(int n) => n <= 0 ? 0 : Nested(Nested(n - 1));
             public static int PlusOne(int n) => n <= 0 ? 0 : 1 + PlusOne(n - 1);
             public static int InTry(int n)
@@ -374,7 +374,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void TailRecursionInsideNestedLoopUsesGotoTailStartLabel()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int Search(int n)
             {
                 for (int i = 0; i < n; i++)
@@ -396,7 +396,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void VoidTailRecursionEmitsTrailingReturnAndNestedLambdaIsNotTailRecursive()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static void CountDown(int n)
             {
                 if (n > 0)
@@ -420,7 +420,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void ForLoopWithRecursiveCallUsesDedicatedIncrementorCaseAndLoopJumps()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int SumTree(int n)
             {
                 if (n <= 0)
@@ -452,7 +452,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void NestedIfInsideBaseCaseRewritesFrameAccessesAndReturns()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static int Calc(int n)
             {
                 if (n <= 1)
@@ -475,7 +475,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void MutualRecursionHandlesVoidPlusIntAndHeterogeneousReturnTypes()
     {
-        var ctx1 = BuildContextFromSource(Module("""
+        var ctx1 = BuildContextFromSource(Methods("""
             public static void StepA(int n)
             {
                 if (n > 0)
@@ -507,7 +507,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void MutualRecursionWithIntAndDoubleEmitsTypedReturnCarrierStruct()
     {
-        var ctx = BuildContextFromSource(Module("""
+        var ctx = BuildContextFromSource(Methods("""
             public static int IntStep(int n) => n <= 0 ? 1 : (int)DoubleStep(n - 1);
             public static double DoubleStep(int n) => n <= 0 ? 2.5 : IntStep(n - 1) + 0.5;
             """));
@@ -526,7 +526,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void ShortCircuitLogicalAndAndBlockContinuationLowerSoundly()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static bool AllPos(int n) => n > 0 && AllPos(n - 1);
 
             public static int BlockFlow(int n)
@@ -551,7 +551,7 @@ public sealed class CudaMarkedMethodStringsRecursionTests
     [Fact]
     public void CheckedDivisionHelpersAndInt64UnaryNegationAreEmitted()
     {
-        var context = BuildContextFromSource(Module("""
+        var context = BuildContextFromSource(Methods("""
             public static long NegSum(long n) => n <= 0 ? 0L : -NegSum(n - 1L);
             """));
         var analysis = Analyze(context);

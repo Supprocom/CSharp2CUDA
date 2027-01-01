@@ -17,7 +17,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void SumGenericMethodMonomorphizesForIntDoubleAndFloat()
     {
-        var (output, _) = EmitValidGenericMath(Module("""
+        var (output, _) = EmitValidGenericMath(Methods("""
             private static T Sum<T>(ReadOnlySpan<T> v) where T : INumber<T>
             {
                 T s = T.Zero;
@@ -55,7 +55,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void DotProductGenericMethodMonomorphizesForFloatAndDouble()
     {
-        var (output, _) = EmitValidGenericMath(Module("""
+        var (output, _) = EmitValidGenericMath(Methods("""
             private static T Dot<T>(ReadOnlySpan<T> a, ReadOnlySpan<T> b) where T : INumber<T>
             {
                 T acc = T.Zero;
@@ -125,7 +125,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void StaticAbstractAbsChecksMinValueOverflowForSignedIntegersAndUsesFabsForFloats()
     {
-        var (output, context) = EmitValidGenericMath(Module("""
+        var (output, context) = EmitValidGenericMath(Methods("""
             private static T Magnitude<T>(T x) where T : INumber<T> => T.Abs(x);
 
             [TranspileToCUDA]
@@ -153,7 +153,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void StaticAbstractCreateCheckedTruncatingSaturatingResolveExactConversions()
     {
-        var (output, _) = EmitValidGenericMath(Module("""
+        var (output, _) = EmitValidGenericMath(Methods("""
             private static T CheckedConv<T, U>(U v) where T : INumberBase<T> where U : INumberBase<U> => T.CreateChecked(v);
             private static T TruncConv<T, U>(U v) where T : INumberBase<T> where U : INumberBase<U> => T.CreateTruncating(v);
             private static T SatConv<T, U>(U v) where T : INumberBase<T> where U : INumberBase<U> => T.CreateSaturating(v);
@@ -186,7 +186,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void StaticAbstractSqrtFmaMinMaxClampSignAndPredicatesEmitExactCuda()
     {
-        var (output, context) = EmitValidGenericMath(Module("""
+        var (output, context) = EmitValidGenericMath(Methods("""
             private static T ExactFloatOps<T>(T a, T b, T c) where T : IFloatingPointIeee754<T>
             {
                 if (T.IsNaN(a) || T.IsInfinity(b) || !T.IsFinite(c))
@@ -229,7 +229,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void StaticAbstractBitOperationsEmitExactBitWidthIntrinsics()
     {
-        var (output, _) = EmitValidGenericMath(Module("""
+        var (output, _) = EmitValidGenericMath(Methods("""
             private static T CountBits<T>(T x) where T : IBinaryInteger<T>
             {
                 return T.PopCount(x) + T.LeadingZeroCount(x) + T.TrailingZeroCount(x);
@@ -264,7 +264,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void NonExactGenericMathTranscendentalsAreRefusedWithCS2CUDA061()
     {
-        var (_, context) = AnalyzeAndEmitGenericMath(Module("""
+        var (_, context) = AnalyzeAndEmitGenericMath(Methods("""
             private static T BadExp<T>(T x) where T : IExponentialFunctions<T> => T.Exp(x);
             private static T BadSin<T>(T x) where T : ITrigonometricFunctions<T> => T.Sin(x);
             private static T BadLog<T>(T x) where T : ILogarithmicFunctions<T> => T.Log(x);
@@ -420,7 +420,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void NestedGenericCallPropagatesErrorParameterFromCalleeToCaller()
     {
-        var (output, _) = EmitValidGenericMath(Module("""
+        var (output, _) = EmitValidGenericMath(Methods("""
             private static T Outer<T>(T x) where T : INumber<T> => Inner(x);
             private static T Inner<T>(T x) where T : INumber<T> => T.Abs(x);
 
@@ -439,7 +439,7 @@ public sealed class CudaMarkedMethodGenericMathTests
     [Fact]
     public void CreateTruncatingFloatToSmallIntegersSaturatesLikeDotNet()
     {
-        var (output, _) = EmitValidGenericMath(Module("""
+        var (output, _) = EmitValidGenericMath(Methods("""
             private static T Trunc<T>(double v) where T : INumberBase<T> => T.CreateTruncating(v);
 
             [TranspileToCUDA]

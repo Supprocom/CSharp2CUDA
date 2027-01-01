@@ -119,7 +119,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqWhereSelectSumIntDecomposesAndFusesWithCheckedOverflow()
     {
-        var (ctx, model, method, inv) = PrepareSingleLinqCall(Module("""
+        var (ctx, model, method, inv) = PrepareSingleLinqCall(Methods("""
             public static int Compute(int[] values) =>
                 values.Where(v => v > 3).Select(v => v * 2).Sum();
             """, usings: "using System.Linq;"), "Compute");
@@ -146,7 +146,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqSumLongUsesCheckedInt64HelperAndCheckedArithHelpersDefineBoth()
     {
-        var (ctx, model, method, inv) = PrepareSingleLinqCall(Module("""
+        var (ctx, model, method, inv) = PrepareSingleLinqCall(Methods("""
             public static long Compute(long[] values) => values.Sum();
             """, usings: "using System.Linq;"), "Compute");
         var sb = new StringBuilder();
@@ -195,7 +195,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqEnumerableRangeWithSkipTakeAndFilterFusesIntoSingleLoop()
     {
-        var (ctx, model, method, inv) = PrepareSingleLinqCall(Module("""
+        var (ctx, model, method, inv) = PrepareSingleLinqCall(Methods("""
             public static int Compute(int start, int count) =>
                 Enumerable.Range(start, count).Where(x => x > 0).Skip(2).Take(5).Sum();
             """, usings: "using System.Linq;"), "Compute");
@@ -366,7 +366,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqForEachOverDeferredChainEmitsFusedLoopWithConsumerBody()
     {
-        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Module("""
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Methods("""
             public static int Compute(int[] values)
             {
                 int total = 0;
@@ -415,7 +415,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void LinqOverYieldIteratorFusesWithoutIntermediateAllocation()
     {
-        var (ctx, model, methodSym, inv) = PrepareSingleLinqCall(Module("""
+        var (ctx, model, methodSym, inv) = PrepareSingleLinqCall(Methods("""
             private static IEnumerable<int> Gen(int n)
             {
                 for (int i = 0; i < n; i++)
@@ -455,7 +455,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void SelectManyInnerYieldBreakUsesDedicatedInnerExitSeparateFromOuterTakeExit()
     {
-        var cuda = LowerSingleCall(Module("""
+        var cuda = LowerSingleCall(Methods("""
             private static IEnumerable<int> UpToThree(int x)
             {
                 for (int i = 0; i < x; i++)
@@ -474,7 +474,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void YieldInlinerLowersForLoopConditionGuardsInsideWhileTrueAfterLoopVarDeclaration()
     {
-        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Module("""
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Methods("""
             private static IEnumerable<int> DivRange(int n, int d)
             {
                 for (int i = 0; i / d < n; i++)
@@ -539,7 +539,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void YieldInlinerRefusesPatternSwitchLabelWithCS2CUDA061InsteadOfDefault()
     {
-        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Module("""
+        var (ctx, model, methodSym, feStmt) = PrepareSingleForEach(Methods("""
             private static IEnumerable<int> Classify(int x)
             {
                 switch (x)

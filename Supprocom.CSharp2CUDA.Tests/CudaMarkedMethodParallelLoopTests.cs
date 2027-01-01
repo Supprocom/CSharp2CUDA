@@ -8,7 +8,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void VectorScaleEmitsThreadStridedParallelLoop()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static double[] Scale(double[] values, double factor)
             {
@@ -58,7 +58,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void MatMulCollapsesOuterIJAndKeepsInnerKSumSequential()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Multiply(double[,] a, double[,] b, double[,] r, int n)
             {
@@ -82,7 +82,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void StencilSwapEmitsCooperativeWaitAndHeader()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Run(double[] now, double[] next, int n, int steps)
             {
@@ -105,7 +105,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void ThrowWithInterpolationAndTryCatchFinallyEmitCleanly()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Check(int[] values, int column)
             {
@@ -141,7 +141,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void DataDependentExceptionLoopEmitsTwoRoundDeterministicAgreement()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void DivideAll(int[] num, int[] den, int[] output, int n)
             {
@@ -165,7 +165,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void LimitComputableExceptionLoopComputesBoundBeforeParallelLoop()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Copy(int[] src, int[] dst, int n)
             {
@@ -179,7 +179,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void MemoryArenaAndListGrowthEmitConditionalHelpers()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Collect(int width, int value, List<int> callerItems)
             {
@@ -211,7 +211,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void ScatterWithAnyRunsParallelAndCarriedDepRefuses054()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Scatter(double[] target, int[] index, double[] values, int n)
             {
@@ -256,7 +256,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void TryReturnRunsFinallyBeforeReturning()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Compute(int[] values)
             {
@@ -282,7 +282,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void CatchMismatchAndWhenFalseDoNotSwallowOtherExceptions()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Run(int flag)
             {
@@ -308,7 +308,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void OffsetIndexInLimitLoopFallsBackToTwoRound()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Shift(int[] src, int[] dst, int n)
             {
@@ -325,7 +325,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void CollapsedLoopHonorsNonUnitStep()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Fill(double[,] pixels, int width, int height)
             {
@@ -361,7 +361,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void DryRunIncDecAndAssignmentValueEmitValidCpp()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Run(byte[] bytes, int[] ints, int[] den, int n)
             {
@@ -379,7 +379,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void InterlockedInTwoRoundLoopFallsBackToThreadZero()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Run(int[] values, int[] counts, int n)
             {
@@ -398,7 +398,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void LimitLoopGuardsZeroIterationsAndCatchesInTry()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Copy(int[] src, int[] dst, int n)
             {
@@ -421,7 +421,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void ConditionalAccessInLimitLoopFallsBackToTwoRound()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void CopyMasked(int[] mask, int[] src, int[] dst, int n)
             {
@@ -441,7 +441,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void FindWithReturnInLoopForcesSingleThread()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Find(int[] a, int[] b, int n)
             {
@@ -466,7 +466,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void NestedThreadZeroFallbackWithoutReturnEmitsSingleGuardAndWait()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void AccumulateAndAdd(int[] a, int[] b, int n)
             {
@@ -492,7 +492,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void ContinueInsideParallelLoopFallsBackToThreadZero()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void DivideMasked(int[] skip, int[] src, int[] den, int[] dst, int n)
             {
@@ -513,7 +513,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void EarlyReturnInLimitLoopForcesSingleThreadWithoutFalseThrow()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void CopyUntil(int[] src, int[] dst, int n, bool stop)
             {
@@ -532,7 +532,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void ConditionalArenaAllocInCooperativeKernelSkipsBlockOnOom()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Run(int[] src, int[] dst, int n, bool flag)
             {
@@ -554,7 +554,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void ForceSingleThreadPropagatesToCooperativeHelper()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Run(int[] a, int[] b, int n)
             {
@@ -581,7 +581,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void ThrowingHelperInTwoRoundLoopFallsBackToThreadZero()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void Run(int[] num, int[] den, int[] dst, int n)
             {
@@ -599,7 +599,7 @@ public sealed class CudaMarkedMethodParallelLoopTests
     [Fact]
     public void CatchMatchesDerivedExceptionThrownInLaterHelper()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int Run(int x)
             {

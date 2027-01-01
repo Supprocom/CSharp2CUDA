@@ -132,7 +132,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void UncheckedIntAndLongSumsAndCountEmitPiecePartialsAndBroadcast()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int SumInt(int[] values)
             {
@@ -174,7 +174,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void CheckedIntAndLongSumsEmitWideSummariesAndOverflowStep()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int SumIntExpr(int[] values)
             {
@@ -209,7 +209,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void CheckedSumInsideForceSingleThreadMethodStillChecksOverflow()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static int SumWithEarlyExit(int[] values)
             {
@@ -254,7 +254,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void MinMaxBranchAndMathHelpersPreserveIeeeRules()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static double BranchMax(double[] values, double start)
             {
@@ -353,7 +353,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void PrefixSumsCoverDoubleUncheckedAndCheckedIntegers()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void DoublePrefix(double[] input, double[] output)
             {
@@ -442,7 +442,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void LoopFissionAndConditionalWriteRewritesEmitExpectedCuda()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static double FissionAndClamp(double[] dst, double[] src, double cap)
             {
@@ -468,7 +468,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void PrefixSumWithShiftedSelfReadDoesNotUseParallelPrefixPattern()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void ShiftPrefix(double[] a)
             {
@@ -519,7 +519,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void CooperativeHelperCalledUnderDivergenceIsForcedSingleThread()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             private static double Helper(double[] a)
             {
                 double sum = 0.0;
@@ -609,7 +609,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void PrefixSumWithReassignedLocalArrayAliasDoesNotUseParallelPrefixPattern()
     {
-        var cuda = TranslateModule("""
+        var cuda = TranslateMethods("""
             [TranspileToCUDA]
             public static void ShiftAliasPrefix(int[] a)
             {

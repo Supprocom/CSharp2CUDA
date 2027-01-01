@@ -70,7 +70,7 @@ public sealed class CudaMarkedMethodBlockerTests
     [InlineData("public static int Run(in int x) => x;", "CS2CUDA002")]
     [InlineData("public static int Run(params int[] x) => x[0];", "CS2CUDA002")]
     public void UnsupportedMarkedMethodIsRefused(string method, string id) =>
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(CudaTestCompiler.Module(
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(CudaTestCompiler.Methods(
             "[TranspileToCUDA]\n    " + method,
             usings: "using System.Threading.Tasks;")), id);
 
