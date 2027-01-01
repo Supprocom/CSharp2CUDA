@@ -118,22 +118,6 @@ internal static partial class CudaFunctionsMetadata
         return null;
     }
 
-    internal static ImmutableArray<AttributeData> GetFunctionsAttributes(ISymbol? symbol, string attributeTypeName)
-    {
-        if (symbol is null)
-            return [];
-        var attributes = symbol.GetAttributes();
-        if (attributes.IsEmpty)
-            return [];
-        ImmutableArray<AttributeData>.Builder? builder = null;
-        foreach (var attribute in attributes)
-        {
-            if (MatchesFunctionsType(attribute.AttributeClass, attributeTypeName))
-                (builder ??= ImmutableArray.CreateBuilder<AttributeData>()).Add(attribute);
-        }
-        return builder?.ToImmutable() ?? [];
-    }
-
     public static bool IsNumericMarker(string name)
     {
         if (name.Length == 0)
@@ -774,19 +758,6 @@ internal static partial class CudaFunctionsMetadata
         }
         return map ?? EnumValueMapDefaults.Empty;
     }
-
-    public static bool IsMarkerCallReceiver(IMethodSymbol method) =>
-        method.MethodKind != MethodKind.Constructor &&
-        !method.IsStatic &&
-        IsInFunctionsNamespace(method.ContainingType) &&
-        TryGetValidCudaNameCore(method, out _);
-
-    public static bool IsFunctionsNonAtomicInstanceMethod(IMethodSymbol method) =>
-        method.MethodKind == MethodKind.Ordinary &&
-        !method.IsStatic &&
-        IsInFunctionsNamespace(method.ContainingType) &&
-        !IsAtomicRefTypeCore(method.ContainingType) &&
-        TryGetValidCudaNameCore(method, out _);
 
     public static bool IsFunctionsLaunchKernelArgument(IDelegateCreationOperation creation) =>
         creation.Parent is IArgumentOperation argument &&

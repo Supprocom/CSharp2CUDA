@@ -195,9 +195,6 @@ internal sealed class CudaSymbolCatalog
     public AttributeData? GetStructLayoutAttribute(INamedTypeSymbol type) =>
         GetCoreAttribute(type, "StructLayoutAttribute", CoreTypeSlot.StructLayoutAttribute);
 
-    public AttributeData? GetFieldOffsetAttribute(IFieldSymbol field) =>
-        GetCoreAttribute(field, "FieldOffsetAttribute", CoreTypeSlot.FieldOffsetAttribute);
-
     public AttributeData? GetInlineArrayStructAttribute(INamedTypeSymbol type) =>
         GetCoreAttribute(type, "InlineArrayAttribute", CoreTypeSlot.InlineArrayAttribute);
 

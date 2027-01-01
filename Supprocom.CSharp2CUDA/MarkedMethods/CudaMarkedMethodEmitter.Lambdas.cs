@@ -21,20 +21,6 @@ internal sealed partial class CudaMarkedMethodEmitter
     internal void SetLambdaAnalysis(MarkedLambdaAnalysisResult analysis) =>
         lambdaAnalysis = analysis;
 
-    internal void EmitLambdaPrototypes()
-    {
-        var text = BuildLambdaPrototypes(includeAllLambdas: false);
-        if (text.Length > 0)
-            builder.Append(text);
-    }
-
-    internal void EmitLambdaDefinitions()
-    {
-        var text = BuildLambdaDefinitions(includeAllLambdas: false);
-        if (text.Length > 0)
-            builder.Append(text);
-    }
-
     internal string BuildLambdaPrototypes(bool includeAllLambdas = false)
     {
         var analysis = GetOrAnalyzeLambdas();

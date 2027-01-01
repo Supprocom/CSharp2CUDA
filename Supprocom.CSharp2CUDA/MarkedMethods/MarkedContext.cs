@@ -139,7 +139,6 @@ internal sealed class MarkedContext(
         public string? SpecializationKey { get; set; }
         public ILocalSymbol? ReturnedArrayLocal { get; set; }
         public ExpressionSyntax? ReturnedArrayLengthExpr { get; set; }
-        public string RenderedHeader { get; set; } = string.Empty;
         public string RenderedBody { get; set; } = string.Empty;
     }
 

@@ -118,9 +118,6 @@ internal static class CudaTranspilationCacheKey
         return true;
     }
 
-    public static bool IsImmutableReferencePath(string fullPath) =>
-        IsInRuntimeDirectory(fullPath) || IsImmutableNonRuntimeReferencePath(fullPath);
-
     public static bool TrySerializeReferencePaths(
         IReadOnlyList<string> referencePaths,
         out byte[] serialized)
@@ -154,29 +151,6 @@ internal static class CudaTranspilationCacheKey
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendParseOptions(hash, parseOptions);
         return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-
-    public static string ComputeCompilationOptionsKey(
-        string? assemblyName,
-        CSharpCompilationOptions options)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        AppendCompilationOptions(hash, assemblyName, options);
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-
-    public static bool TryComputeReferencesKey(
-        ImmutableArray<MetadataReference> references,
-        out string key)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        if (!TryAppendReferences(hash, references))
-        {
-            key = string.Empty;
-            return false;
-        }
-        key = Convert.ToHexStringLower(hash.GetHashAndReset());
-        return true;
     }
 
     public static string ComputeSourceTextSha256(SourceText text)

@@ -17,27 +17,6 @@ internal sealed class CudaSourcePathMapper(string? sourceRoot)
     private CachedPath? firstPath;
     private ConcurrentDictionary<string, CachedPath>? pathCache;
 
-    public CudaMappedLocation? Map(Location location)
-    {
-        if (ReferenceEquals(location, Location.None) || location.SourceTree is not { } tree)
-            return null;
-
-        var entry = GetTreeEntry(tree);
-        if (!entry.HasLineMappings)
-        {
-            if (entry.EscapedPath is not { } escapedPath || entry.Lines is not { } lines)
-                return null;
-
-            var line = lines.IndexOf(location.SourceSpan.Start) + 1;
-            return new CudaMappedLocation(line, escapedPath);
-        }
-
-        return TryMapMappedPath(location, out var sourceLine, out var cachedPath) &&
-            cachedPath.EscapedPath is { } mappedPath
-            ? new CudaMappedLocation(sourceLine, mappedPath)
-            : null;
-    }
-
     public bool TryMapDirective(
         Location location,
         out int sourceLine,

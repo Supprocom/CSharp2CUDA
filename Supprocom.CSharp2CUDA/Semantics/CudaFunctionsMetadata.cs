@@ -13,12 +13,6 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 internal static partial class CudaFunctionsMetadata
 {
     internal const string Namespace = "Supprocom.CSharp2CUDA.Functions";
-    internal const string CudaNameAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaNameAttribute";
-    internal const string CudaTemplateArgumentAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaTemplateArgumentAttribute";
-    internal const string CudaConstevalAttributeName = "Supprocom.CSharp2CUDA.Functions.CudaConstevalAttribute";
-    internal const string CLongTypeName = "System.Runtime.InteropServices.CLong";
-    internal const string CULongTypeName = "System.Runtime.InteropServices.CULong";
-    internal const string HalfTypeName = "System.Half";
 
     private const byte MethodParamFlagHasTemplateArg = 1;
     private const byte MethodParamFlagHasCallerInfo = 2;
@@ -196,18 +190,6 @@ internal static partial class CudaFunctionsMetadata
         return false;
     }
 
-    public static bool IsPlainIdentifier(string name)
-    {
-        if (name.Length == 0 || !IsIdentifierStart(name[0]))
-            return false;
-        for (var index = 1; index < name.Length; index++)
-        {
-            if (!IsIdentifierPart(name[index]))
-                return false;
-        }
-        return true;
-    }
-
     public static bool IsInFunctionsNamespace(ITypeSymbol? type) =>
         type is { SpecialType: SpecialType.None } &&
         IsFunctionsNamespaceSymbol(type.ContainingNamespace);
@@ -268,10 +250,6 @@ internal static partial class CudaFunctionsMetadata
         type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "CLong", Arity: 0, ContainingType: null } named &&
         IsSystemInteropServicesNamespace(named.ContainingNamespace);
 
-    public static bool IsCULong(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "CULong", Arity: 0, ContainingType: null } named &&
-        IsSystemInteropServicesNamespace(named.ContainingNamespace);
-
     public static bool IsCLongOrCULong(ITypeSymbol? type) =>
         type is INamedTypeSymbol { SpecialType: SpecialType.None, Arity: 0, ContainingType: null, Name: "CLong" or "CULong" } named &&
         IsSystemInteropServicesNamespace(named.ContainingNamespace);
@@ -279,12 +257,6 @@ internal static partial class CudaFunctionsMetadata
     public static bool IsHalf(ITypeSymbol? type) =>
         type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "Half", Arity: 0, ContainingType: null } named &&
         IsSystemNamespace(named.ContainingNamespace);
-
-    public static bool IsNativeInt(ITypeSymbol? type) =>
-        type is { IsNativeIntegerType: true, SpecialType: SpecialType.System_IntPtr };
-
-    public static bool IsNativeUInt(ITypeSymbol? type) =>
-        type is { IsNativeIntegerType: true, SpecialType: SpecialType.System_UIntPtr };
 
     public static bool IsAtomicRefType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { SpecialType: SpecialType.None, TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1 } named &&
@@ -592,10 +564,6 @@ internal static partial class CudaFunctionsMetadata
         return state == 2;
     }
 
-    public static bool IsFloatFtzType(ITypeSymbol? type) =>
-        type is INamedTypeSymbol { SpecialType: SpecialType.None, Name: "CudaFloatFtz", Arity: 0, ContainingType: null } named &&
-        IsFunctionsNamespaceSymbol(named.ContainingNamespace);
-
     private static bool IsFloatFtzTypeCore(INamedTypeSymbol? type) =>
         type is { Name: "CudaFloatFtz", Arity: 0, ContainingType: null };
 
@@ -692,13 +660,6 @@ internal static partial class CudaFunctionsMetadata
         }
         return method.Parameters.Length - 1;
     }
-
-    public static bool IsLaunchKernelArgument(IDelegateCreationOperation creation) =>
-        creation.Parent is IArgumentOperation argument &&
-        argument.Parent is IInvocationOperation invocation &&
-        TryGetMethodCallPlan(invocation.TargetMethod, out var plan) &&
-        IsAnyFunctionsLaunch(plan.Kind) &&
-        argument.Parameter?.Ordinal == FindLaunchKernelParameterOrdinal(invocation.TargetMethod);
 
     public static bool IsReadOnlyLoad(string cudaName) =>
         cudaName is "__ldg" or "__ldcg" or "__ldca" or "__ldcs" or "__ldlu" or "__ldcv";

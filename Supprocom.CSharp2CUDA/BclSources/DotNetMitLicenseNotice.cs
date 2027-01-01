@@ -4,8 +4,6 @@ namespace Supprocom.CSharp2CUDA.BclSources;
 
 internal static class DotNetMitLicenseNotice
 {
-    public const string DotNetRuntimeVersion = "10.0.16";
-
     public const string HeaderCommentBlock = """
         // ============================================================================
         // Translated .NET Standard Library (BCL) algorithms — MIT License Notice

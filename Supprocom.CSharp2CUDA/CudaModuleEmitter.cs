@@ -37,7 +37,6 @@ internal sealed class CudaModuleEmitter(
     private static string? normalizedScaleBHelpers;
     private static string? normalizedIeeeRemainderHelpers;
     private static string? normalizedILogBHelpers;
-    private static (string Name, string Source)[]? normalizedMathHelpers;
 
     private readonly CudaSourcePathMapper? sourceMapper = options.EmitLineDirectives
         ? new CudaSourcePathMapper(options.SourceRoot)
@@ -57,16 +56,6 @@ internal sealed class CudaModuleEmitter(
 
     internal static string GetOffsetOfMacro() =>
         normalizedOffsetOfMacro ??= NormalizeNewLines(OffsetOfMacro);
-
-    internal static (string Name, string Source)[] GetMathHelpers() =>
-        normalizedMathHelpers ??=
-        [
-            ("is_negative", normalizedIsNegativeHelpers ??= NormalizeNewLines(IsNegativeHelpers)),
-            ("is_normal", normalizedIsNormalHelpers ??= NormalizeNewLines(IsNormalHelpers)),
-            ("scale_b", normalizedScaleBHelpers ??= NormalizeNewLines(ScaleBHelpers)),
-            ("ieee_remainder", normalizedIeeeRemainderHelpers ??= NormalizeNewLines(IeeeRemainderHelpers)),
-            ("ilogb", normalizedILogBHelpers ??= NormalizeNewLines(ILogBHelpers))
-        ];
 
     public CudaModuleEmission Emit()
     {

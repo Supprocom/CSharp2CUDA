@@ -27,21 +27,6 @@ internal static class CudaFunctionQualifiers
         return resolved;
     }
 
-    public static ImmutableArray<AttributeData> GetAttributesByFullName(ISymbol? symbol, string metadataName)
-    {
-        if (symbol is null)
-            return [];
-        var attributes = symbol.GetAttributes();
-        if (attributes.IsDefaultOrEmpty)
-            return [];
-        var cache = AttributeCaches.GetValue(symbol, static _ => new SymbolAttributeCache()).AllByFullName;
-        if (cache.TryGetValue(metadataName, out var cached))
-            return cached;
-        var resolved = FindAllAttributesByFullName(attributes, metadataName);
-        cache.TryAdd(metadataName, resolved);
-        return resolved;
-    }
-
     internal static bool MatchesFullName(ITypeSymbol? type, string metadataName)
     {
         if (type is not INamedTypeSymbol named)
@@ -109,22 +94,6 @@ internal static class CudaFunctionQualifiers
         return null;
     }
 
-    private static ImmutableArray<AttributeData> FindAllAttributesByFullName(
-        ImmutableArray<AttributeData> attributes,
-        string metadataName)
-    {
-        ImmutableArray<AttributeData>.Builder? builder = null;
-        foreach (var attribute in attributes)
-        {
-            if (MatchesFullName(attribute.AttributeClass, metadataName))
-            {
-                builder ??= ImmutableArray.CreateBuilder<AttributeData>();
-                builder.Add(attribute);
-            }
-        }
-        return builder is null ? [] : builder.ToImmutable();
-    }
-
     private static bool ConsumePrecedingSegment(ref ReadOnlySpan<char> remaining, string segment)
     {
         if (remaining.IsEmpty || remaining[^1] != '.')
@@ -139,13 +108,9 @@ internal static class CudaFunctionQualifiers
     private sealed class SymbolAttributeCache
     {
         private ConcurrentDictionary<string, AttributeData?>? firstByFullName;
-        private ConcurrentDictionary<string, ImmutableArray<AttributeData>>? allByFullName;
 
         public ConcurrentDictionary<string, AttributeData?> FirstByFullName =>
             GetOrCreate(ref firstByFullName);
-
-        public ConcurrentDictionary<string, ImmutableArray<AttributeData>> AllByFullName =>
-            GetOrCreate(ref allByFullName);
 
         private static ConcurrentDictionary<string, TValue> GetOrCreate<TValue>(
             ref ConcurrentDictionary<string, TValue>? field)

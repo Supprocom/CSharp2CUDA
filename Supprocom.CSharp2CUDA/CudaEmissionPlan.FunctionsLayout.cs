@@ -64,26 +64,6 @@ internal sealed partial class CudaEmissionPlan
         map.TryGetValue(function.Symbol, out var ordinals) &&
         ordinals.Contains(parameter.Ordinal);
 
-    public IParameterSymbol? GetNonTemplateParameter(CudaFunctionPlan function, int nonTemplateIndex)
-    {
-        if (nonTemplateIndex < 0)
-            return null;
-        var parameters = function.Symbol.Parameters;
-        var ordinals = GetTemplateParameterOrdinals(function);
-        if (ordinals.IsEmpty)
-            return nonTemplateIndex < parameters.Length ? parameters[nonTemplateIndex] : null;
-        var seen = 0;
-        foreach (var parameter in parameters)
-        {
-            if (ordinals.Contains(parameter.Ordinal))
-                continue;
-            if (seen == nonTemplateIndex)
-                return parameter;
-            seen++;
-        }
-        return null;
-    }
-
     private void RegisterNoUniqueAddressField(IFieldSymbol symbol, IFieldSymbol definitionField)
     {
         var fields = noUniqueAddressFields ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default);

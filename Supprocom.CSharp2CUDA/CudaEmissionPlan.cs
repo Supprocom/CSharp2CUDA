@@ -7692,21 +7692,6 @@ internal sealed partial class CudaEmissionPlan
         TryGetBuiltInLanguageCallPlan(method, out var languageCall) &&
         languageCall.Kind == CudaCallKind.FunctionsVolatileStore;
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Retained as an instance helper for CudaMemoryWarningAnalysis callers.")]
-    internal bool IsAtomicMethod(IMethodSymbol method)
-    {
-        if (CudaFunctionsMetadata.IsAtomicRefType(method.ContainingType))
-            return true;
-        return CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionCall) &&
-            (functionCall.Kind == CudaCallKind.FunctionsAtomicRefMethod ||
-             CudaFunctionsMetadata.IsAtomicTargetCall(functionCall.Name));
-    }
-
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Retained as an instance helper for CudaMemoryWarningAnalysis callers.")]
-    internal bool IsSyncThreadsMethod(IMethodSymbol method) =>
-        CudaFunctionsMetadata.TryGetMethodCallPlan(method, out var functionCall) &&
-        string.Equals(functionCall.Name, "__syncthreads", StringComparison.Ordinal);
-
     internal static bool IsThreadCoordinateProperty(IPropertySymbol property) =>
         CudaFunctionsMetadata.TryGetBuiltInPropertyName(property, out var cudaName) &&
         cudaName is "threadIdx" or "blockIdx" or "laneid";
