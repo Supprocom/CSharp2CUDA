@@ -39,8 +39,5 @@ public sealed class CudaFormComparisonTests
 
     // The frame of the translated cases, with members before F and another body.
     private static string Source(string body, string members = "") =>
-        CudaTranslationPairs.Read(Pairs)["frame"]["C#"]
-            .Replace("{{types}}", string.Empty, StringComparison.Ordinal)
-            .Replace("\n    \n\n    public static", $"\n    {members}\n\n    public static", StringComparison.Ordinal)
-            .Replace("{{C#}}", body, StringComparison.Ordinal);
+        CudaTranslationPairs.InFrame(Pairs, body, ("members", members));
 }

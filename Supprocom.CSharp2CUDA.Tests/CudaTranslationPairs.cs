@@ -12,10 +12,9 @@ namespace Supprocom.CSharp2CUDA.Tests;
 //     --- CUDA
 //     <the CUDA of the developer's code: no #line directives, no library helpers>
 //
-// "=== frame" with "--- C#" states the C# around every case once: {{C#}} in it is the C# of the case, and {{types}} is
-// its section "--- types" where it has one. A case with a section "--- frame" uses "=== frame <that name>" instead.
-// Empty lines before the next marker do not count. The library helpers are pinned once, in Translations/Helpers.txt.
-// Nothing writes these files.
+// "=== frame" with "--- C#" states the C# around every case once. {{name}} in it is the section "--- name" of the case,
+// or else of the frame, or else nothing. Empty lines before the next marker do not count. The library helpers are
+// pinned once, in Translations/Helpers.txt. Nothing writes these files.
 internal static class CudaTranslationPairs
 {
     private static readonly ConcurrentDictionary<string, Dictionary<string, Dictionary<string, string>>> Files =
@@ -29,12 +28,32 @@ internal static class CudaTranslationPairs
     {
         var entries = Read(testClass);
         var sections = entries["case " + caseName];
-        var frame = sections.TryGetValue("frame", out var name) ? "frame " + name : "frame";
-        return entries.TryGetValue(frame, out var around)
-            ? around["C#"]
-                .Replace("{{types}}", sections.GetValueOrDefault("types", string.Empty), StringComparison.Ordinal)
-                .Replace("{{C#}}", sections["C#"], StringComparison.Ordinal)
-            : sections["C#"];
+        return entries.ContainsKey("frame") ? InFrame(testClass, sections) : sections["C#"];
+    }
+
+    // The frame of the class around other C#, for a test that is not a pair.
+    public static string InFrame(string testClass, string csharp, params ReadOnlySpan<(string Name, string Text)> others)
+    {
+        var sections = new Dictionary<string, string>(StringComparer.Ordinal) { ["C#"] = csharp };
+        foreach (var (name, text) in others)
+            sections.Add(name, text);
+        return InFrame(testClass, sections);
+    }
+
+    private static string InFrame(string testClass, Dictionary<string, string> sections)
+    {
+        var frame = Read(testClass)["frame"];
+        var parts = frame["C#"].Split("{{");
+        for (var index = 1; index < parts.Length; index++)
+        {
+            var end = parts[index].IndexOf("}}", StringComparison.Ordinal);
+            var name = parts[index][..end];
+            var text = sections.GetValueOrDefault(name) ??
+                (string.Equals(name, "C#", StringComparison.Ordinal) ? null : frame.GetValueOrDefault(name));
+            parts[index] = text + parts[index][(end + 2)..];
+        }
+
+        return string.Concat(parts);
     }
 
     public static void AssertPair(string testClass, string caseName, CudaTranspilationOptions? options = null) =>

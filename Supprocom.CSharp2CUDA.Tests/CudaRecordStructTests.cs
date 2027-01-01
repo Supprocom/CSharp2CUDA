@@ -60,7 +60,6 @@ public sealed class CudaRecordStructTests
     }
 
     // The frame of the translated cases, with other types and another body.
-    private static string Source(string types, string body) => CudaTranslationPairs.Read(Pairs)["frame"]["C#"]
-        .Replace("{{types}}", types, StringComparison.Ordinal)
-        .Replace("{{C#}}", body, StringComparison.Ordinal);
+    private static string Source(string types, string body) =>
+        CudaTranslationPairs.InFrame(Pairs, body, ("types", types));
 }

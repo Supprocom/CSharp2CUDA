@@ -18,12 +18,11 @@ public sealed class CudaRemainderTests
     [Fact]
     public void TranspileEmitsTrapForSignedMinValueRemainderMinusOne()
     {
-        var entries = CudaTranslationPairs.Read(Pairs);
-        var kernels = entries.Where(static entry => entry.Key.StartsWith("case ", StringComparison.Ordinal))
+        var kernels = CudaTranslationPairs.Read(Pairs).Where(static entry => entry.Key.StartsWith("case ", StringComparison.Ordinal))
             .Select(static entry => entry.Value["C#"]);
 
         var cuda = CudaTestCompiler.Translate(
-            entries["frame"]["C#"].Replace("{{C#}}", string.Join("\n\n", kernels), StringComparison.Ordinal));
+            CudaTranslationPairs.InFrame(Pairs, string.Join("\n\n", kernels)));
 
         CudaTestCompiler.AssertContains(
             cuda,

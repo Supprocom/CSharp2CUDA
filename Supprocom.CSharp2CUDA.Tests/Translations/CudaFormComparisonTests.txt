@@ -9,55 +9,9 @@ using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 [TranspileToCUDA]
 public static unsafe class FormModule
 {
-    
+    {{members}}
 
     public static int F(int p0) { {{C#}} }
-
-    [CudaGlobal(Name = "k")]
-    private static void K(int* input, int* output, int n)
-    {
-        int i = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
-        if (i < n) output[i] = F(input[i]);
-    }
-}
-
-=== frame constant_table
---- C#
-using System;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-{{types}}
-
-[TranspileToCUDA]
-public static unsafe class FormModule
-{
-    [CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
-
-    public static int F(int p0) { {{C#}} }
-
-    [CudaGlobal(Name = "k")]
-    private static void K(int* input, int* output, int n)
-    {
-        int i = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
-        if (i < n) output[i] = F(input[i]);
-    }
-}
-
-=== frame same_name
---- C#
-using System;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-{{types}}
-
-[TranspileToCUDA]
-public static unsafe class FormModule
-{
-    {{C#}}
-
-    public static int F(int p0) { return A(p0) * 1000 + B(p0); }
 
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* output, int n)
@@ -711,8 +665,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case constant_array_element
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 return T[p0 & 3];
 --- CUDA
@@ -748,8 +702,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case constant_array_length
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 return T.Length + p0;
 --- CUDA
@@ -782,8 +736,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case foreach_over_a_constant_array
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 int s = 0; foreach (int v in T) s += v; return s + p0;
 --- CUDA
@@ -830,8 +784,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case loop_over_a_constant_array
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 int s = 0; for (int i = 0; i < T.Length; i++) s += T[i]; return s + p0;
 --- CUDA
@@ -883,8 +837,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case read_only_span_of_a_constant_array
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 ReadOnlySpan<int> s = T; return s[p0 & 3];
 --- CUDA
@@ -917,8 +871,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case constant_array_as_an_argument
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 return At(T, p0 & 3);
 --- CUDA
@@ -958,8 +912,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case constant_array_index_from_end
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 return T[^1] + p0;
 --- CUDA
@@ -997,8 +951,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case as_span_of_a_constant_array
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 ReadOnlySpan<int> s = T.AsSpan(1, 2); return s[p0 & 1];
 --- CUDA
@@ -1031,8 +985,8 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case range_of_a_constant_array
---- frame
-constant_table
+--- members
+[CudaConstant] static readonly int[] T = [10, 20, 30, 40]; static int At(int[] a, int i) => a[i];
 --- C#
 ReadOnlySpan<int> s = T[1..3]; return s[p0 & 1] + s.Length;
 --- CUDA
@@ -1165,10 +1119,10 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case local_functions_of_one_name_in_two_methods
---- frame
-same_name
---- C#
+--- members
 static int A(int x) { int L(int v) => v + 1; return L(x); } static int B(int x) { int L(int v) => v * 3; return L(x); }
+--- C#
+return A(p0) * 1000 + B(p0);
 --- CUDA
 __device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v);
 
@@ -1229,10 +1183,10 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case local_functions_of_one_name_that_capture_and_nest
---- frame
-same_name
---- C#
+--- members
 static int A(int x) { int L(int v) => v + x; int M(int w) => w * x; return L(x) + M(x); } static int B(int x) { int L(int v) { int M(int w) => w + 2; return M(v); } int Q(int w) => w - 7; return L(x) + Q(x); }
+--- C#
+return A(p0) * 1000 + B(p0);
 --- CUDA
 __device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v, int csharp2cuda_capture_x_0);
 
@@ -1321,10 +1275,10 @@ extern "C" __global__ void k(int* input, int* output, int n)
 }
 
 === case local_function_name_that_collides_with_a_method
---- frame
-same_name
---- C#
+--- members
 static int A(int x) { int L(int v) => v + 1; return L(x); } static int B(int x) => A_L(x) + Other(x); static int A_L(int x) => x; static int Other(int x) { int L(int v) => v * 5; return L(x); }
+--- C#
+return A(p0) * 1000 + B(p0);
 --- CUDA
 __device__ int A_cs2cuda_global_namespace_FormModule_L_af64014c86022b6b(int v);
 

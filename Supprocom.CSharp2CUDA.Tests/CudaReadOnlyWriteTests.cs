@@ -85,5 +85,5 @@ public sealed class CudaReadOnlyWriteTests
 
     // The frame of the translated cases around another body.
     private static string Source(string body) =>
-        CudaTranslationPairs.Read(Pairs)["frame"]["C#"].Replace("{{C#}}", body, StringComparison.Ordinal);
+        CudaTranslationPairs.InFrame(Pairs, body);
 }

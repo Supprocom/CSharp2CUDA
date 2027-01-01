@@ -224,8 +224,8 @@ internal static unsafe class MeaningModule
     [CudaConstant]
     private static readonly int[] Table = [2, 0, 3, 1];
 
-
-    public static int Case(int a, int b)
+{{members}}
+    public static int Case({{parameters}})
     {
 {{C#}}
     }
@@ -233,248 +233,13 @@ internal static unsafe class MeaningModule
     [CudaGlobal(Name = "k")]
     private static void K(int* input, int* result)
     {
-        result[0] = Case(input[0], input[1]);
+        {{call}}
     }
 }
-
-=== frame atomic
---- C#
-using System;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-internal struct Item
-{
-    public int A;
-    public int B;
-    private int c;
-    public int C { get; set; }
-    public int Wrapped { get => c; set => c = value * 10; }
-    public int Total() => A * 1000 + B * 100 + C * 10 + c;
-}
-
-internal struct Pair
-{
-    public int A;
-    public int B;
-}
-
-internal readonly record struct Key(int X, int Y)
-{
-    public bool Equals(Key other) => X == other.X;
-}
-
-internal readonly record struct Same(int X, int Y)
-{
-    public bool Equals(Same other) => X == other.X && Y == other.Y;
-}
-
-internal readonly record struct Wrap(Key K, int Z);
-
-internal unsafe struct Flag
-{
-    public int V;
-    public int* Count;
-    public Flag(int v, int* count) { V = v; Count = count; }
-    public static bool operator !(Flag x) { (*x.Count)++; return x.V <= 0; }
-}
-
-internal readonly record struct Num(int V)
-{
-    public static Num operator ++(Num x) => new Num(x.V + 1);
-    public static Num operator +(Num x, Num y) => new Num(x.V + y.V);
-    public static implicit operator Num(int v) => new Num(v * 2);
-}
-
-internal readonly record struct Small(int V)
-{
-    public static implicit operator int(Small s) => s.V;
-}
-
-internal unsafe struct Counter
-{
-    public int* Calls;
-}
-
-internal readonly unsafe record struct Counted(int X, Counter C)
-{
-    public bool Equals(Counted other) { (*C.Calls)++; return X == other.X; }
-}
-
-internal readonly record struct Holder(Counted T);
-
-internal struct Arrowed
-{
-    public int A;
-    public int B;
-    public long Doubled => A * 2;
-    public int this[int i] => i == 0 ? A : B;
-    public long Through() => this.Doubled * 3 + this[1];
-}
-
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
-internal struct Tight
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D { get; set; }
-}
-
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
-internal struct Framed
-{
-    public byte Head;
-    public Pair In;
-}
-
-internal struct Mover
-{
-    public int A;
-    public int P { readonly get => A; set => A = value; }
-    public void Bump() => A++;
-    public readonly int Twice() => A * 2;
-    [System.Diagnostics.CodeAnalysis.UnscopedRef]
-    public readonly ref readonly int Slot() => ref A;
-    public readonly unsafe int Write(Moved* p) { p->In.A = 5; return A; }
-}
-
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
-internal struct Moved
-{
-    public byte Head;
-    public Mover In;
-}
-
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 4)]
-internal struct Quad
-{
-    public byte Head;
-    public int V;
-}
-
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
-internal unsafe struct PackedBuffered
-{
-    public byte Head;
-    public fixed int V[2];
-}
-
-internal struct Cell
-{
-    public int X;
-    public int Y;
-}
-
-[System.Runtime.CompilerServices.InlineArray(2)]
-internal struct Cell2
-{
-    private Cell element0;
-}
-
-[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Pack = 1)]
-internal struct PackedCells
-{
-    public byte Head;
-    public Cell2 Items;
-}
-
-internal unsafe struct Buffered
-{
-    public byte Head;
-    public fixed int V[2];
-}
-
-internal unsafe struct Writer
-{
-    public int V;
-    public Writer(int* q) { q[0] += 7; V = 2; }
-}
-
-internal unsafe struct Counting
-{
-    public int* Q;
-    public int Next { get { Q[0] += 3; return 4; } }
-}
-
-internal readonly unsafe record struct Bumping(Counter C)
-{
-    public void Deconstruct(out int x, out int y) { (*C.Calls)++; x = 1; y = 2; }
-}
-
-internal struct Tally
-{
-    public int X;
-    public int Seen;
-    public bool Equals(Tally other) { Seen++; return X == other.X; }
-}
-
-internal enum Color : byte { Red = 1 }
-
-internal static class Picks
-{
-    public static int Pick(int v) => v + 1000;
-    public static int Pick(byte v) => v + 2000;
-    public static int Pick(sbyte v) => v + 3000;
-    public static int Pick(short v) => v + 4000;
-    public static int Pick(ushort v) => v + 5000;
-    public static int Pick(bool v) => v ? 6000 : 6001;
-    public static int Pick(Color v) => (int)v + 7000;
-    public static int Pick(uint v) => (int)v + 8000;
-    public static int Pick(long v) => (int)v + 9000;
-    public static int Pick(ulong v) => (int)v + 10000;
-}
-
-internal readonly record struct Sum(int V)
-{
-    public static Sum operator +(Sum x, int y) => new Sum(x.V + y + 1000);
-    public static Sum operator +(Sum x, byte y) => new Sum(x.V + y + 2000);
-}
-
-internal readonly record struct Replaced(int X, int Y)
-{
-    public int X => Y + 7;
-}
-
-internal readonly record struct Shifted(int V)
-{
-    public static implicit operator Shifted(int v) => new Shifted(v * 2 + 1);
-}
-
-internal readonly record struct Couple(int X, int Y);
-
-internal readonly record struct Swapped(int X, int Y)
-{
-    public void Deconstruct(out int x, out int y) { x = Y; y = X; }
-}
-
-internal readonly record struct Triple(int X, int Y, int Z);
-
-internal static class Extensions
-{
-    public static void Deconstruct(this Triple t, out int x, out int y) { x = t.Y; y = t.X * 10 + t.Z; }
-}
-
-{{types}}
-
-[TranspileToCUDA]
-internal static unsafe class MeaningModule
-{
-    [CudaConstant]
-    private static readonly int[] Table = [2, 0, 3, 1];
-
-
-    public static int Case(Span<int> s, int a, int b)
-    {
-{{C#}}
-    }
-
-    [CudaGlobal(Name = "k")]
-    private static void K(int* input, int* result)
-    {
-        Span<int> s = sharedArray<int>("s_buf", 8); result[0] = Case(s, input[0], input[1]);
-    }
-}
+--- parameters
+int a, int b
+--- call
+result[0] = Case(input[0], input[1]);
 
 === case object_initializer
 --- C#
@@ -5273,8 +5038,10 @@ extern "C" __global__ void k(int* input, int* result)
 }
 
 === case atomic_add_with_named_arguments_out_of_order
---- frame
-atomic
+--- parameters
+Span<int> s, int a, int b
+--- call
+Span<int> s = sharedArray<int>("s_buf", 8); result[0] = Case(s, input[0], input[1]);
 --- C#
 s[0] = a; int v = b + 10; atomicAdd(val: v, address: ref s[0]); return s[0] * 100 + v;
 --- CUDA
@@ -5307,8 +5074,10 @@ extern "C" __global__ void k(int* input, int* result)
 }
 
 === case atomic_add_takes_its_target_before_its_value
---- frame
-atomic
+--- parameters
+Span<int> s, int a, int b
+--- call
+Span<int> s = sharedArray<int>("s_buf", 8); result[0] = Case(s, input[0], input[1]);
 --- C#
 for (int k = 0; k < 8; k++) s[k] = k; int i = a & 3; atomicAdd(ref s[i], i++); int r = i; for (int k = 0; k < 8; k++) r = r * 31 + s[k]; return r;
 --- CUDA
@@ -5366,8 +5135,10 @@ extern "C" __global__ void k(int* input, int* result)
 }
 
 === case atomic_compare_exchange_with_named_arguments_out_of_order
---- frame
-atomic
+--- parameters
+Span<int> s, int a, int b
+--- call
+Span<int> s = sharedArray<int>("s_buf", 8); result[0] = Case(s, input[0], input[1]);
 --- C#
 s[0] = a; atomicCAS(val: 7, compare: b, address: ref s[0]); return s[0];
 --- CUDA

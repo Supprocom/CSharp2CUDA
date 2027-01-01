@@ -26,16 +26,11 @@ public sealed class CudaTrapTests
 
     // The frame of the translated cases around another kernel of int.
     private static string Module(string body) =>
-        CudaTranslationPairs.Read(Pairs)["frame"]["C#"]
-            .Replace("{{types}}", string.Empty, StringComparison.Ordinal)
-            .Replace(
-                "{{C#}}",
-                $$"""
-                [CudaGlobal(Name = "k")]
-                public static void K(int* left, int* right, int* result)
-                {
-                    {{body}}
-                }
-                """,
-                StringComparison.Ordinal);
+        CudaTranslationPairs.InFrame(Pairs, $$"""
+            [CudaGlobal(Name = "k")]
+            public static void K(int* left, int* right, int* result)
+            {
+                {{body}}
+            }
+            """);
 }

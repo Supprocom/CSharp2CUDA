@@ -221,11 +221,5 @@ public sealed class CudaSameMeaningTests
 
     // The frame of the translated cases, with other types, members before Case, and another body.
     private static string ModuleSource(string body, string types = "", string members = "") =>
-        CudaTranslationPairs.Read(Pairs)["frame"]["C#"]
-            .Replace("{{types}}", types, StringComparison.Ordinal)
-            .Replace(
-                "\n\n    public static int Case(",
-                $"\n{members}\n    public static int Case(",
-                StringComparison.Ordinal)
-            .Replace("{{C#}}", body, StringComparison.Ordinal);
+        CudaTranslationPairs.InFrame(Pairs, body, ("types", types), ("members", members));
 }
