@@ -6,48 +6,36 @@ namespace Supprocom.CSharp2CUDA.Semantics;
 
 internal static partial class CudaFunctionsMetadata
 {
-    private static class ComplexHeaderFunctionsTable
+    private static readonly HashSet<string> ComplexHeaderFunctions = new(StringComparer.Ordinal)
     {
-        public static readonly HashSet<string> Names = new(24, StringComparer.Ordinal)
-        {
-            "cuCrealf", "cuCimagf", "cuConjf",
-            "make_cuFloatComplex", "make_cuComplex", "make_cuDoubleComplex",
-            "cuCreal", "cuCimag", "cuConj",
-            "cuCadd", "cuCsub", "cuCmul", "cuCdiv", "cuCfma", "cuCabs",
-            "cuCaddf", "cuCsubf", "cuCmulf", "cuCdivf", "cuCfmaf", "cuCabsf",
-            "cuComplexDoubleToFloat", "cuComplexFloatToDouble"
-        };
-    }
+        "cuCrealf", "cuCimagf", "cuConjf",
+        "make_cuFloatComplex", "make_cuComplex", "make_cuDoubleComplex",
+        "cuCreal", "cuCimag", "cuConj",
+        "cuCadd", "cuCsub", "cuCmul", "cuCdiv", "cuCfma", "cuCabs",
+        "cuCaddf", "cuCsubf", "cuCmulf", "cuCdivf", "cuCfmaf", "cuCabsf",
+        "cuComplexDoubleToFloat", "cuComplexFloatToDouble"
+    };
 
-    private static class StdComplexHeaderFunctionsTable
+    private static readonly HashSet<string> StdComplexHeaderFunctions = new(StringComparer.Ordinal)
     {
-        public static readonly HashSet<string> Names = new(32, StringComparer.Ordinal)
-        {
-            "cuda::std::real", "cuda::std::imag", "cuda::std::abs", "cuda::std::arg",
-            "cuda::std::norm", "cuda::std::conj", "cuda::std::proj", "cuda::std::polar",
-            "cuda::std::exp", "cuda::std::log", "cuda::std::log10", "cuda::std::pow",
-            "cuda::std::sqrt", "cuda::std::sin", "cuda::std::cos", "cuda::std::tan",
-            "cuda::std::asin", "cuda::std::acos", "cuda::std::atan",
-            "cuda::std::sinh", "cuda::std::cosh", "cuda::std::tanh",
-            "cuda::std::asinh", "cuda::std::acosh", "cuda::std::atanh"
-        };
-    }
+        "cuda::std::real", "cuda::std::imag", "cuda::std::abs", "cuda::std::arg",
+        "cuda::std::norm", "cuda::std::conj", "cuda::std::proj", "cuda::std::polar",
+        "cuda::std::exp", "cuda::std::log", "cuda::std::log10", "cuda::std::pow",
+        "cuda::std::sqrt", "cuda::std::sin", "cuda::std::cos", "cuda::std::tan",
+        "cuda::std::asin", "cuda::std::acos", "cuda::std::atan",
+        "cuda::std::sinh", "cuda::std::cosh", "cuda::std::tanh",
+        "cuda::std::asinh", "cuda::std::acosh", "cuda::std::atanh"
+    };
 
     // Identifiers joined by "::" or ".", optionally starting with "::".
-    public static bool IsValidCudaName(string name) =>
-        ClassifyCudaName(name, out _);
-
-    private static bool ClassifyCudaName(string name, out bool isPlainIdentifier)
+    public static bool IsValidCudaName(string name)
     {
-        isPlainIdentifier = false;
         if (name.Length == 0)
             return false;
         var index = 0;
-        var hasSeparator = false;
-        if (name.Length >= 2 && name[0] == ':' && name[1] == ':')
+        if (name.StartsWith("::", StringComparison.Ordinal))
         {
             index = 2;
-            hasSeparator = true;
             if (index >= name.Length)
                 return false;
         }
@@ -59,19 +47,14 @@ internal static partial class CudaFunctionsMetadata
             while (index < name.Length && IsIdentifierPart(name[index]))
                 index++;
             if (index == name.Length)
-            {
-                isPlainIdentifier = !hasSeparator;
                 return true;
-            }
             if (name[index] == '.')
             {
                 index++;
-                hasSeparator = true;
             }
             else if (index + 1 < name.Length && name[index] == ':' && name[index + 1] == ':')
             {
                 index += 2;
-                hasSeparator = true;
             }
             else
             {
@@ -107,15 +90,25 @@ internal static partial class CudaFunctionsMetadata
     {
         if (symbol is null)
             return null;
-        var attributes = symbol.GetAttributes();
-        if (attributes.IsEmpty)
-            return null;
-        foreach (var attribute in attributes)
+        foreach (var attribute in symbol.GetAttributes())
         {
             if (MatchesFunctionsType(attribute.AttributeClass, attributeTypeName))
                 return attribute;
         }
         return null;
+    }
+
+    internal static ImmutableArray<AttributeData> GetFunctionsAttributes(ISymbol? symbol, string attributeTypeName)
+    {
+        if (symbol is null)
+            return [];
+        ImmutableArray<AttributeData>.Builder? builder = null;
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (MatchesFunctionsType(attribute.AttributeClass, attributeTypeName))
+                (builder ??= ImmutableArray.CreateBuilder<AttributeData>()).Add(attribute);
+        }
+        return builder?.ToImmutable() ?? [];
     }
 
     public static bool IsNumericMarker(string name)
@@ -172,8 +165,7 @@ internal static partial class CudaFunctionsMetadata
         "cuda::std::complex<__nv_bfloat16>";
 
     public static bool IsStdComplexFunction(string cudaName) =>
-        cudaName.StartsWith("cuda::std::", StringComparison.Ordinal) &&
-        StdComplexHeaderFunctionsTable.Names.Contains(cudaName);
+        StdComplexHeaderFunctions.Contains(cudaName);
 
     public static bool IsSystemMemoryType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { SpecialType: SpecialType.None, TypeKind: TypeKind.Struct, IsGenericType: true, TypeArguments.Length: 1, ContainingType: null } named &&
@@ -199,16 +191,9 @@ internal static partial class CudaFunctionsMetadata
     private static byte GetMethodParameterFlags(IMethodSymbol method)
     {
         var definition = method.OriginalDefinition;
-        if (!IsInFunctionsNamespace(definition.ContainingType) || !TryGetAssemblyCache(definition, out var cache))
-            return ComputeMethodParameterFlags(definition);
-        var cached = GetCachedSymbolInfo(cache, definition);
-        var encoded = Volatile.Read(ref cached.MethodParameterFlagsEncoded);
-        if (encoded == 0)
-        {
-            encoded = ComputeMethodParameterFlags(definition) + 1;
-            Volatile.Write(ref cached.MethodParameterFlagsEncoded, encoded);
-        }
-        return (byte)(encoded - 1);
+        return TryGetAssemblyCache(definition, out var cache)
+            ? cache.MethodParameterFlags.GetOrAdd(definition, ComputeMethodParameterFlags)
+            : ComputeMethodParameterFlags(definition);
     }
 
     private static byte ComputeMethodParameterFlags(IMethodSymbol method)
@@ -216,7 +201,11 @@ internal static partial class CudaFunctionsMetadata
         byte result = 0;
         foreach (var parameter in method.Parameters)
         {
-            result |= GetParameterFlags(parameter);
+            var flags = GetParameterFlags(parameter);
+            if (flags.IsTemplateArgument)
+                result |= MethodParamFlagHasTemplateArg;
+            if (flags.IsCallerInfo)
+                result |= MethodParamFlagHasCallerInfo;
             if (result == (MethodParamFlagHasTemplateArg | MethodParamFlagHasCallerInfo))
                 break;
         }
@@ -278,33 +267,34 @@ internal static partial class CudaFunctionsMetadata
         (parameter.Ordinal == 1 || string.Equals(parameter.Name, "v", StringComparison.Ordinal));
 
     public static bool IsCallerInfoParameter(IParameterSymbol parameter) =>
-        (GetParameterFlags(parameter) & MethodParamFlagHasCallerInfo) != 0;
+        GetParameterFlags(parameter).IsCallerInfo;
 
     public static bool IsTemplateArgumentParameter(IParameterSymbol parameter) =>
-        (GetParameterFlags(parameter) & MethodParamFlagHasTemplateArg) != 0;
+        GetParameterFlags(parameter).IsTemplateArgument;
 
-    private static byte GetParameterFlags(IParameterSymbol parameter)
+    private static ParameterFlags GetParameterFlags(IParameterSymbol parameter)
     {
-        var attributes = parameter.OriginalDefinition.GetAttributes();
-        return attributes.IsEmpty
-            ? (byte)0
-            : ComputeParameterFlags(attributes);
+        var definition = parameter.OriginalDefinition;
+        return TryGetAssemblyCache(definition, out var cache)
+            ? cache.ParameterFlags.GetOrAdd(definition, ComputeParameterFlags)
+            : ComputeParameterFlags(definition);
     }
 
-    private static byte ComputeParameterFlags(ImmutableArray<AttributeData> attributes)
+    private static ParameterFlags ComputeParameterFlags(IParameterSymbol parameter)
     {
-        byte flags = 0;
-        foreach (var attribute in attributes)
+        var isCallerInfo = false;
+        var isTemplateArgument = false;
+        foreach (var attribute in parameter.GetAttributes())
         {
             if (attribute.AttributeClass is not { ContainingType: null, Arity: 0 } attributeClass)
                 continue;
-            if ((flags & MethodParamFlagHasTemplateArg) == 0 &&
+            if (!isTemplateArgument &&
                 string.Equals(attributeClass.Name, "CudaTemplateArgumentAttribute", StringComparison.Ordinal) &&
                 IsFunctionsNamespaceSymbol(attributeClass.ContainingNamespace))
             {
-                flags |= MethodParamFlagHasTemplateArg;
+                isTemplateArgument = true;
             }
-            else if ((flags & MethodParamFlagHasCallerInfo) == 0 &&
+            else if (!isCallerInfo &&
                 attributeClass.Name is
                     "CallerFilePathAttribute" or
                     "CallerLineNumberAttribute" or
@@ -312,18 +302,20 @@ internal static partial class CudaFunctionsMetadata
                     "CallerArgumentExpressionAttribute" &&
                 IsCompilerServicesNamespace(attributeClass.ContainingNamespace))
             {
-                flags |= MethodParamFlagHasCallerInfo;
+                isCallerInfo = true;
             }
-            if (flags == (MethodParamFlagHasTemplateArg | MethodParamFlagHasCallerInfo))
-                return flags;
+            if (isCallerInfo && isTemplateArgument)
+                return ParameterFlagsBoth;
         }
-        return flags;
+        if (isCallerInfo)
+            return ParameterFlagsCallerInfo;
+        if (isTemplateArgument)
+            return ParameterFlagsTemplateArg;
+        return ParameterFlagsNone;
     }
 
     public static bool IsComplexHeaderFunction(string cudaName) =>
-        (cudaName.StartsWith("cuC", StringComparison.Ordinal) ||
-         cudaName.StartsWith("make_cu", StringComparison.Ordinal)) &&
-        ComplexHeaderFunctionsTable.Names.Contains(cudaName);
+        ComplexHeaderFunctions.Contains(cudaName);
 
     public static bool IsAnyFunctionsLaunch(CudaCallKind kind) => kind is
         CudaCallKind.FunctionsLaunch or
@@ -363,7 +355,8 @@ internal static partial class CudaFunctionsMetadata
     {
         foreach (var parameter in method.Parameters)
         {
-            if (GetParameterFlags(parameter) != 0)
+            var flags = GetParameterFlags(parameter);
+            if (flags.IsCallerInfo || flags.IsTemplateArgument)
                 continue;
             if (MentionsTypeParameter(parameter.Type, typeParameter))
                 return true;
@@ -463,10 +456,15 @@ internal static partial class CudaFunctionsMetadata
     {
         if (method is null)
             return false;
-        var attributes = NormalizeMethodSymbol(method).GetAttributes();
-        if (attributes.IsEmpty)
-            return false;
-        foreach (var attribute in attributes)
+        var definition = NormalizeMethodSymbol(method);
+        return TryGetAssemblyCache(definition, out var cache)
+            ? cache.ConstevalMethods.GetOrAdd(definition, ComputeIsConstevalMethod)
+            : ComputeIsConstevalMethod(definition);
+    }
+
+    private static bool ComputeIsConstevalMethod(IMethodSymbol method)
+    {
+        foreach (var attribute in method.GetAttributes())
         {
             if (MatchesFunctionsType(attribute.AttributeClass, "CudaConstevalAttribute"))
                 return true;
@@ -476,40 +474,12 @@ internal static partial class CudaFunctionsMetadata
 
     public static void CollectHeadersForTypeName(string cudaName, CudaEmissionPlan plan)
     {
-        if (cudaName.Length == 0)
-            return;
-        var first = cudaName[0];
-        if (first == '_')
-        {
-            CollectUnderscoreTypeHeaders(cudaName, plan);
-            return;
-        }
-        if (first == 'C')
-        {
-            if (IsCudaDriverHeaderName(cudaName))
-                plan.RequireSystemHeader("<cuda.h>");
-            return;
-        }
-        if (first == 'c')
-        {
-            if (IsComplexTypeName(cudaName))
-                CollectComplexTypeHeaders(cudaName, plan);
-            else if (IsCudaDriverHeaderName(cudaName))
-                plan.RequireSystemHeader("<cuda.h>");
-            else
-                CollectNamespaceHeaders(cudaName, plan);
-            return;
-        }
-        if (first == 'n')
-            CollectNamespaceHeaders(cudaName, plan);
-    }
-
-    private static void CollectUnderscoreTypeHeaders(string cudaName, CudaEmissionPlan plan)
-    {
         if (IsHalfHeaderTypeName(cudaName))
             plan.RequireHalfHeader();
         else if (IsBFloat16HeaderTypeName(cudaName))
             plan.RequireBFloat16Header();
+        else if (IsComplexTypeName(cudaName))
+            CollectComplexTypeHeaders(cudaName, plan);
         else if (string.Equals(cudaName, "__nv_saturation_t", StringComparison.Ordinal) ||
             cudaName.StartsWith("__nv_fp8", StringComparison.Ordinal))
             plan.RequireSystemHeader("<cuda_fp8.h>");
@@ -519,6 +489,10 @@ internal static partial class CudaFunctionsMetadata
             plan.RequireSystemHeader("<cuda_fp4.h>");
         else if (cudaName is "__mbarrier_t" or "__mbarrier_token_t")
             plan.RequireSystemHeader("<cuda_awbarrier_primitives.h>");
+        else if (IsCudaDriverHeaderName(cudaName))
+            plan.RequireSystemHeader("<cuda.h>");
+        else
+            CollectNamespaceHeaders(cudaName, plan);
     }
 
     private static void CollectComplexTypeHeaders(string cudaName, CudaEmissionPlan plan)
@@ -531,19 +505,16 @@ internal static partial class CudaFunctionsMetadata
     }
 
     private static bool IsCudaDriverHeaderName(string cudaName) =>
-        cudaName.Length >= 7 &&
-        ((cudaName[0] == 'C' && cudaName[1] == 'U') ||
-         (cudaName[0] == 'c' && cudaName[1] == 'u')) &&
-        (cudaName is
+        cudaName is
             "CUtensorMap" or "CUtensorMapDataType" or "CUtensorMapFloatOOBfill" or
             "CUtensorMapInterleave" or "CUtensorMapL2promotion" or "CUtensorMapSwizzle" or
             "CUarrayMapInfo" or "CUarraySparseSubresourceType" or
             "CUmemHandleType" or "CUmemOperationType" or "CUresourcetype" or
             "cuTensorMapEncodeTiled" or "cuMemMapArrayAsync" ||
-         cudaName.StartsWith("CU_TENSOR_MAP_", StringComparison.Ordinal) ||
-         cudaName.StartsWith("CU_ARRAY_", StringComparison.Ordinal) ||
-         cudaName.StartsWith("CU_MEM_", StringComparison.Ordinal) ||
-         cudaName.StartsWith("CU_RESOURCE_", StringComparison.Ordinal));
+        cudaName.StartsWith("CU_TENSOR_MAP_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_ARRAY_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_MEM_", StringComparison.Ordinal) ||
+        cudaName.StartsWith("CU_RESOURCE_", StringComparison.Ordinal);
 
     public static void CollectHeadersForCallName(string cudaName, IMethodSymbol method, CudaEmissionPlan plan)
     {
@@ -553,67 +524,38 @@ internal static partial class CudaFunctionsMetadata
 
     private static void CollectPrecisionAndLibraryHeaders(string cudaName, IMethodSymbol method, CudaEmissionPlan plan)
     {
-        if (cudaName.Length > 0)
-        {
-            var first = cudaName[0];
-            if (first == 'p' && string.Equals(cudaName, "printf", StringComparison.Ordinal))
-                plan.RequireSystemHeader("<stdio.h>");
-            else if (first == 'a' && string.Equals(cudaName, "assert", StringComparison.Ordinal))
-                plan.RequireSystemHeader("<assert.h>");
-            CollectPrecisionSubstringHeaders(cudaName, plan);
-            if (first == '_' && cudaName.Length >= 11 && cudaName[1] == '_')
-            {
-                if (cudaName.StartsWith("__pipeline_", StringComparison.Ordinal))
-                    plan.RequireSystemHeader("<cuda_pipeline.h>");
-                else if (cudaName.StartsWith("__mbarrier_", StringComparison.Ordinal))
-                    plan.RequireSystemHeader("<cuda_awbarrier_primitives.h>");
-            }
-            if (IsComplexHeaderFunction(cudaName))
-                plan.RequireSystemHeader("<cuComplex.h>");
-            if (IsCudaDriverHeaderName(cudaName))
-                plan.RequireSystemHeader("<cuda.h>");
-        }
-        if ((cudaName.Length >= 11 && cudaName[0] == '_' && cudaName.StartsWith("__nv_fp128_", StringComparison.Ordinal)) ||
+        if (string.Equals(cudaName, "printf", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<stdio.h>");
+        else if (string.Equals(cudaName, "assert", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<assert.h>");
+        if (cudaName.Contains("fp8", StringComparison.Ordinal) ||
+            cudaName.Contains("e8m0", StringComparison.Ordinal) ||
+            cudaName.Contains("ue5m3", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp8.h>");
+        if (cudaName.Contains("fp6", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp6.h>");
+        if (cudaName.Contains("fp4", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_fp4.h>");
+        if (cudaName.Contains("bf16", StringComparison.Ordinal) ||
+            cudaName.Contains("bfloat16", StringComparison.Ordinal))
+            plan.RequireBFloat16Header();
+        if (cudaName.Contains("half", StringComparison.Ordinal))
+            plan.RequireHalfHeader();
+        if (cudaName.StartsWith("__pipeline_", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_pipeline.h>");
+        if (cudaName.StartsWith("__mbarrier_", StringComparison.Ordinal))
+            plan.RequireSystemHeader("<cuda_awbarrier_primitives.h>");
+        if (IsComplexHeaderFunction(cudaName))
+            plan.RequireSystemHeader("<cuComplex.h>");
+        if (IsCudaDriverHeaderName(cudaName))
+            plan.RequireSystemHeader("<cuda.h>");
+        if (cudaName.StartsWith("__nv_fp128_", StringComparison.Ordinal) ||
             IsFloat128Type(method.ReturnType) ||
             HasFloat128Parameter(method))
             plan.RequireSystemHeader("<crt/device_fp128_functions.h>");
         plan.RecordFunctionsTypeHeaders(method.ReturnType);
         foreach (var parameter in method.Parameters)
             plan.RecordFunctionsTypeHeaders(parameter.Type);
-    }
-
-    private static void CollectPrecisionSubstringHeaders(string cudaName, CudaEmissionPlan plan)
-    {
-        if (cudaName.Length < 3)
-            return;
-        var needsFp8 = false;
-        if (cudaName.Contains("fp", StringComparison.Ordinal))
-        {
-            needsFp8 = cudaName.Contains("fp8", StringComparison.Ordinal);
-            if (cudaName.Contains("fp6", StringComparison.Ordinal))
-                plan.RequireSystemHeader("<cuda_fp6.h>");
-            if (cudaName.Contains("fp4", StringComparison.Ordinal))
-                plan.RequireSystemHeader("<cuda_fp4.h>");
-        }
-        if (cudaName.Length >= 4)
-        {
-            if (!needsFp8 &&
-                (cudaName.Contains("e8m0", StringComparison.Ordinal) ||
-                 cudaName.Contains("ue5m3", StringComparison.Ordinal)))
-            {
-                needsFp8 = true;
-            }
-            if (cudaName.Contains("bf", StringComparison.Ordinal) &&
-                (cudaName.Contains("bf16", StringComparison.Ordinal) ||
-                 cudaName.Contains("bfloat16", StringComparison.Ordinal)))
-            {
-                plan.RequireBFloat16Header();
-            }
-            if (cudaName.Contains("half", StringComparison.Ordinal))
-                plan.RequireHalfHeader();
-        }
-        if (needsFp8)
-            plan.RequireSystemHeader("<cuda_fp8.h>");
     }
 
     private static bool HasFloat128Parameter(IMethodSymbol method)
@@ -628,12 +570,6 @@ internal static partial class CudaFunctionsMetadata
 
     private static void CollectNamespaceHeaders(string cudaName, CudaEmissionPlan plan)
     {
-        if (cudaName.Length < 6 ||
-            (cudaName[0] != 'c' && cudaName[0] != 'n') ||
-            !cudaName.Contains(':', StringComparison.Ordinal))
-        {
-            return;
-        }
         if (cudaName.StartsWith("cooperative_groups::", StringComparison.Ordinal))
             CollectCooperativeGroupsHeaders(cudaName, plan);
         if (IsBarrierHeaderName(cudaName))
@@ -756,8 +692,21 @@ internal static partial class CudaFunctionsMetadata
                 _ = map.TryAdd(value, name);
             }
         }
-        return map ?? EnumValueMapDefaults.Empty;
+        return map ?? EmptyEnumValueMap;
     }
+
+    public static bool IsMarkerCallReceiver(IMethodSymbol method) =>
+        method.MethodKind != MethodKind.Constructor &&
+        !method.IsStatic &&
+        IsInFunctionsNamespace(method.ContainingType) &&
+        TryGetValidCudaNameCore(method, out _);
+
+    public static bool IsFunctionsNonAtomicInstanceMethod(IMethodSymbol method) =>
+        method.MethodKind == MethodKind.Ordinary &&
+        !method.IsStatic &&
+        IsInFunctionsNamespace(method.ContainingType) &&
+        !IsAtomicRefTypeCore(method.ContainingType) &&
+        TryGetValidCudaNameCore(method, out _);
 
     public static bool IsFunctionsLaunchKernelArgument(IDelegateCreationOperation creation) =>
         creation.Parent is IArgumentOperation argument &&

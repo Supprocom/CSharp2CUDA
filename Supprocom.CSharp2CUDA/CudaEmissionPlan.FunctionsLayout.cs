@@ -18,64 +18,58 @@ internal sealed partial class CudaEmissionPlan
     internal const string FunctionsTemplateArgumentAttributeName =
         "Supprocom.CSharp2CUDA.Functions.CudaTemplateArgumentAttribute";
 
-    private Dictionary<INamedTypeSymbol, int>? functionsStructAlignments;
-    private HashSet<ISymbol>? noUniqueAddressFields;
-    private ConcurrentDictionary<IMethodSymbol, ImmutableArray<int>>? templateParameterOrdinals;
+    private readonly Dictionary<INamedTypeSymbol, int> functionsStructAlignments =
+        new(SymbolEqualityComparer.Default);
+    private readonly HashSet<ISymbol> noUniqueAddressFields =
+        new(SymbolEqualityComparer.Default);
+    private readonly ConcurrentDictionary<IMethodSymbol, ImmutableArray<int>> templateParameterOrdinals =
+        new(SymbolEqualityComparer.Default);
 
-    public bool TryGetFunctionsStructAlign(CudaStructPlan structure, out int bytes)
-    {
-        if (functionsStructAlignments is null)
-        {
-            bytes = 0;
-            return false;
-        }
-        return functionsStructAlignments.TryGetValue(structure.Symbol, out bytes);
-    }
+    public bool TryGetFunctionsStructAlign(CudaStructPlan structure, out int bytes) =>
+        functionsStructAlignments.TryGetValue(structure.Symbol, out bytes);
 
     public bool HasNoUniqueAddress(ISymbol symbol) =>
-        noUniqueAddressFields is not null && noUniqueAddressFields.Contains(symbol);
+        noUniqueAddressFields.Contains(symbol);
 
-    public bool HasFunctionsLayoutAttribute(CudaStructPlan structure)
-    {
-        if ((functionsStructAlignments is not null && functionsStructAlignments.ContainsKey(structure.Symbol)) ||
-            ((structure.Syntax.AttributeLists.Count != 0 || HasPartialModifier(structure.Syntax.Modifiers)) &&
-             CudaFunctionsMetadata.TryGetFunctionsAttribute(structure.Symbol, "CudaAlignAttribute") is not null))
-        {
-            return true;
-        }
-        if (noUniqueAddressFields is null)
-            return false;
-        foreach (ref readonly var field in CollectionsMarshal.AsSpan(structure.Fields))
-        {
-            if (noUniqueAddressFields.Contains(field.Symbol))
-                return true;
-        }
-        return false;
-    }
+    public bool HasFunctionsLayoutAttribute(CudaStructPlan structure) =>
+        HasAttribute(structure.Symbol, FunctionsAlignAttributeName) ||
+        structure.Fields.Any(field => HasNoUniqueAddress(field.Symbol));
 
     public ImmutableArray<int> GetTemplateParameterOrdinals(CudaFunctionPlan function) =>
-        Volatile.Read(ref templateParameterOrdinals) is { } map &&
-        map.TryGetValue(function.Symbol, out var ordinals)
+        templateParameterOrdinals.TryGetValue(function.Symbol, out var ordinals)
             ? ordinals
             : [];
 
     public bool IsTemplateArgumentParameter(CudaFunctionPlan function, IParameterSymbol parameter) =>
-        Volatile.Read(ref templateParameterOrdinals) is { } map &&
-        map.TryGetValue(function.Symbol, out var ordinals) &&
+        templateParameterOrdinals.TryGetValue(function.Symbol, out var ordinals) &&
         ordinals.Contains(parameter.Ordinal);
+
+    public IParameterSymbol? GetNonTemplateParameter(CudaFunctionPlan function, int nonTemplateIndex)
+    {
+        if (nonTemplateIndex < 0)
+            return null;
+        var ordinals = GetTemplateParameterOrdinals(function);
+        var seen = 0;
+        foreach (var parameter in function.Symbol.Parameters)
+        {
+            if (ordinals.Contains(parameter.Ordinal))
+                continue;
+            if (seen == nonTemplateIndex)
+                return parameter;
+            seen++;
+        }
+        return null;
+    }
 
     private void RegisterNoUniqueAddressField(IFieldSymbol symbol, IFieldSymbol definitionField)
     {
-        var fields = noUniqueAddressFields ??= new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-        fields.Add(symbol);
-        fields.Add(definitionField);
+        noUniqueAddressFields.Add(symbol);
+        noUniqueAddressFields.Add(definitionField);
     }
 
     private void ValidateFunctionsStructAlign(CudaStructPlan structure)
     {
-        if (structure.Syntax.AttributeLists.Count == 0 && !HasPartialModifier(structure.Syntax.Modifiers))
-            return;
-        var attribute = CudaFunctionsMetadata.TryGetFunctionsAttribute(structure.Symbol, "CudaAlignAttribute");
+        var attribute = GetAttribute(structure.Symbol, FunctionsAlignAttributeName);
         if (attribute is null)
             return;
 
@@ -84,7 +78,7 @@ internal sealed partial class CudaEmissionPlan
         {
             if (bytes > 0 && (bytes & (bytes - 1)) == 0)
             {
-                (functionsStructAlignments ??= new Dictionary<INamedTypeSymbol, int>(SymbolEqualityComparer.Default))[structure.Symbol] = bytes;
+                functionsStructAlignments[structure.Symbol] = bytes;
                 return;
             }
             diagnostics.Add(Diagnostic.Create(
@@ -121,18 +115,11 @@ internal sealed partial class CudaEmissionPlan
             return;
         }
 
-        var map = Volatile.Read(ref templateParameterOrdinals) ?? EnsureTemplateParameterOrdinals();
-        var existing = map.TryGetValue(function.Symbol, out var current) ? current : [];
-        map[function.Symbol] = existing.Add(parameter.Ordinal);
+        var existing = GetTemplateParameterOrdinals(function);
+        templateParameterOrdinals[function.Symbol] = existing.Add(parameter.Ordinal);
     }
 
-    private ConcurrentDictionary<IMethodSymbol, ImmutableArray<int>> EnsureTemplateParameterOrdinals()
-    {
-        var created = new ConcurrentDictionary<IMethodSymbol, ImmutableArray<int>>(SymbolEqualityComparer.Default);
-        return Interlocked.CompareExchange(ref templateParameterOrdinals, created, null) ?? created;
-    }
-
-    private bool IsSupportedTemplateParameterType(ITypeSymbol type, HashSet<INamedTypeSymbol>? visited = null)
+    private bool IsSupportedTemplateParameterType(ITypeSymbol type)
     {
         if (type.TypeKind == TypeKind.Enum)
             return true;
@@ -160,20 +147,12 @@ internal sealed partial class CudaEmissionPlan
         {
             if (IsUnionStruct(structure) ||
                 structure.Layout is { IsExplicit: true } ||
-                (structure.Layout is null &&
-                 CudaLayoutEngine.GetLayoutKind(symbols.GetStructLayoutAttribute(named)) == LayoutKind.Explicit))
+                CudaLayoutEngine.GetLayoutKind(symbols.GetStructLayoutAttribute(named)) == LayoutKind.Explicit)
             {
                 return false;
             }
-            visited ??= new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
-            if (!visited.Add(named))
-                return false;
-            foreach (var member in structure.StorageMembers)
-            {
-                if (member.InlineArrayLength != 0 || !IsSupportedTemplateParameterType(member.ElementType, visited))
-                    return false;
-            }
-            return true;
+            return structure.StorageMembers.All(member =>
+                member.InlineArrayLength == 0 && IsSupportedTemplateParameterType(member.ElementType));
         }
         return false;
     }

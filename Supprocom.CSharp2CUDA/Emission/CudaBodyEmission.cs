@@ -1,5 +1,5 @@
 namespace Supprocom.CSharp2CUDA.Emission;
 
 internal readonly record struct CudaBodyEmission(
-    ReadOnlyMemory<char> Source,
+    string Source,
     bool UsesArrayViews);

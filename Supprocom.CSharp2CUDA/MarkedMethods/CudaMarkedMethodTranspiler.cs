@@ -14,31 +14,27 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 internal static class CudaMarkedMethodTranspiler
 {
+    private const string TranspileAttributeName = "Supprocom.CSharp2CUDA.TranspileToCUDAAttribute";
+
     public static List<MethodDeclarationSyntax> FindMarkedMethods(
         CudaCompilationAnalysis compilationAnalysis,
         INamedTypeSymbol? attribute,
         bool validateInvalidTargets,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        if (attribute is null)
-            return [];
-
-        var trees = compilationAnalysis.Compilation.SyntaxTrees;
-        var perTree = ScanMarkedMethodCandidates(
-            trees,
-            out var hasTranspileAlias,
-            out var hasDirectCandidate,
-            out var hasUnmarkedPartial);
-        if (!hasTranspileAlias && !hasDirectCandidate)
-            return [];
-        if (hasTranspileAlias)
-            perTree = CollectMarkedCandidates(trees, includeAllAttributed: true);
-        else if (hasUnmarkedPartial)
-            perTree = CollectMarkedCandidates(trees, includeAllAttributed: false);
-        if (perTree is null)
-            return [];
-
         var methods = new List<MethodDeclarationSyntax>();
+        if (attribute is null)
+            return methods;
+
+        var trees = compilation.SyntaxTrees;
+        var perTree = ScanMarkedMethodCandidates(trees, out var hasTranspileAlias, out var hasDirectCandidate);
+        if (!hasTranspileAlias && !hasDirectCandidate)
+            return methods;
+        if (hasTranspileAlias)
+            perTree = CollectAllAttributedMethodCandidates(trees);
+        if (perTree is null)
+            return methods;
+
         for (var i = 0; i < perTree.Count; i++)
         {
             var (tree, candidates) = perTree[i];
@@ -68,13 +64,11 @@ internal static class CudaMarkedMethodTranspiler
     private static List<(SyntaxTree Tree, List<MethodDeclarationSyntax> Candidates)>? ScanMarkedMethodCandidates(
         ImmutableArray<SyntaxTree> trees,
         out bool hasTranspileAlias,
-        out bool hasDirectCandidate,
-        out bool hasUnmarkedPartial)
+        out bool hasDirectCandidate)
     {
         List<(SyntaxTree, List<MethodDeclarationSyntax>)>? result = null;
         hasTranspileAlias = false;
         hasDirectCandidate = false;
-        hasUnmarkedPartial = false;
         foreach (var tree in trees)
         {
             if (tree.GetRoot() is not CompilationUnitSyntax cu)
@@ -85,12 +79,11 @@ internal static class CudaMarkedMethodTranspiler
                 return null;
             }
             List<MethodDeclarationSyntax>? candidates = null;
-            ScanMembersForMarkedCandidates(
+            ScanMembersForCandidatesAndAliases(
                 cu.Members,
                 ref candidates,
                 ref hasTranspileAlias,
-                ref hasDirectCandidate,
-                ref hasUnmarkedPartial);
+                ref hasDirectCandidate);
             if (hasTranspileAlias)
                 return null;
             if (candidates is not null)
@@ -102,36 +95,25 @@ internal static class CudaMarkedMethodTranspiler
         return result;
     }
 
-    private static void ScanMembersForMarkedCandidates(
+    private static void ScanMembersForCandidatesAndAliases(
         SyntaxList<MemberDeclarationSyntax> members,
         ref List<MethodDeclarationSyntax>? candidates,
         ref bool hasTranspileAlias,
-        ref bool hasDirectCandidate,
-        ref bool hasUnmarkedPartial)
+        ref bool hasDirectCandidate)
     {
         for (var i = 0; i < members.Count; i++)
         {
             switch (members[i])
             {
                 case MethodDeclarationSyntax method:
-                    if (method.AttributeLists.Count > 0 && HasTranspileAttributeSyntax(method))
+                    if (IsMarkedMethodCandidate(method, includeAllAttributed: false, ref hasDirectCandidate))
                     {
-                        hasDirectCandidate = true;
                         candidates ??= [];
                         candidates.Add(method);
                     }
-                    else if (!hasUnmarkedPartial && HasPartialModifier(method))
-                    {
-                        hasUnmarkedPartial = true;
-                    }
                     break;
                 case TypeDeclarationSyntax typeDecl:
-                    ScanMembersForMarkedCandidates(
-                        typeDecl.Members,
-                        ref candidates,
-                        ref hasTranspileAlias,
-                        ref hasDirectCandidate,
-                        ref hasUnmarkedPartial);
+                    CollectCandidatesFromMembers(typeDecl.Members, includeAllAttributed: false, ref candidates, ref hasDirectCandidate);
                     break;
                 case BaseNamespaceDeclarationSyntax nsDecl:
                     if (HasTranspileAliasInUsings(nsDecl.Usings))
@@ -139,12 +121,11 @@ internal static class CudaMarkedMethodTranspiler
                         hasTranspileAlias = true;
                         return;
                     }
-                    ScanMembersForMarkedCandidates(
+                    ScanMembersForCandidatesAndAliases(
                         nsDecl.Members,
                         ref candidates,
                         ref hasTranspileAlias,
-                        ref hasDirectCandidate,
-                        ref hasUnmarkedPartial);
+                        ref hasDirectCandidate);
                     if (hasTranspileAlias)
                         return;
                     break;
@@ -167,17 +148,17 @@ internal static class CudaMarkedMethodTranspiler
         return false;
     }
 
-    private static List<(SyntaxTree Tree, List<MethodDeclarationSyntax> Candidates)>? CollectMarkedCandidates(
-        ImmutableArray<SyntaxTree> trees,
-        bool includeAllAttributed)
+    private static List<(SyntaxTree Tree, List<MethodDeclarationSyntax> Candidates)>? CollectAllAttributedMethodCandidates(
+        ImmutableArray<SyntaxTree> trees)
     {
         List<(SyntaxTree, List<MethodDeclarationSyntax>)>? result = null;
+        var hasDirectCandidate = false;
         foreach (var tree in trees)
         {
             if (tree.GetRoot() is not CompilationUnitSyntax cu)
                 continue;
             List<MethodDeclarationSyntax>? candidates = null;
-            CollectCandidatesFromMembers(cu.Members, includeAllAttributed, ref candidates);
+            CollectCandidatesFromMembers(cu.Members, includeAllAttributed: true, ref candidates, ref hasDirectCandidate);
             if (candidates is not null)
             {
                 result ??= [];
@@ -190,29 +171,46 @@ internal static class CudaMarkedMethodTranspiler
     private static void CollectCandidatesFromMembers(
         SyntaxList<MemberDeclarationSyntax> members,
         bool includeAllAttributed,
-        ref List<MethodDeclarationSyntax>? candidates)
+        ref List<MethodDeclarationSyntax>? candidates,
+        ref bool hasDirectCandidate)
     {
         for (var i = 0; i < members.Count; i++)
         {
             switch (members[i])
             {
                 case MethodDeclarationSyntax method:
-                    if ((method.AttributeLists.Count > 0 &&
-                            (includeAllAttributed || HasTranspileAttributeSyntax(method))) ||
-                        HasPartialModifier(method))
+                    if (IsMarkedMethodCandidate(method, includeAllAttributed, ref hasDirectCandidate))
                     {
                         candidates ??= [];
                         candidates.Add(method);
                     }
                     break;
                 case TypeDeclarationSyntax typeDecl:
-                    CollectCandidatesFromMembers(typeDecl.Members, includeAllAttributed, ref candidates);
+                    CollectCandidatesFromMembers(typeDecl.Members, includeAllAttributed, ref candidates, ref hasDirectCandidate);
                     break;
                 case BaseNamespaceDeclarationSyntax nsDecl:
-                    CollectCandidatesFromMembers(nsDecl.Members, includeAllAttributed, ref candidates);
+                    CollectCandidatesFromMembers(nsDecl.Members, includeAllAttributed, ref candidates, ref hasDirectCandidate);
                     break;
             }
         }
+    }
+
+    private static bool IsMarkedMethodCandidate(
+        MethodDeclarationSyntax method,
+        bool includeAllAttributed,
+        ref bool hasDirectCandidate)
+    {
+        if (method.AttributeLists.Count > 0)
+        {
+            if (includeAllAttributed)
+                return true;
+            if (HasTranspileAttributeSyntax(method))
+            {
+                hasDirectCandidate = true;
+                return true;
+            }
+        }
+        return HasPartialModifier(method);
     }
 
     private static bool HasTranspileAttributeSyntax(MethodDeclarationSyntax method)
@@ -235,7 +233,7 @@ internal static class CudaMarkedMethodTranspiler
         var modifiers = method.Modifiers;
         for (var i = 0; i < modifiers.Count; i++)
         {
-            if (modifiers[i].RawKind == (int)SyntaxKind.PartialKeyword)
+            if (modifiers[i].IsKind(SyntaxKind.PartialKeyword))
                 return true;
         }
         return false;
@@ -265,12 +263,7 @@ internal static class CudaMarkedMethodTranspiler
             if (t.IsGenericType)
                 return false;
         }
-        foreach (var parameter in symbol.Parameters)
-        {
-            if (parameter.RefKind == RefKind.In || parameter.IsParams)
-                return false;
-        }
-        return true;
+        return symbol.Parameters.All(static p => p.RefKind != RefKind.In && !p.IsParams);
     }
 
     public static CudaTranspilationResult Transpile(
@@ -368,16 +361,15 @@ internal static class CudaMarkedMethodTranspiler
         IReadOnlyList<MethodDeclarationSyntax> markedMethods,
         MarkedContext context)
     {
-        var attribute = context.CompilationAnalysis.Catalog.TranspileToCUDAAttributeType;
-        if (attribute is null)
-            return null;
+        var attribute = context.Compilation.GetTypeByMetadataName(TranspileAttributeName);
         string? normalizedPath = null;
         foreach (var syntax in markedMethods)
         {
             var model = context.GetSemanticModel(syntax.SyntaxTree);
             if (model.GetDeclaredSymbol(syntax) is not IMethodSymbol symbol)
                 continue;
-            var marker = FindAttribute(symbol, attribute);
+            var marker = symbol.GetAttributes().FirstOrDefault(item =>
+                SymbolEqualityComparer.Default.Equals(item.AttributeClass, attribute));
             if (marker is not { ConstructorArguments: [{ Value: string raw }] } || string.IsNullOrWhiteSpace(raw))
                 continue;
             if (!CudaOutputPath.TryNormalize(raw, out var candidate))
@@ -400,15 +392,7 @@ internal static class CudaMarkedMethodTranspiler
         bool isEntryPoint,
         MarkedContext context)
     {
-        var symbolParams = symbol.Parameters;
-        var paramBuilder = ImmutableArray.CreateBuilder<MarkedParam>(symbolParams.Length);
-        var usesNullable = IsNullableType(symbol.ReturnType);
-        foreach (var parameter in symbolParams)
-        {
-            paramBuilder.Add(CreateParam(parameter));
-            if (!usesNullable && IsNullableType(parameter.Type))
-                usesNullable = true;
-        }
+        var parameters = symbol.Parameters.Select(CreateParam).ToImmutableArray();
         var (returnKind, returnElem, tupleFields) = ClassifyReturnType(symbol.ReturnType);
         var plan = new MarkedMethodPlan(
             symbol,
@@ -416,11 +400,11 @@ internal static class CudaMarkedMethodTranspiler
             model,
             symbol.Name,
             isEntryPoint,
-            paramBuilder.MoveToImmutable(),
+            parameters,
             returnKind,
             returnElem,
             tupleFields);
-        if (usesNullable)
+        if (symbol.Parameters.Any(static p => IsNullableType(p.Type)) || IsNullableType(symbol.ReturnType))
         {
             plan.UsesNullable = true;
             context.UsesNullable = true;
@@ -534,8 +518,6 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void ScanPendingConstructors(HashSet<IMethodSymbol> scanned, MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
-        if (context.ConstructorPlans.Count == scanned.Count)
-            return;
         foreach (ref readonly var ctor in CollectionsMarshal.AsSpan(context.ConstructorPlans.Values.ToList()))
         {
             if (!scanned.Add(ctor.Symbol))
@@ -553,8 +535,6 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void ScanPendingProperties(HashSet<IPropertySymbol> scanned, MarkedContext context, Queue<MarkedMethodPlan> queue)
     {
-        if (context.PropertyPlans.Count == scanned.Count)
-            return;
         foreach (ref readonly var prop in CollectionsMarshal.AsSpan(context.PropertyPlans.Values.ToList()))
         {
             if (!scanned.Add(prop.Symbol))
@@ -601,20 +581,10 @@ internal static class CudaMarkedMethodTranspiler
         {
             var spec = context.EmittedSpecializations[i];
             CudaMarkedLoopAdapter.Analyze(spec, context);
-            if (HasLocalListRefParameter(spec.Parameters))
+            if (spec.Parameters.Any(static p => p.Kind == MarkedParamKind.LocalListRef))
                 spec.ForceSingleThread = true;
         }
         CudaMarkedLoopAdapter.PropagateLoopFlagsFixpoint(context);
-    }
-
-    private static bool HasLocalListRefParameter(ImmutableArray<MarkedParam> parameters)
-    {
-        foreach (var parameter in parameters)
-        {
-            if (parameter.Kind == MarkedParamKind.LocalListRef)
-                return true;
-        }
-        return false;
     }
 
     private static void AssignDisambiguatedNames(MarkedContext context)
@@ -628,42 +598,31 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void AssignObjectMemberNames(MarkedContext context)
     {
-        if (context.ClassList.Count > 0)
+        var usedTypes = new HashSet<string>(context.StructNames.Values, StringComparer.Ordinal);
+        foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
         {
-            var usedTypes = new HashSet<string>(context.StructNames.Values, StringComparer.Ordinal);
-            foreach (ref readonly var plan in CollectionsMarshal.AsSpan(context.ClassList))
+            if (!context.StructNames.TryGetValue(plan.Symbol, out var name))
             {
-                if (!context.StructNames.TryGetValue(plan.Symbol, out var name))
-                {
-                    name = MakeUnique(SanitizeIdentifier(plan.Symbol.Name), usedTypes);
-                    context.StructNames[plan.Symbol] = name;
-                }
-                plan.CudaName = name;
+                name = MakeUnique(SanitizeIdentifier(plan.Symbol.Name), usedTypes);
+                context.StructNames[plan.Symbol] = name;
             }
+            plan.CudaName = name;
         }
-        if (context.ConstructorPlans.Count > 0)
+        var usedCtors = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var ctor in context.ConstructorPlans.Values)
+            ctor.CudaName = MakeUnique($"{ctor.Owner.CudaName}_ctor", usedCtors);
+        var usedProps = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var prop in context.PropertyPlans.Values)
         {
-            var usedCtors = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var ctor in context.ConstructorPlans.Values)
-                ctor.CudaName = MakeUnique($"{ctor.Owner.CudaName}_ctor", usedCtors);
-        }
-        if (context.PropertyPlans.Count > 0)
-        {
-            var usedProps = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var prop in context.PropertyPlans.Values)
-            {
-                if (prop.Symbol.GetMethod is not null)
-                    prop.GetterName = MakeUnique($"{prop.Owner.CudaName}_get_{prop.Symbol.Name}", usedProps);
-                if (prop.Symbol.SetMethod is not null)
-                    prop.SetterName = MakeUnique($"{prop.Owner.CudaName}_set_{prop.Symbol.Name}", usedProps);
-            }
+            if (prop.Symbol.GetMethod is not null)
+                prop.GetterName = MakeUnique($"{prop.Owner.CudaName}_get_{prop.Symbol.Name}", usedProps);
+            if (prop.Symbol.SetMethod is not null)
+                prop.SetterName = MakeUnique($"{prop.Owner.CudaName}_set_{prop.Symbol.Name}", usedProps);
         }
     }
 
     private static void AssignStaticNames(MarkedContext context)
     {
-        if (context.Statics.Count == 0)
-            return;
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var entry in context.Statics.Values)
             counts[entry.Symbol.Name] = counts.GetValueOrDefault(entry.Symbol.Name) + 1;
@@ -737,25 +696,15 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void AssignDeviceMethodNames(MarkedContext context)
     {
-        List<MarkedMethodPlan>? methods = null;
-        foreach (var method in context.Methods.Values)
-        {
-            if (!method.IsEntryPoint)
-                (methods ??= []).Add(method);
-        }
-        if (methods is null)
-            return;
-
-        var simpleCounts = new Dictionary<string, int>(methods.Count, StringComparer.Ordinal);
+        var methods = context.Methods.Values.Where(static m => !m.IsEntryPoint).ToList();
+        var simpleCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (ref readonly var m in CollectionsMarshal.AsSpan(methods))
         {
             var simple = BuildSimpleDeviceName(m.Symbol);
             simpleCounts[simple] = simpleCounts.GetValueOrDefault(simple) + 1;
         }
 
-        var used = new HashSet<string>(context.EntryPoints.Count + methods.Count, StringComparer.Ordinal);
-        foreach (ref readonly var entry in CollectionsMarshal.AsSpan(context.EntryPoints))
-            used.Add(entry.EmittedName);
+        var used = new HashSet<string>(context.EntryPoints.Select(static e => e.EmittedName), StringComparer.Ordinal);
         foreach (ref readonly var m in CollectionsMarshal.AsSpan(methods))
         {
             var simple = BuildSimpleDeviceName(m.Symbol);
@@ -776,8 +725,6 @@ internal static class CudaMarkedMethodTranspiler
 
     private static void AssignStructNames(MarkedContext context)
     {
-        if (context.Structs.Count == 0)
-            return;
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (ref readonly var s in CollectionsMarshal.AsSpan(context.Structs))
             counts[s.Name] = counts.GetValueOrDefault(s.Name) + 1;
@@ -3313,19 +3260,13 @@ internal static class CudaMarkedMethodTranspiler
     internal static bool IsNullableType(ITypeSymbol? type) =>
         type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T };
 
-    private static AttributeData? FindAttribute(ISymbol symbol, INamedTypeSymbol attribute)
+    private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attribute)
     {
         foreach (var attr in symbol.GetAttributes())
         {
-            if (ReferenceEquals(attr.AttributeClass, attribute) ||
-                SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attribute))
-            {
-                return attr;
-            }
+            if (SymbolEqualityComparer.Default.Equals(attr.AttributeClass, attribute))
+                return true;
         }
-        return null;
+        return false;
     }
-
-    private static bool HasAttribute(ISymbol symbol, INamedTypeSymbol attribute) =>
-        FindAttribute(symbol, attribute) is not null;
 }

@@ -485,7 +485,7 @@ public static class CudaTranspiler
         CudaCompilationAnalysis analysis,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        var attribute = analysis.Catalog.TranspileToCUDAAttributeType;
+        var attribute = analysis.Compilation.GetTypeByMetadataName(TranspileAttributeName);
         var markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
             analysis,
             attribute,
@@ -636,7 +636,7 @@ public static class CudaTranspiler
 
     internal static bool HasAttributedTranslationUnit(CSharpCompilation compilation)
     {
-        var attribute = new CudaSymbolCatalog(compilation).TranspileToCUDAAttributeType;
+        var attribute = compilation.GetTypeByMetadataName(TranspileAttributeName);
         if (attribute is null)
             return false;
 

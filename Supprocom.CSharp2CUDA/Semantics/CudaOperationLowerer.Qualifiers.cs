@@ -18,8 +18,6 @@ internal sealed partial class CudaOperationLowerer
 
     private readonly record struct PendingUnroll(CudaUnrollPragma? Pragma, Location Location);
 
-    private bool? hasConstantMemoryVariables;
-
     private CudaFunctionBodyIr LowerAsmBody(CudaAsmPlan asm)
     {
         var location = function.Syntax.Identifier.GetLocation();
@@ -94,8 +92,6 @@ internal sealed partial class CudaOperationLowerer
 
     private static string QuoteCppString(string value)
     {
-        if (value.Length == 0)
-            return "\"\"";
         var builder = new StringBuilder(value.Length + 2);
         builder.Append('"');
         foreach (var character in value)
@@ -211,7 +207,7 @@ internal sealed partial class CudaOperationLowerer
             DoStatementSyntax loop => new CudaDoWhileStatementIr(
                 ScopeForContinue(LowerStatement(loop.Statement), loop, loop.Statement),
                 LowerCondition(loop, loop.Condition),
-                NewDoContinueLabel(),
+                $"csharp2cuda_do_continue_{labelIndex++}",
                 loop.GetLocation(),
                 unroll),
             _ => LowerStatement(statement)
@@ -273,95 +269,31 @@ internal sealed partial class CudaOperationLowerer
     }
 
     private bool IsCudaAnyOrderMethod(IMethodSymbol method) =>
-        string.Equals(method.Name, "AnyOrder", StringComparison.Ordinal) &&
-        plan.IsCudaType(method.ContainingType);
+        plan.IsCudaType(method.ContainingType) &&
+        string.Equals(method.Name, "AnyOrder", StringComparison.Ordinal);
 
     private void ReportInvalidUnroll(Location location, string message) =>
         diagnostics.Add(Diagnostic.Create(CudaDiagnostics.InvalidUnroll, location, message));
 
-    private bool HasConstantMemoryVariables()
+    private IFieldSymbol? FindConstantMemoryField(IOperation target) => target switch
     {
-        if (hasConstantMemoryVariables is { } cached)
-            return cached;
-        var found = false;
-        foreach (var variable in plan.DeviceVariables)
-        {
-            if (variable.Kind == CudaDeviceVariableKind.ConstantMemory)
-            {
-                found = true;
-                break;
-            }
-        }
-        hasConstantMemoryVariables = found;
-        return found;
-    }
-
-    private IFieldSymbol? FindConstantMemoryField(IOperation target)
-    {
-        if (plan.DeviceVariables.IsEmpty || !HasConstantMemoryVariables())
-            return null;
-        while (true)
-        {
-            switch (target.Kind)
-            {
-                case OperationKind.FieldReference:
-                    if (TryStepConstantMemoryField((IFieldReferenceOperation)target, out var constantField, out var fieldNext))
-                        return constantField;
-                    if (fieldNext is null)
-                        return null;
-                    target = fieldNext;
-                    continue;
-                case OperationKind.Conditional:
-                    return (IConditionalOperation)target is { IsRef: true, WhenFalse: { } whenFalse } conditional
-                        ? FindConstantMemoryField(conditional.WhenTrue) ?? FindConstantMemoryField(whenFalse)
-                        : null;
-                default:
-                    if (StepConstantMemoryContainer(target) is { } next)
-                    {
-                        target = next;
-                        continue;
-                    }
-                    return null;
-            }
-        }
-    }
-
-    private static IOperation? StepConstantMemoryContainer(IOperation target) => target.Kind switch
-    {
-        OperationKind.Parenthesized => ((IParenthesizedOperation)target).Operand,
-        OperationKind.Conversion when ((IConversionOperation)target).Conversion.IsIdentity =>
-            ((IConversionOperation)target).Operand,
-        OperationKind.ArrayElementReference =>
-            ((IArrayElementReferenceOperation)target).ArrayReference is { Type: not IPointerTypeSymbol } arrayRef
-                ? arrayRef
-                : null,
-        OperationKind.ImplicitIndexerReference => ((IImplicitIndexerReferenceOperation)target).Instance,
-        OperationKind.InlineArrayAccess => ((IInlineArrayAccessOperation)target).Instance,
-        OperationKind.PropertyReference => ((IPropertyReferenceOperation)target).Instance,
-        OperationKind.SimpleAssignment when ((ISimpleAssignmentOperation)target).IsRef =>
-            ((ISimpleAssignmentOperation)target).Target,
+        IParenthesizedOperation parenthesized => FindConstantMemoryField(parenthesized.Operand),
+        IConversionOperation { Conversion.IsIdentity: true } conversion =>
+            FindConstantMemoryField(conversion.Operand),
+        IFieldReferenceOperation field when field.Field.IsStatic &&
+            plan.TryGetDeviceVariable(field.Field, out var variable) &&
+            variable.Kind == CudaDeviceVariableKind.ConstantMemory => field.Field,
+        IFieldReferenceOperation { Instance: { } instance } field when
+            !CudaStorageAnalysis.IsPointerMember(field) &&
+            instance.Type is not IPointerTypeSymbol => FindConstantMemoryField(instance),
+        IArrayElementReferenceOperation element when element.ArrayReference.Type is not IPointerTypeSymbol =>
+            FindConstantMemoryField(element.ArrayReference),
+        IImplicitIndexerReferenceOperation { Instance: { } instance } => FindConstantMemoryField(instance),
+        IInlineArrayAccessOperation inlineArray => FindConstantMemoryField(inlineArray.Instance),
+        IPropertyReferenceOperation { Instance: { } instance } => FindConstantMemoryField(instance),
+        ISimpleAssignmentOperation { IsRef: true } assignment => FindConstantMemoryField(assignment.Target),
+        IConditionalOperation { IsRef: true, WhenFalse: { } whenFalse } conditional =>
+            FindConstantMemoryField(conditional.WhenTrue) ?? FindConstantMemoryField(whenFalse),
         _ => null
     };
-
-    private bool TryStepConstantMemoryField(
-        IFieldReferenceOperation field,
-        out IFieldSymbol? constantField,
-        out IOperation? next)
-    {
-        if (field.Field.IsStatic &&
-            plan.TryGetDeviceVariable(field.Field, out var variable) &&
-            variable.Kind == CudaDeviceVariableKind.ConstantMemory)
-        {
-            constantField = field.Field;
-            next = null;
-            return true;
-        }
-        constantField = null;
-        next = field.Instance is { } instance &&
-            !CudaStorageAnalysis.IsPointerMember(field) &&
-            instance.Type is not IPointerTypeSymbol
-            ? instance
-            : null;
-        return false;
-    }
 }
