@@ -1,3 +1,41 @@
+=== frame packed
+--- C#
+using System.Runtime.InteropServices;
+using Supprocom.CSharp2CUDA;
+using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct PackedInner
+{
+    public byte X;
+    public byte Z;
+    public long Y;{{types}}
+}
+
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct Packed
+{
+    public byte A;
+    public long B;
+    public short C;
+    public int D;
+    public PackedInner In;
+}
+
+[TranspileToCUDA]
+public static unsafe class Module
+{
+    static void Add(ref long v) => v += 11;
+    public static long Run(Packed* all, int i) { {{C#}} }
+
+    [CudaGlobal(Name = "k")]
+    static void K(Packed* all, long* output, int n)
+    {
+        int i = (int)threadIdx.x;
+        if (i < n) output[i] = Run(all, i);
+    }
+}
+
 === case Mixed
 --- C#
 using System.Runtime.InteropServices;
@@ -655,42 +693,10 @@ extern "C" __global__ void k(Entry* entry, long long* output)
 }
 
 === case read_of_a_misaligned_member
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { return all[i].B + all[i].C + all[i].D; }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+return all[i].B + all[i].C + all[i].D;
 --- CUDA
 struct PackedInner;
 struct Packed;
@@ -754,42 +760,10 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 }
 
 === case write_of_a_misaligned_member
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { all[i].B = i + 7000000000L; all[i].D = i + 5; return 1; }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+all[i].B = i + 7000000000L; all[i].D = i + 5; return 1;
 --- CUDA
 struct PackedInner;
 struct Packed;
@@ -854,42 +828,10 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 }
 
 === case compound_write_of_a_misaligned_member
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { all[i].B += 5; all[i].D *= 3; return 1; }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+all[i].B += 5; all[i].D *= 3; return 1;
 --- CUDA
 struct PackedInner;
 struct Packed;
@@ -956,42 +898,10 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 }
 
 === case increment_of_a_misaligned_member
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { long r = all[i].B++; ++all[i].D; all[i].C++; return r; }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+long r = all[i].B++; ++all[i].D; all[i].C++; return r;
 --- CUDA
 struct PackedInner;
 struct Packed;
@@ -1067,42 +977,10 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 }
 
 === case write_of_a_misaligned_member_through_a_pointer
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D; }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+Packed* p = all + i; p->B = p->B + 9; p->D = 4; return p->B + p->D;
 --- CUDA
 struct PackedInner;
 struct Packed;
@@ -1169,42 +1047,10 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 }
 
 === case misaligned_member_passed_by_in
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { return Twice(in all[i].B); static long Twice(in long v) => v * 2; }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+return Twice(in all[i].B); static long Twice(in long v) => v * 2;
 --- CUDA
 struct PackedInner;
 struct Packed;
@@ -1275,42 +1121,12 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 }
 
 === case readonly_method_on_a_packed_inner_struct
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y; public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { return all[i].In.Sum(); }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+return all[i].In.Sum();
+--- types
+ public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;
 --- CUDA
 struct PackedInner;
 struct Packed;
@@ -1381,42 +1197,12 @@ extern "C" __global__ void k(Packed* all, long long* output, int n)
 }
 
 === case method_on_a_packed_inner_struct
+--- frame
+packed
 --- C#
-using System.Runtime.InteropServices;
-using Supprocom.CSharp2CUDA;
-using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct PackedInner
-{
-    public byte X;
-    public byte Z;
-    public long Y; public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;
-}
-
-[StructLayout(LayoutKind.Sequential, Pack = 1)]
-public struct Packed
-{
-    public byte A;
-    public long B;
-    public short C;
-    public int D;
-    public PackedInner In;
-}
-
-[TranspileToCUDA]
-public static unsafe class Module
-{
-    static void Add(ref long v) => v += 11;
-    public static long Run(Packed* all, int i) { all[i].In.Bump(); return all[i].In.Sum(); }
-
-    [CudaGlobal(Name = "k")]
-    static void K(Packed* all, long* output, int n)
-    {
-        int i = (int)threadIdx.x;
-        if (i < n) output[i] = Run(all, i);
-    }
-}
+all[i].In.Bump(); return all[i].In.Sum();
+--- types
+ public void Bump() { X++; Y += 3; } public readonly long Sum() => X + Y;
 --- CUDA
 struct PackedInner;
 struct Packed;

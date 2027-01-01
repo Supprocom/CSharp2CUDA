@@ -12,14 +12,14 @@ public static unsafe class MeaningModule
 {
     public static int Case(int* cells, int** table, int a, int b)
     {
-        {{body}}
+        {{C#}}
     }
 
     [CudaGlobal(Name = "k")]
     private static void K(int* cells, long* table, int* input, int* result)
     {
         result[0] = Case(cells, (int**)table, input[0], input[1]);
-        
+        {{types}}
     }
 }
 
@@ -350,6 +350,7 @@ extern "C" __global__ void k(int* cells, long long* table, int* input, int* resu
 === case dynamic_shared_view
 --- C#
 return 0;
+--- types
 Span<int> v = sharedDynamic<int>(); atomicAdd(ref v[input[0]], 1); result[1] = v[0];
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);
@@ -417,6 +418,7 @@ extern "C" __global__ void k(int* cells, long long* table, int* input, int* resu
 === case shared_array_and_shared_variable
 --- C#
 return 0;
+--- types
 Span<int> s = sharedArray<int>("s_buf", 2); ref int c = ref shared<int>("c_buf"); ref int r = ref c; atomicAdd(ref s[1], 1); atomicAdd(ref r, 1); result[1] = c;
 --- CUDA
 __device__ int cs2cuda_global_namespace_MeaningModule_Case_dfeb629ce9e7f0b1(int* cells, int** table, int a, int b);

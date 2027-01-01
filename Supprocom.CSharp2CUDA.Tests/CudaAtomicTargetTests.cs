@@ -9,15 +9,6 @@ public sealed class CudaAtomicTargetTests
 
     private const string Add = "static void Add(int* p) => atomicAdd(ref p[0], 1); ";
 
-    private const string Types =
-        "internal unsafe struct Holder { public int* P; public int* Q; public int* First => P; " +
-        "public void Point(int* p) => P = p; public readonly void Bump() => atomicAdd(ref P[0], 1); " +
-        "public int* Slot { set => P = value; } " +
-        "public static implicit operator int*(Holder h) => h.P; public static int* operator +(Holder h, int i) => h.P + i; } " +
-        "internal unsafe struct Made { public int* P; public Made(int* p) { P = p; } } internal struct Nest { public Holder Inner; } " +
-        "internal struct Item { public int A; public void Hit() => atomicAdd(ref A, 1); } " +
-        "internal unsafe struct Buffered { public fixed int V[4]; }";
-
     public static TheoryData<string> RefusedCases() => new()
     {
         "Span<int> s = stackalloc int[2]; atomicAdd(ref s[0], 1); return s[0];",
@@ -117,34 +108,11 @@ public sealed class CudaAtomicTargetTests
         CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
     }
 
-    public static TheoryData<string, string, string> AcceptedCases() => new()
-    {
-        { "kernel_parameter_through_a_call", "Add(cells); Add(cells + 1); return cells[0]; " + Add, "" },
-        { "shared_array_and_shared_variable", "return 0;", "Span<int> s = sharedArray<int>(\"s_buf\", 2); ref int c = ref shared<int>(\"c_buf\"); ref int r = ref c; atomicAdd(ref s[1], 1); atomicAdd(ref r, 1); result[1] = c;" },
-        { "dynamic_shared_view", "return 0;", "Span<int> v = sharedDynamic<int>(); atomicAdd(ref v[input[0]], 1); result[1] = v[0];" },
-        { "span_elements_of_shared_memory", "Span<int> s = new Span<int>(cells, 8); foreach (ref int v in s) atomicAdd(ref v, 1); return 0;", "" },
-        { "span_over_shared_memory", "Span<int> s = new Span<int>(cells, 8); Span<int> t = s.Slice(1); atomicAdd(ref t[0], 1); return t[0];", "" },
-        { "stack_pointer_assigned_again", "int* s = stackalloc int[4]; s[0] = 0; s = cells; atomicAdd(ref s[0], 1); return s[0];", "" },
-        { "stack_pointer_assigned_again_on_both_paths", "int* s = stackalloc int[4]; if (a > 0) s = cells; else s = cells + 1; atomicAdd(ref s[0], 1); return s[0];", "" },
-        { "stack_pointer_assigned_again_through_a_ref_parameter", "int* s = stackalloc int[4]; Point(ref s, cells); atomicAdd(ref s[0], 1); return s[0]; static void Point(ref int* r, int* v) => r = v;", "" },
-        { "ref_local_bound_again", "int x = 0; ref int r = ref x; r = ref cells[0]; atomicAdd(ref r, 1); return x;", "" },
-        { "other_member_holds_the_stack_pointer", "int x = a; Holder h = default; h.P = cells; h.Q = &x; atomicAdd(ref h.P[0], 1); return h.Q[0];", "" },
-        { "method_called_with_both_kinds", "int* s = stackalloc int[2]; int* own = Id(s); atomicAdd(ref *Id(cells), 1); return *own; static int* Id(int* p) => p;", "" },
-        { "pointer_loaded_from_shared_memory", "table[0] = cells; atomicAdd(ref *table[0], 1); return 0;", "" },
-        { "offset_computed_from_stack_pointers", "int* s = stackalloc int[4]; s[0] = a; int* end = s + 2; long n = ((long)end - (long)s) / 4; atomicAdd(ref cells[n], 1); int* p = cells + n; atomicAdd(ref *p, s[0]); return 0;", "" },
-        { "local_function_captures_shared_memory", "int* p = cells; void Bump() => atomicAdd(ref p[0], 1); Bump(); return p[0];", "" },
-    };
+    public static TheoryData<string> Cases => CudaTranslationPairs.Cases(Pairs);
 
     [Theory]
-    [MemberData(nameof(AcceptedCases))]
-    public void TranslatesAnAtomicOnSharedOrGlobalMemory(string name, string body, string kernel)
-    {
-        ArgumentNullException.ThrowIfNull(body);
-
-        var module = Source(body, kernel);
-
-        CudaTranslationPairs.AssertPair(Pairs, name, body + "\n" + kernel, CudaTestCompiler.Transpile(module));
-    }
+    [MemberData(nameof(Cases))]
+    public void TranslatesAnAtomicOnSharedOrGlobalMemory(string name) => CudaTranslationPairs.AssertPair(Pairs, name);
 
     // Recursion has no translation, whatever it passes on.
     [Fact]
@@ -156,35 +124,8 @@ public sealed class CudaAtomicTargetTests
         CudaTestCompiler.AssertRefused(result, "CS2CUDA027");
     }
 
-    [Fact]
-    public void EveryTranslationPairIsUsed()
-    {
-        CudaTranslationPairs.AssertFrame(Pairs, Source("{{body}}"));
-        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, AcceptedCases().Select(static row => (string)row[0]));
-    }
-
-    private static string Source(string body, string kernel = "") => $$"""
-        using System;
-        using System.Threading;
-        using Supprocom.CSharp2CUDA;
-        using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-        {{Types}}
-
-        [TranspileToCUDA]
-        public static unsafe class MeaningModule
-        {
-            public static int Case(int* cells, int** table, int a, int b)
-            {
-                {{body}}
-            }
-
-            [CudaGlobal(Name = "k")]
-            private static void K(int* cells, long* table, int* input, int* result)
-            {
-                result[0] = Case(cells, (int**)table, input[0], input[1]);
-                {{kernel}}
-            }
-        }
-        """;
+    private static string Source(string body, string kernel = "") =>
+        CudaTranslationPairs.Read(Pairs)["frame"]["C#"]
+            .Replace("{{types}}", kernel, StringComparison.Ordinal)
+            .Replace("{{C#}}", body, StringComparison.Ordinal);
 }

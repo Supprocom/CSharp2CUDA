@@ -12,7 +12,7 @@ public static unsafe class MeaningModule
     private static void K([CudaReadOnly] int* input, int* result)
     {
         int a = input[0];
-        {{body}}
+        {{C#}}
     }
 }
 

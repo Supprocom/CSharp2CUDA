@@ -11,39 +11,27 @@ public sealed class CudaStackAllocTests
     private const string ModuleCaseName = "stack_and_new_arrays_read_before_they_are_written";
 
     [Fact]
-    public void TranspileClearsStackAllocWithoutInitializer()
-    {
-        var result = CudaTestCompiler.Transpile(Source(string.Empty, string.Empty));
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("[16] = {};", result.Source, StringComparison.Ordinal);
-        Assert.Contains("[4] = {};", result.Source, StringComparison.Ordinal);
-    }
+    public void TranspileClearsStackAllocWithoutInitializer() =>
+        CudaTestCompiler.AssertContains(CudaTestCompiler.Translate(ModuleSource()), "[16] = {};", "[4] = {};");
 
     [Fact]
-    public void TranspileKeepsInitializerOfStackAllocWithInitializer()
-    {
-        var result = CudaTestCompiler.Transpile(Source(string.Empty, string.Empty));
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("[4] = { 1, 2, 3, 4 };", result.Source, StringComparison.Ordinal);
-    }
+    public void TranspileKeepsInitializerOfStackAllocWithInitializer() =>
+        CudaTestCompiler.AssertContains(CudaTestCompiler.Translate(ModuleSource()), "[4] = { 1, 2, 3, 4 };");
 
     [Theory]
     [InlineData("type")]
     [InlineData("module")]
     public void TranspileDoesNotClearStackAllocWhenSkipLocalsInitApplies(string placement)
     {
-        var result = CudaTestCompiler.Transpile(placement switch
-        {
-            "type" => Source("[SkipLocalsInit]", string.Empty),
-            _ => Source(string.Empty, "[module: SkipLocalsInit]"),
-        });
+        var (before, attribute) = placement is "type"
+            ? ("\n[TranspileToCUDA]", "[SkipLocalsInit]")
+            : ("\n\ninternal struct Pair", "[module: SkipLocalsInit]");
+        var source = ModuleSource().Replace(before, attribute + before, StringComparison.Ordinal);
+        var cuda = CudaTestCompiler.Translate(source);
 
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.DoesNotContain("[16] = {};", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("[4] = {};", result.Source, StringComparison.Ordinal);
-        Assert.Contains("[4] = { 1, 2, 3, 4 };", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("[16] = {};", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("[4] = {};", cuda, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda, "[4] = { 1, 2, 3, 4 };");
     }
 
     [Theory]
@@ -59,13 +47,11 @@ public sealed class CudaStackAllocTests
     [InlineData("local_function_module")]
     public void TranspileStackAllocClearFollowsSkipLocalsInitPlacement(string placement)
     {
-        var without = CudaTestCompiler.Transpile(PlacementSource(placement, withAttribute: false));
-        var with = CudaTestCompiler.Transpile(PlacementSource(placement, withAttribute: true));
+        var without = CudaTestCompiler.Translate(PlacementSource(placement, withAttribute: false));
+        var with = CudaTestCompiler.Translate(PlacementSource(placement, withAttribute: true));
 
-        Assert.True(without.Succeeded, FormatDiagnostics(without.Diagnostics));
-        Assert.True(with.Succeeded, FormatDiagnostics(with.Diagnostics));
-        Assert.Contains("[6] = {};", without.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("[6] = {};", with.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(without, "[6] = {};");
+        Assert.DoesNotContain("[6] = {};", with, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -98,7 +84,7 @@ public sealed class CudaStackAllocTests
         var errors = result.Diagnostics.Where(static d => d.Severity == DiagnosticSeverity.Error).ToArray();
         Assert.True(
             errors.All(static d => string.Equals(d.Id, "CS2CUDA005", StringComparison.Ordinal)),
-            FormatDiagnostics(errors));
+            string.Join(Environment.NewLine, errors.AsEnumerable()));
         Assert.Equal(
             StackAllocPositions(source),
             errors.Select(static d => d.Location.GetLineSpan().StartLinePosition).Order());
@@ -144,240 +130,15 @@ public sealed class CudaStackAllocTests
         return positions;
     }
 
-    private static readonly (string Name, string Statement)[] LocalFunctionCases =
-    [
-        ("stack_alloc_in_a_static_local_function",
-            "static int L(int i) { int* v = stackalloc int[4]; var read = v[i]; v[i] = 7; return read; } r[0] = L(p0) + L(p0);"),
-        ("stack_alloc_span_in_a_local_function",
-            "int L(int i) { Span<int> v = stackalloc int[4]; var read = v[i] + v.Length; v[i] = 7; return read; } r[0] = L(p0) + L(p0);"),
-        ("stack_alloc_with_initializer_in_a_local_function",
-            "int L(int i) { int* v = stackalloc int[4] { 1, 2, 3, 4 }; return v[i]; } r[0] = L(p0);"),
-        ("stack_alloc_in_a_loop_in_a_local_function",
-            "int L(int i) { var sum = 0; for (var k = 0; k < 3; k++) { int* v = stackalloc int[4]; sum += v[i]; v[i] = 5; } return sum; } r[0] = L(p0);"),
-        ("stack_alloc_in_nested_local_functions",
-            "int L(int i) { int M(int j) { Span<int> w = stackalloc int[4]; w[j] += j + 1; return w[j]; } int* v = stackalloc int[4]; v[i] += M(i); return v[i]; } r[0] = L(p0);"),
-    ];
-
-    public static TheoryData<string> LocalFunctionCaseNames()
-    {
-        var data = new TheoryData<string>();
-        foreach (var item in LocalFunctionCases)
-            data.Add(item.Name);
-        return data;
-    }
+    public static TheoryData<string> Cases => CudaTranslationPairs.Cases(Pairs);
 
     [Theory]
-    [MemberData(nameof(LocalFunctionCaseNames))]
-    public void TranslatesStackAllocInALocalFunctionToTheExpectedCuda(string name)
-    {
-        var statement = LocalFunctionCases.Single(item => string.Equals(item.Name, name, StringComparison.Ordinal)).Statement;
-        var source = LocalFunctionTemplate.Replace("{{statement}}", statement, StringComparison.Ordinal);
+    [MemberData(nameof(Cases))]
+    public void TranslatesStackAllocAndNewArrayToTheExpectedCuda(string name) =>
+        CudaTranslationPairs.AssertPair(Pairs, name);
 
-        CudaTranslationPairs.AssertPair(Pairs, name, statement, CudaTestCompiler.Transpile(source));
-    }
-
-    [Fact]
-    public void TranslatesStackAllocAndNewArrayToTheExpectedCuda()
-    {
-        var source = Source(string.Empty, string.Empty);
-
-        CudaTranslationPairs.AssertPair(Pairs, ModuleCaseName, source, CudaTestCompiler.Transpile(source));
-    }
-
-    [Fact]
-    public void EveryTranslationPairIsUsed()
-    {
-        CudaTranslationPairs.AssertFrame(Pairs, LocalFunctionTemplate);
-        CudaTranslationPairs.AssertEveryPairIsUsed(
-            Pairs,
-            LocalFunctionCases.Select(static item => item.Name).Append(ModuleCaseName));
-    }
-
-    private const string LocalFunctionTemplate = """
-        using System;
-        using Supprocom.CSharp2CUDA;
-
-        [TranspileToCUDA]
-        internal static unsafe class LocalModule
-        {
-            [CudaGlobal(Name = "k")]
-            private static void K(int* index, int* unused, int* r)
-            {
-                int p0 = index[0];
-                {{statement}}
-            }
-        }
-        """;
-
-    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
-        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
-            diagnostic.ToString()));
-
-    private static string Source(string typeAttribute, string moduleAttribute) =>
-        string.Join(
-            "\n",
-            SourceHeaderAndHelpers(typeAttribute, moduleAttribute),
-            SourcePointerKernels(),
-            SourceOtherKernels(),
-            SourceControlKernels());
-
-    private static string SourceHeaderAndHelpers(string typeAttribute, string moduleAttribute) =>
-        $$"""
-        using System;
-        using System.Runtime.CompilerServices;
-        using Supprocom.CSharp2CUDA;
-
-        {{moduleAttribute}}
-
-        internal struct Pair
-        {
-            public int A;
-            public double B;
-        }
-
-        {{typeAttribute}}
-        [TranspileToCUDA]
-        internal static unsafe class StackModule
-        {
-            [CudaDevice]
-            private static void FillInts()
-            {
-                int* values = stackalloc int[16];
-                for (int i = 0; i < 16; i++)
-                    values[i] = 7;
-            }
-
-            [CudaDevice]
-            private static void FillDoubles()
-            {
-                double* values = stackalloc double[16];
-                for (int i = 0; i < 16; i++)
-                    values[i] = 7.5;
-            }
-
-            [CudaDevice]
-            private static void FillPairs()
-            {
-                Pair* values = stackalloc Pair[4];
-                for (int i = 0; i < 4; i++)
-                {
-                    values[i].A = 7;
-                    values[i].B = 7.5;
-                }
-            }
-        """;
-
-    private static string SourcePointerKernels() =>
-        $$"""
-            [CudaGlobal(Name = "s_ptr_int")]
-            private static void PointerInt(int* index, int* unused, int* result)
-            {
-                FillInts();
-                int* values = stackalloc int[16];
-                result[0] = values[index[0]];
-            }
-
-            [CudaGlobal(Name = "s_span_int")]
-            private static void SpanInt(int* index, int* unused, int* result)
-            {
-                FillInts();
-                Span<int> values = stackalloc int[16];
-                result[0] = values[index[0]];
-            }
-
-            [CudaGlobal(Name = "s_ptr_double")]
-            private static void PointerDouble(int* index, int* unused, int* result)
-            {
-                FillDoubles();
-                double* values = stackalloc double[16];
-                result[0] = values[index[0]] == 0.0 ? 0 : 1;
-            }
-
-            [CudaGlobal(Name = "s_ptr_struct")]
-            private static void PointerStruct(int* index, int* unused, int* result)
-            {
-                FillPairs();
-                Pair* values = stackalloc Pair[4];
-                result[0] = values[index[0]].A;
-            }
-
-            [CudaGlobal(Name = "s_span_struct")]
-            private static void SpanStruct(int* index, int* unused, int* result)
-            {
-                FillPairs();
-                Span<Pair> values = stackalloc Pair[4];
-                result[0] = values[index[0]].A;
-            }
-        """;
-
-    private static string SourceOtherKernels() =>
-        $$"""
-            [CudaGlobal(Name = "s_span_write")]
-            private static void SpanWrite(int* index, int* unused, int* result)
-            {
-                FillInts();
-                Span<int> a = stackalloc int[4];
-                a[0] = 9;
-                result[0] = a[index[0]];
-            }
-
-            [CudaGlobal(Name = "s_loop")]
-            private static void Loop(int* index, int* unused, int* result)
-            {
-                int sum = 0;
-                for (int k = 0; k < 3; k++)
-                {
-                    int* v = stackalloc int[4];
-                    sum += v[0] + v[1];
-                    v[0] = 5;
-                    v[1] = 10;
-                }
-                result[0] = sum;
-            }
-        """;
-
-    private static string SourceControlKernels() =>
-        $$"""
-
-            [CudaGlobal(Name = "s_new_array")]
-            private static void NewArray(int* index, int* unused, int* result)
-            {
-                FillInts();
-                int[] values = new int[18];
-                result[0] = values[index[0]];
-            }
-
-            [CudaGlobal(Name = "s_default_struct")]
-            private static void DefaultStruct(int* index, int* unused, int* result)
-            {
-                FillPairs();
-                Pair value = default;
-                result[0] = value.A;
-            }
-
-            [CudaGlobal(Name = "s_branch")]
-            private static void Branch(int* index, int* unused, int* result)
-            {
-                int x;
-                if (index[0] > 0)
-                    x = 5;
-                else
-                    x = 6;
-                int y = 0;
-                if (index[0] > 100)
-                    y = 3;
-                result[0] = x + y - 6;
-            }
-
-            [CudaGlobal(Name = "s_initialized")]
-            private static void Initialized(int* index, int* unused, int* result)
-            {
-                FillInts();
-                int* values = stackalloc int[4] { 1, 2, 3, 4 };
-                result[0] = values[index[0]];
-            }
-        }
-        """;
+    // The whole source file of stack and new arrays, without a SkipLocalsInit attribute.
+    private static string ModuleSource() => CudaTranslationPairs.Source(Pairs, ModuleCaseName);
 
     private static string PlacementSource(string placement, bool withAttribute)
     {

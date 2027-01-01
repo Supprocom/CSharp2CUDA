@@ -13,9 +13,13 @@ internal static unsafe class LocalModule
     private static void K(int* index, int* unused, int* r)
     {
         int p0 = index[0];
-        {{statement}}
+        {{C#}}
     }
 }
+
+=== frame whole
+--- C#
+{{C#}}
 
 === case stack_alloc_in_a_static_local_function
 --- C#
@@ -180,6 +184,8 @@ extern "C" __global__ void k(int* index, int* unused, int* r)
 }
 
 === case stack_and_new_arrays_read_before_they_are_written
+--- frame
+whole
 --- C#
 using System;
 using System.Runtime.CompilerServices;
