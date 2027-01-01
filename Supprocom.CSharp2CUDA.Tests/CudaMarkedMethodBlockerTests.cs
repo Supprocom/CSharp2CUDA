@@ -1,5 +1,3 @@
-using System.Globalization;
-using Microsoft.CodeAnalysis;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -9,7 +7,7 @@ public sealed class CudaMarkedMethodBlockerTests
     [Fact]
     public void Blocker1CompoundFloatPercentIntWrappingDivGuardShiftAndFloatToIntCast()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System.Threading;
             using Supprocom.CSharp2CUDA;
 
@@ -39,51 +37,47 @@ public sealed class CudaMarkedMethodBlockerTests
                     return x + s + (int)us + (int)ls + c + inc + add;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.DoesNotContain("d += ", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("f *= ", result.Source, StringComparison.Ordinal);
-        Assert.Contains("fmod(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("fmodf(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_sub(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_neg(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("DivideByZeroException", result.Source, StringComparison.Ordinal);
-        Assert.Contains("OverflowException", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_shl(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_shr(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_ushr(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_u32_shl(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_u32_shr(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i64_shl(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i64_shr(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i64_ushr(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_to_i32(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_to_i32(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain(">>>", result.Source, StringComparison.Ordinal);
+            """);
+        Assert.DoesNotContain("d += ", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("f *= ", cuda, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda,
+            "fmod(",
+            "fmodf(",
+            "csharp2cuda_i32_add(",
+            "csharp2cuda_i32_sub(",
+            "csharp2cuda_i32_mul(",
+            "csharp2cuda_i32_neg(",
+            "DivideByZeroException",
+            "OverflowException",
+            "csharp2cuda_i32_shl(",
+            "csharp2cuda_i32_shr(",
+            "csharp2cuda_i32_ushr(",
+            "csharp2cuda_u32_shl(",
+            "csharp2cuda_u32_shr(",
+            "csharp2cuda_i64_shl(",
+            "csharp2cuda_i64_shr(",
+            "csharp2cuda_i64_ushr(",
+            "csharp2cuda_f64_to_i32(",
+            "csharp2cuda_f32_to_i32(");
+        Assert.DoesNotContain(">>>", cuda, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Blocker1CheckedExpressionIsRefused()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class CheckedSample
-            {
-                [TranspileToCUDA]
-                public static int Add(int a, int b) => checked(a + b);
-            }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(source), "CS2CUDA012");
-    }
+    [Theory]
+    [InlineData("public static int Add(int a, int b) => checked(a + b);", "CS2CUDA012")]
+    [InlineData("public static int Fact(int n) => n <= 1 ? 1 : n * Fact(n - 1);", "CS2CUDA027")]
+    [InlineData("public static int Run(object x) => 1;", "CS2CUDA007")]
+    [InlineData("public static async Task Run() => await Task.CompletedTask;", "CS2CUDA002")]
+    [InlineData("public static int Run(in int x) => x;", "CS2CUDA002")]
+    [InlineData("public static int Run(params int[] x) => x[0];", "CS2CUDA002")]
+    public void UnsupportedMarkedMethodIsRefused(string method, string id) =>
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(CudaTestCompiler.Module(
+            "[TranspileToCUDA]\n    " + method,
+            usings: "using System.Threading.Tasks;")), id);
 
     [Fact]
     public void Blocker2ThrowIfFloatUsesExactNegativeEqualsAndCompareToSemantics()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
 
@@ -106,22 +100,20 @@ public sealed class CudaMarkedMethodBlockerTests
                     ArgumentOutOfRangeException.ThrowIfLessThan(fa, fb);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("csharp2cuda_f64_is_negative(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_equals(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_compare_to(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_is_negative(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_equals(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_compare_to(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "csharp2cuda_f64_is_negative(",
+            "csharp2cuda_f64_equals(",
+            "csharp2cuda_f64_compare_to(",
+            "csharp2cuda_f32_is_negative(",
+            "csharp2cuda_f32_equals(",
+            "csharp2cuda_f32_compare_to(");
     }
 
     [Fact]
     public void Blocker2ThrowIfFloatEdgeValuesPreserveExactBits()
     {
-        const string edgeValues = """
+        var edges = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class RangeEdges
@@ -155,21 +147,20 @@ public sealed class CudaMarkedMethodBlockerTests
                     ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(NegInf, PosInf);
                 }
             }
-            """;
-        var edges = CudaTestCompiler.Transpile(edgeValues);
-        Assert.True(edges.Succeeded, Format(edges));
-        Assert.Contains("0x8000000000000000ULL", edges.Source, StringComparison.Ordinal);
-        Assert.Contains("0x7ff0000000000000ULL", edges.Source, StringComparison.Ordinal);
-        Assert.Contains("0xfff0000000000000ULL", edges.Source, StringComparison.Ordinal);
-        Assert.Contains("double c2c_a_0 = __longlong_as_double(0x8000000000000000ULL);", edges.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_is_negative(c2c_a_0)", edges.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_equals(c2c_a_", edges.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(edges,
+            "0x8000000000000000ULL",
+            "0x7ff0000000000000ULL",
+            "0xfff0000000000000ULL",
+            "double c2c_a_0 = __longlong_as_double(0x8000000000000000ULL);",
+            "csharp2cuda_f64_is_negative(c2c_a_0)",
+            "csharp2cuda_f64_equals(c2c_a_");
     }
 
     [Fact]
     public void Blocker3And4NonVoidHelperReturnsValueAndFixpointPropagatesErrorAndFinalStaticKind()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using Supprocom.CSharp2CUDA;
 
             public static class Chain
@@ -189,21 +180,17 @@ public sealed class CudaMarkedMethodBlockerTests
                 public static int Entry(int[,] grid, int r, int c, int? maybe)
                     => Mid(grid, r, c, maybe) + Table[1];
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.DoesNotContain("__device__ const int Table", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int* Table, int Table_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("return {};", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_throw(error, 1); return;", result.Source[..result.Source.IndexOf("extern \"C\"", StringComparison.Ordinal)], StringComparison.Ordinal);
-        Assert.Contains("Chain_Mid(grid, grid_rows, grid_columns, r, c, maybe, Table, Table_length, error)", result.Source, StringComparison.Ordinal);
+            """);
+        Assert.DoesNotContain("__device__ const int Table", cuda, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda, "int* Table, int Table_length", "return {};");
+        Assert.DoesNotContain("csharp2cuda_throw(error, 1); return;", cuda[..cuda.IndexOf("extern \"C\"", StringComparison.Ordinal)], StringComparison.Ordinal);
+        Assert.Contains("Chain_Mid(grid, grid_rows, grid_columns, r, c, maybe, Table, Table_length, error)", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Blocker5NonEntrySequenceHelperIsRefusedAndEntryChecksNegativeLength()
     {
-        const string helperSource = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class SeqHelper
             {
@@ -212,10 +199,9 @@ public sealed class CudaMarkedMethodBlockerTests
                 [TranspileToCUDA]
                 public static int Run(int n) => Make(n)[0];
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(helperSource), "CS2CUDA061");
+            """), "CS2CUDA061");
 
-        const string entrySource = """
+        var cuda = CudaTestCompiler.Translate("""
             using Supprocom.CSharp2CUDA;
             public static class SeqEntry
             {
@@ -226,12 +212,10 @@ public sealed class CudaMarkedMethodBlockerTests
                     return output;
                 }
             }
-            """;
-        var result = CudaTestCompiler.Transpile(entrySource);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("< 0 || result_length <", result.Source, StringComparison.Ordinal);
+            """);
+        Assert.Contains("< 0 || result_length <", cuda, StringComparison.Ordinal);
 
-        const string wrongReturnSource = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class WrongReturn
             {
@@ -242,14 +226,13 @@ public sealed class CudaMarkedMethodBlockerTests
                     return other;
                 }
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(wrongReturnSource), "CS2CUDA061");
+            """), "CS2CUDA061");
     }
 
     [Fact]
-    public void Blocker6ListAddRecursionAndUnsupportedObjectCreationAreRefused()
+    public void Blocker6ListAddWorksMutualRecursionAndUnsupportedObjectCreationAreRefused()
     {
-        const string listAdd = """
+        var pushed = CudaTestCompiler.Translate("""
             using System.Collections.Generic;
             using Supprocom.CSharp2CUDA;
             public static class ListSample
@@ -257,22 +240,10 @@ public sealed class CudaMarkedMethodBlockerTests
                 [TranspileToCUDA]
                 public static void Push(List<int> items, int value) => items.Add(value);
             }
-            """;
-        var pushed = CudaTestCompiler.Transpile(listAdd);
-        Assert.True(pushed.Succeeded, Format(pushed));
-        Assert.Contains("csharp2cuda_param_list_add(items, items_length, items_count, value,", pushed.Source, StringComparison.Ordinal);
+            """);
+        Assert.Contains("csharp2cuda_param_list_add(items, items_length, items_count, value,", pushed, StringComparison.Ordinal);
 
-        const string directRec = """
-            using Supprocom.CSharp2CUDA;
-            public static class RecSample
-            {
-                [TranspileToCUDA]
-                public static int Fact(int n) => n <= 1 ? 1 : n * Fact(n - 1);
-            }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(directRec), "CS2CUDA027");
-
-        const string mutualRec = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class MutualSample
             {
@@ -280,10 +251,9 @@ public sealed class CudaMarkedMethodBlockerTests
                 [TranspileToCUDA]
                 public static int A(int n) => n <= 0 ? 1 : B(n - 1);
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(mutualRec), "CS2CUDA027");
+            """), "CS2CUDA027");
 
-        const string newObj = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class NewObjSample
@@ -295,14 +265,13 @@ public sealed class CudaMarkedMethodBlockerTests
                     return rng.Next();
                 }
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(newObj), "CS2CUDA030");
+            """), "CS2CUDA030");
     }
 
     [Fact]
     public void Blocker7ComputedScalarStaticAndTransitiveWrittenParameterWork()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using Supprocom.CSharp2CUDA;
             public static class Mutability
             {
@@ -320,20 +289,16 @@ public sealed class CudaMarkedMethodBlockerTests
                     return values[0] + Factor + ConstData[1];
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("int* values, int values_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int Factor", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("__device__ const int ConstData", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int* ConstData, int ConstData_length", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda, "int* values, int values_length", "const int Factor");
+        Assert.DoesNotContain("__device__ const int ConstData", cuda, StringComparison.Ordinal);
+        Assert.Contains("int* ConstData, int ConstData_length", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Blocker8LiteralsFormatAsValidExactCpp()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using Supprocom.CSharp2CUDA;
             public static class Literals
             {
@@ -359,26 +324,24 @@ public sealed class CudaMarkedMethodBlockerTests
                     return (b ? 1.0 : 0.0) + c + big + m32 + m64 + f + d;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.DoesNotContain("True", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("5f", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("NaNf", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("1_000", result.Source, StringComparison.Ordinal);
-        Assert.Contains("5.0f", result.Source, StringComparison.Ordinal);
-        Assert.Contains("1000", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(-2147483647 - 1)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(-9223372036854775807LL - 1LL)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__int_as_float(0x80000000)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__longlong_as_double(0x7ff0000000000000ULL)", result.Source, StringComparison.Ordinal);
+            """);
+        Assert.DoesNotContain("True", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("5f", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("NaNf", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("1_000", cuda, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda,
+            "5.0f",
+            "1000",
+            "(-2147483647 - 1)",
+            "(-9223372036854775807LL - 1LL)",
+            "__int_as_float(0x80000000)",
+            "__longlong_as_double(0x7ff0000000000000ULL)");
     }
 
     [Fact]
     public void Blocker9LocalResultAndMultipleEntryNamesAndOverloadsDoNotCollide()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
 
             namespace Ns1
@@ -417,15 +380,12 @@ public sealed class CudaMarkedMethodBlockerTests
                     }
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        CudaTestCompiler.Translated(result);
         Assert.DoesNotContain("int result = ", result.Source, StringComparison.Ordinal);
         Assert.True(result.EntryPoints.Length == 2);
         Assert.NotEqual(result.EntryPoints[0].CudaName, result.EntryPoints[1].CudaName, StringComparer.Ordinal);
-        Assert.Contains("Ns1_Pair", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Ns2_Pair", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source, "Ns1_Pair", "Ns2_Pair");
     }
 
     [Theory]
@@ -438,7 +398,7 @@ public sealed class CudaMarkedMethodBlockerTests
     [InlineData("for (int i = 0; i < n; i++) { a[idx[i]] += x[i]; }")]
     public void Blocker10LoopOrderAnyRefusesSoundlyOnCarriedOrUnprovenIndexDependencies(string loopBody)
     {
-        var source = $$"""
+        var result = CudaTestCompiler.Transpile($$"""
             using Supprocom.CSharp2CUDA;
             public static class LoopSoundness
             {
@@ -449,16 +409,14 @@ public sealed class CudaMarkedMethodBlockerTests
                     {{loopBody}}
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
+            """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA054");
     }
 
     [Fact]
     public void NonBlockersCoverMemberLengthEmptyPatternNullableEqArrayNullMultiForHeaderAndValidation()
     {
-        const string okSource = """
+        var ok = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
             public struct Box { public int Length; public int Count; }
@@ -474,21 +432,20 @@ public sealed class CudaMarkedMethodBlockerTests
                     return total;
                 }
             }
-            """;
-        var ok = CudaTestCompiler.Transpile(okSource);
-        Assert.True(ok.Succeeded, Format(ok));
-        Assert.Contains("box.Length", ok.Source, StringComparison.Ordinal);
-        Assert.Contains("box.Count", ok.Source, StringComparison.Ordinal);
-        Assert.Contains("if (true)", ok.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_nullable_equals(", ok.Source, StringComparison.Ordinal);
-        Assert.Contains("for (int i = 0, j = 1;", ok.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("valid if error stays zero", ok.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(ok,
+            "box.Length",
+            "box.Count",
+            "if (true)",
+            "csharp2cuda_nullable_equals(",
+            "for (int i = 0, j = 1;");
+        Assert.DoesNotContain("valid if error stays zero", ok, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void NonBlockersValidateArrayNullObjectAsyncInParamsGenericAndOutputPaths()
+    public void NonBlockersValidateArrayNullAndOutputPaths()
     {
-        const string arrayNullSource = """
+        var wipe = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class ArrayNullCheck
@@ -496,67 +453,23 @@ public sealed class CudaMarkedMethodBlockerTests
                 [TranspileToCUDA]
                 public static void Wipe(int[] a) => Array.Clear(a);
             }
-            """;
-        var wipe = CudaTestCompiler.Transpile(arrayNullSource);
-        Assert.True(wipe.Succeeded, Format(wipe));
-        Assert.Contains("if (a == nullptr)", wipe.Source, StringComparison.Ordinal);
-
-        const string objParam = """
-            using Supprocom.CSharp2CUDA;
-            public static class ObjBad
-            {
-                [TranspileToCUDA]
-                public static int Run(object x) => 1;
-            }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(objParam), "CS2CUDA007");
+            """);
+        Assert.Contains("if (a == nullptr)", wipe, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void NonBlockersRejectAsyncInParamsGenericContainerAndConflictingOutputPaths()
+    public void NonBlockersRejectGenericContainerAndConflictingOutputPaths()
     {
-        const string asyncBad = """
-            using System.Threading.Tasks;
-            using Supprocom.CSharp2CUDA;
-            public static class AsyncBad
-            {
-                [TranspileToCUDA]
-                public static async Task Run() => await Task.CompletedTask;
-            }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(asyncBad), "CS2CUDA002");
-
-        const string inParamBad = """
-            using Supprocom.CSharp2CUDA;
-            public static class InBad
-            {
-                [TranspileToCUDA]
-                public static int Run(in int x) => x;
-            }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(inParamBad), "CS2CUDA002");
-
-        const string paramsBad = """
-            using Supprocom.CSharp2CUDA;
-            public static class ParamsBad
-            {
-                [TranspileToCUDA]
-                public static int Run(params int[] x) => x[0];
-            }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(paramsBad), "CS2CUDA002");
-
-        const string genericContainerBad = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class GenContainer<T>
             {
                 [TranspileToCUDA]
                 public static int Run(int x) => x;
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(genericContainerBad), "CS2CUDA002");
+            """), "CS2CUDA002");
 
-        const string conflictingPaths = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class PathsBad
             {
@@ -565,12 +478,6 @@ public sealed class CudaMarkedMethodBlockerTests
                 [TranspileToCUDA("b.cu")]
                 public static int B() => 2;
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(conflictingPaths), "CS2CUDA022");
+            """), "CS2CUDA022");
     }
-
-    private static string Format(CudaTranspilationResult result) =>
-        string.Join(
-            Environment.NewLine,
-            result.Diagnostics.Select(static d => d.GetMessage(CultureInfo.InvariantCulture)));
 }
