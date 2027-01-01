@@ -1,4 +1,3 @@
-using Microsoft.CodeAnalysis;
 using Xunit;
 using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
