@@ -16,7 +16,7 @@ public static unsafe class LoopModule
 {
     public static int Case(int a, int b)
     {
-        {{body}}
+        {{C#}}
     }
 
     [CudaGlobal(Name = "k")]
