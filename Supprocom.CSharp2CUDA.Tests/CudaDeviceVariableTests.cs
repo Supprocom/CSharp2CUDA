@@ -1,4 +1,5 @@
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -39,81 +40,249 @@ public sealed class CudaDeviceVariableTests
             }
             """);
 
-    [Fact]
-    public void Row1DeviceMemoryScalarWithoutInitializerReadsNameNotZero()
-    {
-        var result = TranspileModule("""
+    [Theory]
+    // Row1DeviceMemoryScalarWithoutInitializerReadsNameNotZero
+    [InlineData(
+        """
+        [CudaDeviceMemory]
+        private static int G;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = G;
+        }
+        """,
+        "",
+        "__device__ int G;",
+        "= G);")]
+    // Row2DeviceMemoryScalarWithConstantInitializer
+    [InlineData(
+        """
+        [CudaDeviceMemory]
+        private static int G = 10;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = G;
+        }
+        """,
+        "",
+        "__device__ int G = 10;")]
+    // Row3DeviceMemoryScalarIsWritableInKernel
+    [InlineData(
+        """
+        [CudaDeviceMemory]
+        private static int G;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            G = 5;
+            o[0] = G;
+        }
+        """,
+        "",
+        "&(G)",
+        "= 5);")]
+    // Row4ManagedScalarEmitsDeviceAndManaged
+    [InlineData(
+        """
+        [CudaManaged]
+        private static int H = 10;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = H;
+        }
+        """,
+        "",
+        "__device__ __managed__ int H = 10;")]
+    // Row6ConstantMemoryScalarEmitsConstantWithInitializer
+    [InlineData(
+        """
+        [CudaConstant]
+        private static float C = 1.5f;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = C > 0.0f ? 1 : 0;
+        }
+        """,
+        "",
+        "__constant__ float C = 1.5f;")]
+    // Row12ConstantMemoryReadOnlyScalarEmitsConstantDeclaration
+    [InlineData(
+        """
+        [CudaConstant]
+        private static readonly int G = 10;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = G;
+        }
+        """,
+        "",
+        "__constant__ int G = 10;")]
+    public void Translates(string members, string extra, params string[] expected) =>
+        AssertContains(Translated(TranspileModule(members, extra)), expected);
+
+    [Theory]
+    // Row7WritingConstantMemoryReportsCS2CUDA031
+    [InlineData(
+        """
+        [CudaConstant]
+        private static float C = 1.5f;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            C = 2.0f;
+            _ = o;
+        }
+        """,
+        "",
+        "CS2CUDA031")]
+    // Row8ManagedReadOnlyScalarReportsCS2CUDA069
+    [InlineData(
+        """
+        [CudaManaged]
+        private static readonly int H = 1;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = H;
+        }
+        """,
+        "",
+        "CS2CUDA069")]
+    // Row9NonStaticDeviceMemoryFieldInStructReportsCS2CUDA069
+    [InlineData(
+        """
+        public struct S
+        {
             [CudaDeviceMemory]
-            private static int G;
+            public int x;
+        }
 
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = G;
-            }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__device__ int G;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= G);", result.Source, StringComparison.Ordinal);
-    }
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            S s = default;
+            o[0] = s.x;
+        }
+        """,
+        "",
+        "CS2CUDA069")]
+    // Row13DeviceMemoryNonReadOnlyArrayReportsCS2CUDA069
+    [InlineData(
+        """
+        [CudaDeviceMemory(Length = 2)]
+        private static int[] A = new int[2];
 
-    [Fact]
-    public void Row2DeviceMemoryScalarWithConstantInitializer()
-    {
-        var result = TranspileModule("""
-            [CudaDeviceMemory]
-            private static int G = 10;
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = A[0];
+        }
+        """,
+        "",
+        "CS2CUDA069")]
+    // Row14DeviceMemoryNonConstantInitializerReportsCS2CUDA069
+    [InlineData(
+        """
+        private static int F() => 3;
 
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = G;
-            }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__device__ int G = 10;", result.Source, StringComparison.Ordinal);
-    }
+        [CudaDeviceMemory]
+        private static int G = F();
 
-    [Fact]
-    public void Row3DeviceMemoryScalarIsWritableInKernel()
-    {
-        var result = TranspileModule("""
-            [CudaDeviceMemory]
-            private static int G;
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = G;
+        }
+        """,
+        "",
+        "CS2CUDA069")]
+    // Row15DeviceMemoryMismatchedArrayLengthReportsCS2CUDA069
+    [InlineData(
+        """
+        [CudaDeviceMemory(Length = 8)]
+        private static readonly int[] A = new int[16];
 
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                G = 5;
-                o[0] = G;
-            }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("&(G)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= 5);", result.Source, StringComparison.Ordinal);
-    }
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            o[0] = A[0];
+        }
+        """,
+        "",
+        "CS2CUDA069")]
+    // ConstantMemoryStructFieldWriteReportsCS2CUDA031
+    [InlineData(
+        """
+        public struct Outer { public int x; public Inner inner; }
+        public struct Inner { public int y; }
 
-    [Fact]
-    public void Row4ManagedScalarEmitsDeviceAndManaged()
-    {
-        var result = TranspileModule("""
-            [CudaManaged]
-            private static int H = 10;
+        [CudaConstant]
+        private static Outer C;
 
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = H;
-            }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__device__ __managed__ int H = 10;", result.Source, StringComparison.Ordinal);
-    }
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            C.x = 5;
+            _ = o;
+        }
+        """,
+        "",
+        "CS2CUDA031")]
+    // ConstantMemoryNestedStructFieldWriteReportsCS2CUDA031
+    [InlineData(
+        """
+        public struct Outer { public int x; public Inner inner; }
+        public struct Inner { public int y; }
+
+        [CudaConstant]
+        private static Outer C;
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            C.inner.y = 5;
+            _ = o;
+        }
+        """,
+        "",
+        "CS2CUDA031")]
+    // ConstantMemoryArrayOfStructElementFieldWriteReportsCS2CUDA031
+    [InlineData(
+        """
+        public struct Item { public int x; }
+
+        [CudaConstant(Length = 4)]
+        private static readonly Item[] Arr = new Item[4];
+
+        [CudaGlobal(Name = "k")]
+        public static void K(int* o)
+        {
+            Arr[0].x = 5;
+            _ = o;
+        }
+        """,
+        "",
+        "CS2CUDA031")]
+    public void Refuses(string members, string extra, string id) =>
+        AssertRefused(TranspileModule(members, extra), id);
 
     [Fact]
     public void Row5ManagedArrayEmitsFixedSizeArray()
     {
-        var result = TranspileModule("""
+        var cuda = Translated(TranspileModule("""
             [CudaManaged(Length = 16)]
             private static readonly int[] A = new int[16];
 
@@ -122,86 +291,15 @@ public sealed class CudaDeviceVariableTests
             {
                 o[0] = A[0];
             }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__device__ __managed__ int A[16];", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("int* A", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row6ConstantMemoryScalarEmitsConstantWithInitializer()
-    {
-        var result = TranspileModule("""
-            [CudaConstant]
-            private static float C = 1.5f;
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = C > 0.0f ? 1 : 0;
-            }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__constant__ float C = 1.5f;", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row7WritingConstantMemoryReportsCS2CUDA031()
-    {
-        var result = TranspileModule("""
-            [CudaConstant]
-            private static float C = 1.5f;
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                C = 2.0f;
-                _ = o;
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
-    }
-
-    [Fact]
-    public void Row8ManagedReadOnlyScalarReportsCS2CUDA069()
-    {
-        var result = TranspileModule("""
-            [CudaManaged]
-            private static readonly int H = 1;
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = H;
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA069");
-    }
-
-    [Fact]
-    public void Row9NonStaticDeviceMemoryFieldInStructReportsCS2CUDA069()
-    {
-        var result = TranspileModule("""
-            public struct S
-            {
-                [CudaDeviceMemory]
-                public int x;
-            }
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                S s = default;
-                o[0] = s.x;
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA069");
+            """));
+        Assert.Contains("__device__ __managed__ int A[16];", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("int* A", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row10AtomicAddOnDeviceVariablePassesDirectAddress()
     {
-        var result = TranspileModule(
+        var cuda = Translated(TranspileModule(
             """
             [CudaDeviceMemory]
             private static int G;
@@ -212,9 +310,8 @@ public sealed class CudaDeviceVariableTests
                 o[0] = Supprocom.CSharp2CUDA.Functions.CudaCalls.atomicAdd(ref G, 1);
             }
             """,
-            AtomicStub);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        var atomicLines = result.Source
+            AtomicStub));
+        var atomicLines = cuda
             .Replace("\r\n", "\n", StringComparison.Ordinal)
             .Split('\n')
             .Where(static line => line.Contains("atomicAdd(", StringComparison.Ordinal))
@@ -224,13 +321,13 @@ public sealed class CudaDeviceVariableTests
         var atomicCall = atomicLine[atomicLine.IndexOf("atomicAdd(", StringComparison.Ordinal)..];
         Assert.Contains("&(G)", atomicCall, StringComparison.Ordinal);
         Assert.DoesNotContain("csharp2cuda_temp", atomicCall, StringComparison.Ordinal);
-        Assert.DoesNotContain("= G;", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("= G;", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row11DeviceMemoryReadOnlyScalarEmitsWithoutConst()
     {
-        var result = TranspileModule("""
+        var cuda = Translated(TranspileModule("""
             [CudaDeviceMemory]
             private static readonly int G = 10;
 
@@ -239,136 +336,9 @@ public sealed class CudaDeviceVariableTests
             {
                 o[0] = G;
             }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__device__ int G = 10;", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("const int G", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row12ConstantMemoryReadOnlyScalarEmitsConstantDeclaration()
-    {
-        var result = TranspileModule("""
-            [CudaConstant]
-            private static readonly int G = 10;
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = G;
-            }
-            """);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__constant__ int G = 10;", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row13DeviceMemoryNonReadOnlyArrayReportsCS2CUDA069()
-    {
-        var result = TranspileModule("""
-            [CudaDeviceMemory(Length = 2)]
-            private static int[] A = new int[2];
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = A[0];
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA069");
-    }
-
-    [Fact]
-    public void Row14DeviceMemoryNonConstantInitializerReportsCS2CUDA069()
-    {
-        var result = TranspileModule("""
-            private static int F() => 3;
-
-            [CudaDeviceMemory]
-            private static int G = F();
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = G;
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA069");
-    }
-
-    [Fact]
-    public void Row15DeviceMemoryMismatchedArrayLengthReportsCS2CUDA069()
-    {
-        var result = TranspileModule("""
-            [CudaDeviceMemory(Length = 8)]
-            private static readonly int[] A = new int[16];
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                o[0] = A[0];
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA069");
-    }
-
-    [Fact]
-    public void ConstantMemoryStructFieldWriteReportsCS2CUDA031()
-    {
-        var result = TranspileModule("""
-            public struct Outer { public int x; public Inner inner; }
-            public struct Inner { public int y; }
-
-            [CudaConstant]
-            private static Outer C;
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                C.x = 5;
-                _ = o;
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
-    }
-
-    [Fact]
-    public void ConstantMemoryNestedStructFieldWriteReportsCS2CUDA031()
-    {
-        var result = TranspileModule("""
-            public struct Outer { public int x; public Inner inner; }
-            public struct Inner { public int y; }
-
-            [CudaConstant]
-            private static Outer C;
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                C.inner.y = 5;
-                _ = o;
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
-    }
-
-    [Fact]
-    public void ConstantMemoryArrayOfStructElementFieldWriteReportsCS2CUDA031()
-    {
-        var result = TranspileModule("""
-            public struct Item { public int x; }
-
-            [CudaConstant(Length = 4)]
-            private static readonly Item[] Arr = new Item[4];
-
-            [CudaGlobal(Name = "k")]
-            public static void K(int* o)
-            {
-                Arr[0].x = 5;
-                _ = o;
-            }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+            """));
+        Assert.Contains("__device__ int G = 10;", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("const int G", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -390,7 +360,7 @@ public sealed class CudaDeviceVariableTests
                 _ = o;
             }
             """);
-        CudaTestCompiler.AssertRefused(byRefResult, "CS2CUDA031");
+        AssertRefused(byRefResult, "CS2CUDA031");
 
         var atomicScalarResult = TranspileModule(
             """
@@ -406,7 +376,7 @@ public sealed class CudaDeviceVariableTests
             }
             """,
             AtomicStub);
-        CudaTestCompiler.AssertRefused(atomicScalarResult, "CS2CUDA031");
+        AssertRefused(atomicScalarResult, "CS2CUDA031");
 
         var atomicArrayResult = TranspileModule(
             """
@@ -422,7 +392,7 @@ public sealed class CudaDeviceVariableTests
             }
             """,
             AtomicStub);
-        CudaTestCompiler.AssertRefused(atomicArrayResult, "CS2CUDA031");
+        AssertRefused(atomicArrayResult, "CS2CUDA031");
     }
 
     [Fact]
