@@ -59,21 +59,24 @@ public sealed class CudaMarkedMethodDictionaryAndBclTests
     public void MitLicenseNoticeContainsFoundationCopyrightAndOptionalAttributions()
     {
         var baseNotice = DotNetMitLicenseNotice.FormatCompleteNotice(includesScaleB: false, includesILogB: false);
-        Assert.Contains("The MIT License (MIT)", baseNotice, StringComparison.Ordinal);
-        Assert.Contains("Copyright (c) .NET Foundation and Contributors", baseNotice, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(baseNotice,
+            "The MIT License (MIT)",
+            "Copyright (c) .NET Foundation and Contributors");
         Assert.DoesNotContain("Rich Felker", baseNotice, StringComparison.Ordinal);
         Assert.DoesNotContain("Advanced Micro Devices", baseNotice, StringComparison.Ordinal);
 
         var fullNotice = DotNetMitLicenseNotice.FormatCompleteNotice(includesScaleB: true, includesILogB: true, "\r\n");
-        Assert.Contains("Copyright (c) 2005-2020 Rich Felker, et al.", fullNotice, StringComparison.Ordinal);
-        Assert.Contains("Copyright (C) 2008-2022 Advanced Micro Devices, Inc.", fullNotice, StringComparison.Ordinal);
-        Assert.Contains("Redistribution and use in source and binary forms, with or without modification,", fullNotice, StringComparison.Ordinal);
-        Assert.Contains("THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS", fullNotice, StringComparison.Ordinal);
-        Assert.Contains("\r\n", fullNotice, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(fullNotice,
+            "Copyright (c) 2005-2020 Rich Felker, et al.",
+            "Copyright (C) 2008-2022 Advanced Micro Devices, Inc.",
+            "Redistribution and use in source and binary forms, with or without modification,",
+            "THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS",
+            "\r\n");
 
         var section = DotNetMitLicenseNotice.FormatSectionHeader("Array.Sort");
-        Assert.Contains("// Component: Array.Sort", section, StringComparison.Ordinal);
-        Assert.Contains("Copyright (c) .NET Foundation and Contributors", section, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(section,
+            "// Component: Array.Sort",
+            "Copyright (c) .NET Foundation and Contributors");
     }
 
     [Fact]
@@ -140,7 +143,7 @@ public sealed class CudaMarkedMethodDictionaryAndBclTests
     [Fact]
     public void BclCatalogResolvesRoslynSymbolsAndFoldsHardwareAccelerationQueriesToFalse()
     {
-        const string source = """
+        var compilation = CudaTestCompiler.CreateCompilation("""
             using System;
             using System.Numerics;
             using System.Runtime.Intrinsics.Arm;
@@ -157,9 +160,7 @@ public sealed class CudaMarkedMethodDictionaryAndBclTests
                     return Vector.IsHardwareAccelerated || Avx2.IsSupported || Sse2.IsSupported || AdvSimd.IsSupported;
                 }
             }
-            """;
-
-        var compilation = CudaTestCompiler.CreateCompilation(source);
+            """);
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree);
         var root = tree.GetRoot();
@@ -188,19 +189,20 @@ public sealed class CudaMarkedMethodDictionaryAndBclTests
     {
         var cuda = GetAllRequiredHelperSources(ArraySortAndSearchGroups);
 
-        Assert.Contains("Copyright (c) .NET Foundation and Contributors", cuda, StringComparison.Ordinal);
-        Assert.Contains("partition_size <= 16", cuda, StringComparison.Ordinal);
-        Assert.Contains("2 * (csharp2cuda_array_log2_u32((unsigned int)length) + 1)", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_array_heap_sort", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_array_pick_pivot_and_partition", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_array_binary_search", cuda, StringComparison.Ordinal);
-        Assert.Contains("return ~lo;", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_array_resize", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_empty_array_sentinel", cuda, StringComparison.Ordinal);
-        Assert.Contains("if (new_size == 0)", cuda, StringComparison.Ordinal);
-        Assert.Contains("if (next == nullptr) return;", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_new<T>(memory, memory_length, memory_used", cuda, StringComparison.Ordinal);
-        Assert.Contains("if (isnan(a)) return isnan(b) ? 0 : -1;", cuda, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda,
+            "Copyright (c) .NET Foundation and Contributors",
+            "partition_size <= 16",
+            "2 * (csharp2cuda_array_log2_u32((unsigned int)length) + 1)",
+            "csharp2cuda_array_heap_sort",
+            "csharp2cuda_array_pick_pivot_and_partition",
+            "csharp2cuda_array_binary_search",
+            "return ~lo;",
+            "csharp2cuda_array_resize",
+            "csharp2cuda_empty_array_sentinel",
+            "if (new_size == 0)",
+            "if (next == nullptr) return;",
+            "csharp2cuda_new<T>(memory, memory_length, memory_used",
+            "if (isnan(a)) return isnan(b) ? 0 : -1;");
 
         var firstComparer = cuda.IndexOf("struct csharp2cuda_default_comparer<double>", StringComparison.Ordinal);
         var secondComparer = cuda.IndexOf("struct csharp2cuda_default_comparer<double>", firstComparer + 1, StringComparison.Ordinal);
@@ -213,20 +215,21 @@ public sealed class CudaMarkedMethodDictionaryAndBclTests
     {
         var cuda = GetAllRequiredHelperSources(MathAndFloatGroups);
 
-        Assert.Contains("Copyright (c) .NET Foundation and Contributors", cuda, StringComparison.Ordinal);
-        Assert.Contains("Rich Felker", cuda, StringComparison.Ordinal);
-        Assert.Contains("Advanced Micro Devices", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_is_positive_infinity", cuda, StringComparison.Ordinal);
-        Assert.Contains("0x7FF0000000000000ull", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_bit_increment", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_bit_decrement", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_max_magnitude", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_bitop_popcount", cuda, StringComparison.Ordinal);
-        Assert.Contains("__popcll(value)", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_bitop_round_up_pow2", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_math_divrem_i32", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_math_bigmul_u64", cuda, StringComparison.Ordinal);
-        Assert.Contains("__umul64hi(a, b)", cuda, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda,
+            "Copyright (c) .NET Foundation and Contributors",
+            "Rich Felker",
+            "Advanced Micro Devices",
+            "csharp2cuda_f64_is_positive_infinity",
+            "0x7FF0000000000000ull",
+            "csharp2cuda_f64_bit_increment",
+            "csharp2cuda_f64_bit_decrement",
+            "csharp2cuda_f64_max_magnitude",
+            "csharp2cuda_bitop_popcount",
+            "__popcll(value)",
+            "csharp2cuda_bitop_round_up_pow2",
+            "csharp2cuda_math_divrem_i32",
+            "csharp2cuda_math_bigmul_u64",
+            "__umul64hi(a, b)");
     }
 
     [Fact]
@@ -234,20 +237,21 @@ public sealed class CudaMarkedMethodDictionaryAndBclTests
     {
         var cuda = MarkedDictionaryHelpers.EmitRequestedHelpers(includeDictionary: true, includeHashSet: true);
 
-        Assert.Contains("Copyright (c) .NET Foundation and Contributors", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_hash_primes[72]", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_hash_expand_prime", cuda, StringComparison.Ordinal);
-        Assert.Contains("(unsigned int)old_size * 2u", cuda, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_dict", cuda, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_hashset", cuda, StringComparison.Ordinal);
-        Assert.Contains("-3 - dict->free_list", cuda, StringComparison.Ordinal);
-        Assert.Contains("dict->entries[i].next >= -1", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_dict_add", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_throw(error, dup_code);", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_dict_get", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_throw(error, not_found_code);", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_dict_next_live_index", cuda, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_hashset_next_live_index", cuda, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(cuda,
+            "Copyright (c) .NET Foundation and Contributors",
+            "csharp2cuda_hash_primes[72]",
+            "csharp2cuda_hash_expand_prime",
+            "(unsigned int)old_size * 2u",
+            "struct csharp2cuda_dict",
+            "struct csharp2cuda_hashset",
+            "-3 - dict->free_list",
+            "dict->entries[i].next >= -1",
+            "csharp2cuda_dict_add",
+            "csharp2cuda_throw(error, dup_code);",
+            "csharp2cuda_dict_get",
+            "csharp2cuda_throw(error, not_found_code);",
+            "csharp2cuda_dict_next_live_index",
+            "csharp2cuda_hashset_next_live_index");
 
         var firstPrimeTable = cuda.IndexOf("csharp2cuda_hash_primes[72]", StringComparison.Ordinal);
         var secondPrimeTable = cuda.IndexOf("csharp2cuda_hash_primes[72]", firstPrimeTable + 1, StringComparison.Ordinal);
