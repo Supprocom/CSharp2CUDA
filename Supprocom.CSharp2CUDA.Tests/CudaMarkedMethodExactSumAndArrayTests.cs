@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -15,8 +16,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
         Assert.Equal(DiagnosticSeverity.Info, descriptor.DefaultSeverity);
         Assert.True(descriptor.IsEnabledByDefault);
         var messageFormat = descriptor.MessageFormat.ToString(CultureInfo.InvariantCulture);
-        Assert.Contains("The loop over '{0}' adds '{1}' in C#'s order", messageFormat, StringComparison.Ordinal);
-        Assert.Contains("Cuda.AnyOrder()", messageFormat, StringComparison.Ordinal);
+        AssertContains(messageFormat, "The loop over '{0}' adds '{1}' in C#'s order", "Cuda.AnyOrder()");
         Assert.DoesNotContain("CudaLoop", messageFormat, StringComparison.Ordinal);
         Assert.DoesNotContain("AsWritten", messageFormat, StringComparison.Ordinal);
     }
@@ -24,7 +24,7 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void DoubleExactSumEmitsExactRulesAndCs2Cuda062WithoutSpinLocks()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class DoubleSumSample
             {
@@ -37,26 +37,25 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        Translated(result);
         var info = AssertSingleDiagnostic(result, "CS2CUDA062");
         Assert.Equal(DiagnosticSeverity.Info, info.Severity);
         Assert.Contains("The loop over 'i' adds 'sum' in C#'s order", info.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
         AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("struct csharp2cuda_f64_rule", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_rule_create(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_rule_then(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_rule_apply(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("1024LL", result.Source, StringComparison.Ordinal);
-        Assert.Contains("*c2c_mem_used = c2c_saved", result.Source, StringComparison.Ordinal);
+        AssertContains(result.Source,
+            "struct csharp2cuda_f64_rule",
+            "csharp2cuda_f64_rule_create(",
+            "csharp2cuda_f64_rule_then(",
+            "csharp2cuda_f64_rule_apply(",
+            "1024LL",
+            "*c2c_mem_used = c2c_saved");
     }
 
     [Fact]
     public void FloatExactSumEmitsFloatRulesAndCs2Cuda062()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class FloatSumSample
             {
@@ -69,22 +68,21 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        Translated(result);
         Assert.Contains(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal) && d.Severity == DiagnosticSeverity.Info);
         AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("struct csharp2cuda_f32_rule", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_rule_create(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_rule_then(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_rule_apply(", result.Source, StringComparison.Ordinal);
+        AssertContains(result.Source,
+            "struct csharp2cuda_f32_rule",
+            "csharp2cuda_f32_rule_create(",
+            "csharp2cuda_f32_rule_then(",
+            "csharp2cuda_f32_rule_apply(");
     }
 
     [Fact]
     public void PragmaDisableSuppressesCs2Cuda062AndKeepsExactRules()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class PragmaDisableSumSample
             {
@@ -99,20 +97,17 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        Translated(result);
         Assert.DoesNotContain(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal));
         AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("csharp2cuda_f64_rule_create(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_rule_apply(", result.Source, StringComparison.Ordinal);
+        AssertContains(result.Source, "csharp2cuda_f64_rule_create(", "csharp2cuda_f64_rule_apply(");
     }
 
     [Fact]
     public void AnyOrderSuppressesCs2Cuda062AndUsesFixedSizeChunks()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class FreeOrderSumSample
             {
@@ -126,10 +121,8 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        Translated(result);
         Assert.DoesNotContain(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal));
         AssertCooperativeNoSpinLock(result.Source);
         Assert.Contains("1024LL", result.Source, StringComparison.Ordinal);
@@ -139,126 +132,106 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
     [Fact]
     public void UncheckedIntAndLongSumsAndCountEmitPiecePartialsAndBroadcast()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class IntReductions
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static int SumInt(int[] values)
             {
-                [TranspileToCUDA]
-                public static int SumInt(int[] values)
-                {
-                    int total = 0;
-                    for (int i = 0; i < values.Length; i++)
-                        total += values[i];
-                    return total;
-                }
-
-                [TranspileToCUDA]
-                public static long SumLong(long[] values)
-                {
-                    long total = 0;
-                    for (int i = 0; i < values.Length; i++)
-                        total += values[i];
-                    return total;
-                }
-
-                [TranspileToCUDA]
-                public static int CountPositive(int[] values)
-                {
-                    int count = 0;
-                    for (int i = 0; i < values.Length; i++)
-                    {
-                        if (values[i] > 0)
-                            count++;
-                    }
-                    return count;
-                }
+                int total = 0;
+                for (int i = 0; i < values.Length; i++)
+                    total += values[i];
+                return total;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("csharp2cuda_i32_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i64_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("if ((values[i] > 0)) c2c_local_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= c2c_res_", result.Source, StringComparison.Ordinal);
+            [TranspileToCUDA]
+            public static long SumLong(long[] values)
+            {
+                long total = 0;
+                for (int i = 0; i < values.Length; i++)
+                    total += values[i];
+                return total;
+            }
+
+            [TranspileToCUDA]
+            public static int CountPositive(int[] values)
+            {
+                int count = 0;
+                for (int i = 0; i < values.Length; i++)
+                {
+                    if (values[i] > 0)
+                        count++;
+                }
+                return count;
+            }
+            """);
+        AssertCooperativeNoSpinLock(cuda);
+        AssertContains(cuda,
+            "csharp2cuda_i32_add(",
+            "csharp2cuda_i64_add(",
+            "if ((values[i] > 0)) c2c_local_",
+            "= c2c_res_");
     }
 
     [Fact]
     public void CheckedIntAndLongSumsEmitWideSummariesAndOverflowStep()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class CheckedSums
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static int SumIntExpr(int[] values)
             {
-                [TranspileToCUDA]
-                public static int SumIntExpr(int[] values)
-                {
-                    int total = 0;
-                    for (int i = 0; i < values.Length; i++)
-                        total = checked(total + values[i]);
-                    return total;
-                }
-
-                [TranspileToCUDA]
-                public static long SumLongBlock(long[] values)
-                {
-                    long total = 0;
-                    checked
-                    {
-                        for (int i = 0; i < values.Length; i++)
-                            total += values[i];
-                    }
-                    return total;
-                }
+                int total = 0;
+                for (int i = 0; i < values.Length; i++)
+                    total = checked(total + values[i]);
+                return total;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("struct csharp2cuda_i32_piece_summary", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_i64_piece_summary", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_i128", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i128_outside_i64(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("OverflowException", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_throw(error, ", result.Source, StringComparison.Ordinal);
+            [TranspileToCUDA]
+            public static long SumLongBlock(long[] values)
+            {
+                long total = 0;
+                checked
+                {
+                    for (int i = 0; i < values.Length; i++)
+                        total += values[i];
+                }
+                return total;
+            }
+            """);
+        AssertCooperativeNoSpinLock(cuda);
+        AssertContains(cuda,
+            "struct csharp2cuda_i32_piece_summary",
+            "struct csharp2cuda_i64_piece_summary",
+            "struct csharp2cuda_i128",
+            "csharp2cuda_i128_outside_i64(",
+            "OverflowException",
+            "csharp2cuda_throw(error, ");
     }
 
     [Fact]
     public void CheckedSumInsideForceSingleThreadMethodStillChecksOverflow()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class CheckedSingleThreadSample
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static int SumWithEarlyExit(int[] values)
             {
-                [TranspileToCUDA]
-                public static int SumWithEarlyExit(int[] values)
+                int total = 0;
+                for (int i = 0; i < values.Length; i++)
+                    total = checked(total + values[i]);
+                for (int i = 0; i < values.Length; i++)
                 {
-                    int total = 0;
-                    for (int i = 0; i < values.Length; i++)
-                        total = checked(total + values[i]);
-                    for (int i = 0; i < values.Length; i++)
-                    {
-                        if (values[i] == -999)
-                            return -1;
-                    }
-                    return total;
+                    if (values[i] == -999)
+                        return -1;
                 }
+                return total;
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("OverflowException", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_throw(error, ", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
+            """);
+        AssertContains(cuda, "OverflowException", "csharp2cuda_throw(error, ");
+        Assert.DoesNotContain("csharp2cuda_wait();", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void CheckedExpressionOutsideValidLoopStillRefusesCs2Cuda012()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class InvalidCheckedLoop
             {
@@ -274,66 +247,57 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return total;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
+            """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA012");
     }
 
     [Fact]
     public void MinMaxBranchAndMathHelpersPreserveIeeeRules()
     {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-            public static class MinMaxSamples
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static double BranchMax(double[] values, double start)
             {
-                [TranspileToCUDA]
-                public static double BranchMax(double[] values, double start)
+                double best = start;
+                for (int i = 0; i < values.Length; i++)
                 {
-                    double best = start;
-                    for (int i = 0; i < values.Length; i++)
-                    {
-                        if (values[i] > best)
-                            best = values[i];
-                    }
-                    return best;
+                    if (values[i] > best)
+                        best = values[i];
                 }
-
-                [TranspileToCUDA]
-                public static double MathMin(double[] values, double start)
-                {
-                    double best = start;
-                    for (int i = 0; i < values.Length; i++)
-                        best = Math.Min(best, values[i]);
-                    return best;
-                }
-
-                [TranspileToCUDA]
-                public static float MathFMax(float[] values, float start)
-                {
-                    float best = start;
-                    for (int i = 0; i < values.Length; i++)
-                        best = MathF.Max(best, values[i]);
-                    return best;
-                }
+                return best;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("!isnan(values[i])", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_min(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_max(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__double_as_longlong(a) < 0ll", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__float_as_int(a) >= 0", result.Source, StringComparison.Ordinal);
+            [TranspileToCUDA]
+            public static double MathMin(double[] values, double start)
+            {
+                double best = start;
+                for (int i = 0; i < values.Length; i++)
+                    best = Math.Min(best, values[i]);
+                return best;
+            }
+
+            [TranspileToCUDA]
+            public static float MathFMax(float[] values, float start)
+            {
+                float best = start;
+                for (int i = 0; i < values.Length; i++)
+                    best = MathF.Max(best, values[i]);
+                return best;
+            }
+            """);
+        AssertCooperativeNoSpinLock(cuda);
+        AssertContains(cuda,
+            "!isnan(values[i])",
+            "csharp2cuda_f64_min(",
+            "csharp2cuda_f32_max(",
+            "__double_as_longlong(a) < 0ll",
+            "__float_as_int(a) >= 0");
     }
 
     [Fact]
     public void AverageUsesExactSumThenSingleDivision()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class AverageSample
             {
@@ -346,20 +310,17 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return sum / values.Length;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        Translated(result);
         Assert.Contains(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal));
         AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("csharp2cuda_f64_rule_apply(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__ddiv_rn(sum, values_length)", result.Source, StringComparison.Ordinal);
+        AssertContains(result.Source, "csharp2cuda_f64_rule_apply(", "__ddiv_rn(sum, values_length)");
     }
 
     [Fact]
     public void DotProductExactAndFreeOrderEmitParallelProducts()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class DotProductSamples
             {
@@ -382,76 +343,66 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        Translated(result);
         AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("c2c_products_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dmul_rn(a[i], b[i])", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f64_rule_apply(", result.Source, StringComparison.Ordinal);
+        AssertContains(result.Source, "c2c_products_", "__dmul_rn(a[i], b[i])", "csharp2cuda_f64_rule_apply(");
         AssertSingleDiagnostic(result, "CS2CUDA062");
     }
 
     [Fact]
     public void PrefixSumsCoverDoubleUncheckedAndCheckedIntegers()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class PrefixSumSamples
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static void DoublePrefix(double[] input, double[] output)
             {
-                [TranspileToCUDA]
-                public static void DoublePrefix(double[] input, double[] output)
+                double sum = 0.0;
+                for (int i = 0; i < input.Length; i++)
                 {
-                    double sum = 0.0;
+                    sum += input[i];
+                    output[i] = sum;
+                }
+            }
+
+            [TranspileToCUDA]
+            public static void IntPrefixUnchecked(int[] input, int[] output)
+            {
+                int sum = 0;
+                for (int i = 0; i < input.Length; i++)
+                {
+                    sum += input[i];
+                    output[i] = sum;
+                }
+            }
+
+            [TranspileToCUDA]
+            public static void LongPrefixChecked(long[] input, long[] output)
+            {
+                long sum = 0;
+                checked
+                {
                     for (int i = 0; i < input.Length; i++)
                     {
                         sum += input[i];
                         output[i] = sum;
-                    }
-                }
-
-                [TranspileToCUDA]
-                public static void IntPrefixUnchecked(int[] input, int[] output)
-                {
-                    int sum = 0;
-                    for (int i = 0; i < input.Length; i++)
-                    {
-                        sum += input[i];
-                        output[i] = sum;
-                    }
-                }
-
-                [TranspileToCUDA]
-                public static void LongPrefixChecked(long[] input, long[] output)
-                {
-                    long sum = 0;
-                    checked
-                    {
-                        for (int i = 0; i < input.Length; i++)
-                        {
-                            sum += input[i];
-                            output[i] = sum;
-                        }
                     }
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("csharp2cuda_f64_rule_apply(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("c2c_applied_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_i64_piece_summary", result.Source, StringComparison.Ordinal);
-        Assert.Contains("OverflowException", result.Source, StringComparison.Ordinal);
+            """);
+        AssertCooperativeNoSpinLock(cuda);
+        AssertContains(cuda,
+            "csharp2cuda_f64_rule_apply(",
+            "c2c_applied_",
+            "csharp2cuda_i32_add(",
+            "struct csharp2cuda_i64_piece_summary",
+            "OverflowException");
     }
 
     [Fact]
     public void FloatingPointProductStaysSequentialWithoutCs2Cuda062()
     {
-        const string seqSource = """
+        var seqResult = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class ProductSample
             {
@@ -464,16 +415,13 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return prod;
                 }
             }
-            """;
-
-        var seqResult = CudaTestCompiler.Transpile(seqSource);
+            """);
         Assert.True(seqResult.Succeeded, Format(seqResult));
         Assert.DoesNotContain(seqResult.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal));
-        Assert.Contains("if (csharp2cuda_thread() != 0) return;", seqResult.Source, StringComparison.Ordinal);
-        Assert.Contains("__dmul_rn(prod, values[i])", seqResult.Source, StringComparison.Ordinal);
+        AssertContains(seqResult.Source, "if (csharp2cuda_thread() != 0) return;", "__dmul_rn(prod, values[i])");
         Assert.DoesNotContain("csharp2cuda_f64_rule_", seqResult.Source, StringComparison.Ordinal);
 
-        const string anySource = """
+        var anyResult = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class ProductAnySample
             {
@@ -487,74 +435,59 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return prod;
                 }
             }
-            """;
-
-        var anyResult = CudaTestCompiler.Transpile(anySource);
+            """);
         CudaTestCompiler.AssertRefused(anyResult, "CS2CUDA054");
     }
 
     [Fact]
     public void LoopFissionAndConditionalWriteRewritesEmitExpectedCuda()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class RewriteSamples
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static double FissionAndClamp(double[] dst, double[] src, double cap)
             {
-                [TranspileToCUDA]
-                public static double FissionAndClamp(double[] dst, double[] src, double cap)
+                double sum = 0.0;
+                for (int i = 0; i < src.Length; i++)
                 {
-                    double sum = 0.0;
-                    for (int i = 0; i < src.Length; i++)
-                    {
-                        dst[i] = src[i] * 2.0;
-                        sum += dst[i];
-                    }
-                    for (int i = 0; i < dst.Length; i++)
-                        dst[i] = dst[i] > cap ? cap : dst[i];
-                    return sum;
+                    dst[i] = src[i] * 2.0;
+                    sum += dst[i];
                 }
+                for (int i = 0; i < dst.Length; i++)
+                    dst[i] = dst[i] > cap ? cap : dst[i];
+                return sum;
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("for (long long c2c_step_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("if ((dst[local_i] > cap)) dst[local_i] = cap;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_thread() == 0 && (error == nullptr || error->code == 0)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("if (error != nullptr && error->code != 0) return;", result.Source, StringComparison.Ordinal);
+            """);
+        AssertCooperativeNoSpinLock(cuda);
+        AssertContains(cuda,
+            "for (long long c2c_step_",
+            "if ((dst[local_i] > cap)) dst[local_i] = cap;",
+            "csharp2cuda_thread() == 0 && (error == nullptr || error->code == 0)",
+            "if (error != nullptr && error->code != 0) return;");
     }
 
     [Fact]
     public void PrefixSumWithShiftedSelfReadDoesNotUseParallelPrefixPattern()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class ShiftedPrefixSample
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static void ShiftPrefix(double[] a)
             {
-                [TranspileToCUDA]
-                public static void ShiftPrefix(double[] a)
+                double sum = 0.0;
+                for (int i = 0; i < a.Length - 1; i++)
                 {
-                    double sum = 0.0;
-                    for (int i = 0; i < a.Length - 1; i++)
-                    {
-                        sum += a[i + 1];
-                        a[i] = sum;
-                    }
+                    sum += a[i + 1];
+                    a[i] = sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.DoesNotContain("csharp2cuda_f64_rule_", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("c2c_applied_", result.Source, StringComparison.Ordinal);
+            """);
+        Assert.DoesNotContain("csharp2cuda_f64_rule_", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_applied_", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void InstanceFieldReceiversPreventUnsafeRewriteAndMinMax()
     {
-        const string source = """
+        var cuda = Translate("""
             using Supprocom.CSharp2CUDA;
             public struct Pair { public int[] Arr; public double V; }
             public static class ReceiverSamples
@@ -578,53 +511,43 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return best;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("s2.Arr[i]", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("c2c_local_best", result.Source, StringComparison.Ordinal);
+            """);
+        Assert.Contains("s2.Arr[i]", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_local_best", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void CooperativeHelperCalledUnderDivergenceIsForcedSingleThread()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class DivergentHelperSample
+        var cuda = TranslateModule("""
+            private static double Helper(double[] a)
             {
-                private static double Helper(double[] a)
-                {
-                    double sum = 0.0;
-                    for (int i = 0; i < a.Length; i++)
-                        sum += a[i];
-                    return sum;
-                }
-
-                [TranspileToCUDA]
-                public static double Run(double[] a, int[] b)
-                {
-                    double total = 0.0;
-                    for (int j = 0; j < b.Length; j++)
-                    {
-                        if (b[j] > 0)
-                            total += Helper(a);
-                    }
-                    return total;
-                }
+                double sum = 0.0;
+                for (int i = 0; i < a.Length; i++)
+                    sum += a[i];
+                return sum;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.DoesNotContain("csharp2cuda_wait();", result.Source, StringComparison.Ordinal);
-        Assert.Contains("if (csharp2cuda_thread() != 0) return;", result.Source, StringComparison.Ordinal);
+            [TranspileToCUDA]
+            public static double Run(double[] a, int[] b)
+            {
+                double total = 0.0;
+                for (int j = 0; j < b.Length; j++)
+                {
+                    if (b[j] > 0)
+                        total += Helper(a);
+                }
+                return total;
+            }
+            """);
+        Assert.DoesNotContain("csharp2cuda_wait();", cuda, StringComparison.Ordinal);
+        Assert.Contains("if (csharp2cuda_thread() != 0) return;", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void CheckedBlockWithOverflowingRhsOrLessOrEqualBoundRefusesCs2Cuda012()
     {
-        const string mulSource = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class CheckedMulSample
             {
@@ -640,10 +563,9 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return total;
                 }
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(mulSource), "CS2CUDA012");
+            """), "CS2CUDA012");
 
-        const string leqSource = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class CheckedLeqSample
             {
@@ -659,14 +581,13 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return total;
                 }
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(leqSource), "CS2CUDA012");
+            """), "CS2CUDA012");
     }
 
     [Fact]
     public void CheckedLoopConditionMultiplicationRefusesCs2Cuda012()
     {
-        const string condMulSource = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class CheckedCondMulSample
             {
@@ -682,42 +603,34 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                     return total;
                 }
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(condMulSource), "CS2CUDA012");
+            """), "CS2CUDA012");
     }
 
     [Fact]
     public void PrefixSumWithReassignedLocalArrayAliasDoesNotUseParallelPrefixPattern()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-            public static class ReassignedAliasPrefixSample
+        var cuda = TranslateModule("""
+            [TranspileToCUDA]
+            public static void ShiftAliasPrefix(int[] a)
             {
-                [TranspileToCUDA]
-                public static void ShiftAliasPrefix(int[] a)
+                int[] b = new int[a.Length];
+                b = a;
+                int sum = 0;
+                for (int i = 0; i < a.Length - 1; i++)
                 {
-                    int[] b = new int[a.Length];
-                    b = a;
-                    int sum = 0;
-                    for (int i = 0; i < a.Length - 1; i++)
-                    {
-                        sum += b[i + 1];
-                        a[i] = sum;
-                    }
+                    sum += b[i + 1];
+                    a[i] = sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.DoesNotContain("c2c_totals_", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("c2c_starts_", result.Source, StringComparison.Ordinal);
+            """);
+        Assert.DoesNotContain("c2c_totals_", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("c2c_starts_", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void NonVoidHelperWithExactSumPropagatesCooperativeFlagsAndReturnsDefaultOnOom()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class HelperSumSample
             {
@@ -732,21 +645,19 @@ public sealed class CudaMarkedMethodExactSumAndArrayTests
                 [TranspileToCUDA]
                 public static double Run(double[] values) => SumHelper(values);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        Translated(result);
         AssertCooperativeNoSpinLock(result.Source);
-        Assert.Contains("memory, memory_length, c2c_mem_used, error", result.Source, StringComparison.Ordinal);
-        Assert.Contains("return {};", result.Source, StringComparison.Ordinal);
+        AssertContains(result.Source, "memory, memory_length, c2c_mem_used, error", "return {};");
         Assert.Contains(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA062", StringComparison.Ordinal));
     }
 
     private static void AssertCooperativeNoSpinLock(string source)
     {
-        Assert.Contains("//   execution: runs on all threads; needs a cooperative launch", source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_wait();", source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_scratch_ptr(", source, StringComparison.Ordinal);
+        AssertContains(source,
+            "//   execution: runs on all threads; needs a cooperative launch",
+            "csharp2cuda_wait();",
+            "csharp2cuda_scratch_ptr(");
         Assert.DoesNotContain("while (atomicCAS", source, StringComparison.Ordinal);
     }
 
