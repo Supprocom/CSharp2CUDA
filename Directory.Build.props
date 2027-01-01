@@ -8,7 +8,8 @@
     <AnalysisLevel>latest-all</AnalysisLevel>
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <Deterministic>true</Deterministic>
-    <RunSettingsFilePath>$(MSBuildThisFileDirectory)tests.runsettings</RunSettingsFilePath>
+    <!-- How long one "dotnet test" may take, all test projects together. See LimitTheWholeTestRun. -->
+    <TestRunLimitMinutes Condition="'$(TestRunLimitMinutes)' == ''">30</TestRunLimitMinutes>
     <Version>0.3.12</Version>
     <CSharp2CUDAPackageVersion Condition="'$(CSharp2CUDAPackageVersion)' == ''">$(Version)</CSharp2CUDAPackageVersion>
     <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)\bin\**;$(MSBuildProjectDirectory)\obj\**;$(MSBuildProjectDirectory)\artifacts\**</DefaultItemExcludes>

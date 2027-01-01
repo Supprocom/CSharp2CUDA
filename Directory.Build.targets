@@ -7,4 +7,34 @@
   <ItemGroup Condition="'$(IsTestProject)' == 'true'">
     <PackageReference Include="xunit.analyzers" Version="[2.1.0]" PrivateAssets="all" />
   </ItemGroup>
+
+  <!--
+    One time limit for a whole test run, however many test projects it has. "dotnet test" gives each of them the run's
+    id. The first project to start writes down when the run has to be over, and every project gets what is left of that
+    time as the limit of its own tests. A project whose turn comes later than that doesn't start, and the run ends with
+    an error.
+  -->
+  <Target Name="LimitTheWholeTestRun" BeforeTargets="VSTest" Condition="'$(IsTestProject)' == 'true'">
+    <Error Condition="'$(VSTestSessionCorrelationId)' == ''"
+           Text="The tests run through 'dotnet test': it gives the run the id that the run's time limit hangs on." />
+    <PropertyGroup>
+      <_TestRunEndFile>$([System.IO.Path]::Combine('$([System.IO.Path]::GetTempPath())', 'csharp2cuda-test-run-$(VSTestSessionCorrelationId).end'))</_TestRunEndFile>
+      <_TestRunEndIfFirst>$([System.DateTime]::UtcNow.AddMinutes($(TestRunLimitMinutes)).Ticks)</_TestRunEndIfFirst>
+    </PropertyGroup>
+    <WriteLinesToFile Condition="!Exists('$(_TestRunEndFile)')" File="$(_TestRunEndFile)" Lines="$(_TestRunEndIfFirst)" Overwrite="true" />
+    <ReadLinesFromFile File="$(_TestRunEndFile)">
+      <Output TaskParameter="Lines" ItemName="_TestRunEndLine" />
+    </ReadLinesFromFile>
+    <PropertyGroup>
+      <!-- The file is empty only in the moment in which another project of the run writes the same time into it. -->
+      <_TestRunEnd>@(_TestRunEndLine)</_TestRunEnd>
+      <_TestRunEnd Condition="'$(_TestRunEnd)' == ''">$(_TestRunEndIfFirst)</_TestRunEnd>
+      <_TestRunMillisecondsLeft>$([System.Math]::Floor($([MSBuild]::Divide($([MSBuild]::Subtract($(_TestRunEnd), $([System.DateTime]::UtcNow.Ticks))), 10000))))</_TestRunMillisecondsLeft>
+    </PropertyGroup>
+    <Error Condition="$(_TestRunMillisecondsLeft) &lt;= 0"
+           Text="The test run has used up its $(TestRunLimitMinutes) minutes. The tests of $(MSBuildProjectName) were not started." />
+    <PropertyGroup>
+      <VSTestCLIRunSettings>$(VSTestCLIRunSettings);RunConfiguration.TestSessionTimeout=$(_TestRunMillisecondsLeft)</VSTestCLIRunSettings>
+    </PropertyGroup>
+  </Target>
 </Project>
