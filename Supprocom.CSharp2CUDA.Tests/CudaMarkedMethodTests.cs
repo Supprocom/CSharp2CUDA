@@ -8,6 +8,8 @@ public sealed class CudaMarkedMethodTests
 {
     private const string Pairs = nameof(CudaMarkedMethodTests);
 
+    public static TheoryData<string> Cases => CudaTranslationPairs.Cases(Pairs);
+
     [Fact]
     public void PublicApiExposesCudaAnyOrderAndRemovesCudaLoopAttributeAndOrder()
     {
@@ -69,12 +71,13 @@ public sealed class CudaMarkedMethodTests
             "Entry.cs");
         var result = CudaTranspiler.Transpile(compilation);
 
-        Assert.True(result.Succeeded, Format(result));
+        CudaTestCompiler.Translated(result);
         Assert.DoesNotContain(result.Diagnostics, static d => d.Id is "CS2CUDA052" or "CS2CUDA053" or "CS2CUDA054");
-        Assert.Contains("// ScaleAll, Entry.cs line 4", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const double* values, int values_length, double factor, double* result, int result_length, int* result_count, csharp2cuda_error* error", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dmul_rn(x, factor)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("MathHelper_Scale(values[i], factor)", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source,
+            "// ScaleAll, Entry.cs line 4",
+            "const double* values, int values_length, double factor, double* result, int result_length, int* result_count, csharp2cuda_error* error",
+            "__dmul_rn(x, factor)",
+            "MathHelper_Scale(values[i], factor)");
         Assert.True(result.EntryPoints.Length == 1);
         Assert.Equal("ScaleAll", result.EntryPoints[0].CudaName);
     }
@@ -82,7 +85,7 @@ public sealed class CudaMarkedMethodTests
     [Fact]
     public void ParameterAbiCoversReadOnlyWrittenListTupleRefOutAnd2D()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using System.Collections.Generic;
             using Supprocom.CSharp2CUDA;
@@ -107,28 +110,26 @@ public sealed class CudaMarkedMethodTests
                     return (written[0], counter);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("const int* ro, int ro_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int* roList, int roList_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int* iList, int iList_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int* seq, int seq_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int* written, int written_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int* growing, int growing_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int* grid, int grid_rows, int grid_columns", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int* counter, int* flag", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int* result_Min, int* result_Max", result.Source, StringComparison.Ordinal);
-        Assert.Contains("grid[(long long)(1) * grid_columns + (2)]", result.Source, StringComparison.Ordinal);
-        Assert.Contains("grid_rows", result.Source, StringComparison.Ordinal);
-        Assert.Contains("grid_columns", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "const int* ro, int ro_length",
+            "const int* roList, int roList_length",
+            "const int* iList, int iList_length",
+            "const int* seq, int seq_length",
+            "int* written, int written_length",
+            "const int* growing, int growing_length",
+            "const int* grid, int grid_rows, int grid_columns",
+            "int* counter, int* flag",
+            "int* result_Min, int* result_Max",
+            "grid[(long long)(1) * grid_columns + (2)]",
+            "grid_rows",
+            "grid_columns");
     }
 
     [Fact]
     public void StaticDataCoversLiteralComputedAndWrittenMembers()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
 
@@ -148,22 +149,20 @@ public sealed class CudaMarkedMethodTests
                     return Gradients[i] + Fixed[i] + Primes[i] + Calls;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("__device__ const double Gradients[4] = { 5.0, 2.0, -5.0, 2.0 };", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__device__ const int Fixed[3] = { 1, 2, 3 };", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int* Primes, int Primes_length", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int* Calls", result.Source, StringComparison.Ordinal);
-        Assert.Contains("//   Primes: contents of Tables.Primes", result.Source, StringComparison.Ordinal);
-        Assert.Contains("//   Calls: contents of Tables.Calls", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "__device__ const double Gradients[4] = { 5.0, 2.0, -5.0, 2.0 };",
+            "__device__ const int Fixed[3] = { 1, 2, 3 };",
+            "const int* Primes, int Primes_length",
+            "int* Calls",
+            "//   Primes: contents of Tables.Primes",
+            "//   Calls: contents of Tables.Calls");
     }
 
     [Fact]
     public void LoopDiagnosticsReport052AndRespectPragmaDisable()
     {
-        const string scatterSource = """
+        var scatter = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class Loops
             {
@@ -174,12 +173,11 @@ public sealed class CudaMarkedMethodTests
                         target[index[i]] = values[i];
                 }
             }
-            """;
-        var scatter = CudaTestCompiler.Transpile(scatterSource);
-        Assert.True(scatter.Succeeded, Format(scatter));
+            """);
+        CudaTestCompiler.Translated(scatter);
         Assert.Contains(scatter.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal) && d.Severity == DiagnosticSeverity.Info);
 
-        const string suppressedSource = """
+        var suppressed = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class Loops
             {
@@ -192,16 +190,15 @@ public sealed class CudaMarkedMethodTests
             #pragma warning restore CS2CUDA052
                 }
             }
-            """;
-        var suppressed = CudaTestCompiler.Transpile(suppressedSource);
-        Assert.True(suppressed.Succeeded, Format(suppressed));
+            """);
+        CudaTestCompiler.Translated(suppressed);
         Assert.DoesNotContain(suppressed.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal));
     }
 
     [Fact]
     public void LoopDiagnosticsReport053And054()
     {
-        const string carriedSource = """
+        var carried = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class Loops
             {
@@ -214,12 +211,11 @@ public sealed class CudaMarkedMethodTests
                     return state;
                 }
             }
-            """;
-        var carried = CudaTestCompiler.Transpile(carriedSource);
-        Assert.True(carried.Succeeded, Format(carried));
+            """);
+        CudaTestCompiler.Translated(carried);
         Assert.Contains(carried.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA053", StringComparison.Ordinal) && d.Severity == DiagnosticSeverity.Info);
 
-        const string conflictSource = """
+        var conflict = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class Loops
             {
@@ -233,15 +229,14 @@ public sealed class CudaMarkedMethodTests
                     return state;
                 }
             }
-            """;
-        var conflict = CudaTestCompiler.Transpile(conflictSource);
+            """);
         CudaTestCompiler.AssertRefused(conflict, "CS2CUDA054");
     }
 
     [Fact]
     public void AnyOrderBeforeIndirectScatterRunsInParallelWithoutCs2Cuda052()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class ScatterAnyOrder
             {
@@ -253,19 +248,16 @@ public sealed class CudaMarkedMethodTests
                         a[n[i]] = i;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        CudaTestCompiler.Translated(result);
         Assert.DoesNotContain(result.Diagnostics, static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal));
-        Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_threads()", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source, "csharp2cuda_thread()", "csharp2cuda_threads()");
     }
 
     [Fact]
     public void AnyOrderAppliesOnlyToImmediatelyFollowingLoopWhenTwoLoopsShareNameI()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class TwoLoopsSameVar
             {
@@ -279,22 +271,22 @@ public sealed class CudaMarkedMethodTests
                         b[idx[i]] = i;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
+            """);
+        CudaTestCompiler.Translated(result);
         var d52Matches = result.Diagnostics.Where(static d => string.Equals(d.Id, "CS2CUDA052", StringComparison.Ordinal)).ToArray();
-        Assert.True(d52Matches.Length == 1, $"Expected 1 CS2CUDA052 diagnostic, got {d52Matches.Length}: {Format(result)}");
+        Assert.True(
+            d52Matches.Length == 1,
+            $"Expected 1 CS2CUDA052 diagnostic, got {d52Matches.Length}: " +
+                string.Join(Environment.NewLine, result.Diagnostics));
         var d52 = d52Matches[0];
         Assert.Equal(DiagnosticSeverity.Info, d52.Severity);
-        Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_threads()", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source, "csharp2cuda_thread()", "csharp2cuda_threads()");
     }
 
     [Fact]
     public void AnyOrderBeforeCarriedArrayRecurrenceReportsCs2Cuda054Verbatim()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class CarriedAnyOrder
             {
@@ -306,12 +298,13 @@ public sealed class CudaMarkedMethodTests
                         b[i] = b[i - 1] + 1;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
+            """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA054");
         var d54Matches = result.Diagnostics.Where(static d => string.Equals(d.Id, "CS2CUDA054", StringComparison.Ordinal)).ToArray();
-        Assert.True(d54Matches.Length == 1, $"Expected 1 CS2CUDA054 diagnostic, got {d54Matches.Length}: {Format(result)}");
+        Assert.True(
+            d54Matches.Length == 1,
+            $"Expected 1 CS2CUDA054 diagnostic, got {d54Matches.Length}: " +
+                string.Join(Environment.NewLine, result.Diagnostics));
         var diag = d54Matches[0];
         Assert.Equal(
             "'b' needs its value from the step before (line 9), so the loop over 'i' can't run in any order. Remove Cuda.AnyOrder().",
@@ -321,7 +314,7 @@ public sealed class CudaMarkedMethodTests
     [Fact]
     public void AnyOrderAndUnrollDirectlyBeforeLoopWorkInEitherOrder()
     {
-        const string anyThenUnroll = """
+        AssertAnyOrderWithUnroll(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class AnyThenUnrollSample
             {
@@ -334,9 +327,8 @@ public sealed class CudaMarkedMethodTests
                         a[n[i]] = i;
                 }
             }
-            """;
-
-        const string unrollThenAny = """
+            """));
+        AssertAnyOrderWithUnroll(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class UnrollThenAnySample
             {
@@ -349,16 +341,13 @@ public sealed class CudaMarkedMethodTests
                         a[n[i]] = i;
                 }
             }
-            """;
-
-        AssertAnyOrderWithUnroll(CudaTestCompiler.Transpile(anyThenUnroll));
-        AssertAnyOrderWithUnroll(CudaTestCompiler.Transpile(unrollThenAny));
+            """));
     }
 
     [Fact]
     public void AnyOrderNotBeforeLoopOrDuplicatedReportsCs2Cuda066Verbatim()
     {
-        const string misplaced = """
+        AssertInvalidAnyOrder(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class MisplacedAnyOrder
             {
@@ -372,9 +361,8 @@ public sealed class CudaMarkedMethodTests
                     return total;
                 }
             }
-            """;
-
-        const string duplicated = """
+            """));
+        AssertInvalidAnyOrder(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class DuplicatedAnyOrder
             {
@@ -387,18 +375,14 @@ public sealed class CudaMarkedMethodTests
                         a[n[i]] = i;
                 }
             }
-            """;
-
-        AssertInvalidAnyOrder(CudaTestCompiler.Transpile(misplaced));
-        AssertInvalidAnyOrder(CudaTestCompiler.Transpile(duplicated));
+            """));
     }
 
     private static void AssertAnyOrderWithUnroll(CudaTranspilationResult result)
     {
-        Assert.True(result.Succeeded, Format(result));
+        CudaTestCompiler.Translated(result);
         Assert.DoesNotContain(result.Diagnostics, static d => d.Id is "CS2CUDA052" or "CS2CUDA066");
-        Assert.Contains("#pragma unroll 4", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_thread()", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source, "#pragma unroll 4", "csharp2cuda_thread()");
     }
 
     private static void AssertInvalidAnyOrder(CudaTranspilationResult result)
@@ -413,7 +397,7 @@ public sealed class CudaMarkedMethodTests
     [Fact]
     public void SmallThingsSupportInlineOutNullablePropertyPatternLockAndInterlocked()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using System.Threading;
             using Supprocom.CSharp2CUDA;
 
@@ -449,26 +433,25 @@ public sealed class CudaMarkedMethodTests
                     return result;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("struct csharp2cuda_nullable", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int y = {};", result.Source, StringComparison.Ordinal);
-        Assert.Contains("SmallThings_TryDouble(v, &(y))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(((p).X) > (0)) && (((p).Y) >= (1))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("/* lock elided: single-thread marked method */", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_pre_inc((*Total))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_pre_dec((*Total))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add_assign((*Total), 3)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int local_result = 0;", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.Translated(result);
+        CudaTestCompiler.AssertContains(result.Source,
+            "struct csharp2cuda_nullable",
+            "int y = {};",
+            "SmallThings_TryDouble(v, &(y))",
+            "(((p).X) > (0)) && (((p).Y) >= (1))",
+            "/* lock elided: single-thread marked method */",
+            "csharp2cuda_i32_pre_inc((*Total))",
+            "csharp2cuda_i32_pre_dec((*Total))",
+            "csharp2cuda_i32_add_assign((*Total), 3)",
+            "int local_result = 0;");
         Assert.DoesNotContain("int result = ", result.Source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void IeeePredicatesThrowIfAndArrayFillClearEmitExactCuda()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
 
@@ -498,22 +481,20 @@ public sealed class CudaMarkedMethodTests
                     return b ? 1 : 0;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("0x7FF0000000000000ull", result.Source, StringComparison.Ordinal);
-        Assert.Contains("0xFFF0000000000000ull", result.Source, StringComparison.Ordinal);
-        Assert.Contains("0x7F800000u", result.Source, StringComparison.Ordinal);
-        Assert.Contains("0xFF800000u", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((__double_as_longlong(d)) < 0ll)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((__float_as_int(f)) < 0)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("0x0010000000000000ull", result.Source, StringComparison.Ordinal);
-        Assert.Contains("0x00800000u", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_throw(error,", result.Source, StringComparison.Ordinal);
-        Assert.Contains("data[c2c_i_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= 7;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= {};", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "0x7FF0000000000000ull",
+            "0xFFF0000000000000ull",
+            "0x7F800000u",
+            "0xFF800000u",
+            "((__double_as_longlong(d)) < 0ll)",
+            "((__float_as_int(f)) < 0)",
+            "0x0010000000000000ull",
+            "0x00800000u",
+            "csharp2cuda_throw(error,",
+            "data[c2c_i_",
+            "= 7;",
+            "= {};");
     }
 
     [Theory]
@@ -522,52 +503,39 @@ public sealed class CudaMarkedMethodTests
     [InlineData("System.MathF.Sin((float)x)", "MathF.Sin")]
     public void NonExactMathMethodsRemainRefusedInMarkedMethods(string call, string expectedName)
     {
-        var source = $$"""
+        var result = CudaTestCompiler.Transpile($$"""
             using Supprocom.CSharp2CUDA;
             public static class Refused
             {
                 [TranspileToCUDA]
                 public static double Eval(double x) => {{call}};
             }
-            """;
-        var result = CudaTestCompiler.Transpile(source);
+            """);
         CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
         Assert.Contains(expectedName, string.Join('\n', result.Diagnostics.Select(static d => d.GetMessage(CultureInfo.InvariantCulture))), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void PinnedPairMatchesScaleAll()
-    {
-        const string code = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-            public static class PairSample
-            {
-                [TranspileToCUDA]
-                public static double SqrtAdd(double a, double b) => Math.Sqrt(a + b);
-            }
-            """;
-        CudaTranslationPairs.AssertPair(Pairs, "sqrt_add", code, CudaTestCompiler.Transpile(code));
-    }
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void PinnedPairMatchesScaleAll(string name) => CudaTranslationPairs.AssertPair(Pairs, name);
 
     [Fact]
     public void NonStaticMarkedMethodIsRefused()
     {
-        const string source = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public sealed class Bad
             {
                 [TranspileToCUDA]
                 public int Instance(int x) => x + 1;
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(source), "CS2CUDA002");
+            """), "CS2CUDA002");
     }
 
     [Fact]
     public void MixingMarkedClassAndMarkedMethodIsRefused()
     {
-        const string source = """
+        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
             [TranspileToCUDA]
@@ -581,13 +549,9 @@ public sealed class CudaMarkedMethodTests
                 [TranspileToCUDA]
                 public static int F(int x) => x + 1;
             }
-            """;
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(source), "CS2CUDA002");
+            """), "CS2CUDA002");
     }
 
     private static DiagnosticDescriptor GetDescriptor(string id) =>
         CudaDiagnostics.All.First(d => string.Equals(d.Id, id, StringComparison.Ordinal));
-
-    private static string Format(CudaTranspilationResult result) =>
-        string.Join(Environment.NewLine, result.Diagnostics.Select(static d => d.ToString()));
 }

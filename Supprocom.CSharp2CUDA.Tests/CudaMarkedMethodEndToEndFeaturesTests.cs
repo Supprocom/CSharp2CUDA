@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Text;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -17,7 +15,7 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
     [Fact]
     public void LambdaScaleInLoopTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class LambdaScaleSample
@@ -32,19 +30,17 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return output;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        Assert.Contains("extern \"C\" __global__ void ScaleAll(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "extern \"C\" __global__ void ScaleAll(",
+            "csharp2cuda_i32_mul(",
+            "csharp2cuda_i32_add(");
     }
 
     [Fact]
     public void LambdaHelperSpecializationWithDoubleCaptureTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class LambdaDoubleCaptureSample
@@ -56,21 +52,19 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 public static double Compute(double factor, double input) =>
                     ApplyScaled(x => x * factor + 0.5, input);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        AssertHasExactMathGuard(result);
-        Assert.Contains("extern \"C\" __global__ void Compute(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("ApplyScaled_lambda1(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dmul_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dadd_rn(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            ExpectedExactMathGuard,
+            "extern \"C\" __global__ void Compute(",
+            "ApplyScaled_lambda1(",
+            "__dmul_rn(",
+            "__dadd_rn(");
     }
 
     [Fact]
     public void LinqWhereSelectSumTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System.Linq;
             using Supprocom.CSharp2CUDA;
             public static class LinqSumSample
@@ -79,19 +73,17 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 public static int SumPositiveDoubled(int[] values) =>
                     values.Where(x => x > 0).Select(x => x * 2).Sum();
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        Assert.Contains("extern \"C\" __global__ void SumPositiveDoubled(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_mul(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add_checked(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "extern \"C\" __global__ void SumPositiveDoubled(",
+            "csharp2cuda_i32_mul(",
+            "csharp2cuda_i32_add_checked(");
     }
 
     [Fact]
     public void LinqWhereSelectToArrayTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System.Linq;
             using Supprocom.CSharp2CUDA;
             public static class LinqToArraySample
@@ -106,20 +98,18 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return total;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        Assert.Contains("extern \"C\" __global__ void SumFilteredToArray(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_list<int>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_new<int>(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "extern \"C\" __global__ void SumFilteredToArray(",
+            "csharp2cuda_list<int>",
+            "csharp2cuda_add(",
+            "csharp2cuda_new<int>(");
     }
 
     [Fact]
     public void LinqDoubleWhereSelectSumIncludesExactMathGuard()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System.Linq;
             using Supprocom.CSharp2CUDA;
             public static class LinqDoubleSumSample
@@ -128,20 +118,18 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 public static double SumPositiveScaled(double[] values) =>
                     values.Where(x => x > 0.0).Select(x => x * 2.0).Sum();
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        AssertHasExactMathGuard(result);
-        Assert.Contains("extern \"C\" __global__ void SumPositiveScaled(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dmul_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dadd_rn(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            ExpectedExactMathGuard,
+            "extern \"C\" __global__ void SumPositiveScaled(",
+            "__dmul_rn(",
+            "__dadd_rn(");
     }
 
     [Fact]
     public void YieldReturnIteratorInForEachTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System.Collections.Generic;
             using Supprocom.CSharp2CUDA;
             public static class YieldIteratorSample
@@ -169,21 +157,19 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return total;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        Assert.Contains("extern \"C\" __global__ void SumOdds(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("c2c_arg_limit_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_yield_end_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_yield_cont_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add(total,", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "extern \"C\" __global__ void SumOdds(",
+            "c2c_arg_limit_",
+            "goto c2c_yield_end_",
+            "goto c2c_yield_cont_",
+            "csharp2cuda_i32_add(total,");
     }
 
     [Fact]
     public void GeneralRecursionLowersToExplicitStackWithoutCs2Cuda027()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class RecursiveFibonacciSample
             {
@@ -192,24 +178,23 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 [TranspileToCUDA]
                 public static int ComputeFibonacci(int n) => Fibonacci(n);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
+            """);
+        CudaTestCompiler.Translated(result);
         AssertNoDiagnostic(result, "CS2CUDA027");
-        Assert.Contains("extern \"C\" __global__ void ComputeFibonacci(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_stack", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Fibonacci_call", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_push(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_top(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_pop(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("switch (call->place)", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source,
+            "extern \"C\" __global__ void ComputeFibonacci(",
+            "struct csharp2cuda_stack",
+            "Fibonacci_call",
+            "csharp2cuda_push(",
+            "csharp2cuda_top(",
+            "csharp2cuda_pop(",
+            "switch (call->place)");
     }
 
     [Fact]
     public void TailRecursionLowersToIterativeLoopWithoutCs2Cuda027()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             public static class TailRecursiveFactorialSample
             {
@@ -223,21 +208,20 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 [TranspileToCUDA]
                 public static int ComputeFactorial(int n) => FactorialTail(n, 1);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
+            """);
+        CudaTestCompiler.Translated(result);
         AssertNoDiagnostic(result, "CS2CUDA027");
-        Assert.Contains("extern \"C\" __global__ void ComputeFactorial(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("while (true)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("c2c_tail_start:", result.Source, StringComparison.Ordinal);
-        Assert.Contains("goto c2c_tail_start;", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source,
+            "extern \"C\" __global__ void ComputeFactorial(",
+            "while (true)",
+            "c2c_tail_start:",
+            "goto c2c_tail_start;");
     }
 
     [Fact]
     public void StringLengthIndexingAndOrdinalComparisonTranspileEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class StringInspectSample
@@ -250,20 +234,18 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return text.Length > 0 ? text[0] : 0;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        Assert.Contains("extern \"C\" __global__ void Inspect(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_string", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const unsigned short* text", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_str_equals(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            "extern \"C\" __global__ void Inspect(",
+            "struct csharp2cuda_string",
+            "const unsigned short* text",
+            "csharp2cuda_str_equals(");
     }
 
     [Fact]
     public void DictionaryConstructionLookupAndSumTranspileWithoutCs2Cuda030()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using System.Collections.Generic;
             using Supprocom.CSharp2CUDA;
             public static class DictionaryLookupSample
@@ -281,22 +263,21 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return sum;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
+            """);
+        CudaTestCompiler.Translated(result);
         AssertNoDiagnostic(result, "CS2CUDA030");
-        Assert.Contains("extern \"C\" __global__ void LookupSum(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_dict", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_dict_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_dict_contains_key(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_dict_try_get_value(", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source,
+            "extern \"C\" __global__ void LookupSum(",
+            "struct csharp2cuda_dict",
+            "csharp2cuda_dict_add(",
+            "csharp2cuda_dict_contains_key(",
+            "csharp2cuda_dict_try_get_value(");
     }
 
     [Fact]
     public void NumericTypesHalfInt128UInt128DecimalTranspileWithoutCs2Cuda007()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class NumericTypesSample
@@ -313,26 +294,25 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 [TranspileToCUDA]
                 public static decimal CombineDecimal(decimal a, decimal b) => (a + b) * a;
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
+            """);
+        CudaTestCompiler.Translated(result);
         AssertNoDiagnostic(result, "CS2CUDA007");
-        AssertHasExactMathGuard(result);
-        Assert.Contains("struct csharp2cuda_half", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_half_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_i128", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i128_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_u128", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_u128_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_decimal", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_decimal_add(", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source,
+            ExpectedExactMathGuard,
+            "struct csharp2cuda_half",
+            "csharp2cuda_half_add(",
+            "struct csharp2cuda_i128",
+            "csharp2cuda_i128_add(",
+            "struct csharp2cuda_u128",
+            "csharp2cuda_u128_add(",
+            "struct csharp2cuda_decimal",
+            "csharp2cuda_decimal_add(");
     }
 
     [Fact]
     public void SeededRandomNextAndNextDoubleTranspileWithoutCs2Cuda030()
     {
-        const string source = """
+        var result = CudaTestCompiler.Transpile("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class SeededRandomSample
@@ -347,24 +327,23 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return a + b + unit;
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
+            """);
+        CudaTestCompiler.Translated(result);
         AssertNoDiagnostic(result, "CS2CUDA030");
-        AssertHasExactMathGuard(result);
-        Assert.Contains("extern \"C\" __global__ void DrawSample(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct csharp2cuda_random", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_random_seed(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_random_next(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_random_next_max(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_random_next_double(", result.Source, StringComparison.Ordinal);
+        CudaTestCompiler.AssertContains(result.Source,
+            ExpectedExactMathGuard,
+            "extern \"C\" __global__ void DrawSample(",
+            "struct csharp2cuda_random",
+            "csharp2cuda_random_seed(",
+            "csharp2cuda_random_next(",
+            "csharp2cuda_random_next_max(",
+            "csharp2cuda_random_next_double(");
     }
 
     [Fact]
     public void ClampSampleFloatTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
             public static class ClampHelperSample
@@ -372,21 +351,19 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 [TranspileToCUDA]
                 public static float ClampSample(float x, float lo, float hi) => Math.Clamp(x, lo, hi);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        AssertHasExactMathGuard(result);
-        Assert.Contains("extern \"C\" __global__ void ClampSample(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("float x, float lo, float hi", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_error", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_throw(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            ExpectedExactMathGuard,
+            "extern \"C\" __global__ void ClampSample(",
+            "float x, float lo, float hi",
+            "csharp2cuda_error",
+            "csharp2cuda_throw(");
     }
 
     [Fact]
     public void MathAbsBitOperationsPopCountAndBitConverterTranspileEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using System.Numerics;
             using Supprocom.CSharp2CUDA;
@@ -402,22 +379,20 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return bits + pop + (ad > 0.0 ? 1 : 0);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        AssertHasExactMathGuard(result);
-        Assert.Contains("extern \"C\" __global__ void InspectBitsAndAbs(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("fabsf(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("fabs(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__float_as_int(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__popc(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            ExpectedExactMathGuard,
+            "extern \"C\" __global__ void InspectBitsAndAbs(",
+            "fabsf(",
+            "fabs(",
+            "__float_as_int(",
+            "__popc(");
     }
 
     [Fact]
     public void GenericMathNumberConstraintHelperTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using System;
             using System.Numerics;
             using Supprocom.CSharp2CUDA;
@@ -435,22 +410,20 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                 public static double SumBoth(int[] ints, double[] doubles) =>
                     Sum<int>(ints) + Sum<double>(doubles);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        AssertHasExactMathGuard(result);
-        Assert.Contains("extern \"C\" __global__ void SumBoth(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Sum_int(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Sum_double(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__dadd_rn(", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            ExpectedExactMathGuard,
+            "extern \"C\" __global__ void SumBoth(",
+            "Sum_int(",
+            "csharp2cuda_i32_add(",
+            "Sum_double(",
+            "__dadd_rn(");
     }
 
     [Fact]
     public void UserDefinedInterfaceMethodDispatchTranspilesEndToEnd()
     {
-        const string source = """
+        var cuda = CudaTestCompiler.Translate("""
             using Supprocom.CSharp2CUDA;
             public interface IShape
             {
@@ -477,52 +450,19 @@ public sealed class CudaMarkedMethodEndToEndFeaturesTests
                     return shape.Area();
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-        AssertSucceeded(result);
-        AssertHasExactMathGuard(result);
-        Assert.Contains("extern \"C\" __global__ void ComputeArea(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct c2c_iface_IShape", result.Source, StringComparison.Ordinal);
-        Assert.Contains("struct c2c_box_Square", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Circle_Area(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Square_Area(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("switch (", result.Source, StringComparison.Ordinal);
+            """);
+        CudaTestCompiler.AssertContains(cuda,
+            ExpectedExactMathGuard,
+            "extern \"C\" __global__ void ComputeArea(",
+            "struct c2c_iface_IShape",
+            "struct c2c_box_Square",
+            "Circle_Area(",
+            "Square_Area(",
+            "switch (");
     }
 
-    private static void AssertSucceeded(CudaTranspilationResult result) =>
-        Assert.True(result.Succeeded, Format(result));
-
-    private static void AssertHasExactMathGuard(CudaTranspilationResult result) =>
-        Assert.Contains(ExpectedExactMathGuard, result.Source, StringComparison.Ordinal);
-
-    private static void AssertNoDiagnostic(CudaTranspilationResult result, string diagnosticId)
-    {
-        var found = false;
-        foreach (var diagnostic in result.Diagnostics)
-        {
-            if (string.Equals(diagnostic.Id, diagnosticId, StringComparison.Ordinal))
-            {
-                found = true;
-                break;
-            }
-        }
-
-        Assert.False(found, "Unexpected diagnostic " + diagnosticId + ": " + Format(result));
-    }
-
-    private static string Format(CudaTranspilationResult result)
-    {
-        var sb = new StringBuilder();
-        foreach (var diagnostic in result.Diagnostics)
-        {
-            if (sb.Length > 0)
-                sb.AppendLine();
-            sb.Append(diagnostic.Id);
-            sb.Append(": ");
-            sb.Append(diagnostic.GetMessage(CultureInfo.InvariantCulture));
-        }
-
-        return sb.ToString();
-    }
+    private static void AssertNoDiagnostic(CudaTranspilationResult result, string diagnosticId) =>
+        Assert.False(
+            result.Diagnostics.Any(item => string.Equals(item.Id, diagnosticId, StringComparison.Ordinal)),
+            "Unexpected diagnostic " + diagnosticId + ": " + string.Join(Environment.NewLine, result.Diagnostics));
 }

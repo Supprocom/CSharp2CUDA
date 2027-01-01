@@ -219,13 +219,8 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
 
     private static void AssertRewritesEqual(
         ImmutableArray<CudaLoopRewriteMatch> expected,
-        ImmutableArray<CudaLoopRewriteMatch> actual)
-    {
-        Assert.Equal(expected.Length, actual.Length);
-        var index = 0;
-        foreach (var expectedItem in expected)
-            Assert.Equal(expectedItem, actual[index++]);
-    }
+        ImmutableArray<CudaLoopRewriteMatch> actual) =>
+        Assert.Equal(expected.AsEnumerable(), actual.AsEnumerable());
 
     private static void AssertKnownPatternsEqual(
         ImmutableArray<CudaKnownPatternMatch> expected,
@@ -244,20 +239,10 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
         }
     }
 
-    private static CudaLoopInfo FindLoop(CudaLoopAnalysisResult result, string variableName)
-    {
-        CudaLoopInfo? match = null;
-        foreach (var loop in result.AllLoops)
-        {
-            if (string.Equals(loop.Induction.VariableName, variableName, StringComparison.Ordinal))
-            {
-                Assert.Null(match);
-                match = loop;
-            }
-        }
-        Assert.NotNull(match);
-        return match;
-    }
+    private static CudaLoopInfo FindLoop(CudaLoopAnalysisResult result, string variableName) =>
+        Assert.Single(
+            result.AllLoops,
+            loop => string.Equals(loop.Induction.VariableName, variableName, StringComparison.Ordinal));
 
     private static CudaLoopAnalysisResult Analyze(
         string source,
@@ -265,24 +250,14 @@ public sealed class CudaLoopAnalyzerPerfRegressionTests
         IReadOnlyList<CudaLoopOrderRequest>? orderRequests = null)
     {
         var compilation = CudaTestCompiler.CreateCompilation(source);
-        foreach (var diagnostic in compilation.GetDiagnostics())
-        {
-            if (diagnostic.Severity == DiagnosticSeverity.Error)
-                Assert.Fail(diagnostic.ToString());
-        }
+        Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
 
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree);
-        MethodDeclarationSyntax? methodSyntax = null;
-        foreach (var candidate in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
-        {
-            if (string.Equals(candidate.Identifier.ValueText, methodName, StringComparison.Ordinal))
-            {
-                methodSyntax = candidate;
-                break;
-            }
-        }
-        Assert.NotNull(methodSyntax);
+        var methodSyntax = tree.GetRoot()
+            .DescendantNodes()
+            .OfType<MethodDeclarationSyntax>()
+            .First(m => string.Equals(m.Identifier.ValueText, methodName, StringComparison.Ordinal));
         var methodSymbol = Assert.IsAssignableFrom<IMethodSymbol>(model.GetDeclaredSymbol(methodSyntax));
         return CudaLoopAnalyzer.AnalyzeMethod(methodSymbol, model, orderRequests);
     }
