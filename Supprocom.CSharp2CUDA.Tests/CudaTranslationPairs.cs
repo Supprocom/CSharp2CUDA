@@ -4,20 +4,44 @@ using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
-// The expected CUDA of a test class is in Translations/<TestClass>.txt, one entry for each case:
+// The translations a test class expects are in Translations/<TestClass>.txt, one entry for each case:
 //
 //     === case <name>
 //     --- C#
-//     <the C# of the case, as the test builds it>
+//     <the C# of the case>
 //     --- CUDA
 //     <the CUDA of the developer's code: no #line directives, no library helpers>
 //
-// "=== frame" with "--- C#" states the C# around every case once. Empty lines before the next marker do not count.
-// The library helpers are pinned once, in Translations/Helpers.txt. Nothing writes these files.
+// "=== frame" with "--- C#" states the C# around every case once: {{C#}} in it is the C# of the case, and {{types}} is
+// its section "--- types" where it has one. A case with a section "--- frame" uses "=== frame <that name>" instead.
+// Empty lines before the next marker do not count. The library helpers are pinned once, in Translations/Helpers.txt.
+// Nothing writes these files.
 internal static class CudaTranslationPairs
 {
     private static readonly ConcurrentDictionary<string, Dictionary<string, Dictionary<string, string>>> Files =
         new(StringComparer.Ordinal);
+
+    // A theory over these uses every entry of the file.
+    public static TheoryData<string> Cases(string testClass) =>
+        new(Read(testClass).Keys.Where(static key => key.StartsWith("case ", StringComparison.Ordinal)).Select(static key => key[5..]));
+
+    public static string Source(string testClass, string caseName)
+    {
+        var entries = Read(testClass);
+        var sections = entries["case " + caseName];
+        var frame = sections.TryGetValue("frame", out var name) ? "frame " + name : "frame";
+        return entries.TryGetValue(frame, out var around)
+            ? around["C#"]
+                .Replace("{{types}}", sections.GetValueOrDefault("types", string.Empty), StringComparison.Ordinal)
+                .Replace("{{C#}}", sections["C#"], StringComparison.Ordinal)
+            : sections["C#"];
+    }
+
+    public static void AssertPair(string testClass, string caseName, CudaTranspilationOptions? options = null) =>
+        AssertCuda(testClass, caseName, CudaTestCompiler.Transpile(Source(testClass, caseName), options));
+
+    public static void AssertCuda(string testClass, string caseName, CudaTranspilationResult result) =>
+        AssertText(caseName, "CUDA", Read(testClass)["case " + caseName]["CUDA"], DeveloperCode(CudaTestCompiler.Translated(result)));
 
     public static void AssertPair(string testClass, string caseName, string csharp, CudaTranspilationResult result)
     {

@@ -126,6 +126,39 @@ namespace Supprocom.CSharp2CUDA.Tests
             Assert.True(reported, all);
         }
 
+        // The CUDA of an accepted translation. A refused one fails with every diagnostic.
+        public static string Translated(CudaTranspilationResult result)
+        {
+            ArgumentNullException.ThrowIfNull(result);
+            Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
+            return result.Source;
+        }
+
+        public static string Translate(string source, CudaTranspilationOptions? options = null) =>
+            Translated(Transpile(source, options));
+
+        // For a test that needs one marked class and doesn't care about its name.
+        public static string Module(string members, string types = "", string usings = "") => $$"""
+            using System;
+            using Supprocom.CSharp2CUDA;
+            {{usings}}
+            {{types}}
+            [TranspileToCUDA]
+            internal static unsafe class Module
+            {
+                {{members}}
+            }
+            """;
+
+        public static string TranslateModule(string members, string types = "", string usings = "") =>
+            Translate(Module(members, types, usings));
+
+        public static void AssertContains(string source, params ReadOnlySpan<string> expected)
+        {
+            foreach (var text in expected)
+                Assert.Contains(text, source, StringComparison.Ordinal);
+        }
+
         public static CudaTranspilationResult Transpile(
             string source,
             CudaTranspilationOptions? options = null,
