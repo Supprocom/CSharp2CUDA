@@ -1,31 +1,24 @@
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // The expected CUDA of each case is in Translations/CudaParenthesizedBodyTests.txt.
 public sealed class CudaParenthesizedBodyTests
 {
-    private const string Call = """
-        using Supprocom.CSharp2CUDA;
+    private const string Pairs = nameof(CudaParenthesizedBodyTests);
 
-        [TranspileToCUDA]
-        internal static unsafe class Module
-        {
-            private static int Twice(int value) => value * 2;
+    public static TheoryData<string> Cases() => CudaTranslationPairs.Cases(Pairs);
 
-            [CudaDevice]
-            private static int Run(int value) => (Twice(value));
-        }
-        """;
-
-    [Fact]
-    public void ACallInAParenthesizedExpressionBodyIsTranslated() =>
-        CudaTranslationPairs.AssertPair(nameof(CudaParenthesizedBodyTests), "Call", Call, CudaTestCompiler.Transpile(Call));
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void ACallInAParenthesizedExpressionBodyIsTranslated(string name) =>
+        CudaTranslationPairs.AssertPair(Pairs, name);
 
     [Fact]
     public void RecursionInAParenthesizedExpressionBodyIsRefused() =>
-        CudaTestCompiler.AssertRefused(
-            CudaTestCompiler.Transpile("""
+        AssertRefused(
+            Transpile("""
                 using Supprocom.CSharp2CUDA;
 
                 [TranspileToCUDA]
@@ -36,8 +29,4 @@ public sealed class CudaParenthesizedBodyTests
                 }
                 """),
             CudaDiagnostics.RecursiveCall.Id);
-
-    [Fact]
-    public void EveryPairIsUsed() =>
-        CudaTranslationPairs.AssertEveryPairIsUsed(nameof(CudaParenthesizedBodyTests), ["Call"]);
 }
