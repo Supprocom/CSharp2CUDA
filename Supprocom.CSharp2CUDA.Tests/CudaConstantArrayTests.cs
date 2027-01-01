@@ -15,8 +15,7 @@ public sealed class CudaConstantArrayTests
         string[] names = ["c_read", "c_loop", "c_ref_readonly"];
         var kernels = string.Join("\n\n", names.Select(name => entries["case " + name]["C#"]));
 
-        var source = entries["frame"]["C#"].Replace("{{C#}}", kernels, StringComparison.Ordinal);
-        var cuda = CudaTestCompiler.Translate(source);
+        var cuda = CudaTestCompiler.Translate(CudaTranslationPairs.InFrame(Pairs, kernels));
 
         CudaTestCompiler.AssertContains(
             cuda,

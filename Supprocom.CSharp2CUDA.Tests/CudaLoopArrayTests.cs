@@ -165,5 +165,5 @@ public sealed class CudaLoopArrayTests
     }
 
     private static string ModuleSource(string body) =>
-        CudaTranslationPairs.Read(Pairs)["frame"]["C#"].Replace("{{C#}}", body, StringComparison.Ordinal);
+        CudaTranslationPairs.InFrame(Pairs, body);
 }

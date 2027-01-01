@@ -124,5 +124,5 @@ public sealed class CudaInlineArrayComparisonTests
     }
 
     private static string Source(string body) =>
-        CudaTranslationPairs.Read(Pairs)["frame"]["C#"].Replace("{{C#}}", body, StringComparison.Ordinal);
+        CudaTranslationPairs.InFrame(Pairs, body);
 }

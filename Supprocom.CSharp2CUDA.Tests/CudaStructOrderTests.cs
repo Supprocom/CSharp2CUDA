@@ -118,11 +118,8 @@ public sealed unsafe class CudaStructOrderTests
     [Fact]
     public void TranspileRefusesAMisalignedMemberPassedByRef()
     {
-        var source = CudaTranslationPairs.Read(Pairs)["frame packed"]["C#"]
-            .Replace("{{types}}", string.Empty, StringComparison.Ordinal)
-            .Replace("{{C#}}", "Add(ref all[i].B); return all[i].B;", StringComparison.Ordinal);
-
-        var result = CudaTestCompiler.Transpile(source);
+        var result = CudaTestCompiler.Transpile(
+            CudaTranslationPairs.InFrame(Pairs, "Add(ref all[i].B); return all[i].B;", ("frame", "packed")));
 
         CudaTestCompiler.AssertRefused(result, "CS2CUDA064");
         Assert.Equal(

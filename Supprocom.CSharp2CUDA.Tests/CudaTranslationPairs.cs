@@ -13,8 +13,8 @@ namespace Supprocom.CSharp2CUDA.Tests;
 //     <the CUDA of the developer's code: no #line directives, no library helpers>
 //
 // "=== frame" with "--- C#" states the C# around every case once. {{name}} in it is the section "--- name" of the case,
-// or else of the frame, or else nothing. Empty lines before the next marker do not count. The library helpers are
-// pinned once, in Translations/Helpers.txt. Nothing writes these files.
+// or else of the frame, or else nothing. A case with "--- frame" uses "=== frame <that name>". Empty lines before the
+// next marker do not count. The library helpers are pinned once, in Translations/Helpers.txt. Nothing writes these files.
 internal static class CudaTranslationPairs
 {
     private static readonly ConcurrentDictionary<string, Dictionary<string, Dictionary<string, string>>> Files =
@@ -26,9 +26,10 @@ internal static class CudaTranslationPairs
 
     public static string Source(string testClass, string caseName)
     {
-        var entries = Read(testClass);
-        var sections = entries["case " + caseName];
-        return entries.ContainsKey("frame") ? InFrame(testClass, sections) : sections["C#"];
+        var sections = Read(testClass)["case " + caseName];
+        return sections.ContainsKey("frame") || Read(testClass).ContainsKey("frame")
+            ? InFrame(testClass, sections)
+            : sections["C#"];
     }
 
     // The frame of the class around other C#, for a test that is not a pair.
@@ -42,14 +43,14 @@ internal static class CudaTranslationPairs
 
     private static string InFrame(string testClass, Dictionary<string, string> sections)
     {
-        var frame = Read(testClass)["frame"];
+        var frame = Read(testClass)[sections.TryGetValue("frame", out var frameName) ? "frame " + frameName : "frame"];
         var parts = frame["C#"].Split("{{");
         for (var index = 1; index < parts.Length; index++)
         {
             var end = parts[index].IndexOf("}}", StringComparison.Ordinal);
             var name = parts[index][..end];
-            var text = sections.GetValueOrDefault(name) ??
-                (string.Equals(name, "C#", StringComparison.Ordinal) ? null : frame.GetValueOrDefault(name));
+            if (!sections.TryGetValue(name, out var text))
+                _ = frame.TryGetValue(name, out text);
             parts[index] = text + parts[index][(end + 2)..];
         }
 

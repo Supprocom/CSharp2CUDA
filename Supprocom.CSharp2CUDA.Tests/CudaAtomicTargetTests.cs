@@ -125,7 +125,5 @@ public sealed class CudaAtomicTargetTests
     }
 
     private static string Source(string body, string kernel = "") =>
-        CudaTranslationPairs.Read(Pairs)["frame"]["C#"]
-            .Replace("{{types}}", kernel, StringComparison.Ordinal)
-            .Replace("{{C#}}", body, StringComparison.Ordinal);
+        CudaTranslationPairs.InFrame(Pairs, body, ("types", kernel));
 }
