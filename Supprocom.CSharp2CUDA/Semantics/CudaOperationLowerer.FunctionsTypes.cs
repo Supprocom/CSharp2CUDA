@@ -17,7 +17,7 @@ internal sealed partial class CudaOperationLowerer
     {
         if (type is null ||
             type.SpecialType == SpecialType.System_String ||
-            TryFormatPrimitiveSpecialType(type.SpecialType) is not null)
+            CudaPrimitiveTypes.Name(type.SpecialType) is not null)
         {
             return;
         }
