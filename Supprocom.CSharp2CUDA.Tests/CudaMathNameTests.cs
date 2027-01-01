@@ -1,49 +1,27 @@
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
 // The expected CUDA of each case is in Translations/CudaMathNameTests.txt.
 public sealed class CudaMathNameTests
 {
-    private const string DeviceFunctions = """
-        using Supprocom.CSharp2CUDA;
+    private const string Pairs = nameof(CudaMathNameTests);
 
-        [TranspileToCUDA]
-        internal static unsafe class Module
-        {
-            [CudaDevice]
-            private static float sin(float value) => value;
+    public static TheoryData<string> Cases() => CudaTranslationPairs.Cases(Pairs);
 
-            [CudaDevice]
-            private static double atan2(double y, double x) => y + x;
-
-            [CudaDevice]
-            private static float expf(float value) => value + 1f;
-
-            [CudaDevice]
-            private static int max(int left, int right) => left;
-
-            [CudaGlobal]
-            private static void Run(float* output) =>
-                output[0] = sin(output[1]) + (float)atan2(1.0, 2.0) + expf(output[2]) + max(1, 2);
-        }
-        """;
-
-    [Fact]
-    public void ADeviceFunctionNamedLikeOneOfCudaGetsANameOfItsOwn() =>
-        CudaTranslationPairs.AssertPair(
-            nameof(CudaMathNameTests),
-            "DeviceFunctions",
-            DeviceFunctions,
-            CudaTestCompiler.Transpile(DeviceFunctions));
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void ADeviceFunctionNamedLikeOneOfCudaGetsANameOfItsOwn(string name) =>
+        CudaTranslationPairs.AssertPair(Pairs, name);
 
     [Theory]
     [InlineData("[CudaDevice(Name = \"cos\")] private static float Own(float value) => value;")]
     [InlineData("[CudaGlobal] private static unsafe void sinf(float* output) => output[0] = 1f;")]
     [InlineData("[CudaGlobal(Name = \"round\")] private static unsafe void Own(float* output) => output[0] = 1f;")]
     public void ANameOfCudaThatTheSourceMustKeepIsRefused(string member) =>
-        CudaTestCompiler.AssertRefused(
-            CudaTestCompiler.Transpile($$"""
+        AssertRefused(
+            Transpile($$"""
                 using Supprocom.CSharp2CUDA;
 
                 [TranspileToCUDA]
@@ -53,8 +31,4 @@ public sealed class CudaMathNameTests
                 }
                 """),
             "CS2CUDA010");
-
-    [Fact]
-    public void EveryPairIsUsed() =>
-        CudaTranslationPairs.AssertEveryPairIsUsed(nameof(CudaMathNameTests), ["DeviceFunctions"]);
 }
