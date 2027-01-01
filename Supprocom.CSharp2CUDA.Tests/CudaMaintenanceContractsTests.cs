@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -8,7 +9,7 @@ public sealed class CudaMaintenanceContractsTests
     [Fact]
     public void TranspileEmitsVolatileMappedMemoryAndGlobalTimer()
     {
-        const string source = """
+        var cuda = Translate("""
             using System.Threading;
             using Supprocom.CSharp2CUDA;
 
@@ -33,36 +34,22 @@ public sealed class CudaMaintenanceContractsTests
                     output[0] = Cuda.GlobalTimer();
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
+            """);
+        AssertContains(
+            cuda,
             "(int volatile*)(",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "(unsigned long long volatile*)(",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "= (int)(third)",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "= (unsigned long long)(fourth)",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "asm volatile(\"mov.u64 %0, %%globaltimer;\" : \"=l\"(value));",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_global_timer()", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("atomicAdd", result.Source, StringComparison.Ordinal);
+            "csharp2cuda_global_timer()");
+        Assert.DoesNotContain("atomicAdd", cuda, StringComparison.Ordinal);
     }
 
-    private const string TranspileEmitsPrimitiveAndStructureInlineArraysSource1 = """
+    [Fact]
+    public void TranspileEmitsPrimitiveAndStructureInlineArrays()
+    {
+        var cuda = Translate("""
             using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
@@ -109,31 +96,18 @@ public sealed class CudaMaintenanceContractsTests
                     output[0] = operands[1] + entry->nodes[2].operation;
                 }
             }
-            """;
-
-    [Fact]
-    public void TranspileEmitsPrimitiveAndStructureInlineArrays()
-    {
-        const string source = TranspileEmitsPrimitiveAndStructureInlineArraysSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("int input_kinds[3];", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int operands[3];", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int operand_kinds[3];", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
+            """);
+        AssertContains(
+            cuda,
+            "int input_kinds[3];",
+            "int operands[3];",
+            "int operand_kinds[3];",
             "ResearchEvolutionNode nodes[5];",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "unsigned long long runtime_invalid_by_operation[4];",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains("int* operands", result.Source, StringComparison.Ordinal);
-        Assert.Contains("ResearchEvolutionNodeArray nodes;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(entry)->operands", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("(entry).operands", result.Source, StringComparison.Ordinal);
+            "int* operands",
+            "ResearchEvolutionNodeArray nodes;",
+            "(entry)->operands");
+        Assert.DoesNotContain("(entry).operands", cuda, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -143,7 +117,7 @@ public sealed class CudaMaintenanceContractsTests
     [InlineData("public decimal values;")]
     public void TranspileRejectsInvalidInlineArrays(string field)
     {
-        var source = $$"""
+        AssertOnlyInlineArrayDiagnostic(CudaTestCompiler.Transpile($$"""
             using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
@@ -161,17 +135,13 @@ public sealed class CudaMaintenanceContractsTests
                 {
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        AssertOnlyInlineArrayDiagnostic(result);
+            """));
     }
 
     [Fact]
     public void TranspileRejectsAnExternalStructureInlineArray()
     {
-        const string source = """
+        AssertOnlyInlineArrayDiagnostic(CudaTestCompiler.Transpile("""
             using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
@@ -194,14 +164,13 @@ public sealed class CudaMaintenanceContractsTests
                 {
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        AssertOnlyInlineArrayDiagnostic(result);
+            """));
     }
 
-    private const string TranspileAcceptsSupportedInlineArrayElementTypesSource1 = """
+    [Fact]
+    public void TranspileAcceptsSupportedInlineArrayElementTypes()
+    {
+        var cuda = Translate("""
             using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
 
@@ -241,18 +210,9 @@ public sealed class CudaMaintenanceContractsTests
                 {
                 }
             }
-            """;
-
-    [Fact]
-    public void TranspileAcceptsSupportedInlineArrayElementTypes()
-    {
-        const string source = TranspileAcceptsSupportedInlineArrayElementTypesSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        string[] fields =
-        [
+            """);
+        AssertContains(
+            cuda,
             "bool booleans[2];",
             "signed char signedBytes[2];",
             "unsigned char bytes[2];",
@@ -265,16 +225,13 @@ public sealed class CudaMaintenanceContractsTests
             "unsigned long long uint64Values[2];",
             "float singleValues[2];",
             "double doubleValues[2];",
-            "Element structureValues[2];"
-        ];
-        foreach (var field in fields)
-            Assert.Contains(field, result.Source, StringComparison.Ordinal);
+            "Element structureValues[2];");
     }
 
     [Fact]
     public void TranspileEmitsExternalDevicePrototypeWithoutBody()
     {
-        const string source = """
+        var cuda = Translate("""
             using System;
             using Supprocom.CSharp2CUDA;
 
@@ -301,11 +258,7 @@ public sealed class CudaMaintenanceContractsTests
                     Dispatch(1, 2, inputs, 1, output);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+            """);
         Assert.Contains(
             "__device__ void external_operation_dispatch(\n" +
             "    int family,\n" +
@@ -313,12 +266,12 @@ public sealed class CudaMaintenanceContractsTests
             "    const DispatchSlot* const* inputs,\n" +
             "    int inputCount,\n" +
             "    DispatchSlot* output);",
-            result.Source,
+            cuda,
             StringComparison.Ordinal);
-        Assert.DoesNotContain("NotSupportedException", result.Source, StringComparison.Ordinal);
+        Assert.DoesNotContain("NotSupportedException", cuda, StringComparison.Ordinal);
         Assert.Equal(
             1,
-            result.Source.Split(
+            cuda.Split(
                 "__device__ void external_operation_dispatch(",
                 StringSplitOptions.None).Length - 1);
     }
@@ -343,10 +296,6 @@ public sealed class CudaMaintenanceContractsTests
         Assert.Null(typeof(CudaTranspiler).Assembly.GetType(
             "Supprocom.CSharp2CUDA.CudaTranslationUnitAttribute"));
     }
-
-    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
-        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
-            diagnostic.ToString()));
 
     private static void AssertOnlyInlineArrayDiagnostic(CudaTranspilationResult result)
     {
