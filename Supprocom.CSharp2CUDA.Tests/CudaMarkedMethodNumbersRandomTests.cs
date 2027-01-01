@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.MarkedMethods;
 using Xunit;
 
@@ -80,16 +81,16 @@ public sealed class CudaMarkedMethodNumbersRandomTests
             }
             """;
 
-        var compilation = CudaTestCompiler.CreateCompilation(source);
-        var tree = compilation.SyntaxTrees[0];
-        var model = compilation.GetSemanticModel(tree);
+        var reading = CudaCompilationAnalysis.Read(CudaTestCompiler.CreateCompilation(source));
+        var tree = reading.Compilation.SyntaxTrees[0];
+        var model = reading.GetSemanticModel(tree);
         var root = tree.GetRoot();
         var caller = FindFirstMethodSymbol(root, model);
         var creations = root.DescendantNodes().OfType<ObjectCreationExpressionSyntax>().ToArray();
         Assert.Equal(2, creations.Length);
 
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var context = new MarkedContext(compilation, new CudaTranspilationOptions(), diagnostics);
+        var context = new MarkedContext(reading, new CudaTranspilationOptions(), diagnostics);
         VerifyRandomConstructors(creations, model, caller, context, diagnostics);
         VerifySharedRandomRefusal(root, model, caller, context, diagnostics);
     }

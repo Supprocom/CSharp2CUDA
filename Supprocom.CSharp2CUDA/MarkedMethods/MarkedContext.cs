@@ -11,10 +11,9 @@ using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedObjectLayout;
 namespace Supprocom.CSharp2CUDA.MarkedMethods;
 
 internal sealed class MarkedContext(
-    CSharpCompilation compilation,
+    CudaCompilationAnalysis compilationAnalysis,
     CudaTranspilationOptions options,
-    ImmutableArray<Diagnostic>.Builder diagnostics,
-    CudaCompilationAnalysis? compilationAnalysis = null)
+    ImmutableArray<Diagnostic>.Builder diagnostics)
 {
     internal enum MarkedStaticKind
     {
@@ -146,13 +145,12 @@ internal sealed class MarkedContext(
 
     private readonly List<MarkedErrorEntry> errors = [];
     private readonly Dictionary<(string Exception, int Line, string Message), int> errorMap = [];
-    private readonly Dictionary<SyntaxTree, SemanticModel> semanticModels = [];
     private readonly Dictionary<SyntaxTree, TextLineCollection> textLines = [];
 
-    public CSharpCompilation Compilation { get; } = compilation;
+    public CSharpCompilation Compilation => CompilationAnalysis.Compilation;
     public CudaTranspilationOptions Options { get; } = options;
     public ImmutableArray<Diagnostic>.Builder Diagnostics { get; } = diagnostics;
-    public CudaCompilationAnalysis? CompilationAnalysis { get; } = compilationAnalysis;
+    public CudaCompilationAnalysis CompilationAnalysis { get; } = compilationAnalysis;
     public Dictionary<IMethodSymbol, MarkedMethodPlan> Methods { get; } = new(SymbolEqualityComparer.Default);
     public List<MarkedMethodPlan> EntryPoints { get; } = [];
     public List<INamedTypeSymbol> Structs { get; } = [];
@@ -207,17 +205,8 @@ internal sealed class MarkedContext(
     public HashSet<MarkedMethodPlan> CollectedWrittenParams { get; } = [];
     public MarkedRecursionLowerer.RecursionAnalysisResult? RecursionAnalysis { get; set; }
 
-    public SemanticModel GetSemanticModel(SyntaxTree tree)
-    {
-        if (CompilationAnalysis is not null)
-            return CompilationAnalysis.GetSemanticModel(tree);
-        if (!semanticModels.TryGetValue(tree, out var model))
-        {
-            model = Compilation.GetSemanticModel(tree, ignoreAccessibility: true);
-            semanticModels[tree] = model;
-        }
-        return model;
-    }
+    // The compiler's own model of the file, which holds the bodies it bound when it read the compilation.
+    public SemanticModel GetSemanticModel(SyntaxTree tree) => CompilationAnalysis.GetSemanticModel(tree);
 
     public int GetLineNumber(SyntaxNode node) =>
         GetLineNumber(node.SyntaxTree, node.SpanStart);

@@ -3,6 +3,7 @@ using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.MarkedMethods;
 using Xunit;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
@@ -797,14 +798,15 @@ public sealed class CudaMarkedMethodLambdasTests
 
     private static (MarkedContext Context, MarkedLambdaAnalysisResult Analysis) AnalyzeSource(string source)
     {
-        var compilation = CudaTestCompiler.CreateCompilation(source);
+        var reading = CudaCompilationAnalysis.Read(CudaTestCompiler.CreateCompilation(source));
+        var compilation = reading.Compilation;
         var compileErrors = compilation.GetDiagnostics()
             .Where(static d => d.Severity == DiagnosticSeverity.Error)
             .ToList();
         Assert.Empty(compileErrors);
 
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var context = new MarkedContext(compilation, new CudaTranspilationOptions(), diagnostics);
+        var context = new MarkedContext(reading, new CudaTranspilationOptions(), diagnostics);
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
         var attrSymbol = compilation.GetTypeByMetadataName("Supprocom.CSharp2CUDA.TranspileToCUDAAttribute");

@@ -460,43 +460,39 @@ public static class CudaTranspiler
         if (reading.HasCompilerErrors || checkedOverflow)
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
 
-        return RunTranspilationPipeline(reading.Compilation, options, reading, diagnostics);
+        return RunTranspilationPipeline(options, reading, diagnostics);
     }
 
     private static CudaTranspilationResult RunTranspilationPipeline(
-        CSharpCompilation compilation,
         CudaTranspilationOptions options,
         CudaCompilationAnalysis analysis,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         var attribute = analysis.Catalog.TranspileToCUDAAttributeType;
         var markedMethods = MarkedMethods.CudaMarkedMethodTranspiler.FindMarkedMethods(
-            compilation,
+            analysis,
             attribute,
             validateInvalidTargets: true,
-            diagnostics,
-            compilationAnalysis: analysis);
-        if (TryHandleMarkedMethods(compilation, markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
+            diagnostics);
+        if (TryHandleMarkedMethods(markedMethods, attribute, options, analysis, diagnostics) is { } markedResult)
             return markedResult;
-        return RunClassUnitsPipeline(compilation, attribute, options, analysis, diagnostics);
+        return RunClassUnitsPipeline(attribute, options, analysis, diagnostics);
     }
 
     private static CudaTranspilationResult RunClassUnitsPipeline(
-        CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
         CudaTranspilationOptions options,
         CudaCompilationAnalysis analysis,
         ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         var selection = FindTranslationUnits(
-            compilation,
             attribute,
             options.TranspileAttributedClassesOnly,
             analysis,
             diagnostics);
         if (selection.Units.Count == 0)
             return EmptyUnitsResult(options, diagnostics);
-        return EmitClassUnits(compilation, selection, options, diagnostics, analysis);
+        return EmitClassUnits(selection, options, diagnostics, analysis);
     }
 
     private static CudaTranspilationResult EmptyUnitsResult(
@@ -512,19 +508,12 @@ public static class CudaTranspiler
     }
 
     private static CudaTranspilationResult EmitClassUnits(
-        CSharpCompilation compilation,
         TranslationUnitSelection selection,
         CudaTranspilationOptions options,
         ImmutableArray<Diagnostic>.Builder diagnostics,
         CudaCompilationAnalysis analysis)
     {
-        var plan = CudaEmissionPlan.Create(
-            compilation,
-            selection.Units,
-            selection.Structures,
-            options,
-            diagnostics,
-            compilationAnalysis: analysis);
+        var plan = CudaEmissionPlan.Create(analysis, selection.Units, selection.Structures, options, diagnostics);
         return EmitPlannedClassUnits(plan, selection, options, diagnostics);
     }
 
@@ -551,7 +540,6 @@ public static class CudaTranspiler
     }
 
     private static CudaTranspilationResult? TryHandleMarkedMethods(
-        CSharpCompilation compilation,
         List<MethodDeclarationSyntax> markedMethods,
         INamedTypeSymbol? attribute,
         CudaTranspilationOptions options,
@@ -560,7 +548,7 @@ public static class CudaTranspiler
     {
         if (markedMethods.Count == 0)
             return null;
-        if (HasAttributedClass(compilation, attribute, analysis))
+        if (HasAttributedClass(attribute, analysis))
         {
             foreach (ref readonly var markedMethod in CollectionsMarshal.AsSpan(markedMethods))
             {
@@ -573,22 +561,14 @@ public static class CudaTranspiler
         }
         if (diagnostics.Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
             return new CudaTranspilationResult(string.Empty, diagnostics.ToImmutable());
-        return MarkedMethods.CudaMarkedMethodTranspiler.Transpile(
-            compilation,
-            markedMethods,
-            options,
-            diagnostics,
-            compilationAnalysis: analysis);
+        return MarkedMethods.CudaMarkedMethodTranspiler.Transpile(analysis, markedMethods, options, diagnostics);
     }
 
-    private static bool HasAttributedClass(
-        CSharpCompilation compilation,
-        INamedTypeSymbol? attribute,
-        CudaCompilationAnalysis analysis)
+    private static bool HasAttributedClass(INamedTypeSymbol? attribute, CudaCompilationAnalysis analysis)
     {
         if (attribute is null)
             return false;
-        foreach (var tree in compilation.SyntaxTrees)
+        foreach (var tree in analysis.Compilation.SyntaxTrees)
         {
             if (tree.GetRoot() is not CompilationUnitSyntax compilationUnit)
                 continue;
@@ -754,7 +734,6 @@ public static class CudaTranspiler
         typeDeclaration.Modifiers.Any(SyntaxKind.PartialKeyword);
 
     private static TranslationUnitSelection FindTranslationUnits(
-        CSharpCompilation compilation,
         INamedTypeSymbol? attribute,
         bool attributedClassesOnly,
         CudaCompilationAnalysis analysis,
@@ -770,7 +749,7 @@ public static class CudaTranspiler
             structures,
             diagnostics);
 
-        foreach (var tree in compilation.SyntaxTrees)
+        foreach (var tree in analysis.Compilation.SyntaxTrees)
         {
             if (tree.GetRoot() is not CompilationUnitSyntax compilationUnit)
                 continue;

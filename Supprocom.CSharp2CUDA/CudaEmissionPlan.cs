@@ -150,7 +150,7 @@ internal sealed partial class CudaEmissionPlan
     private readonly IReadOnlyList<TypeDeclarationSyntax> topLevelStructs;
     private readonly CudaTranspilationOptions options;
     private readonly ImmutableArray<Diagnostic>.Builder diagnostics;
-    private readonly CudaCompilationAnalysis? compilationAnalysis;
+    private readonly CudaCompilationAnalysis compilationAnalysis;
     private readonly CudaSymbolCatalog symbols;
     private readonly ConcurrentDictionary<string, byte> dotNetHelpers = new(StringComparer.Ordinal);
     private readonly Dictionary<ISymbol, string> identifierNames =
@@ -180,7 +180,6 @@ internal sealed partial class CudaEmissionPlan
     private readonly HashSet<IParameterSymbol> writableViewParameters =
         new(SymbolEqualityComparer.Default);
     private readonly HashSet<string> reportedTypes = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<SyntaxTree, SemanticModel> semanticModels = new();
     private readonly ConcurrentDictionary<(ITypeSymbol Type, bool DeepReadOnly), string> formattedTypes =
         new(FormattedTypeKeyComparer.Instance);
     private readonly ConcurrentDictionary<(ISymbol Symbol, string MetadataName), AttributeData?> attributeCache =
@@ -211,19 +210,18 @@ internal sealed partial class CudaEmissionPlan
     private bool hasClosureFunctions;
 
     private CudaEmissionPlan(
-        CSharpCompilation compilation,
+        CudaCompilationAnalysis compilationAnalysis,
         IReadOnlyList<ClassDeclarationSyntax> units,
         IReadOnlyList<TypeDeclarationSyntax> topLevelStructs,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>.Builder diagnostics,
-        CudaCompilationAnalysis? compilationAnalysis = null)
+        ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        this.compilation = compilation;
+        compilation = compilationAnalysis.Compilation;
         this.topLevelStructs = topLevelStructs;
         this.options = options;
         this.diagnostics = diagnostics;
         this.compilationAnalysis = compilationAnalysis;
-        symbols = compilationAnalysis?.Catalog ?? new CudaSymbolCatalog(compilation);
+        symbols = compilationAnalysis.Catalog;
         var unitPlans = ImmutableArray.CreateBuilder<CudaUnitPlan>(units.Count);
         for (var index = 0; index < units.Count; index++)
         {
@@ -233,7 +231,7 @@ internal sealed partial class CudaEmissionPlan
         Units = unitPlans.MoveToImmutable();
     }
 
-    public CudaCompilationAnalysis? CompilationAnalysis => compilationAnalysis;
+    public CudaCompilationAnalysis CompilationAnalysis => compilationAnalysis;
 
     public ImmutableArray<CudaUnitPlan> Units { get; }
 
@@ -429,36 +427,22 @@ internal sealed partial class CudaEmissionPlan
     public bool UsesDotNetHelper(string name) => dotNetHelpers.ContainsKey(name);
 
     public static CudaEmissionPlan Create(
-        CSharpCompilation compilation,
+        CudaCompilationAnalysis compilationAnalysis,
         IReadOnlyList<ClassDeclarationSyntax> units,
         IReadOnlyList<TypeDeclarationSyntax> topLevelStructs,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>.Builder diagnostics,
-        CudaCompilationAnalysis? compilationAnalysis = null)
+        ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        var plan = new CudaEmissionPlan(
-            compilation,
-            units,
-            topLevelStructs,
-            options,
-            diagnostics,
-            compilationAnalysis);
+        var plan = new CudaEmissionPlan(compilationAnalysis, units, topLevelStructs, options, diagnostics);
         plan.Build();
         return plan;
     }
 
-    // One model for each file: a model keeps what it has bound, a new one binds the whole member again.
+    // The compiler's own model of the file, which holds the bodies it bound when it read the compilation.
     public SemanticModel GetSemanticModel(SyntaxNode node) =>
         GetSemanticModel(node.SyntaxTree);
 
-    public SemanticModel GetSemanticModel(SyntaxTree tree) =>
-        compilationAnalysis is not null
-            ? compilationAnalysis.GetSemanticModel(tree)
-            : semanticModels.GetOrAdd(
-                tree,
-                static (syntaxTree, targetCompilation) =>
-                    targetCompilation.GetSemanticModel(syntaxTree, ignoreAccessibility: true),
-                compilation);
+    public SemanticModel GetSemanticModel(SyntaxTree tree) => compilationAnalysis.GetSemanticModel(tree);
 
     public string GetIdentifier(ISymbol symbol) =>
         identifierNames.TryGetValue(symbol, out var name) ? name : symbol.Name;
@@ -5462,7 +5446,7 @@ internal sealed partial class CudaEmissionPlan
     {
         if (constantArrayPlans.Count == 0)
             return;
-        var source = new CudaSourceNames(compilation, compilationAnalysis);
+        var source = new CudaSourceNames(compilationAnalysis);
         foreach (var table in constantArrayPlans.Keys)
         {
             var changes = CudaConstantArrayUses.FindChanges(source, table);

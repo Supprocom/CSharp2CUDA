@@ -15,16 +15,15 @@ namespace Supprocom.CSharp2CUDA.MarkedMethods;
 internal static class CudaMarkedMethodTranspiler
 {
     public static List<MethodDeclarationSyntax> FindMarkedMethods(
-        CSharpCompilation compilation,
+        CudaCompilationAnalysis compilationAnalysis,
         INamedTypeSymbol? attribute,
         bool validateInvalidTargets,
-        ImmutableArray<Diagnostic>.Builder diagnostics,
-        CudaCompilationAnalysis? compilationAnalysis = null)
+        ImmutableArray<Diagnostic>.Builder diagnostics)
     {
         if (attribute is null)
             return [];
 
-        var trees = compilation.SyntaxTrees;
+        var trees = compilationAnalysis.Compilation.SyntaxTrees;
         var perTree = ScanMarkedMethodCandidates(
             trees,
             out var hasTranspileAlias,
@@ -43,9 +42,7 @@ internal static class CudaMarkedMethodTranspiler
         for (var i = 0; i < perTree.Count; i++)
         {
             var (tree, candidates) = perTree[i];
-            var model = compilationAnalysis is not null
-                ? compilationAnalysis.GetSemanticModel(tree)
-                : compilation.GetSemanticModel(tree, ignoreAccessibility: true);
+            var model = compilationAnalysis.GetSemanticModel(tree);
             for (var j = 0; j < candidates.Count; j++)
             {
                 var candidate = candidates[j];
@@ -277,13 +274,12 @@ internal static class CudaMarkedMethodTranspiler
     }
 
     public static CudaTranspilationResult Transpile(
-        CSharpCompilation compilation,
+        CudaCompilationAnalysis compilationAnalysis,
         IReadOnlyList<MethodDeclarationSyntax> markedMethods,
         CudaTranspilationOptions options,
-        ImmutableArray<Diagnostic>.Builder diagnostics,
-        CudaCompilationAnalysis? compilationAnalysis = null)
+        ImmutableArray<Diagnostic>.Builder diagnostics)
     {
-        var context = new MarkedContext(compilation, options, diagnostics, compilationAnalysis);
+        var context = new MarkedContext(compilationAnalysis, options, diagnostics);
         var queue = new Queue<MarkedMethodPlan>();
         var requestedPath = GetRequestedOutputPath(markedMethods, context);
         if (context.HasErrors())
@@ -372,9 +368,7 @@ internal static class CudaMarkedMethodTranspiler
         IReadOnlyList<MethodDeclarationSyntax> markedMethods,
         MarkedContext context)
     {
-        var attribute = context.CompilationAnalysis is { } analysis
-            ? analysis.Catalog.TranspileToCUDAAttributeType
-            : new CudaSymbolCatalog(context.Compilation).TranspileToCUDAAttributeType;
+        var attribute = context.CompilationAnalysis.Catalog.TranspileToCUDAAttributeType;
         if (attribute is null)
             return null;
         string? normalizedPath = null;

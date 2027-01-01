@@ -745,9 +745,7 @@ internal sealed partial class CudaOperationLowerer
             location);
         plan.RequireArrayViews();
         var spanType = operation.Type ??
-            (plan.CompilationAnalysis is { } analysis
-                ? analysis.Catalog.ReadOnlySpanType
-                : semanticModel.Compilation.GetTypeByMetadataName("System.ReadOnlySpan`1"))
+            plan.CompilationAnalysis.Catalog.ReadOnlySpanType
                 ?.Construct(semanticModel.Compilation.GetSpecialType(SpecialType.System_Byte));
         var lenText = bytes.Length.ToString(CultureInfo.InvariantCulture);
         result = new CudaExpressionIr(

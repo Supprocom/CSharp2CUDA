@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.Compilation;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -30,7 +31,7 @@ public sealed unsafe class CudaStructOrderTests
             .ToArray();
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
 
-        var plan = CudaEmissionPlan.Create(compilation, units, [], new CudaTranspilationOptions(), diagnostics);
+        var plan = CudaEmissionPlan.Create(CudaCompilationAnalysis.Read(compilation), units, [], new CudaTranspilationOptions(), diagnostics);
 
 #pragma warning disable HLQ005 // Exactly one element is a validation invariant; First would silently accept duplicates.
         var layout = plan.Structs.Single(static item => string.Equals(item.Symbol.Name, "S", StringComparison.Ordinal)).Layout;

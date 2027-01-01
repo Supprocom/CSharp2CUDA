@@ -1,3 +1,4 @@
+using Supprocom.CSharp2CUDA.Compilation;
 using Xunit;
 
 namespace Supprocom.CSharp2CUDA.Tests;
@@ -455,7 +456,7 @@ public sealed class CudaDeviceVariableTests
             .First();
         var diagnostics = System.Collections.Immutable.ImmutableArray.CreateBuilder<Microsoft.CodeAnalysis.Diagnostic>();
         // C# itself emits CS0212 for &H in a field initializer, so invoke CudaEmissionPlan.Create directly.
-        _ = CudaEmissionPlan.Create(compilation, [unit], [], new CudaTranspilationOptions(), diagnostics);
+        _ = CudaEmissionPlan.Create(CudaCompilationAnalysis.Read(compilation), [unit], [], new CudaTranspilationOptions(), diagnostics);
         Assert.Contains(diagnostics, static diagnostic =>
             string.Equals(diagnostic.Id, "CS2CUDA069", StringComparison.Ordinal));
     }

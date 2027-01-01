@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.CodeAnalysis;
@@ -13,22 +12,16 @@ internal sealed class CudaSourceNames
 {
     private const int MaxRecursionDepth = 64;
 
-    private readonly CudaCompilationAnalysis? compilationAnalysis;
+    private readonly CudaCompilationAnalysis compilationAnalysis;
     private readonly SyntaxTree? singleTree;
     private readonly Dictionary<SyntaxTree, int>? treeOrdinals;
     private readonly Dictionary<string, NameBucket> byName;
-    private readonly ConcurrentDictionary<SyntaxTree, SemanticModel>? models;
     private int hasFriendAssembliesState; // 0 = unknown, 1 = false, 2 = true
 
-    public CudaSourceNames(
-        CSharpCompilation compilation,
-        CudaCompilationAnalysis? compilationAnalysis = null)
+    public CudaSourceNames(CudaCompilationAnalysis compilationAnalysis)
     {
-        Compilation = compilation;
         this.compilationAnalysis = compilationAnalysis;
-        if (compilationAnalysis is null)
-            models = new();
-        var trees = compilation.SyntaxTrees;
+        var trees = compilationAnalysis.Compilation.SyntaxTrees;
         if (trees.Length == 1)
             singleTree = trees[0];
         else if (trees.Length > 1)
@@ -42,7 +35,7 @@ internal sealed class CudaSourceNames
         }
     }
 
-    public CSharpCompilation Compilation { get; }
+    public CSharpCompilation Compilation => compilationAnalysis.Compilation;
 
     // Internal names can then be used by another assembly.
     public bool HasFriendAssemblies
@@ -110,13 +103,7 @@ internal sealed class CudaSourceNames
         return nodes[start..end];
     }
 
-    public SemanticModel GetModel(SyntaxTree tree) =>
-        compilationAnalysis is not null
-            ? compilationAnalysis.GetSemanticModel(tree)
-            : models!.GetOrAdd(
-                tree,
-                static (syntaxTree, compilation) => compilation.GetSemanticModel(syntaxTree),
-                Compilation);
+    public SemanticModel GetModel(SyntaxTree tree) => compilationAnalysis.GetSemanticModel(tree);
 
     private bool TryGetTreeOrdinal(SyntaxTree tree, out int treeIndex)
     {

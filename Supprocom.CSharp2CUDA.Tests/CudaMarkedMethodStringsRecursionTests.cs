@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.MarkedMethods;
 using Xunit;
 using static Supprocom.CSharp2CUDA.MarkedMethods.MarkedContext;
@@ -729,9 +730,10 @@ public sealed class CudaMarkedMethodStringsRecursionTests
 
     private static MarkedContext BuildContextFromSource(string source)
     {
-        var compilation = CudaTestCompiler.CreateCompilation(source);
+        var reading = CudaCompilationAnalysis.Read(CudaTestCompiler.CreateCompilation(source));
+        var compilation = reading.Compilation;
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var context = new MarkedContext(compilation, new CudaTranspilationOptions(), diagnostics);
+        var context = new MarkedContext(reading, new CudaTranspilationOptions(), diagnostics);
 
         foreach (var tree in compilation.SyntaxTrees)
         {

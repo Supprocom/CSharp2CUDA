@@ -3,6 +3,7 @@ using System.Globalization;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.LoopAnalysis;
 using Supprocom.CSharp2CUDA.MarkedMethods;
 using Xunit;
@@ -413,9 +414,10 @@ public sealed class CudaMarkedMethodGenericMathTests
                 }
             }
             """;
-        var compilation = CreateCleanCompilation(source);
+        var reading = CudaCompilationAnalysis.Read(CreateCleanCompilation(source));
+        var compilation = reading.Compilation;
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var context = new MarkedContext(compilation, new CudaTranspilationOptions(), diagnostics);
+        var context = new MarkedContext(reading, new CudaTranspilationOptions(), diagnostics);
         var iface = compilation.GetTypeByMetadataName("IShape")!;
         var areaMethods = iface.GetMembers("Area").OfType<IMethodSymbol>().ToArray();
         Assert.True(areaMethods.Length == 1);
@@ -598,9 +600,10 @@ public sealed class CudaMarkedMethodGenericMathTests
 
     private static (string Output, MarkedContext Context) AnalyzeAndEmitGenericMath(string source, string entryMethodName)
     {
-        var compilation = CreateCleanCompilation(source);
+        var reading = CudaCompilationAnalysis.Read(CreateCleanCompilation(source));
+        var compilation = reading.Compilation;
         var diagnostics = ImmutableArray.CreateBuilder<Diagnostic>();
-        var context = new MarkedContext(compilation, new CudaTranspilationOptions(), diagnostics);
+        var context = new MarkedContext(reading, new CudaTranspilationOptions(), diagnostics);
         var callerPlan = BuildMethodPlan(compilation, entryMethodName, context);
         DiscoverGenericCallsInMethod(callerPlan, context);
         var emitter = new CudaMarkedMethodEmitter(context);

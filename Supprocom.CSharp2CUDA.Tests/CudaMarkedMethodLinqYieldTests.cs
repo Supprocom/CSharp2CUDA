@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Supprocom.CSharp2CUDA.Compilation;
 using Supprocom.CSharp2CUDA.MarkedMethods;
 using Xunit;
 
@@ -380,14 +381,15 @@ public sealed class CudaMarkedMethodLinqYieldTests
             "    public static int Run(int[] values, int[] other) => " + expression + ";\n" +
             "}\n";
 
-        var compilation = CudaTestCompiler.CreateCompilation(source);
+        var reading = CudaCompilationAnalysis.Read(CudaTestCompiler.CreateCompilation(source));
+        var compilation = reading.Compilation;
         AssertNoCSharpErrors(compilation);
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
         var methodSyntax = FindMethod(tree, "Run");
         var methodSym = FindMethodSymbol(model, methodSyntax);
         var diagBuilder = ImmutableArray.CreateBuilder<Diagnostic>();
-        var ctx = new MarkedContext(compilation, new CudaTranspilationOptions(), diagBuilder);
+        var ctx = new MarkedContext(reading, new CudaTranspilationOptions(), diagBuilder);
 
         var outermostInv = FindOutermostLinqInvocation(methodSyntax, model);
         Assert.NotNull(outermostInv);
@@ -494,14 +496,15 @@ public sealed class CudaMarkedMethodLinqYieldTests
     [Fact]
     public void YieldInlinerRefusesEscapingStoredRecursiveAndEntryPointIteratorsWithCS2CUDA061()
     {
-        var compilation = CudaTestCompiler.CreateCompilation(YieldEscapeSource);
+        var reading = CudaCompilationAnalysis.Read(CudaTestCompiler.CreateCompilation(YieldEscapeSource));
+        var compilation = reading.Compilation;
         AssertNoCSharpErrors(compilation);
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
 
-        AssertEscapingRefused(compilation, tree, model, "BadEntry", isEntryPoint: true);
-        AssertEscapingRefused(compilation, tree, model, "StoredLocal", isEntryPoint: true);
-        AssertEscapingRefused(compilation, tree, model, "CallRecursive", isEntryPoint: true);
+        AssertEscapingRefused(reading, tree, model, "BadEntry", isEntryPoint: true);
+        AssertEscapingRefused(reading, tree, model, "StoredLocal", isEntryPoint: true);
+        AssertEscapingRefused(reading, tree, model, "CallRecursive", isEntryPoint: true);
     }
 
     [Fact]
@@ -648,7 +651,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
     }
 
     private static void AssertEscapingRefused(
-        CSharpCompilation compilation,
+        CudaCompilationAnalysis reading,
         SyntaxTree tree,
         SemanticModel model,
         string methodName,
@@ -657,7 +660,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
         var methodSyntax = FindMethod(tree, methodName);
         var methodSym = FindMethodSymbol(model, methodSyntax);
         var diags = ImmutableArray.CreateBuilder<Diagnostic>();
-        var ctx = new MarkedContext(compilation, new CudaTranspilationOptions(), diags);
+        var ctx = new MarkedContext(reading, new CudaTranspilationOptions(), diags);
         MarkedYieldInliner.ValidateNoEscapingIterators(methodSyntax, methodSym, model, ctx, isEntryPoint);
         Assert.Contains(diags, static d => string.Equals(d.Id, CudaDiagnostics.NoTranslation.Id, StringComparison.Ordinal));
     }
@@ -677,7 +680,8 @@ public sealed class CudaMarkedMethodLinqYieldTests
     private static (MarkedContext Context, SemanticModel Model, IMethodSymbol Method, InvocationExpressionSyntax Invocation)
         PrepareSingleLinqCall(string source, string methodName)
     {
-        var compilation = CudaTestCompiler.CreateCompilation(source);
+        var reading = CudaCompilationAnalysis.Read(CudaTestCompiler.CreateCompilation(source));
+        var compilation = reading.Compilation;
         AssertNoCSharpErrors(compilation);
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
@@ -685,14 +689,15 @@ public sealed class CudaMarkedMethodLinqYieldTests
         var methodSym = FindMethodSymbol(model, methodSyntax);
         var inv = FindOutermostLinqInvocation(methodSyntax, model);
         Assert.NotNull(inv);
-        var ctx = new MarkedContext(compilation, new CudaTranspilationOptions(), ImmutableArray.CreateBuilder<Diagnostic>());
+        var ctx = new MarkedContext(reading, new CudaTranspilationOptions(), ImmutableArray.CreateBuilder<Diagnostic>());
         return (ctx, model, methodSym, inv);
     }
 
     private static (MarkedContext Context, SemanticModel Model, IMethodSymbol Method, ForEachStatementSyntax ForEach)
         PrepareSingleForEach(string source, string methodName)
     {
-        var compilation = CudaTestCompiler.CreateCompilation(source);
+        var reading = CudaCompilationAnalysis.Read(CudaTestCompiler.CreateCompilation(source));
+        var compilation = reading.Compilation;
         AssertNoCSharpErrors(compilation);
         var tree = compilation.SyntaxTrees[0];
         var model = compilation.GetSemanticModel(tree, ignoreAccessibility: true);
@@ -700,7 +705,7 @@ public sealed class CudaMarkedMethodLinqYieldTests
         var methodSym = FindMethodSymbol(model, methodSyntax);
         var fe = FindFirstForEach(methodSyntax);
         Assert.NotNull(fe);
-        var ctx = new MarkedContext(compilation, new CudaTranspilationOptions(), ImmutableArray.CreateBuilder<Diagnostic>());
+        var ctx = new MarkedContext(reading, new CudaTranspilationOptions(), ImmutableArray.CreateBuilder<Diagnostic>());
         return (ctx, model, methodSym, fe);
     }
 

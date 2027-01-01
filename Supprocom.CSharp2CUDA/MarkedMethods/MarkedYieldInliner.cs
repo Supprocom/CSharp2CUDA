@@ -130,7 +130,7 @@ internal static class MarkedYieldInliner
         var syntax = FindMethodSyntax(method);
         if (syntax is null || !IsYieldIteratorMethod(syntax))
             return false;
-        var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+        var model = context.GetSemanticModel(syntax.SyntaxTree);
         info = new YieldIteratorInfo(method, syntax, model, elemType);
         return true;
     }

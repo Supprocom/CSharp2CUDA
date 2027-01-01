@@ -387,7 +387,7 @@ internal static class MarkedGenericMathSpecializer
         GenericMathCatalog catalog,
         MarkedContext context)
     {
-        var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+        var model = context.GetSemanticModel(syntax.SyntaxTree);
         var typeMap = BuildTypeMap(constructedMethod);
         var parameters = BuildSubstitutedParameters(original, typeMap, context.Compilation);
         var returnType = SubstituteType(original.ReturnType, typeMap, context.Compilation);
@@ -664,7 +664,7 @@ internal static class MarkedGenericMathSpecializer
             var owner = RegisterUserType(implInfo.ConcreteType, context);
             if (owner is null)
                 continue;
-            var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+            var model = context.GetSemanticModel(syntax.SyntaxTree);
             var methodPlan = CudaMarkedMethodTranspiler.CreateInstanceMethodPlan(impl, syntax, model, owner, context);
             methodPlan.EmittedName = $"{owner.CudaName}_{SanitizeIdentifier(impl.Name)}";
             context.Methods[impl] = methodPlan;

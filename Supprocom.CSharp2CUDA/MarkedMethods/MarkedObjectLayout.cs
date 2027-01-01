@@ -463,7 +463,7 @@ internal static class MarkedObjectLayout
                 impl.DeclaringSyntaxReferences[0].GetSyntax() is MethodDeclarationSyntax syntax &&
                 context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
             {
-                var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+                var model = context.GetSemanticModel(syntax.SyntaxTree);
                 var plan = CudaMarkedMethodTranspiler.CreateInstanceMethodPlan(impl, syntax, model, concrete, context);
                 context.Methods[impl] = plan;
                 queue.Enqueue(plan);
@@ -483,7 +483,7 @@ internal static class MarkedObjectLayout
                 over.DeclaringSyntaxReferences[0].GetSyntax() is PropertyDeclarationSyntax syntax &&
                 context.Compilation.ContainsSyntaxTree(syntax.SyntaxTree))
             {
-                var model = context.Compilation.GetSemanticModel(syntax.SyntaxTree, ignoreAccessibility: true);
+                var model = context.GetSemanticModel(syntax.SyntaxTree);
                 context.PropertyPlans[over] = new MarkedPropertyPlan(over, syntax, model, concrete);
             }
         }
