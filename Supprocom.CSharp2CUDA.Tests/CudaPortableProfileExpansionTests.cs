@@ -1,18 +1,22 @@
 using Microsoft.CodeAnalysis;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
 public sealed class CudaPortableProfileExpansionTests
 {
     [Fact]
-    public void TranspileReadmeThinAdapterExample()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
+    public void TranspileReadmeThinAdapterExample() =>
+        AssertContains(Translate(Module("""
+            [CudaGlobal(Name = "apply_values")]
+            private static void Kernel(float* input, float* output, int count, float scale)
+            {
+                int index = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
+                if (index < count)
+                    output[index] = ExistingAlgorithm.Apply(input[index], scale);
+            }
+            """, """
             internal static class ExistingAlgorithm
             {
                 public static float Apply(float value, float scale)
@@ -21,33 +25,13 @@ public sealed class CudaPortableProfileExpansionTests
                     return positive * scale;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class ApplyOnGpu
-            {
-                [CudaGlobal(Name = "apply_values")]
-                private static void Kernel(float* input, float* output, int count, float scale)
-                {
-                    int index = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
-                    if (index < count)
-                        output[index] = ExistingAlgorithm.Apply(input[index], scale);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("apply_values", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_f32_maximum", result.Source, StringComparison.Ordinal);
-    }
+            """, "using static Supprocom.CSharp2CUDA.Functions.CudaCalls;")),
+            "apply_values",
+            "csharp2cuda_f32_maximum");
 
     [Fact]
-    public void TranspileRejectsEscapingStackLiftedArrayIdentity()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+    public void TranspileRejectsEscapingStackLiftedArrayIdentity() =>
+        AssertRefusedWithoutCuda(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int[] Create(int value)
@@ -57,31 +41,12 @@ public sealed class CudaPortableProfileExpansionTests
                     return alias;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class EscapeAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int value, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Create(value)[0];
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(result.Diagnostics, static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA033", StringComparison.Ordinal));
-    }
+            """, "output[0] = ExistingAlgorithm.Create(value)[0];", "int value, int* output"), "CS2CUDA033");
 
     [Fact]
     public void TranspileLowersPositionalReadonlyRecordStructBehavior()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal readonly record struct Vec2(int X, int Y)
             {
                 public static Vec2 operator +(Vec2 left, Vec2 right) =>
@@ -106,34 +71,15 @@ public sealed class CudaPortableProfileExpansionTests
                         (equal ? 1 : 0) + (tupleEqual ? 1 : 0);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class RecordAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int value, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(value);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("struct Vec2", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int X;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("int Y;", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(value);", "int value, int* output"));
+        AssertContains(cuda, "struct Vec2", "int X;", "int Y;");
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileLowersRefLocalsRefReturnsReassignmentAndRefForeach()
     {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 private static ref int Select(int[] values, int index) =>
@@ -156,34 +102,15 @@ public sealed class CudaPortableProfileExpansionTests
                     return current + read + selected + seed;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class RefAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("int* current", result.Source, StringComparison.Ordinal);
-        Assert.Contains("const int* read", result.Source, StringComparison.Ordinal);
-        Assert.Contains("&((", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        AssertContains(cuda, "int* current", "const int* read", "&((");
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileClosureConvertsDirectlyInvokedLambdasWithoutDelegates()
     {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Calculate(int seed)
@@ -198,33 +125,16 @@ public sealed class CudaPortableProfileExpansionTests
                     return read + written;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class LambdaAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("csharp2cuda_capture_seed", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_capture_total", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("System.Func", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        AssertContains(cuda, "csharp2cuda_capture_seed", "csharp2cuda_capture_total");
+        Assert.DoesNotContain("System.Func", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileClosureConvertsReadWriteAndTransitiveLocalFunctionCaptures()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static unsafe class ExistingAlgorithm
             {
                 public static int Calculate(int seed, int* values)
@@ -242,31 +152,25 @@ public sealed class CudaPortableProfileExpansionTests
                     return Relay(2) + Relay(3);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class CaptureAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* values, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(seed, values);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("csharp2cuda_capture_total", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_capture_seed", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_capture_values", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(seed, values);", "int seed, int* values, int* output"));
+        AssertContains(cuda, "csharp2cuda_capture_total", "csharp2cuda_capture_seed", "csharp2cuda_capture_values");
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
-    private const string TranspilePropagatesWritableArrayAndSpanAliasesThroughClosureCapturesSource1 = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+    [Fact]
+    public void TranspilePropagatesWritableArrayAndSpanAliasesThroughClosureCaptures()
+    {
+        var cuda = Translate(Module("""
+            [CudaGlobal]
+            private static void Run(int* values, int count, int* output)
+            {
+                int[] view = [values[0], values[1], values[2], values[3]];
+                output[0] = ExistingAlgorithm.UpdateDirect(view);
+                output[1] = ExistingAlgorithm.UpdateTransitive(view);
+                output[2] = ExistingAlgorithm.UpdateLambda(view);
+                output[3] = ExistingAlgorithm.ReadOnly(view);
+            }
+            """, """
             internal static class ExistingAlgorithm
             {
                 public static int UpdateDirect(int[] values)
@@ -308,55 +212,19 @@ public sealed class CudaPortableProfileExpansionTests
                     return Read();
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class CaptureAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int* values, int count, int* output)
-                {
-                    int[] view = [values[0], values[1], values[2], values[3]];
-                    output[0] = ExistingAlgorithm.UpdateDirect(view);
-                    output[1] = ExistingAlgorithm.UpdateTransitive(view);
-                    output[2] = ExistingAlgorithm.UpdateLambda(view);
-                    output[3] = ExistingAlgorithm.ReadOnly(view);
-                }
-            }
-            """;
-
-    [Fact]
-    public void TranspilePropagatesWritableArrayAndSpanAliasesThroughClosureCaptures()
-    {
-        const string source = TranspilePropagatesWritableArrayAndSpanAliasesThroughClosureCapturesSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
+            """));
+        AssertContains(cuda,
             "csharp2cuda_array_view<int>* csharp2cuda_capture_values",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "csharp2cuda_array_view<int>* csharp2cuda_capture_alias",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "csharp2cuda_readonly_array_view<int> csharp2cuda_capture_values",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "csharp2cuda_readonly_array_view<int> values",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            "csharp2cuda_readonly_array_view<int> values");
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileLowersClosedTuplesNestedDeconstructionAndEquality()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 private static (int First, int Second) Pair(int value) =>
@@ -373,33 +241,15 @@ public sealed class CudaPortableProfileExpansionTests
                     return pair.First + pair.Item2 + x + y + z + (equal ? 1 : 0);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class TupleAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int value, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(value);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("struct csharp2cuda_tuple2", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".item1", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".item2", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(value);", "int value, int* output"));
+        AssertContains(cuda, "struct csharp2cuda_tuple2", ".item1", ".item2");
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileLowersRelationalLogicalPatternsBindingsAndGuards()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Classify(int value)
@@ -428,33 +278,15 @@ public sealed class CudaPortableProfileExpansionTests
                     });
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class PatternAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int value, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Classify(value);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("&&", result.Source, StringComparison.Ordinal);
-        Assert.Contains("captured", result.Source, StringComparison.Ordinal);
-        Assert.Contains("asm volatile(\"trap;\")", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Classify(value);", "int value, int* output"));
+        AssertContains(cuda, "&&", "captured", "asm volatile(\"trap;\")");
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspilePreservesNestedBreakAndOuterContinueInPatternSwitches()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Calculate(int value)
@@ -483,30 +315,17 @@ public sealed class CudaPortableProfileExpansionTests
                     return result;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class PatternControlFlowAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int value, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(value);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("goto csharp2cuda_switch_break_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_switch_break_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("goto csharp2cuda_for_continue_", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(value);", "int value, int* output"));
+        AssertContains(cuda,
+            "goto csharp2cuda_switch_break_",
+            "csharp2cuda_switch_break_",
+            "goto csharp2cuda_for_continue_");
     }
 
     [Fact]
     public void TranspileEvaluatesTextuallyEarlyDefaultAfterPatternCases()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Calculate(int value)
@@ -525,27 +344,16 @@ public sealed class CudaPortableProfileExpansionTests
                     return result;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class PatternDefaultAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int value, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(value);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var relational = result.Source.IndexOf("> (0)", StringComparison.Ordinal);
-        var fallback = result.Source.IndexOf("&& (true)", StringComparison.Ordinal);
-        Assert.True(relational >= 0 && fallback > relational, result.Source);
+            """, "output[0] = ExistingAlgorithm.Calculate(value);", "int value, int* output"));
+        var relational = cuda.IndexOf("> (0)", StringComparison.Ordinal);
+        var fallback = cuda.IndexOf("&& (true)", StringComparison.Ordinal);
+        Assert.True(relational >= 0 && fallback > relational, cuda);
     }
 
-    private const string TranspileLowersSourceDefinedOperatorsAndConversionsToDeviceCallsSource1 = """
-            using Supprocom.CSharp2CUDA;
-
+    [Fact]
+    public void TranspileLowersSourceDefinedOperatorsAndConversionsToDeviceCalls()
+    {
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public readonly struct Score
@@ -582,29 +390,10 @@ public sealed class CudaPortableProfileExpansionTests
                     return value > negated ? (int)value : (int)negated;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class OperatorAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-                }
-            }
-            """;
-
-    [Fact]
-    public void TranspileLowersSourceDefinedOperatorsAndConversionsToDeviceCalls()
-    {
-        const string source = TranspileLowersSourceDefinedOperatorsAndConversionsToDeviceCallsSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("cs2cuda_", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("operator", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        AssertContains(cuda, "cs2cuda_");
+        Assert.DoesNotContain("operator", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -635,7 +424,7 @@ public sealed class CudaPortableProfileExpansionTests
             }
             """;
 
-        var dependency = CudaTestCompiler.CreateCompilation(dependencySource)
+        var dependency = CreateCompilation(dependencySource)
             .WithAssemblyName("ExternalPortableOperators");
         using var image = new MemoryStream();
         var emit = dependency.Emit(image);
@@ -643,21 +432,18 @@ public sealed class CudaPortableProfileExpansionTests
             emit.Success,
             string.Join(Environment.NewLine, emit.Diagnostics));
 
-        var compilation = CudaTestCompiler.CreateCompilation(source)
+        var compilation = CreateCompilation(source)
             .AddReferences(MetadataReference.CreateFromImage(image.ToArray()));
-        var result = CudaTestCompiler.Transpile(compilation);
+        var result = Transpile(compilation);
 
-        Assert.False(result.Succeeded);
+        AssertRefused(result, "CS2CUDA038");
         Assert.Empty(result.Source);
-        Assert.Contains(
-            result.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA038", StringComparison.Ordinal));
     }
 
-    private const string TranspileStackLiftsFixedCollectionsAndExpandedParamsSource1 = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+    [Fact]
+    public void TranspileStackLiftsFixedCollectionsAndExpandedParams()
+    {
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 private static int Sum(params int[] values)
@@ -693,90 +479,52 @@ public sealed class CudaPortableProfileExpansionTests
                         Relay(array) + CountOrMissing(null);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class CollectionAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-                }
-            }
-            """;
-
-    [Fact]
-    public void TranspileStackLiftsFixedCollectionsAndExpandedParams()
-    {
-        const string source = TranspileStackLiftsFixedCollectionsAndExpandedParamsSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("_storage[3] = {}", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_array_view<int> array", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        AssertContains(cuda,
+            "_storage[3] = {}",
+            "csharp2cuda_array_view<int> array",
             "csharp2cuda_readonly_array_view<int> readOnly",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains("_params[3]", result.Source, StringComparison.Ordinal);
-        Assert.Contains("nullptr, 0, true", result.Source, StringComparison.Ordinal);
+            "_params[3]",
+            "nullptr, 0, true");
     }
 
     [Fact]
     public void TranspileTracksExpandedParamsStorageThroughHelperReturns()
     {
-        const string acceptedSource = """
-            using Supprocom.CSharp2CUDA;
-
+        Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 private static int[] Echo(params int[] values) => values;
 
                 public static int Calculate(int seed) => Echo(seed, 2)[0];
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class ParamsAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-            }
-            """;
-        const string rejectedSource = """
-            using Supprocom.CSharp2CUDA;
-
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        AssertRefusedWithoutCuda(Kernel("""
             internal static class ExistingAlgorithm
             {
                 private static int[] Echo(params int[] values) => values;
 
                 public static int[] Create(int seed) => Echo(seed, 2);
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class ParamsAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.Create(seed)[0];
-            }
-            """;
-        var accepted = CudaTestCompiler.Transpile(acceptedSource);
-        var rejected = CudaTestCompiler.Transpile(rejectedSource);
-
-        Assert.True(accepted.Succeeded, FormatDiagnostics(accepted.Diagnostics));
-        Assert.False(rejected.Succeeded);
-        Assert.Empty(rejected.Source);
-        Assert.Contains(
-            rejected.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA033", StringComparison.Ordinal));
+            """, "output[0] = ExistingAlgorithm.Create(seed)[0];"), "CS2CUDA033");
     }
 
-    private const string TranspileLowersRangesFromEndIndexesAndSpanOperationsSource1 = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+    [Fact]
+    public void TranspileLowersRangesFromEndIndexesAndSpanOperations()
+    {
+        var cuda = Translate(Module("""
+            [CudaGlobal]
+            private static void Run(int* values, int count, int replacement, int* output)
+            {
+                int[] view = [values[0], values[1], values[2], values[3]];
+                output[0] = ExistingAlgorithm.Update(
+                    view,
+                    replacement);
+                output[1] = ExistingAlgorithm.UpdateForwarded(
+                    view,
+                    replacement);
+            }
+            """, """
             internal static class ExistingAlgorithm
             {
                 private static Span<int> Forward(int[] values) => values.AsSpan();
@@ -804,96 +552,30 @@ public sealed class CudaPortableProfileExpansionTests
                     return forwarded[0];
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class SpanAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int* values, int count, int replacement, int* output)
-                {
-                    int[] view = [values[0], values[1], values[2], values[3]];
-                    output[0] = ExistingAlgorithm.Update(
-                        view,
-                        replacement);
-                    output[1] = ExistingAlgorithm.UpdateForwarded(
-                        view,
-                        replacement);
-                }
-            }
-            """;
-
-    [Fact]
-    public void TranspileLowersRangesFromEndIndexesAndSpanOperations()
-    {
-        const string source = TranspileLowersRangesFromEndIndexesAndSpanOperationsSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
-            "csharp2cuda_array_view<int> values",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain(
-            "csharp2cuda_readonly_array_view<int> values",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(".as_span()", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".slice(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".fill(replacement)", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".copy_to(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".try_copy_to(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".clear()", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".get_length()", result.Source, StringComparison.Ordinal);
+            """));
+        AssertContains(cuda, "csharp2cuda_array_view<int> values");
+        Assert.DoesNotContain("csharp2cuda_readonly_array_view<int> values", cuda, StringComparison.Ordinal);
+        AssertContains(cuda,
+            ".as_span()",
+            ".slice(",
+            ".fill(replacement)",
+            ".copy_to(",
+            ".try_copy_to(",
+            ".clear()",
+            ".get_length()");
     }
 
-    private const string TranspileCopiesArrayRangesAndRejectsEscapingRangeStorageSource3 = """
-            using Supprocom.CSharp2CUDA;
-
-            internal static class ExistingAlgorithm
+    [Fact]
+    public void TranspileCopiesArrayRangesAndRejectsEscapingRangeStorage()
+    {
+        var cuda = Translate(Module("""
+            [CudaGlobal]
+            private static void Run(int* values, int count, int* output)
             {
-                public static ref int First(int[] values)
-                {
-                    int[] copy = values[1..];
-                    return ref copy[0];
-                }
+                int[] view = [values[0], values[1], values[2], values[3]];
+                output[0] = ExistingAlgorithm.Calculate(view);
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class RangeAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int* values, int count, int* output)
-                {
-                    int[] view = [values[0], values[1], values[2], values[3]];
-                    output[0] = ExistingAlgorithm.First(view);
-                }
-            }
-            """;
-
-    private const string TranspileCopiesArrayRangesAndRejectsEscapingRangeStorageSource2 = """
-            using Supprocom.CSharp2CUDA;
-
-            internal static class ExistingAlgorithm
-            {
-                public static int[] Slice(int[] values) => values[1..];
-            }
-
-            [TranspileToCUDA]
-            internal static unsafe class RangeAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int* values, int count, int* output)
-                {
-                    int[] view = [values[0], values[1], values[2], values[3]];
-                    output[0] = ExistingAlgorithm.Slice(view)[0];
-                }
-            }
-            """;
-
-    private const string TranspileCopiesArrayRangesAndRejectsEscapingRangeStorageSource1 = """
-            using Supprocom.CSharp2CUDA;
-
+            """, """
             internal static class ExistingAlgorithm
             {
                 public static int Calculate(int[] values)
@@ -903,60 +585,53 @@ public sealed class CudaPortableProfileExpansionTests
                     return values[1] + copy[0];
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class RangeAdapter
+            """));
+        AssertContains(cuda,
+            "csharp2cuda_copy_array",
+            "csharp2cuda_readonly_array_view<int> values",
+            "csharp2cuda_array_view<int> copy = csharp2cuda_copy_array");
+        AssertRefusedWithoutCuda(Module("""
+            [CudaGlobal]
+            private static void Run(int* values, int count, int* output)
             {
-                [CudaGlobal]
-                private static void Run(int* values, int count, int* output)
+                int[] view = [values[0], values[1], values[2], values[3]];
+                output[0] = ExistingAlgorithm.Slice(view)[0];
+            }
+            """, """
+            internal static class ExistingAlgorithm
+            {
+                public static int[] Slice(int[] values) => values[1..];
+            }
+            """), "CS2CUDA039");
+        AssertRefusedWithoutCuda(Module("""
+            [CudaGlobal]
+            private static void Run(int* values, int count, int* output)
+            {
+                int[] view = [values[0], values[1], values[2], values[3]];
+                output[0] = ExistingAlgorithm.First(view);
+            }
+            """, """
+            internal static class ExistingAlgorithm
+            {
+                public static ref int First(int[] values)
                 {
-                    int[] view = [values[0], values[1], values[2], values[3]];
-                    output[0] = ExistingAlgorithm.Calculate(view);
+                    int[] copy = values[1..];
+                    return ref copy[0];
                 }
             }
-            """;
-
-    [Fact]
-    public void TranspileCopiesArrayRangesAndRejectsEscapingRangeStorage()
-    {
-        const string acceptedSource = TranspileCopiesArrayRangesAndRejectsEscapingRangeStorageSource1;
-        const string rejectedSource = TranspileCopiesArrayRangesAndRejectsEscapingRangeStorageSource2;
-        const string rejectedRefSource = TranspileCopiesArrayRangesAndRejectsEscapingRangeStorageSource3;
-
-        var accepted = CudaTestCompiler.Transpile(acceptedSource);
-        var rejected = CudaTestCompiler.Transpile(rejectedSource);
-        var rejectedRef = CudaTestCompiler.Transpile(rejectedRefSource);
-
-        Assert.True(accepted.Succeeded, FormatDiagnostics(accepted.Diagnostics));
-        Assert.Contains("csharp2cuda_copy_array", accepted.Source, StringComparison.Ordinal);
-        Assert.Contains(
-            "csharp2cuda_readonly_array_view<int> values",
-            accepted.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "csharp2cuda_array_view<int> copy = csharp2cuda_copy_array",
-            accepted.Source,
-            StringComparison.Ordinal);
-        Assert.False(rejected.Succeeded);
-        Assert.Empty(rejected.Source);
-        Assert.Contains(
-            rejected.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA039", StringComparison.Ordinal));
-        Assert.False(rejectedRef.Succeeded);
-        Assert.Empty(rejectedRef.Source);
-        Assert.Contains(
-            rejectedRef.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA039", StringComparison.Ordinal));
+            """), "CS2CUDA039");
     }
 
     [Fact]
     public void TranspileMapsIntegralMathMathFConstantsAndRemainingBitOperations()
     {
-        const string source = """
-            using System;
-            using System.Numerics;
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Module("""
+            [CudaGlobal]
+            private static void Run(int value, uint bits, ulong* output)
+            {
+                output[0] = ExistingAlgorithm.Calculate(value, bits);
+            }
+            """, """
             internal static class ExistingAlgorithm
             {
                 public static ulong Calculate(int value, uint bits)
@@ -972,38 +647,25 @@ public sealed class CudaPortableProfileExpansionTests
                     return (ulong)(largest + direction + (power ? 1 : 0) + rounded + (int)constants);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class IntegralMathAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int value, uint bits, ulong* output)
-                {
-                    output[0] = ExistingAlgorithm.Calculate(value, bits);
-                }
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("csharp2cuda_integral_abs(value)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_integral_clamp", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_integral_sign", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_integral_minimum", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_integral_maximum", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_is_pow2", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
-            "csharp2cuda_u32_round_up_to_power_of_two",
-            result.Source,
-            StringComparison.Ordinal);
+            """, "using System.Numerics;"));
+        AssertContains(cuda,
+            "csharp2cuda_integral_abs(value)",
+            "csharp2cuda_integral_clamp",
+            "csharp2cuda_integral_sign",
+            "csharp2cuda_integral_minimum",
+            "csharp2cuda_integral_maximum",
+            "csharp2cuda_is_pow2",
+            "csharp2cuda_u32_round_up_to_power_of_two");
     }
 
-    private const string TranspileMapsEveryPortableIntegralMathOverloadSource1 = """
-            using System;
-            using System.Numerics;
-            using Supprocom.CSharp2CUDA;
-
+    [Fact]
+    public void TranspileMapsEveryPortableIntegralMathOverload()
+    {
+        var cuda = Translate(Module("""
+            [CudaGlobal]
+            private static void Run(ulong* output) =>
+                output[0] = ExistingAlgorithm.Calculate(-1, 2, -3, 4, 8, 8, 16, 16);
+            """, """
             internal static class ExistingAlgorithm
             {
                 public static ulong Calculate(
@@ -1041,36 +703,18 @@ public sealed class CudaPortableProfileExpansionTests
                         (powers ? 1UL : 0UL) + (ulong)(MathF.E + MathF.PI + MathF.Tau);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class IntegralAdapter
-            {
-                [CudaGlobal]
-                private static void Run(ulong* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(-1, 2, -3, 4, 8, 8, 16, 16);
-            }
-            """;
-
-    [Fact]
-    public void TranspileMapsEveryPortableIntegralMathOverload()
-    {
-        const string source = TranspileMapsEveryPortableIntegralMathOverloadSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("csharp2cuda_integral_abs", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_integral_sign", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_u64_round_up_to_power_of_two", result.Source, StringComparison.Ordinal);
-        Assert.Contains("2.7182817", result.Source, StringComparison.Ordinal);
+            """, "using System.Numerics;"));
+        AssertContains(cuda,
+            "csharp2cuda_integral_abs",
+            "csharp2cuda_integral_sign",
+            "csharp2cuda_u64_round_up_to_power_of_two",
+            "2.7182817");
     }
 
     [Fact]
     public void TranspileDoesNotTreatFixedArrayElementReadsAsStorageEscapes()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var result = Transpile(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Calculate(int seed)
@@ -1081,30 +725,15 @@ public sealed class CudaPortableProfileExpansionTests
                     return first + (matched ? values[2] : 0);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class FixedReadAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.DoesNotContain(
-            result.Diagnostics,
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        Translated(result);
+        Assert.DoesNotContain(result.Diagnostics,
             static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA033", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void TranspileRejectsFixedArrayEscapeThroughAssignedAlias()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+    public void TranspileRejectsFixedArrayEscapeThroughAssignedAlias() =>
+        AssertRefusedWithoutCuda(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int[] Create(int seed)
@@ -1115,32 +744,11 @@ public sealed class CudaPortableProfileExpansionTests
                     return alias;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class AliasEscapeAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.Create(seed)[0];
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(
-            result.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA033", StringComparison.Ordinal));
-    }
+            """, "output[0] = ExistingAlgorithm.Create(seed)[0];"), "CS2CUDA033");
 
     [Fact]
-    public void TranspileRejectsFixedManagedStoragePassedToUnknownCode()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+    public void TranspileRejectsFixedManagedStoragePassedToUnknownCode() =>
+        AssertRefusedWithoutCuda(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Calculate()
@@ -1149,61 +757,25 @@ public sealed class CudaPortableProfileExpansionTests
                     return Array.IndexOf(values, 2);
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class ExternalEscapeAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate();
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(
-            result.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA033", StringComparison.Ordinal));
-    }
+            """, "output[0] = ExistingAlgorithm.Calculate();", "int* output"), "CS2CUDA033");
 
     [Fact]
-    public void TranspileRejectsFixedPointerStorageReturnedFromDeviceFunction()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class PointerEscapeAdapter
+    public void TranspileRejectsFixedPointerStorageReturnedFromDeviceFunction() =>
+        AssertRefusedWithoutCuda(Module("""
+            [CudaDevice]
+            private static int* Create()
             {
-                [CudaDevice]
-                private static int* Create()
-                {
-                    int* values = stackalloc int[2];
-                    return values;
-                }
-
-                [CudaGlobal]
-                private static void Run(int* output) => output[0] = Create()[0];
+                int* values = stackalloc int[2];
+                return values;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(
-            result.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA033", StringComparison.Ordinal));
-    }
+            [CudaGlobal]
+            private static void Run(int* output) => output[0] = Create()[0];
+            """), "CS2CUDA033");
 
     [Fact]
-    public void TranspileRejectsRefReturnIntoFixedArrayStorage()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+    public void TranspileRejectsRefReturnIntoFixedArrayStorage() =>
+        AssertRefusedWithoutCuda(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static ref int First(int seed)
@@ -1212,63 +784,35 @@ public sealed class CudaPortableProfileExpansionTests
                     return ref values[0];
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class RefEscapeAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.First(seed);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(
-            result.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA035", StringComparison.Ordinal));
-    }
+            """, "output[0] = ExistingAlgorithm.First(seed);"), "CS2CUDA035");
 
     [Fact]
     public void TranspileRejectsDeviceInternalTypesBehindAbiPointers()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
+        var result = Transpile(Module("""
+            [CudaExternalDevice]
+            private static void External(Pair* pair) =>
+                throw new System.NotSupportedException();
 
-            internal readonly record struct Pair(int Left, int Right);
-
-            [TranspileToCUDA]
-            internal static unsafe class InvalidAbiAdapter
+            [CudaGlobal]
+            private static void Run(Pair* pair)
             {
-                [CudaExternalDevice]
-                private static void External(Pair* pair) =>
-                    throw new System.NotSupportedException();
-
-                [CudaGlobal]
-                private static void Run(Pair* pair)
-                {
-                    External(pair);
-                }
+                External(pair);
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
+            """, """
+            internal readonly record struct Pair(int Left, int Right);
+            """));
+        AssertRefused(result, "CS2CUDA036");
         Assert.Empty(result.Source);
         Assert.True(
-            result.Diagnostics.Count(static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA036", StringComparison.Ordinal)) >= 2,
-            FormatDiagnostics(result.Diagnostics));
+            result.Diagnostics.Count(
+                static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA036", StringComparison.Ordinal)) >= 2,
+            string.Join(Environment.NewLine, result.Diagnostics));
     }
 
     [Fact]
-    public void TranspileRecordEqualityUsesRecordFloatingPointSemantics()
-    {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+    public void TranspileRecordEqualityUsesRecordFloatingPointSemantics() =>
+        AssertContains(Translate(Kernel("""
             internal readonly record struct Measurement(float Value)
             {
                 public int Tag { get; init; }
@@ -1279,30 +823,14 @@ public sealed class CudaPortableProfileExpansionTests
                 public static bool Equal(float left, float right) =>
                     new Measurement(left) == new Measurement(right);
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class EqualityAdapter
-            {
-                [CudaGlobal]
-                private static void Run(float left, float right, bool* output) =>
-                    output[0] = ExistingAlgorithm.Equal(left, right);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("isnan", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".Tag", result.Source, StringComparison.Ordinal);
-    }
+            """, "output[0] = ExistingAlgorithm.Equal(left, right);", "float left, float right, bool* output")),
+            "isnan",
+            ".Tag");
 
     [Fact]
     public void TranspileRepresentsEmptyCollectionsWithoutZeroLengthCudaArrays()
     {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Calculate()
@@ -1313,28 +841,16 @@ public sealed class CudaPortableProfileExpansionTests
                     return array.Length + span.Length + readOnly.Length;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class EmptyAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate();
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.DoesNotContain("_storage[0]", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(nullptr, 0, false)", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate();", "int* output"));
+        Assert.DoesNotContain("_storage[0]", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "(nullptr, 0, false)");
     }
 
     [Fact]
     public void TranspileRejectsOversizedFixedLocalStorage()
     {
         var elements = string.Join(", ", Enumerable.Repeat("1", 1025));
-        var source = $$"""
+        AssertRefusedWithoutCuda($$"""
             using Supprocom.CSharp2CUDA;
 
             internal static class ExistingAlgorithm
@@ -1353,68 +869,47 @@ public sealed class CudaPortableProfileExpansionTests
                 private static void Run(int* output) =>
                     output[0] = ExistingAlgorithm.Calculate();
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(
-            result.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA040", StringComparison.Ordinal));
+            """, "CS2CUDA040");
     }
 
     [Fact]
     public void TranspileEvaluatesRangeReceiverAndEndpointsOnceInCSharpOrder()
     {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class RangeOrderAdapter
+        var cuda = Translate(Module("""
+            [CudaDevice(Name = "view_once")]
+            private static Span<int> View(Span<int> values, ref int order)
             {
-                [CudaDevice(Name = "view_once")]
-                private static Span<int> View(Span<int> values, ref int order)
-                {
-                    order = order * 10 + 1;
-                    return values;
-                }
-
-                [CudaDevice(Name = "endpoint_once")]
-                private static int Endpoint(ref int order, int digit)
-                {
-                    order = order * 10 + digit;
-                    return 1;
-                }
-
-                [CudaGlobal]
-                private static void Run(int* values, int count, int* output)
-                {
-                    int order = 0;
-                    Span<int> range = View(new Span<int>(values, count), ref order)[
-                        Endpoint(ref order, 2)..^Endpoint(ref order, 3)];
-                    output[0] = order + range.Length;
-                }
+                order = order * 10 + 1;
+                return values;
             }
-            """;
 
-        var result = CudaTestCompiler.Transpile(source);
+            [CudaDevice(Name = "endpoint_once")]
+            private static int Endpoint(ref int order, int digit)
+            {
+                order = order * 10 + digit;
+                return 1;
+            }
 
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        var receiver = result.Source.IndexOf(" = view_once(", StringComparison.Ordinal);
-        var start = result.Source.IndexOf(" = endpoint_once(", receiver + 1, StringComparison.Ordinal);
-        var end = result.Source.IndexOf(" = endpoint_once(", start + 1, StringComparison.Ordinal);
-        Assert.True(receiver >= 0 && start > receiver && end > start, result.Source);
-        Assert.Contains("csharp2cuda_index_from_end", result.Source, StringComparison.Ordinal);
+            [CudaGlobal]
+            private static void Run(int* values, int count, int* output)
+            {
+                int order = 0;
+                Span<int> range = View(new Span<int>(values, count), ref order)[
+                    Endpoint(ref order, 2)..^Endpoint(ref order, 3)];
+                output[0] = order + range.Length;
+            }
+            """));
+        var receiver = cuda.IndexOf(" = view_once(", StringComparison.Ordinal);
+        var start = cuda.IndexOf(" = endpoint_once(", receiver + 1, StringComparison.Ordinal);
+        var end = cuda.IndexOf(" = endpoint_once(", start + 1, StringComparison.Ordinal);
+        Assert.True(receiver >= 0 && start > receiver && end > start, cuda);
+        AssertContains(cuda, "csharp2cuda_index_from_end");
     }
 
     [Fact]
     public void TranspileAppliesUserDefinedCompoundResultConversion()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public readonly struct Counter
@@ -1436,30 +931,16 @@ public sealed class CudaPortableProfileExpansionTests
                     return value.Value;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class CompoundAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
-        Assert.Contains("op_Addition", result.Source, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("op_Implicit", result.Source, StringComparison.OrdinalIgnoreCase);
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
+        Assert.Contains("op_Addition", cuda, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("op_Implicit", cuda, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public void TranspilePreservesContextualConversionsAndTupleElementConversions()
     {
-        const string source = """
-            using Supprocom.CSharp2CUDA;
-
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public readonly struct Score
@@ -1485,34 +966,18 @@ public sealed class CudaPortableProfileExpansionTests
                         values[0].Value + widened.First + widened.Second;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class ConversionAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, long* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.DoesNotContain("Score local = seed;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("op_Implicit", result.Source, StringComparison.OrdinalIgnoreCase);
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);", "int seed, long* output"));
+        Assert.DoesNotContain("Score local = seed;", cuda, StringComparison.Ordinal);
+        Assert.Contains("op_Implicit", cuda, StringComparison.OrdinalIgnoreCase);
         Assert.True(
-            result.Source.Split("op_Implicit", StringSplitOptions.None).Length >= 7,
-            result.Source);
-        Assert.Contains("csharp2cuda_tuple2<long long, long long>", result.Source, StringComparison.Ordinal);
+            cuda.Split("op_Implicit", StringSplitOptions.None).Length >= 7,
+            cuda);
+        AssertContains(cuda, "csharp2cuda_tuple2<long long, long long>");
     }
 
     [Fact]
-    public void TranspileRejectsObservableDelegateWithClosureDiagnostic()
-    {
-        const string source = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+    public void TranspileRejectsObservableDelegateWithClosureDiagnostic() =>
+        AssertRefusedWithoutCuda(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static int Calculate(int seed)
@@ -1521,76 +986,30 @@ public sealed class CudaPortableProfileExpansionTests
                     return deferred();
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class ClosureEscapeAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-            }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.False(result.Succeeded);
-        Assert.Empty(result.Source);
-        Assert.Contains(
-            result.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA034", StringComparison.Ordinal));
-    }
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"), "CS2CUDA034");
 
     [Fact]
     public void TranspileUsesSpecificDiagnosticsForUnsupportedPatternAndSpanOperation()
     {
-        const string patternSource = """
-            using Supprocom.CSharp2CUDA;
-
-            [TranspileToCUDA]
-            internal static unsafe class PatternAdapter
+        AssertRefused(Transpile(Module("""
+            [CudaGlobal]
+            private static void Run(int value, int* output)
             {
-                [CudaGlobal]
-                private static void Run(int value, int* output)
-                {
-                    output[0] = value is int captured ? captured : 0;
-                }
+                output[0] = value is int captured ? captured : 0;
             }
-            """;
-        const string spanSource = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+            """)), "CS2CUDA037");
+        AssertRefused(Transpile(Kernel("""
             internal static class ExistingAlgorithm
             {
                 public static void Reverse(Span<int> values) => values.Reverse();
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class SpanAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int* values, int count) =>
-                    ExistingAlgorithm.Reverse(new Span<int>(values, count));
-            }
-            """;
-
-        var pattern = CudaTestCompiler.Transpile(patternSource);
-        var span = CudaTestCompiler.Transpile(spanSource);
-
-        Assert.False(pattern.Succeeded);
-        Assert.Contains(
-            pattern.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA037", StringComparison.Ordinal));
-        Assert.False(span.Succeeded);
-        Assert.Contains(
-            span.Diagnostics,
-            static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA039", StringComparison.Ordinal));
+            """, "ExistingAlgorithm.Reverse(new Span<int>(values, count));", "int* values, int count")), "CS2CUDA039");
     }
 
-    private const string TranspileComposesRangesParamsCapturesRefsConversionsAndTuplesSource1 = """
-            using System;
-            using Supprocom.CSharp2CUDA;
-
+    [Fact]
+    public void TranspileComposesRangesParamsCapturesRefsConversionsAndTuples()
+    {
+        var cuda = Translate(Kernel("""
             internal static class ExistingAlgorithm
             {
                 private readonly struct Score
@@ -1642,31 +1061,24 @@ public sealed class CudaPortableProfileExpansionTests
                     return first + second + third;
                 }
             }
-
-            [TranspileToCUDA]
-            internal static unsafe class CompositionAdapter
-            {
-                [CudaGlobal]
-                private static void Run(int seed, int* output) =>
-                    output[0] = ExistingAlgorithm.Calculate(seed);
-            }
-            """;
-
-    [Fact]
-    public void TranspileComposesRangesParamsCapturesRefsConversionsAndTuples()
-    {
-        const string source = TranspileComposesRangesParamsCapturesRefsConversionsAndTuplesSource1;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("csharp2cuda_capture_captured", result.Source, StringComparison.Ordinal);
-        Assert.Contains(".copy_to(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_tuple2", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
+            """, "output[0] = ExistingAlgorithm.Calculate(seed);"));
+        AssertContains(cuda, "csharp2cuda_capture_captured", ".copy_to(", "csharp2cuda_tuple2");
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
     }
 
-    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
-        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
-            diagnostic.ToString()));
+    // One kernel beside the types, for a test where neither the adapter's name nor the usings matter.
+    private static string Kernel(string types, string statement, string parameters = "int seed, int* output") => Module(
+        $$"""
+        [CudaGlobal]
+        private static void Run({{parameters}}) { {{statement}} }
+        """,
+        types);
+
+    private static void AssertRefusedWithoutCuda(string source, string id)
+    {
+        var result = Transpile(source);
+
+        AssertRefused(result, id);
+        Assert.Empty(result.Source);
+    }
 }
