@@ -1,4 +1,5 @@
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -90,273 +91,190 @@ public sealed class CudaFunctionsNameTests
             }
             """);
 
-    [Fact]
-    public void Row1Tex1DExplicitTypeArg()
-    {
-        var result = Transpile("f[0] = CudaCalls.tex1D<float>(t, 0.5f);", extraParams: ", cudaTextureObject_t t");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("tex1D<float>(t, ", result.Source, StringComparison.Ordinal);
-    }
+    [Theory]
+    // Row1Tex1DExplicitTypeArg
+    [InlineData("f[0] = CudaCalls.tex1D<float>(t, 0.5f);", "", ", cudaTextureObject_t t", "tex1D<float>(t, ")]
+    // Row3QualifiedCooperativeGroupsCall
+    [InlineData(
+        "a[0] = CudaCalls.this_grid();",
+        "",
+        "",
+        "cooperative_groups::this_grid()",
+        "#include <cooperative_groups.h>")]
+    // Row4QualifiedCooperativeGroupsLocalType
+    [InlineData(
+        "thread_block g = default; g.sync();",
+        "",
+        "",
+        "cooperative_groups::thread_block ",
+        "#include <cooperative_groups.h>")]
+    // Row6TemplateArgumentAttributeInAngles
+    [InlineData("CudaCalls.wgmma(64, 8);", "", "", "__wgmma.mma_async<64, 8>()")]
+    // Row8Fp8PointerParameterIncludesFp8Header
+    [InlineData("a[0] = 1;", "", ", Fp8E4M3* p", "#include <cuda_fp8.h>")]
+    // Row9Float128CallIncludesCrtHeader
+    [InlineData(
+        "p[0] = CudaCalls.sinq(p[1]);",
+        "",
+        ", Float128* p",
+        "#include <crt/device_fp128_functions.h>",
+        "sinq(")]
+    // Row12UnknownPlainNameEmittedVerbatim
+    [InlineData("a[0] = CudaCalls.newer(a[1]);", "", "", "__new_function(")]
+    // Row20InvokeOneWithLambda
+    [InlineData(
+        "thread_block g = default; CudaCalls.invoke_one(g, () => Set(a));",
+        "[CudaDevice(Name = \"Set\")] public static void Set(int* p) { p[0] = 1; }",
+        "",
+        "cooperative_groups::invoke_one(g, [&]() {")]
+    // Row21SharedBarrierUsesBlockScope
+    [InlineData(
+        "ref CudaBarrier b = ref CudaCalls.shared<CudaBarrier>(\"bar\"); _ = CudaCalls.barrier_native_handle(ref b);",
+        "",
+        "",
+        "__shared__ cuda::barrier<cuda::thread_scope_block> bar;",
+        "#include <cuda/barrier>")]
+    // Row22PipelineConsumerWaitPriorTemplateArg
+    [InlineData(
+        "CudaPipeline p = default; CudaCalls.pipeline_consumer_wait_prior(ref p, 2);",
+        "",
+        "",
+        "cuda::pipeline_consumer_wait_prior<2>(p)")]
+    // Row23PipelineCommitIncludesPipelineHeader
+    [InlineData("CudaCalls.__pipeline_commit();", "", "", "__pipeline_commit()", "#include <cuda_pipeline.h>")]
+    // Row24MBarrierInitIncludesAwbarrierHeader
+    [InlineData(
+        "__mbarrier_t b = default; CudaCalls.__mbarrier_init(ref b, 8);",
+        "",
+        "",
+        "__mbarrier_init(",
+        "#include <cuda_awbarrier_primitives.h>")]
+    // Row26BarrierNativeHandleWithoutAddressOf
+    [InlineData(
+        "CudaBarrier bar = default; _ = CudaCalls.barrier_native_handle(ref bar);",
+        "",
+        "",
+        "cuda::device::barrier_native_handle(bar)")]
+    // Row27MBarrierArriveKeepsAddressOf
+    [InlineData(
+        "__mbarrier_t b = default; _ = CudaCalls.__mbarrier_arrive(ref b);",
+        "",
+        "",
+        "&(b)",
+        "__mbarrier_arrive(((__mbarrier_t*)(csharp2cuda_temp_")]
+    // Row28ComplexCuCmulfIncludesCuComplexHeader
+    [InlineData("z[0] = CudaCalls.cuCmulf(z[1], z[2]);", "", ", float2* z", "cuCmulf(", "#include <cuComplex.h>")]
+    public void Translates(string body, string extraMembers, string extraParams, params string[] expected) =>
+        AssertContains(Translated(Transpile(body, extraMembers, extraParams)), expected);
+
+    [Theory]
+    // Row7NonConstantTemplateArgumentRefused
+    [InlineData("CudaCalls.wgmma(a[0], 8);", "", "", "CS2CUDA072")]
+    // Row13UnnamedFunctionsMethodRefused
+    [InlineData("a[0] = CudaCalls.unnamed(a[1]);", "", "", "CS2CUDA026")]
+    // Row14InvalidCudaNameRefused
+    [InlineData("CudaCalls.pragmaX();", "", "", "CS2CUDA026")]
+    // UnnamedFunctionsPropertyGetterRefused
+    [InlineData("a[0] = CudaCalls.unnamedProp;", "", "", "CS2CUDA026")]
+    public void Refuses(string body, string extraMembers, string extraParams, string id) =>
+        AssertRefused(Transpile(body, extraMembers, extraParams), id);
 
     [Fact]
     public void Row2MaxOmitsMentionedTypeArg()
     {
-        var result = Transpile("a[0] = CudaCalls.max(a[1], a[2]);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("max(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("max<int>(", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row3QualifiedCooperativeGroupsCall()
-    {
-        var result = Transpile("a[0] = CudaCalls.this_grid();");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cooperative_groups::this_grid()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cooperative_groups.h>", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row4QualifiedCooperativeGroupsLocalType()
-    {
-        var result = Transpile("thread_block g = default; g.sync();");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cooperative_groups::thread_block ", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cooperative_groups.h>", result.Source, StringComparison.Ordinal);
+        var cuda = Translated(Transpile("a[0] = CudaCalls.max(a[1], a[2]);"));
+        Assert.Contains("max(", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("max<int>(", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row5InstanceMethodEmittedWithDot()
     {
-        var result = Transpile("thread_block g = default; g.sync();");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains(".sync()", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("sync(g)", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row6TemplateArgumentAttributeInAngles()
-    {
-        var result = Transpile("CudaCalls.wgmma(64, 8);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__wgmma.mma_async<64, 8>()", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row7NonConstantTemplateArgumentRefused()
-    {
-        var result = Transpile("CudaCalls.wgmma(a[0], 8);");
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA072");
-    }
-
-    [Fact]
-    public void Row8Fp8PointerParameterIncludesFp8Header()
-    {
-        var result = Transpile("a[0] = 1;", extraParams: ", Fp8E4M3* p");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_fp8.h>", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row9Float128CallIncludesCrtHeader()
-    {
-        var result = Transpile("p[0] = CudaCalls.sinq(p[1]);", extraParams: ", Float128* p");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <crt/device_fp128_functions.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("sinq(", result.Source, StringComparison.Ordinal);
+        var cuda = Translated(Transpile("thread_block g = default; g.sync();"));
+        Assert.Contains(".sync()", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("sync(g)", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row10Float128CopyOnlyOmitsCrtHeader()
     {
-        var result = Transpile("p[0] = p[1];", extraParams: ", Float128* p");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.DoesNotContain("#include <crt/device_fp128_functions.h>", result.Source, StringComparison.Ordinal);
+        var cuda = Translated(Transpile("p[0] = p[1];", extraParams: ", Float128* p"));
+        Assert.DoesNotContain("#include <crt/device_fp128_functions.h>", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row11HeaderOrderFp16ThenBarrierThenFp8()
     {
-        var result = Transpile(
+        var cuda = Translated(Transpile(
             "HalfStub h = CudaCalls.__hadd(hp[0], hp[0]); hp[1] = h; ref CudaBarrier b = ref CudaCalls.shared<CudaBarrier>(\"bar\"); _ = CudaCalls.barrier_native_handle(ref b);",
-            extraParams: ", HalfStub* hp, Fp8E4M3* fp");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        var fp16 = result.Source.IndexOf("#include <cuda_fp16.h>", StringComparison.Ordinal);
-        var barrier = result.Source.IndexOf("#include <cuda/barrier>", StringComparison.Ordinal);
-        var fp8 = result.Source.IndexOf("#include <cuda_fp8.h>", StringComparison.Ordinal);
-        Assert.True(fp16 >= 0 && barrier > fp16 && fp8 > barrier, result.Source);
-    }
-
-    [Fact]
-    public void Row12UnknownPlainNameEmittedVerbatim()
-    {
-        var result = Transpile("a[0] = CudaCalls.newer(a[1]);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__new_function(", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row13UnnamedFunctionsMethodRefused()
-    {
-        var result = Transpile("a[0] = CudaCalls.unnamed(a[1]);");
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA026");
-    }
-
-    [Fact]
-    public void Row14InvalidCudaNameRefused()
-    {
-        var result = Transpile("CudaCalls.pragmaX();");
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA026");
+            extraParams: ", HalfStub* hp, Fp8E4M3* fp"));
+        var fp16 = cuda.IndexOf("#include <cuda_fp16.h>", StringComparison.Ordinal);
+        var barrier = cuda.IndexOf("#include <cuda/barrier>", StringComparison.Ordinal);
+        var fp8 = cuda.IndexOf("#include <cuda_fp8.h>", StringComparison.Ordinal);
+        Assert.True(fp16 >= 0 && barrier > fp16 && fp8 > barrier, cuda);
     }
 
     [Fact]
     public void Row15FloatOnlyFileHasNoNewIncludes()
     {
-        var result = Transpile("f[0] = f[1] + 1f;");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.DoesNotContain("#include <", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("#include \"cuda_tile.h\"", result.Source, StringComparison.Ordinal);
+        var cuda = Translated(Transpile("f[0] = f[1] + 1f;"));
+        Assert.DoesNotContain("#include <", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("#include \"cuda_tile.h\"", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row16OptionalDefaultPreserves039DefaultEmission()
     {
         // Preserves published 0.3.9 behavior tested by CudaFunctionsTests.OptionalParametersEmitDefaultValues.
-        var result = Transpile("a[0] = CudaCalls.f(a[1]);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
-        Assert.Contains("f(((int)(", result.Source, StringComparison.Ordinal);
+        var cuda = Translated(Transpile("a[0] = CudaCalls.f(a[1]);"));
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
+        Assert.Contains("f(((int)(", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row17CallerLineNumberParameterOmitted()
     {
-        var result = Transpile("CudaCalls.assert(a[0] > 0);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.DoesNotContain("csharp2cuda_invalid", result.Source, StringComparison.Ordinal);
-        var start = result.Source.IndexOf("    assert(", StringComparison.Ordinal);
-        Assert.True(start >= 0, result.Source);
-        var call = result.Source[start..result.Source.IndexOf(';', start)];
+        var cuda = Translated(Transpile("CudaCalls.assert(a[0] > 0);"));
+        Assert.DoesNotContain("csharp2cuda_invalid", cuda, StringComparison.Ordinal);
+        var start = cuda.IndexOf("    assert(", StringComparison.Ordinal);
+        Assert.True(start >= 0, cuda);
+        var call = cuda[start..cuda.IndexOf(';', start)];
         Assert.DoesNotContain(",", call, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row18ReduceWithGenericPlusStruct()
     {
-        var result = Transpile("thread_block g = default; a[0] = CudaCalls.reduce(g, a[1], new plus<int>());");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cooperative_groups::reduce(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("cooperative_groups::plus<int>()", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("reduce<", result.Source, StringComparison.Ordinal);
+        var cuda = Translated(Transpile("thread_block g = default; a[0] = CudaCalls.reduce(g, a[1], new plus<int>());"));
+        AssertContains(cuda, "cooperative_groups::reduce(", "cooperative_groups::plus<int>()");
+        Assert.DoesNotContain("reduce<", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row19ReduceWithDeviceMethodGroup()
     {
-        var result = Transpile(
+        var cuda = Translated(Transpile(
             "thread_block g = default; a[0] = CudaCalls.reduce(g, a[1], Add);",
-            "[CudaDevice(Name = \"Add\")] public static int Add(int x, int y) => x + y;");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains(", Add)", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("Add()", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row20InvokeOneWithLambda()
-    {
-        var result = Transpile(
-            "thread_block g = default; CudaCalls.invoke_one(g, () => Set(a));",
-            "[CudaDevice(Name = \"Set\")] public static void Set(int* p) { p[0] = 1; }");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cooperative_groups::invoke_one(g, [&]() {", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row21SharedBarrierUsesBlockScope()
-    {
-        var result = Transpile("ref CudaBarrier b = ref CudaCalls.shared<CudaBarrier>(\"bar\"); _ = CudaCalls.barrier_native_handle(ref b);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__shared__ cuda::barrier<cuda::thread_scope_block> bar;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda/barrier>", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row22PipelineConsumerWaitPriorTemplateArg()
-    {
-        var result = Transpile("CudaPipeline p = default; CudaCalls.pipeline_consumer_wait_prior(ref p, 2);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cuda::pipeline_consumer_wait_prior<2>(p)", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row23PipelineCommitIncludesPipelineHeader()
-    {
-        var result = Transpile("CudaCalls.__pipeline_commit();");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__pipeline_commit()", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_pipeline.h>", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row24MBarrierInitIncludesAwbarrierHeader()
-    {
-        var result = Transpile("__mbarrier_t b = default; CudaCalls.__mbarrier_init(ref b, 8);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("__mbarrier_init(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_awbarrier_primitives.h>", result.Source, StringComparison.Ordinal);
+            "[CudaDevice(Name = \"Add\")] public static int Add(int x, int y) => x + y;"));
+        Assert.Contains(", Add)", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("Add()", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Row25PipelinePassedWithoutAddressOf()
     {
-        var result = Transpile("CudaPipeline p = default; CudaCalls.pipeline_consumer_wait_prior(ref p, 2); CudaCalls.memcpy_async(a, a, 4, ref p);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cuda::pipeline_consumer_wait_prior<2>(p)", result.Source, StringComparison.Ordinal);
-        Assert.Contains(", p)", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("&(p)", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row26BarrierNativeHandleWithoutAddressOf()
-    {
-        var result = Transpile("CudaBarrier bar = default; _ = CudaCalls.barrier_native_handle(ref bar);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cuda::device::barrier_native_handle(bar)", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row27MBarrierArriveKeepsAddressOf()
-    {
-        var result = Transpile("__mbarrier_t b = default; _ = CudaCalls.__mbarrier_arrive(ref b);");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("&(b)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__mbarrier_arrive(((__mbarrier_t*)(csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void Row28ComplexCuCmulfIncludesCuComplexHeader()
-    {
-        var result = Transpile("z[0] = CudaCalls.cuCmulf(z[1], z[2]);", extraParams: ", float2* z");
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("cuCmulf(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuComplex.h>", result.Source, StringComparison.Ordinal);
+        var cuda = Translated(Transpile("CudaPipeline p = default; CudaCalls.pipeline_consumer_wait_prior(ref p, 2); CudaCalls.memcpy_async(a, a, 4, ref p);"));
+        AssertContains(cuda, "cuda::pipeline_consumer_wait_prior<2>(p)", ", p)");
+        Assert.DoesNotContain("&(p)", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void PipelineSharedStateParenthesizedAcceptedAndNonPositiveRefused()
     {
-        var accepted = Transpile("var st = (new CudaPipelineSharedState(2)); _ = st;");
-        Assert.True(accepted.Succeeded, string.Join(Environment.NewLine, accepted.Diagnostics));
-        Assert.Contains("cuda::pipeline_shared_state<cuda::thread_scope_block, 2>", accepted.Source, StringComparison.Ordinal);
+        var accepted = Translated(Transpile("var st = (new CudaPipelineSharedState(2)); _ = st;"));
+        Assert.Contains("cuda::pipeline_shared_state<cuda::thread_scope_block, 2>", accepted, StringComparison.Ordinal);
 
         var refused = Transpile("var st = new CudaPipelineSharedState(0); _ = st;");
-        CudaTestCompiler.AssertRefused(refused, "CS2CUDA072");
-    }
-
-    [Fact]
-    public void UnnamedFunctionsPropertyGetterRefused()
-    {
-        var result = Transpile("a[0] = CudaCalls.unnamedProp;");
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA026");
+        AssertRefused(refused, "CS2CUDA072");
     }
 }

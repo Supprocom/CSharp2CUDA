@@ -1,6 +1,6 @@
-using System.Text;
 using Supprocom.CSharp2CUDA.Semantics;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -259,24 +259,28 @@ public sealed class CudaFloatFtzTests
     [InlineData("CudaFloatFtz.__fmaf_rz(a[i], b[i], c[i])", "csharp2cuda_ftz_fmaf_rz", "fma.rz.ftz.f32")]
     [InlineData("CudaFloatFtz.__fmaf_ru(a[i], b[i], c[i])", "csharp2cuda_ftz_fmaf_ru", "fma.rp.ftz.f32")]
     [InlineData("CudaFloatFtz.__fmaf_rd(a[i], b[i], c[i])", "csharp2cuda_ftz_fmaf_rd", "fma.rm.ftz.f32")]
-    public void RoundingIntrinsicsEmitExactFtzPtxAndGuard(
+    [InlineData("CudaFloatFtz.fabsf(a[i])", "csharp2cuda_ftz_fabsf", "abs.ftz.f32")]
+    [InlineData("CudaFloatFtz.fmaf(a[i], b[i], c[i])", "csharp2cuda_ftz_fmaf_rn", "fma.rn.ftz.f32")]
+    [InlineData("CudaFloatFtz.fmaxf(a[i], b[i])", "csharp2cuda_ftz_fmaxf", "max.ftz.f32")]
+    [InlineData("CudaFloatFtz.max(a[i], b[i])", "csharp2cuda_ftz_fmaxf", "max.ftz.f32")]
+    [InlineData("CudaFloatFtz.fminf(a[i], b[i])", "csharp2cuda_ftz_fminf", "min.ftz.f32")]
+    [InlineData("CudaFloatFtz.min(a[i], b[i])", "csharp2cuda_ftz_fminf", "min.ftz.f32")]
+    [InlineData("CudaFloatFtz.sqrtf(a[i])", "csharp2cuda_ftz_fsqrt_rn", "sqrt.rn.ftz.f32")]
+    [InlineData("CudaFloatFtz.ceilf(a[i])", "csharp2cuda_ftz_ceilf", "cvt.rpi.ftz.f32.f32")]
+    [InlineData("CudaFloatFtz.floorf(a[i])", "csharp2cuda_ftz_floorf", "cvt.rmi.ftz.f32.f32")]
+    [InlineData("CudaFloatFtz.__saturatef(a[i])", "csharp2cuda_ftz_saturatef", "cvt.ftz.sat.f32.f32")]
+    [InlineData("CudaFloatFtz.fdividef(a[i], b[i])", "csharp2cuda_ftz_fdiv_rn", "div.rn.ftz.f32")]
+    public void RoundingIntrinsicsAndExactOperationsEmitExactFtzPtxAndAliases(
         string callExpression,
         string expectedHelper,
         string expectedPtx)
     {
-        ArgumentNullException.ThrowIfNull(callExpression);
-        ArgumentNullException.ThrowIfNull(expectedHelper);
-        ArgumentNullException.ThrowIfNull(expectedPtx);
-
-        var result = TranspileGlobalKernel($$"""
+        var cuda = TranslateGlobalKernel($$"""
             int i = (int)CudaCalls.threadIdx.x;
             output[i] = {{callExpression}};
             """);
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"{expectedHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(expectedPtx, result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        AssertContains(cuda, $"{expectedHelper}(", expectedPtx);
     }
 
     [Theory]
@@ -305,81 +309,38 @@ public sealed class CudaFloatFtzTests
         string expectedHelper,
         string expectedPtx)
     {
-        ArgumentNullException.ThrowIfNull(statement);
-        ArgumentNullException.ThrowIfNull(expectedHelper);
-        ArgumentNullException.ThrowIfNull(expectedPtx);
-
-        var result = TranspileGlobalKernel(
+        var cuda = TranslateGlobalKernel(
             $$"""
             int i = (int)CudaCalls.threadIdx.x;
             {{statement}}
             """,
             "float* a, double* d, int* intOut, uint* uintOut, long* longOut, ulong* ulongOut, float* floatOut");
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"{expectedHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(expectedPtx, result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
-    }
-
-    [Theory]
-    [InlineData("CudaFloatFtz.fabsf(a[i])", "csharp2cuda_ftz_fabsf", "abs.ftz.f32")]
-    [InlineData("CudaFloatFtz.fmaf(a[i], b[i], c[i])", "csharp2cuda_ftz_fmaf_rn", "fma.rn.ftz.f32")]
-    [InlineData("CudaFloatFtz.fmaxf(a[i], b[i])", "csharp2cuda_ftz_fmaxf", "max.ftz.f32")]
-    [InlineData("CudaFloatFtz.max(a[i], b[i])", "csharp2cuda_ftz_fmaxf", "max.ftz.f32")]
-    [InlineData("CudaFloatFtz.fminf(a[i], b[i])", "csharp2cuda_ftz_fminf", "min.ftz.f32")]
-    [InlineData("CudaFloatFtz.min(a[i], b[i])", "csharp2cuda_ftz_fminf", "min.ftz.f32")]
-    [InlineData("CudaFloatFtz.sqrtf(a[i])", "csharp2cuda_ftz_fsqrt_rn", "sqrt.rn.ftz.f32")]
-    [InlineData("CudaFloatFtz.ceilf(a[i])", "csharp2cuda_ftz_ceilf", "cvt.rpi.ftz.f32.f32")]
-    [InlineData("CudaFloatFtz.floorf(a[i])", "csharp2cuda_ftz_floorf", "cvt.rmi.ftz.f32.f32")]
-    [InlineData("CudaFloatFtz.__saturatef(a[i])", "csharp2cuda_ftz_saturatef", "cvt.ftz.sat.f32.f32")]
-    [InlineData("CudaFloatFtz.fdividef(a[i], b[i])", "csharp2cuda_ftz_fdiv_rn", "div.rn.ftz.f32")]
-    public void ExactOperationsEmitExpectedFtzPtxAndAliases(
-        string callExpression,
-        string expectedHelper,
-        string expectedPtx)
-    {
-        ArgumentNullException.ThrowIfNull(callExpression);
-        ArgumentNullException.ThrowIfNull(expectedHelper);
-        ArgumentNullException.ThrowIfNull(expectedPtx);
-
-        var result = TranspileGlobalKernel($$"""
-            int i = (int)CudaCalls.threadIdx.x;
-            output[i] = {{callExpression}};
-            """);
-
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"{expectedHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(expectedPtx, result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        AssertContains(cuda, $"{expectedHelper}(", expectedPtx);
     }
 
     [Fact]
     public void ReciprocalSqrtUsesWrappedIntrinsicInsteadOfPtxRsqrt()
     {
-        var result = TranspileGlobalKernel("""
+        var cuda = TranslateGlobalKernel("""
             int i = (int)CudaCalls.threadIdx.x;
             output[i] = CudaFloatFtz.__frsqrt_rn(a[i]);
             """);
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("csharp2cuda_ftz_f32(__frsqrt_rn(csharp2cuda_ftz_f32(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("rsqrt.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        Assert.Contains("csharp2cuda_ftz_f32(__frsqrt_rn(csharp2cuda_ftz_f32(", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("rsqrt.rn.ftz.f32", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void FastTanhFlushesInputOnlyWithoutFlushingOutput()
     {
-        var result = TranspileGlobalKernel("""
+        var cuda = TranslateGlobalKernel("""
             int i = (int)CudaCalls.threadIdx.x;
             output[i] = CudaFloatFtz.__tanhf(a[i]);
             """);
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("__tanhf(csharp2cuda_ftz_f32(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_ftz_f32(__tanhf(", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        Assert.Contains("__tanhf(csharp2cuda_ftz_f32(", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_ftz_f32(__tanhf(", cuda, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -387,19 +348,15 @@ public sealed class CudaFloatFtzTests
     [InlineData("ynf")]
     public void BesselOrderNLeavesIntOrderUnflushedWhileFlushingFloatArgAndReturn(string functionName)
     {
-        ArgumentNullException.ThrowIfNull(functionName);
-
-        var result = TranspileGlobalKernel(
+        var cuda = TranslateGlobalKernel(
             $$"""
             int i = (int)CudaCalls.threadIdx.x;
             output[i] = CudaFloatFtz.{{functionName}}(n, a[i]);
             """,
             "int n, float* a, float* output");
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"csharp2cuda_ftz_f32({functionName}(((int)(n)), csharp2cuda_ftz_f32(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain($"{functionName}(csharp2cuda_ftz_f32(", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        Assert.Contains($"csharp2cuda_ftz_f32({functionName}(((int)(n)), csharp2cuda_ftz_f32(", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain($"{functionName}(csharp2cuda_ftz_f32(", cuda, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -411,10 +368,7 @@ public sealed class CudaFloatFtzTests
         string cudaName,
         string expectedHelper)
     {
-        ArgumentNullException.ThrowIfNull(cudaName);
-        ArgumentNullException.ThrowIfNull(expectedHelper);
-
-        var result = TranspileGlobalKernel($$"""
+        var cuda = TranslateGlobalKernel($$"""
             int i = (int)CudaCalls.threadIdx.x;
             float sinVal;
             float cosVal;
@@ -422,14 +376,13 @@ public sealed class CudaFloatFtzTests
             output[i] = sinVal + cosVal;
             """);
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"void {expectedHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains($"{expectedHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains($"{cudaName}(csharp2cuda_ftz_f32(x), &s, &c);", result.Source, StringComparison.Ordinal);
-        Assert.Contains("&(sinVal)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("&(cosVal)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((float*)(", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        AssertContains(cuda,
+            $"void {expectedHelper}(",
+            $"{expectedHelper}(",
+            $"{cudaName}(csharp2cuda_ftz_f32(x), &s, &c);",
+            "&(sinVal)",
+            "&(cosVal)",
+            "((float*)(");
     }
 
     [Theory]
@@ -451,24 +404,15 @@ public sealed class CudaFloatFtzTests
         string expectedScalarHelper,
         string expectedScalarPtx)
     {
-        ArgumentNullException.ThrowIfNull(callExpression);
-        ArgumentNullException.ThrowIfNull(expectedVectorHelper);
-        ArgumentNullException.ThrowIfNull(expectedScalarHelper);
-        ArgumentNullException.ThrowIfNull(expectedScalarPtx);
-
-        var result = TranspileGlobalKernel(
+        var cuda = TranslateGlobalKernel(
             $$"""
             int i = (int)CudaCalls.threadIdx.x;
             output[i] = {{callExpression}};
             """,
             "float2* a, float2* b, float2* c, float2* output");
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"{expectedVectorHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains($"{expectedScalarHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(expectedScalarPtx, result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain(".f32x2", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        AssertContains(cuda, $"{expectedVectorHelper}(", $"{expectedScalarHelper}(", expectedScalarPtx);
+        Assert.DoesNotContain(".f32x2", cuda, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -485,27 +429,20 @@ public sealed class CudaFloatFtzTests
         string expectedHelper,
         string expectedToken)
     {
-        ArgumentNullException.ThrowIfNull(statement);
-        ArgumentNullException.ThrowIfNull(expectedHelper);
-        ArgumentNullException.ThrowIfNull(expectedToken);
-
-        var result = TranspileGlobalKernel(
+        var cuda = TranslateGlobalKernel(
             $$"""
             int i = (int)CudaCalls.threadIdx.x;
             {{statement}}
             """,
             "float2* a, float2* b, float2* c, double2* d, float2* float2Out, double2* double2Out, float* floatOut");
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"{expectedHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(expectedToken, result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        AssertContains(cuda, $"{expectedHelper}(", expectedToken);
     }
 
     [Fact]
     public void ComplexDivisionIncludesCuComplexHeaderBeforeHelperAndMulFmaEmitStepByStepFtzHelpers()
     {
-        var result = TranspileGlobalKernel(
+        var cuda = TranslateGlobalKernel(
             """
             int i = (int)CudaCalls.threadIdx.x;
             float2 m = CudaFloatFtz.cuCmulf(a[i], b[i]);
@@ -514,20 +451,19 @@ public sealed class CudaFloatFtzTests
             """,
             "float2* a, float2* b, float2* c, float2* output");
 
-        Assert.True(result.Succeeded, Format(result));
-        var includeIndex = result.Source.IndexOf("#include <cuComplex.h>", StringComparison.Ordinal);
-        var divHelperIndex = result.Source.IndexOf("csharp2cuda_ftz_cuCdivf", StringComparison.Ordinal);
-        Assert.True(includeIndex >= 0, result.Source);
-        Assert.True(divHelperIndex > includeIndex, result.Source);
-        Assert.Contains("csharp2cuda_ftz_cuCmulf(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_cuCfmaf(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fmul_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fadd_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fsub_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("mul.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.Contains("add.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.Contains("sub.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        var includeIndex = cuda.IndexOf("#include <cuComplex.h>", StringComparison.Ordinal);
+        var divHelperIndex = cuda.IndexOf("csharp2cuda_ftz_cuCdivf", StringComparison.Ordinal);
+        Assert.True(includeIndex >= 0, cuda);
+        Assert.True(divHelperIndex > includeIndex, cuda);
+        AssertContains(cuda,
+            "csharp2cuda_ftz_cuCmulf(",
+            "csharp2cuda_ftz_cuCfmaf(",
+            "csharp2cuda_ftz_fmul_rn(",
+            "csharp2cuda_ftz_fadd_rn(",
+            "csharp2cuda_ftz_fsub_rn(",
+            "mul.rn.ftz.f32",
+            "add.rn.ftz.f32",
+            "sub.rn.ftz.f32");
     }
 
     [Theory]
@@ -537,10 +473,7 @@ public sealed class CudaFloatFtzTests
         string methodName,
         string expectedHelper)
     {
-        ArgumentNullException.ThrowIfNull(methodName);
-        ArgumentNullException.ThrowIfNull(expectedHelper);
-
-        var result = TranspileGlobalKernel(
+        var cuda = TranslateGlobalKernel(
             $$"""
             int i = (int)CudaCalls.threadIdx.x;
             var values = new ReadOnlySpan<float>(input, dim);
@@ -548,12 +481,11 @@ public sealed class CudaFloatFtzTests
             """,
             "int dim, float* input, float* output");
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains($"{expectedHelper}(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_f32(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_double2float_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("for (", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        AssertContains(cuda,
+            $"{expectedHelper}(",
+            "csharp2cuda_ftz_f32(",
+            "csharp2cuda_ftz_double2float_rn(",
+            "for (");
     }
 
     [Theory]
@@ -570,23 +502,18 @@ public sealed class CudaFloatFtzTests
         string callExpression,
         string expectedCallPrefix)
     {
-        ArgumentNullException.ThrowIfNull(callExpression);
-        ArgumentNullException.ThrowIfNull(expectedCallPrefix);
-
-        var result = TranspileGlobalKernel($$"""
+        var cuda = TranslateGlobalKernel($$"""
             int i = (int)CudaCalls.threadIdx.x;
             output[i] = {{callExpression}};
             """);
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains(expectedCallPrefix, result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        Assert.Contains(expectedCallPrefix, cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void MarkedMethodEmitsIdenticalFtzHelpersAndExactMathGuard()
     {
-        var result = TranspileMarkedMethods("""
+        var cuda = TranslateMarkedMethods("""
             [TranspileToCUDA]
             public static float ComputeFtz(float x, float y)
             {
@@ -600,34 +527,30 @@ public sealed class CudaFloatFtzTests
             }
             """);
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("csharp2cuda_ftz_fadd_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("add.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_fsqrt_rn(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("sqrt.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__tanhf(csharp2cuda_ftz_f32(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_ftz_f32(__tanhf(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_ftz_cuCmulf(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("mul.rn.ftz.f32", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        AssertContains(cuda,
+            "csharp2cuda_ftz_fadd_rn(",
+            "add.rn.ftz.f32",
+            "csharp2cuda_ftz_fsqrt_rn(",
+            "sqrt.rn.ftz.f32",
+            "__tanhf(csharp2cuda_ftz_f32(");
+        Assert.DoesNotContain("csharp2cuda_ftz_f32(__tanhf(", cuda, StringComparison.Ordinal);
+        AssertContains(cuda, "csharp2cuda_ftz_cuCmulf(", "mul.rn.ftz.f32");
     }
 
     [Fact]
     public void MinimalHelperEmissionIncludesOnlyUsedFtzHelper()
     {
-        var result = TranspileGlobalKernel("""
+        var cuda = TranslateGlobalKernel("""
             int i = (int)CudaCalls.threadIdx.x;
             output[i] = CudaFloatFtz.__fadd_rn(a[i], b[i]);
             """);
 
-        Assert.True(result.Succeeded, Format(result));
-        Assert.Contains("csharp2cuda_ftz_fadd_rn", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_ftz_normf", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_ftz_cuCdivf", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_ftz_sincosf", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_ftz_cuCmulf", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("#include <cuComplex.h>", result.Source, StringComparison.Ordinal);
-        AssertExactMathGuardAndNoVolatileAsm(result.Source);
+        Assert.Contains("csharp2cuda_ftz_fadd_rn", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_ftz_normf", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_ftz_cuCdivf", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_ftz_sincosf", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_ftz_cuCmulf", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("#include <cuComplex.h>", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -638,7 +561,7 @@ public sealed class CudaFloatFtzTests
             output[i] = CudaFloatFtz.unknown_ftz_op(a[i]);
             """);
 
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        AssertRefused(result, "CS2CUDA005");
         Assert.DoesNotContain("unknown_ftz_op", result.Source, StringComparison.Ordinal);
     }
 
@@ -650,7 +573,7 @@ public sealed class CudaFloatFtzTests
             public static float UnknownFtz(float x) => CudaFloatFtz.unknown_ftz_op(x);
             """);
 
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
+        AssertRefused(result, "CS2CUDA061");
         Assert.DoesNotContain("unknown_ftz_op", result.Source, StringComparison.Ordinal);
     }
 
@@ -689,6 +612,14 @@ public sealed class CudaFloatFtzTests
             """,
             new CudaTranspilationOptions { EmitLineDirectives = false });
 
+    private static string TranslateGlobalKernel(
+        string body,
+        string parameters = "float* a, float* b, float* c, float* output") =>
+        WithGuard(Translated(TranspileGlobalKernel(body, parameters)));
+
+    private static string TranslateMarkedMethods(string methods) =>
+        WithGuard(Translated(TranspileMarkedMethods(methods)));
+
     private static CudaTranspilationResult TranspileMarkedMethods(string methods) =>
         CudaTestCompiler.Transpile(
             FunctionsStubs + $$"""
@@ -700,7 +631,7 @@ public sealed class CudaFloatFtzTests
             """,
             new CudaTranspilationOptions { EmitLineDirectives = false });
 
-    private static void AssertExactMathGuardAndNoVolatileAsm(string source)
+    private static string WithGuard(string source)
     {
         Assert.Contains(ExpectedExactMathGuard, source, StringComparison.Ordinal);
         const string helperStartMarker = "#ifndef CSHARP2CUDA_FLOAT_FTZ_HELPERS";
@@ -711,23 +642,7 @@ public sealed class CudaFloatFtzTests
         Assert.True(endIndex > startIndex, source);
         var helperBlock = source[startIndex..(endIndex + helperEndMarker.Length)];
         Assert.DoesNotContain("asm volatile", helperBlock, StringComparison.Ordinal);
+        return source;
     }
 
-    private static string Format(CudaTranspilationResult result)
-    {
-        var builder = new StringBuilder();
-        var first = true;
-        foreach (var diagnostic in result.Diagnostics)
-        {
-            if (!first)
-            {
-                builder.AppendLine();
-            }
-
-            first = false;
-            builder.Append(diagnostic.ToString());
-        }
-
-        return builder.ToString();
-    }
 }
