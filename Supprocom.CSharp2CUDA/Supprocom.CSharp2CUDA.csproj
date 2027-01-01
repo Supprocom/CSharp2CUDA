@@ -45,7 +45,7 @@ Security support until December 2031</PackageReleaseNotes>
     <_Crossgen2PackageVersion>10.0.14</_Crossgen2PackageVersion>
     <_EnableCrossgen2R2R>false</_EnableCrossgen2R2R>
     <_EnableCrossgen2R2R Condition="'$(Configuration)' == 'Release' and '$(NETCoreSdkPortableRuntimeIdentifier)' == 'linux-x64' and '$(EnableReadyToRunPackage)' != 'false' and '$(DesignTimeBuild)' != 'true'">true</_EnableCrossgen2R2R>
-    <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);UseReadyToRunAssemblyForPackage</TargetsForTfmSpecificBuildOutput>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);AddReadyToRunAssemblyToPackage</TargetsForTfmSpecificContentInPackage>
   </PropertyGroup>
 
   <ItemGroup>
@@ -138,47 +138,18 @@ Security support until December 2031</PackageReleaseNotes>
     </ItemGroup>
   </Target>
 
-  <Target Name="CopyReadyToRunAssembly"
-          AfterTargets="CopyFilesToOutputDirectory"
+  <!-- The image compiled ahead of time runs on linux-x64 only, so it lies where only that platform takes it. The
+       build output and lib/ stay the assembly that every platform loads. -->
+  <Target Name="AddReadyToRunAssemblyToPackage"
           DependsOnTargets="CompileReadyToRunAssembly"
-          Condition="'$(_EnableCrossgen2R2R)' == 'true' and '$(CopyBuildOutputToOutputDirectory)' != 'false' and '$(SkipCopyBuildProduct)' != 'true'">
-    <PropertyGroup>
-      <_Crossgen2OutputPath>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'r2r', '$(TargetFileName)'))</_Crossgen2OutputPath>
-      <_Crossgen2RspPath>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'r2r', 'crossgen2.rsp'))</_Crossgen2RspPath>
-    </PropertyGroup>
-
-    <Copy SourceFiles="$(_Crossgen2OutputPath)"
-          DestinationFiles="$(TargetPath)"
-          SkipUnchangedFiles="true"
-          OverwriteReadOnlyFiles="$(OverwriteReadOnlyFiles)"
-          Retries="$(CopyRetryCount)"
-          RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)" />
-
+          Condition="'$(_EnableCrossgen2R2R)' == 'true'">
     <ItemGroup>
-      <FileWrites Include="$(_Crossgen2OutputPath);$(_Crossgen2RspPath)" />
-    </ItemGroup>
-  </Target>
-
-  <Target Name="UseReadyToRunAssemblyForPackage"
-          DependsOnTargets="BuiltProjectOutputGroup;CopyReadyToRunAssembly"
-          Condition="'$(_EnableCrossgen2R2R)' == 'true' and Exists('$(TargetPath)')">
-    <ItemGroup>
-      <BuiltProjectOutputGroupOutput Remove="@(BuiltProjectOutputGroupOutput)"
-                                     Condition="'%(BuiltProjectOutputGroupOutput.IsKeyOutput)' == 'true'" />
-      <BuiltProjectOutputGroupOutput Include="$(TargetPath)">
-        <IsKeyOutput>true</IsKeyOutput>
-        <FinalOutputPath>$(TargetPath)</FinalOutputPath>
-        <TargetPath>$(TargetFileName)</TargetPath>
-        <OriginalItemSpec>$(TargetPath)</OriginalItemSpec>
-      </BuiltProjectOutputGroupOutput>
+      <TfmSpecificPackageFile Include="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'r2r', '$(TargetFileName)'))"
+                              PackagePath="runtimes/linux-x64/lib/$(TargetFramework)" />
     </ItemGroup>
   </Target>
 
   <Target Name="BuildPackageTools" BeforeTargets="_GetPackageFiles">
-    <PropertyGroup>
-      <_CudaPackageToolsCoreAssembly Condition="'$(_EnableCrossgen2R2R)' == 'true' and Exists('$(IntermediateOutputPath)$(TargetFileName)')">$(IntermediateOutputPath)$(TargetFileName)</_CudaPackageToolsCoreAssembly>
-      <_CudaPackageToolsCoreAssembly Condition="'$(_CudaPackageToolsCoreAssembly)' == ''">$(TargetPath)</_CudaPackageToolsCoreAssembly>
-    </PropertyGroup>
     <MSBuild Projects="..\Supprocom.CSharp2CUDA.Build\Supprocom.CSharp2CUDA.Build.csproj"
              Targets="Build"
              BuildInParallel="false"
@@ -204,7 +175,7 @@ Security support until December 2031</PackageReleaseNotes>
       <None Include="@(_CudaBuildPdb)"
             Pack="true"
             PackagePath="build\task\Supprocom.CSharp2CUDA.Build.pdb" />
-      <None Include="$(_CudaPackageToolsCoreAssembly)"
+      <None Include="$(TargetPath)"
             Pack="true"
             PackagePath="build\task\Supprocom.CSharp2CUDA.dll" />
       <None Include="@(_CudaBuildCodeAnalysis)"
@@ -213,7 +184,7 @@ Security support until December 2031</PackageReleaseNotes>
       <None Include="@(_CudaBuildCodeAnalysisCSharp)"
             Pack="true"
             PackagePath="build\task\Microsoft.CodeAnalysis.CSharp.dll" />
-      <None Include="$(_CudaPackageToolsCoreAssembly)"
+      <None Include="$(TargetPath)"
             Pack="true"
             PackagePath="build\compiler\Supprocom.CSharp2CUDA.dll" />
       <None Include="@(_CudaCompilerAssembly)"
