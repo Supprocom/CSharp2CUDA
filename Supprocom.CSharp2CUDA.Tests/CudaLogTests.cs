@@ -1,5 +1,5 @@
-using Microsoft.CodeAnalysis;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -7,24 +7,21 @@ namespace Supprocom.CSharp2CUDA.Tests;
 public sealed class CudaLogTests
 {
     private const string Pairs = nameof(CudaLogTests);
-    private const string PairName = "log_and_weekly_formula";
+
+    public static TheoryData<string> Cases() => CudaTranslationPairs.Cases(Pairs);
 
     [Fact]
     public void TranspileEmitsDirectLogForExactCudaSymbol()
     {
-        var result = CudaTestCompiler.Transpile(GeneratedProbeSource);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("log(((double)(value)))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("log(((double)(1.01)))", result.Source, StringComparison.Ordinal);
-        Assert.Contains("log(((double)(0.99)))", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("CudaCalls", result.Source, StringComparison.Ordinal);
+        var cuda = Translate(CudaTranslationPairs.Source(Pairs, "log_and_weekly_formula"));
+        AssertContains(cuda, "log(((double)(value)))", "log(((double)(1.01)))", "log(((double)(0.99)))");
+        Assert.DoesNotContain("CudaCalls", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileInfersSourceLookalikeWithoutMappingItToCudaLog()
     {
-        const string source = """
+        var cuda = Translate("""
             using Supprocom.CSharp2CUDA;
 
             internal static class CudaLookalike
@@ -44,65 +41,41 @@ public sealed class CudaLogTests
                     return CudaLookalike.Log(value);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("__device__ double cs2cuda_", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("return log(value);", result.Source, StringComparison.Ordinal);
+            """);
+        AssertContains(cuda, "__device__ double cs2cuda_");
+        Assert.DoesNotContain("return log(value);", cuda, StringComparison.Ordinal);
     }
 
     [Theory]
     [MemberData(nameof(InvalidLogSources))]
     public void TranspileRejectsInvalidLogUse(string source, string diagnosticId)
     {
-        var result = CudaTestCompiler.Transpile(source);
+        var result = Transpile(source);
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.Source);
         Assert.Contains(result.Diagnostics, diagnostic => string.Equals(diagnostic.Id, diagnosticId, StringComparison.Ordinal));
     }
 
-    [Fact]
-    public void TranslatesLogAndTheWeeklyFormulaToTheExpectedCuda() =>
-        CudaTranslationPairs.AssertPair(
-            Pairs,
-            PairName,
-            GeneratedProbeSource,
-            CudaTestCompiler.Transpile(GeneratedProbeSource));
-
-    [Fact]
-    public void EveryTranslationPairIsUsed() =>
-        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, [PairName]);
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void TranslatesLogAndTheWeeklyFormulaToTheExpectedCuda(string name) =>
+        CudaTranslationPairs.AssertPair(Pairs, name);
 
     public static TheoryData<string, string> InvalidLogSources => new()
     {
         {
-            """
-            using Supprocom.CSharp2CUDA;
-            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
-            {
+            InvalidModule("""
                 [CudaDevice]
                 private static double Run()
                 {
                     return log("1.01");
                 }
-            }
-            """,
+            """),
             "CS1503"
         },
         {
-            """
-            using Supprocom.CSharp2CUDA;
-            using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
-
-            [TranspileToCUDA]
-            internal static class InvalidModule
-            {
+            InvalidModule("""
                 [CudaConstant]
                 private static readonly int[] Values = [(int)log(1.01)];
 
@@ -111,36 +84,19 @@ public sealed class CudaLogTests
                 {
                     return Values[0];
                 }
-            }
-            """,
+            """),
             "CS2CUDA016"
         },
     };
 
-    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
-        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
-            diagnostic.ToString()));
-
-    private const string GeneratedProbeSource = """
+    private static string InvalidModule(string members) => $$"""
         using Supprocom.CSharp2CUDA;
         using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
         [TranspileToCUDA]
-        internal static unsafe class LogModule
+        internal static class InvalidModule
         {
-            [CudaGlobal(Name = "transpiled_log")]
-            private static void LogValue(double value, double* output)
-            {
-                output[0] = log(value);
-            }
-
-            [CudaGlobal(Name = "transpiled_week_profit")]
-            private static void WeekProfit(int wins, int losses, double* output)
-            {
-                output[0] = exp(
-                    ((double)wins) * log(1.01) +
-                    ((double)losses) * log(0.99)) * 10000.0 - 10000.0;
-            }
+        {{members}}
         }
         """;
 }
