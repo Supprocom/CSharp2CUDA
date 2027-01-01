@@ -1,4 +1,5 @@
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -249,102 +250,92 @@ public sealed class CudaFunctionsHalfAndSmallFloatTests
         }
         """;
 
+    private static readonly CudaTranspilationOptions NoLines = new() { EmitLineDirectives = false };
+
+    private static string Kernel(string body, string parameters) => $$"""
+        using System;
+        using System.Diagnostics.CodeAnalysis;
+        using System.Runtime.InteropServices;
+        using Supprocom.CSharp2CUDA;
+        using Supprocom.CSharp2CUDA.Functions;
+
+        {{Stubs}}
+
+        [TranspileToCUDA]
+        public static unsafe class Module
+        {
+            [CudaGlobal(Name = "k")]
+            public static void K({{parameters}})
+            {
+                {{body}}
+            }
+        }
+        """;
+
     [Fact]
     public void BFloat16AndHalf2OperatorsAndConversionsEmitBuiltInCpp()
     {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class Bf16Module
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(BFloat16* output, float x, __nv_bfloat16_raw raw, __half2_raw hraw)
-                {
-                    var a = (BFloat16)x;
-                    var b = new BFloat16(raw);
-                    var c = -(a + b) * (a - b) / a;
-                    c += a;
-                    c++;
-                    bool eq = a == b && a < b && (bool)c;
-                    var h2 = new Half2(hraw);
-                    h2 = h2 + h2 * h2;
-                    var bf2 = new BFloat16x2(a, b);
-                    bf2 = bf2 - bf2;
-                    output[0] = eq ? c : (BFloat16)(float)a;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_bf16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<__nv_bfloat16>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<bool>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_cast<float>(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_bfloat16(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__half2(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_bfloat162(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(") + (", result.Source, StringComparison.Ordinal);
-        Assert.Contains(") - (", result.Source, StringComparison.Ordinal);
-        Assert.Contains(") * (", result.Source, StringComparison.Ordinal);
-        Assert.Contains(") / (", result.Source, StringComparison.Ordinal);
-        Assert.Contains(")++", result.Source, StringComparison.Ordinal);
+        var cuda = Translate(Kernel(
+            """
+            var a = (BFloat16)x;
+            var b = new BFloat16(raw);
+            var c = -(a + b) * (a - b) / a;
+            c += a;
+            c++;
+            bool eq = a == b && a < b && (bool)c;
+            var h2 = new Half2(hraw);
+            h2 = h2 + h2 * h2;
+            var bf2 = new BFloat16x2(a, b);
+            bf2 = bf2 - bf2;
+            output[0] = eq ? c : (BFloat16)(float)a;
+            """,
+            "BFloat16* output, float x, __nv_bfloat16_raw raw, __half2_raw hraw"), NoLines);
+        AssertContains(cuda,
+            "#include <cuda_bf16.h>",
+            "#include <cuda_fp16.h>",
+            "static_cast<__nv_bfloat16>(",
+            "static_cast<bool>(",
+            "static_cast<float>(",
+            "__nv_bfloat16(",
+            "__half2(",
+            "__nv_bfloat162(",
+            ") + (",
+            ") - (",
+            ") * (",
+            ") / (",
+            ")++");
     }
 
     [Fact]
     public void Tf32AndSmallFloatConstructorsAndConversionsEmitStaticCast()
     {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class SmallFloatModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(float* output, float x, float2 f2, float4 f4)
-                {
-                    var t = new Tf32(x);
-                    var e = new Fp8E4M3(x);
-                    var e2 = new Fp8E4M3x2(f2);
-                    var e4 = new Fp8E4M3x4(f4);
-                    var p6 = new Fp6E2M3(x);
-                    var p4 = new Fp4E2M1(x);
-                    _ = p6;
-                    _ = p4;
-                    long ll = (long)t;
-                    ulong ull = (ulong)t;
-                    CLong cl = (CLong)t;
-                    CULong cul = (CULong)t;
-                    Half h = (Half)e;
-                    BFloat16 bf = (BFloat16)e;
-                    float2 rf2 = (float2)e2;
-                    Half2 rh2 = (Half2)e2;
-                    BFloat16x2 rbf2 = (BFloat16x2)e2;
-                    float4 rf4 = (float4)e4;
-                    output[0] = (float)t + (float)e + (float)ll + (float)ull + (float)cl.Value + (float)cul.Value + (float)bf + rf2.x + rf4.x;
-                    _ = h;
-                    _ = rh2;
-                    _ = rbf2;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        AssertContainsAll(
-            result.Source,
+        var cuda = Translate(Kernel(
+            """
+            var t = new Tf32(x);
+            var e = new Fp8E4M3(x);
+            var e2 = new Fp8E4M3x2(f2);
+            var e4 = new Fp8E4M3x4(f4);
+            var p6 = new Fp6E2M3(x);
+            var p4 = new Fp4E2M1(x);
+            _ = p6;
+            _ = p4;
+            long ll = (long)t;
+            ulong ull = (ulong)t;
+            CLong cl = (CLong)t;
+            CULong cul = (CULong)t;
+            Half h = (Half)e;
+            BFloat16 bf = (BFloat16)e;
+            float2 rf2 = (float2)e2;
+            Half2 rh2 = (Half2)e2;
+            BFloat16x2 rbf2 = (BFloat16x2)e2;
+            float4 rf4 = (float4)e4;
+            output[0] = (float)t + (float)e + (float)ll + (float)ull + (float)cl.Value + (float)cul.Value + (float)bf + rf2.x + rf4.x;
+            _ = h;
+            _ = rh2;
+            _ = rbf2;
+            """,
+            "float* output, float x, float2 f2, float4 f4"), NoLines);
+        AssertContains(cuda,
             "#include <cuda_fp8.h>", "#include <cuda_fp6.h>", "#include <cuda_fp4.h>",
             "#include <cuda_fp16.h>", "#include <cuda_bf16.h>",
             "__nv_tf32(", "__nv_fp8_e4m3(", "__nv_fp8x2_e4m3(", "__nv_fp8x4_e4m3(",
@@ -356,195 +347,70 @@ public sealed class CudaFunctionsHalfAndSmallFloatTests
             "static_cast<__nv_bfloat162>(", "static_cast<float4>(");
     }
 
-    private static void AssertContainsAll(string source, params ReadOnlySpan<string> expected)
-    {
-        foreach (ref readonly var item in expected)
-            Assert.Contains(item, source, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void StandaloneSaturationEnumIncludesCudaFp8Header()
     {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class SaturationModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* output)
-                {
-                    __nv_saturation_t s = __nv_saturation_t.__NV_SATFINITE;
-                    output[0] = (int)s;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_fp8.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__NV_SATFINITE", result.Source, StringComparison.Ordinal);
+        var cuda = Translate(Kernel(
+            """
+            __nv_saturation_t s = __nv_saturation_t.__NV_SATFINITE;
+            output[0] = (int)s;
+            """,
+            "int* output"), NoLines);
+        AssertContains(cuda, "#include <cuda_fp8.h>", "__NV_SATFINITE");
     }
 
     [Fact]
     public void SmallFloatCvtE8M0Ue5M3Fp6Fp4AndRawAndConstantsIncludeHeaders()
     {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class HeadersModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(byte* output, float x, double2 z, __half_raw a, __half_raw b, long4_16a v, BFloat16* bp)
-                {
-                    output[0] = CudaCalls.__nv_cvt_float_to_e8m0(x, __nv_saturation_t.__NV_SATFINITE, cudaRoundMode.cudaRoundPosInf);
-                    output[1] = CudaCalls.__nv_cvt_float_to_ue5m3(x, __nv_saturation_t.__NV_NOSAT, cudaRoundMode.cudaRoundNearest);
-                    output[2] = CudaCalls.__nv_cvt_float_to_fp6(x, __nv_fp6_interpretation_t.__NV_E2M3, cudaRoundMode.cudaRoundZero);
-                    output[3] = CudaCalls.__nv_cvt_float_to_fp4(x, __nv_fp4_interpretation_t.__NV_E2M1, cudaRoundMode.cudaRoundMinInf);
-                    var sum = CudaCalls.cuCadd(z, z);
-                    var h = CudaCalls.__hadd(CudaCalls.CUDART_INF_FP16, (Half)a);
-                    var h2 = CudaCalls.h2exp(CudaCalls.make_half2(h, h));
-                    var bf = CudaCalls.__ldg(in bp[0]);
-                    var bf2 = CudaCalls.make_bfloat162(bf, CudaCalls.CUDART_INF_BF16);
-                    bool same = a.x == b.x;
-                    v.x = new System.Runtime.InteropServices.CLong(5);
-                    if (same && sum.x > 0 && CudaCalls.__hgt(h2.x, CudaCalls.CUDART_INF_FP16) && bf2.x == bf && (long)v.x.Value == 5L)
-                        output[4] = 1;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_fp8.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp6.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp4.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_fp16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuda_bf16.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#include <cuComplex.h>", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_cvt_float_to_e8m0(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__nv_cvt_float_to_ue5m3(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__NV_E2M3", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__NV_E2M1", result.Source, StringComparison.Ordinal);
-        Assert.Contains("CUDART_INF_FP16", result.Source, StringComparison.Ordinal);
-        Assert.Contains("CUDART_INF_BF16", result.Source, StringComparison.Ordinal);
-        Assert.Contains("(v).x", result.Source, StringComparison.Ordinal);
+        var cuda = Translate(Kernel(
+            """
+            output[0] = CudaCalls.__nv_cvt_float_to_e8m0(x, __nv_saturation_t.__NV_SATFINITE, cudaRoundMode.cudaRoundPosInf);
+            output[1] = CudaCalls.__nv_cvt_float_to_ue5m3(x, __nv_saturation_t.__NV_NOSAT, cudaRoundMode.cudaRoundNearest);
+            output[2] = CudaCalls.__nv_cvt_float_to_fp6(x, __nv_fp6_interpretation_t.__NV_E2M3, cudaRoundMode.cudaRoundZero);
+            output[3] = CudaCalls.__nv_cvt_float_to_fp4(x, __nv_fp4_interpretation_t.__NV_E2M1, cudaRoundMode.cudaRoundMinInf);
+            var sum = CudaCalls.cuCadd(z, z);
+            var h = CudaCalls.__hadd(CudaCalls.CUDART_INF_FP16, (Half)a);
+            var h2 = CudaCalls.h2exp(CudaCalls.make_half2(h, h));
+            var bf = CudaCalls.__ldg(in bp[0]);
+            var bf2 = CudaCalls.make_bfloat162(bf, CudaCalls.CUDART_INF_BF16);
+            bool same = a.x == b.x;
+            v.x = new System.Runtime.InteropServices.CLong(5);
+            if (same && sum.x > 0 && CudaCalls.__hgt(h2.x, CudaCalls.CUDART_INF_FP16) && bf2.x == bf && (long)v.x.Value == 5L)
+                output[4] = 1;
+            """,
+            "byte* output, float x, double2 z, __half_raw a, __half_raw b, long4_16a v, BFloat16* bp"), NoLines);
+        AssertContains(cuda,
+            "#include <cuda_fp8.h>",
+            "#include <cuda_fp6.h>",
+            "#include <cuda_fp4.h>",
+            "#include <cuda_fp16.h>",
+            "#include <cuda_bf16.h>",
+            "#include <cuComplex.h>",
+            "__nv_cvt_float_to_e8m0(",
+            "__nv_cvt_float_to_ue5m3(",
+            "__NV_E2M3",
+            "__NV_E2M1",
+            "CUDART_INF_FP16",
+            "CUDART_INF_BF16",
+            "(v).x");
     }
 
-    [Fact]
-    public void RawHalfOnlyIncludesCudaFp16Header()
-    {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
+    [Theory]
+    // RawHalfOnlyIncludesCudaFp16Header
+    [InlineData("output[0] = a.x == b.x ? 1 : 0;", "int* output, __half_raw a, __half_raw b", "#include <cuda_fp16.h>")]
+    // RawBFloat16OnlyIncludesCudaBf16Header
+    [InlineData(
+        "output[0] = a.x != b.x ? 1 : 0;",
+        "int* output, __nv_bfloat16_raw a, __nv_bfloat16_raw b",
+        "#include <cuda_bf16.h>")]
+    public void RawTypesIncludeTheirHeader(string body, string parameters, string include) =>
+        Assert.Contains(include, Translate(Kernel(body, parameters), NoLines), StringComparison.Ordinal);
 
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class RawHalfModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* output, __half_raw a, __half_raw b)
-                {
-                    output[0] = a.x == b.x ? 1 : 0;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_fp16.h>", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RawBFloat16OnlyIncludesCudaBf16Header()
-    {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class RawBf16Module
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* output, __nv_bfloat16_raw a, __nv_bfloat16_raw b)
-                {
-                    output[0] = a.x != b.x ? 1 : 0;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source, new CudaTranspilationOptions { EmitLineDirectives = false });
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("#include <cuda_bf16.h>", result.Source, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void RawHalfEqualityOperatorIsRefused()
-    {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class RawHalfOpRefusedModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* output, __half_raw a, __half_raw b)
-                {
-                    output[0] = a == b ? 1 : 0;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.False(result.Succeeded);
-    }
-
-    [Fact]
-    public void RawBFloat16InequalityOperatorIsRefused()
-    {
-        var source = $$"""
-            using System;
-            using System.Diagnostics.CodeAnalysis;
-            using System.Runtime.InteropServices;
-            using Supprocom.CSharp2CUDA;
-            using Supprocom.CSharp2CUDA.Functions;
-
-            {{Stubs}}
-
-            [TranspileToCUDA]
-            public static unsafe class RawBf16OpRefusedModule
-            {
-                [CudaGlobal(Name = "k")]
-                public static void K(int* output, __nv_bfloat16_raw a, __nv_bfloat16_raw b)
-                {
-                    output[0] = a != b ? 1 : 0;
-                }
-            }
-            """;
-        var result = CudaTestCompiler.Transpile(source);
-        Assert.False(result.Succeeded);
-    }
+    [Theory]
+    // RawHalfEqualityOperatorIsRefused
+    [InlineData("output[0] = a == b ? 1 : 0;", "int* output, __half_raw a, __half_raw b")]
+    // RawBFloat16InequalityOperatorIsRefused
+    [InlineData("output[0] = a != b ? 1 : 0;", "int* output, __nv_bfloat16_raw a, __nv_bfloat16_raw b")]
+    public void RawEqualityOperatorsAreRefused(string body, string parameters) =>
+        Assert.False(CudaTestCompiler.Transpile(Kernel(body, parameters)).Succeeded);
 }
