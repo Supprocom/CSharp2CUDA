@@ -11,7 +11,7 @@ internal static unsafe class ConstantArrayModule
     [CudaConstant]
     private static readonly int[] Table = [10, 20, 30, 40];
 
-{{kernel}}
+{{C#}}
 }
 
 === case c_read
