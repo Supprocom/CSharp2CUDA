@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -34,17 +35,12 @@ public sealed class CudaLanguageFeatureCoverageTests
         return CudaTestCompiler.Transpile(compilation, new CudaTranspilationOptions { EmitLineDirectives = false });
     }
 
-    private static CudaTranspilationResult AssertSucceeded(string body)
-    {
-        var result = Transpile(body);
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        return result;
-    }
+    private static string TranslateBody(string body) => Translated(Transpile(body));
 
     [Fact]
     public void ObsoleteAndSuppressMessageAttributesAreAcceptedOnDeviceMethods()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [System.Obsolete("old")]
             [System.Diagnostics.CodeAnalysis.SuppressMessage("Style", "IDE0060")]
             [CudaDevice]
@@ -52,7 +48,7 @@ public sealed class CudaLanguageFeatureCoverageTests
             [CudaDevice]
             static long Run(int a, int b) => Helper(a);
             """);
-        Assert.Contains("__device__ int Helper(int x)", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "__device__ int Helper(int x)");
     }
 
     [Fact]
@@ -70,46 +66,43 @@ public sealed class CudaLanguageFeatureCoverageTests
     [Fact]
     public void PropertyGetterThroughGenericInterfaceConstraintEmitsPerTypeFunction()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             interface IDouble { double Val { get; } }
             struct A : IDouble { public double Val => 1.5; }
             struct B : IDouble { public double Val => 2.25; }
             [CudaDevice] static double Read<T>(T v) where T : struct, IDouble => v.Val;
             [CudaDevice] static double Run() => Read(new A()) + Read(new B());
             """);
-        Assert.Contains("1.5", result.Source, StringComparison.Ordinal);
-        Assert.Contains("2.25", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "1.5", "2.25");
     }
 
     [Fact]
     public void IsNullAndIsNotNullOnReadOnlyArrayViewDoNotCreateMutableTemp()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice] static int Run(int[]? a) => a is null ? 0 : (a is not null ? a[0] : -1);
             """);
-        Assert.Contains("(a).is_null", result.Source, StringComparison.Ordinal);
-        Assert.Contains("!((a).is_null)", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_array_view<int> csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "(a).is_null", "!((a).is_null)");
+        Assert.DoesNotContain("csharp2cuda_array_view<int> csharp2cuda_temp_", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void StaticAbstractProducesDistinctFunctionsForTwoTypeArguments()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             interface IN { static abstract int N { get; } }
             struct Four : IN { public static int N => 4; }
             struct Five : IN { public static int N => 5; }
             [CudaDevice] static int Scale<T>(int a) where T : IN => a * T.N;
             [CudaDevice] static long Run(int a, int b) => Scale<Four>(a) * 100 + Scale<Five>(a);
             """);
-        Assert.Contains("return 4;", result.Source, StringComparison.Ordinal);
-        Assert.Contains("return 5;", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "return 4;", "return 5;");
     }
 
     [Fact]
     public void AllSixBitConverterMethodsEmitExactIntrinsics()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice]
             static long Run(float f, double d, int i, uint u, long l)
             {
@@ -122,18 +115,20 @@ public sealed class CudaLanguageFeatureCoverageTests
                 return System.BitConverter.DoubleToInt64Bits(rd);
             }
             """);
-        Assert.Contains("__float_as_uint", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__uint_as_float", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__float_as_int", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__int_as_float", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__double_as_longlong", result.Source, StringComparison.Ordinal);
-        Assert.Contains("__longlong_as_double", result.Source, StringComparison.Ordinal);
+        AssertContains(
+            cuda,
+            "__float_as_uint",
+            "__uint_as_float",
+            "__float_as_int",
+            "__int_as_float",
+            "__double_as_longlong",
+            "__longlong_as_double");
     }
 
     [Fact]
     public void CompareToSupportsAllTwelvePrimitiveTypes()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice]
             static int Run(
                 int i, uint u, long l, ulong ul, bool b,
@@ -154,13 +149,13 @@ public sealed class CudaLanguageFeatureCoverageTests
                     + d.CompareTo(0d);
             }
             """);
-        Assert.Contains("isnan", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "isnan");
     }
 
     [Fact]
     public void SystemNumericsOperatorInterfacesSupportCorePrimitives()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice] static T Add<T>(T a, T b) where T : System.Numerics.IAdditionOperators<T, T, T> => a + b;
             [CudaDevice] static T Sub<T>(T a, T b) where T : System.Numerics.ISubtractionOperators<T, T, T> => a - b;
             [CudaDevice] static T Mul<T>(T a, T b) where T : System.Numerics.IMultiplyOperators<T, T, T> => a * b;
@@ -176,14 +171,13 @@ public sealed class CudaLanguageFeatureCoverageTests
                     + Mod(a, 3) + Neg(a) + (Lt(f, 1f) ? 1 : 0) + (Eq(d, 2d) ? 1 : 0);
             }
             """);
-        Assert.Contains("__fadd_rn", result.Source, StringComparison.Ordinal);
-        Assert.Contains("csharp2cuda_i32_add", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "__fadd_rn", "csharp2cuda_i32_add");
     }
 
     [Fact]
     public void GotoDefaultLowersToLabel()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice]
             static int Run(int a)
             {
@@ -200,18 +194,17 @@ public sealed class CudaLanguageFeatureCoverageTests
                 return s;
             }
             """);
-        Assert.Contains("goto csharp2cuda_switch_", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "goto csharp2cuda_switch_");
     }
 
     [Fact]
     public void UnicodeFunctionParameterAndLabelNamesMangleDeterministically()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice] static int Calc(int ŝ) { int r = ŝ; goto λ; λ: return r; }
             [CudaDevice] static int Run(int a) => Calc(a);
             """);
-        Assert.Contains("__device__ int Calc(", result.Source, StringComparison.Ordinal);
-        Assert.Contains("goto ", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "__device__ int Calc(", "goto ");
     }
 
     [Fact]
@@ -248,7 +241,7 @@ public sealed class CudaLanguageFeatureCoverageTests
     [Fact]
     public void UnsafeAddIntoAtomicAddOnStackAllocIsRefused()
     {
-        var result = CudaTestCompiler.Transpile("""
+        AssertRefused(CudaTestCompiler.Transpile("""
             using Supprocom.CSharp2CUDA;
             using static Supprocom.CSharp2CUDA.Functions.CudaCalls;
 
@@ -263,30 +256,27 @@ public sealed class CudaLanguageFeatureCoverageTests
                     return atomicAdd(ref r, 1);
                 }
             }
-            """, new CudaTranspilationOptions { EmitLineDirectives = false });
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+            """, new CudaTranspilationOptions { EmitLineDirectives = false }), "CS2CUDA005");
     }
 
     [Fact]
     public void UnsafeByteOffsetOnUnrelatedRefParamsIsRefused()
     {
-        var result = Transpile("""
+        AssertRefused(Transpile("""
             [CudaDevice]
             static long Bad(ref int a, ref int b) =>
                 (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref a, ref b);
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+            """), "CS2CUDA005");
     }
 
     [Fact]
     public void UnsafeByteOffsetOnSpanAndScalarRefParamIsRefused()
     {
-        var result = Transpile("""
+        AssertRefused(Transpile("""
             [CudaDevice]
             static long Bad(System.Span<int> s, ref int x) =>
                 (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref s[0], ref x);
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+            """), "CS2CUDA005");
     }
 
     [Fact]
@@ -311,7 +301,7 @@ public sealed class CudaLanguageFeatureCoverageTests
             static long Bad(TwoArrays t) =>
                 (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref t[0], ref t[1]);
             """, allowUnsafe: true);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+        AssertRefused(result, "CS2CUDA005");
         Assert.Contains(
             result.Diagnostics,
             static d => string.Equals(d.Id, "CS2CUDA005", StringComparison.Ordinal) &&
@@ -322,7 +312,7 @@ public sealed class CudaLanguageFeatureCoverageTests
     [Fact]
     public void LocalFunctionSingleVariableDesignationIsRegistered()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice]
             static int Run(int a)
             {
@@ -335,33 +325,32 @@ public sealed class CudaLanguageFeatureCoverageTests
                 return Inner(a);
             }
             """);
-        Assert.Contains("int y =", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "int y =");
     }
 
     [Fact]
     public void UnsafeByteOffsetOnSameSpanParamWithPureIndicesSucceeds()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice]
             static long Good(System.Span<int> s) =>
                 (long)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref s[1], ref s[3]);
             """);
-        Assert.Contains("(const char*)", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "(const char*)");
     }
 
     [Fact]
     public void OpenGenericGlobalKernelOnModuleIsRefused()
     {
-        var result = Transpile("""
+        AssertRefused(Transpile("""
             [CudaGlobal] public static void K<T>(T x) { }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA029");
+            """), "CS2CUDA029");
     }
 
     [Fact]
     public void UnicodeIdentifierCollidingWithMangledAsciiLocalIsRefused()
     {
-        var result = Transpile("""
+        AssertRefused(Transpile("""
             [CudaDevice]
             static int Bad()
             {
@@ -369,24 +358,22 @@ public sealed class CudaLanguageFeatureCoverageTests
                 int cs2cu_x015d = 6;
                 return ŝ + cs2cu_x015d;
             }
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA011");
+            """), "CS2CUDA011");
     }
 
     [Fact]
     public void UnsafeSizeOfManagedArrayIsRefused()
     {
-        var result = Transpile("""
+        AssertRefused(Transpile("""
             [CudaDevice]
             static int Bad() => System.Runtime.CompilerServices.Unsafe.SizeOf<int[]>();
-            """);
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA005");
+            """), "CS2CUDA005");
     }
 
     [Fact]
     public void CompareToEdgeCasesVerifyNaNOrderNegativeZeroAndNarrowBounds()
     {
-        var result = AssertSucceeded("""
+        var cuda = TranslateBody("""
             [CudaDevice]
             static int Run(float f, double d, short s)
             {
@@ -397,7 +384,6 @@ public sealed class CudaLanguageFeatureCoverageTests
                     + s.CompareTo(short.MinValue);
             }
             """);
-        Assert.Contains("isnan", result.Source, StringComparison.Ordinal);
-        Assert.Contains("((int)(", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "isnan", "((int)(");
     }
 }

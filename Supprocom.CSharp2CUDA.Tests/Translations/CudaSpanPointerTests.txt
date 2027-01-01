@@ -11,7 +11,7 @@ public static unsafe class SpanModule
     [CudaGlobal(Name = "k")]
     private static void K([CudaReadOnly] int* input, int* result)
     {
-        {{body}}
+        {{C#}}
     }
 }
 

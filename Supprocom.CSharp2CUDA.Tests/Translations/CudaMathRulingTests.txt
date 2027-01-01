@@ -1,6 +1,6 @@
 The CUDA of the .NET math methods that are translated from their own source.
 
-=== case ScaleB
+=== frame
 --- C#
 using System;
 using Supprocom.CSharp2CUDA;
@@ -12,9 +12,13 @@ internal static unsafe class MathModule
     [CudaGlobal(Name = "math")]
     private static void Run(double* a, float* b, int* n)
     {
-        a[0] = Math.ScaleB(a[0], n[0]); b[0] = MathF.ScaleB(b[0], n[0]);
+        {{C#}}
     }
 }
+
+=== case ScaleB
+--- C#
+a[0] = Math.ScaleB(a[0], n[0]); b[0] = MathF.ScaleB(b[0], n[0]);
 --- CUDA
 extern "C" __global__ void math(double* a, float* b, int* n);
 
@@ -32,19 +36,7 @@ extern "C" __global__ void math(double* a, float* b, int* n)
 
 === case IEEERemainder
 --- C#
-using System;
-using Supprocom.CSharp2CUDA;
-
-[TranspileToCUDA]
-internal static unsafe class MathModule
-{
-    
-    [CudaGlobal(Name = "math")]
-    private static void Run(double* a, float* b, int* n)
-    {
-        a[0] = Math.IEEERemainder(a[0], a[1]); b[0] = MathF.IEEERemainder(b[0], b[1]);
-    }
-}
+a[0] = Math.IEEERemainder(a[0], a[1]); b[0] = MathF.IEEERemainder(b[0], b[1]);
 --- CUDA
 extern "C" __global__ void math(double* a, float* b, int* n);
 
@@ -62,19 +54,7 @@ extern "C" __global__ void math(double* a, float* b, int* n)
 
 === case ILogB
 --- C#
-using System;
-using Supprocom.CSharp2CUDA;
-
-[TranspileToCUDA]
-internal static unsafe class MathModule
-{
-    
-    [CudaGlobal(Name = "math")]
-    private static void Run(double* a, float* b, int* n)
-    {
-        n[0] = Math.ILogB(a[0]); n[1] = MathF.ILogB(b[0]);
-    }
-}
+n[0] = Math.ILogB(a[0]); n[1] = MathF.ILogB(b[0]);
 --- CUDA
 extern "C" __global__ void math(double* a, float* b, int* n);
 

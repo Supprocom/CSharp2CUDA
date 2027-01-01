@@ -1,5 +1,6 @@
 using Supprocom.CSharp2CUDA.DotNet;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -7,29 +8,24 @@ namespace Supprocom.CSharp2CUDA.Tests;
 public sealed class CudaIlogbTests
 {
     private const string Pairs = nameof(CudaIlogbTests);
-    private const string PairName = "ilogb_of_double_and_float";
+
+    public static TheoryData<string> Cases() => CudaTranslationPairs.Cases(Pairs);
 
     [Fact]
     public void ILogBMapsToTheHelpersTranslatedFromDotNet()
     {
-        var result = CudaTestCompiler.Transpile(Source);
-
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("= csharp2cuda_net_f64_ilogb(csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
-        Assert.Contains("= csharp2cuda_net_f32_ilogb(csharp2cuda_temp_", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
-            CudaTranslationPairs.Read("Helpers")["helper ILogBHelpers"]["CUDA"],
-            result.Source,
-            StringComparison.Ordinal);
+        var cuda = Translate(CudaTranslationPairs.Source(Pairs, "ilogb_of_double_and_float"));
+        AssertContains(
+            cuda,
+            "= csharp2cuda_net_f64_ilogb(csharp2cuda_temp_",
+            "= csharp2cuda_net_f32_ilogb(csharp2cuda_temp_",
+            CudaTranslationPairs.Read("Helpers")["helper ILogBHelpers"]["CUDA"]);
     }
 
-    [Fact]
-    public void TranslatesILogBOfDoubleAndFloatToTheExpectedCuda() =>
-        CudaTranslationPairs.AssertPair(Pairs, PairName, Source, CudaTestCompiler.Transpile(Source));
-
-    [Fact]
-    public void EveryTranslationPairIsUsed() =>
-        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, [PairName]);
+    [Theory]
+    [MemberData(nameof(Cases))]
+    public void TranslatesILogBOfDoubleAndFloatToTheExpectedCuda(string name) =>
+        CudaTranslationPairs.AssertPair(Pairs, name);
 
     // C# against C#: the source the helpers are translated from, on every power of two and its neighbors.
     [Fact]
@@ -90,27 +86,4 @@ public sealed class CudaIlogbTests
         }
         return singleBits;
     }
-
-    private const string Source = """
-        using System;
-        using Supprocom.CSharp2CUDA;
-
-        [TranspileToCUDA]
-        internal static unsafe class IlogbModule
-        {
-            [CudaGlobal(Name = "ilogb64")]
-            private static void Ilogb64(double* input, int* output, int count)
-            {
-                for (int i = 0; i < count; i++)
-                    output[i] = Math.ILogB(input[i]);
-            }
-
-            [CudaGlobal(Name = "ilogb32")]
-            private static void Ilogb32(float* input, int* output, int count)
-            {
-                for (int i = 0; i < count; i++)
-                    output[i] = MathF.ILogB(input[i]);
-            }
-        }
-        """;
 }

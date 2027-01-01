@@ -4,6 +4,7 @@ using System.Reflection;
 using Microsoft.CodeAnalysis;
 using Supprocom.CSharp2CUDA.Compilation;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -41,9 +42,7 @@ public sealed class CudaMathRulingTests
     {
         var call = $"{type}.{name}({Arguments(type, name)})";
 
-        var result = CudaTestCompiler.Transpile(Module($"{Target(type)}[0] = {call};"));
-
-        AssertOnlyRefusal(result, Message(type, name));
+        AssertOnlyRefusal(Transpile(Module($"{Target(type)}[0] = {call};")), Message(type, name));
     }
 
     // The advice is followed to the letter: the C# the message quotes goes into the program, and the CUDA is read.
@@ -68,11 +67,9 @@ public sealed class CudaMathRulingTests
             Module($"{Target(type)}[0] = {fromElsewhere};", before: elsewhere)
         })
         {
-            var result = CudaTestCompiler.Transpile(source);
-
-            Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-            Assert.Contains($"{function}(", result.Source, StringComparison.Ordinal);
-            Assert.DoesNotContain($"{Scalar(type)} {function}(", result.Source, StringComparison.Ordinal);
+            var cuda = Translate(source);
+            Assert.Contains($"{function}(", cuda, StringComparison.Ordinal);
+            Assert.DoesNotContain($"{Scalar(type)} {function}(", cuda, StringComparison.Ordinal);
         }
     }
 
@@ -85,9 +82,9 @@ public sealed class CudaMathRulingTests
         var helper = "private static T Generic<T>(T x) where T : System.Numerics.IFloatingPointIeee754<T> => " +
             $"T.{name}({parameters});";
 
-        var result = CudaTestCompiler.Transpile(Module($"{Target(type)}[0] = Generic({Target(type)}[0]);", helper));
+        var source = Module($"{Target(type)}[0] = Generic({Target(type)}[0]);", helper);
 
-        AssertOnlyRefusal(result, Message(keyword, name));
+        AssertOnlyRefusal(Transpile(source), Message(keyword, name));
     }
 
     [Theory]
@@ -106,36 +103,23 @@ public sealed class CudaMathRulingTests
         "private static T Generic<T>(T x) where T : System.Numerics.IExponentialFunctions<T> { Func<T, T> f = T.Exp; return f(x); }", "")]
     public void RefusesEveryOtherWayToTheMethod(string type, string body, string members, string before)
     {
-        var result = CudaTestCompiler.Transpile(Module(body, members, before));
+        var result = Transpile(Module(body, members, before));
 
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
+        AssertRefused(result, "CS2CUDA061");
         Assert.All(
             result.Diagnostics.Where(static item => string.Equals(item.Id, "CS2CUDA061", StringComparison.Ordinal)),
             item => Assert.Equal(Message(type, "Exp"), item.GetMessage(CultureInfo.InvariantCulture)));
         Assert.DoesNotContain(result.Diagnostics, static item => item.Id is "CS2CUDA026" or "CS2CUDA034" or "CS2CUDA006");
     }
 
-    public static TheoryData<string, string> TranslatedCalls => new()
-    {
-        { "ScaleB", "a[0] = Math.ScaleB(a[0], n[0]); b[0] = MathF.ScaleB(b[0], n[0]);" },
-        { "IEEERemainder", "a[0] = Math.IEEERemainder(a[0], a[1]); b[0] = MathF.IEEERemainder(b[0], b[1]);" },
-        { "ILogB", "n[0] = Math.ILogB(a[0]); n[1] = MathF.ILogB(b[0]);" }
-    };
+    private const string Pairs = nameof(CudaMathRulingTests);
+
+    public static TheoryData<string> Cases() => CudaTranslationPairs.Cases(Pairs);
 
     // The helpers themselves are pinned word for word in Translations/Helpers.txt.
     [Theory]
-    [MemberData(nameof(TranslatedCalls))]
-    public void TranslatesTheMethodFromItsSource(string name, string body)
-    {
-        var source = Module(body);
-
-        CudaTranslationPairs.AssertPair(nameof(CudaMathRulingTests), name, source, CudaTestCompiler.Transpile(source));
-    }
-
-    [Fact]
-    public void EveryTranslationPairIsUsed() => CudaTranslationPairs.AssertEveryPairIsUsed(
-        nameof(CudaMathRulingTests),
-        TranslatedCalls.Select(static row => (string)row[0]));
+    [MemberData(nameof(Cases))]
+    public void TranslatesTheMethodFromItsSource(string name) => CudaTranslationPairs.AssertPair(Pairs, name);
 
     [Theory]
     [InlineData("a[0] = Math.ScaleB(a[0], n[0]);", "ScaleBHelpers", "")]
@@ -147,8 +131,8 @@ public sealed class CudaMathRulingTests
     public void WritesAHelperAndWhatItCallsOnlyForAProgramThatCallsTheMethod(string body, string helper, string called)
     {
         ArgumentNullException.ThrowIfNull(called);
-        var source = CudaTestCompiler.Transpile(Module(body)).Source;
-        var without = CudaTestCompiler.Transpile(Module("a[0] = a[1];")).Source;
+        var source = Transpile(Module(body)).Source;
+        var without = Transpile(Module("a[0] = a[1];")).Source;
 
         var text = Helper(helper);
         Assert.Contains(text, source, StringComparison.Ordinal);
@@ -165,7 +149,7 @@ public sealed class CudaMathRulingTests
     [InlineData("n[0] = double.IsNormal(a[0]) ? 1 : 0;")]
     [InlineData("n[0] = (int)BitConverter.DoubleToUInt64Bits(a[0]);")]
     public void DoesNotOpenWhatTheHelpersCallToTheDeveloper(string body) =>
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(Module(body)), "CS2CUDA026");
+        AssertRefused(Transpile(Module(body)), "CS2CUDA026");
 
     // asin is CUDA's name: a declaration of CUDA's function may have it, and nothing of the developer's own.
     [Theory]
@@ -175,16 +159,14 @@ public sealed class CudaMathRulingTests
     [InlineData("asin x = default; a[0] = x.Value;", "private struct asin { public double Value; }")]
     [InlineData("Holder x = default; a[0] = x.asin;", "private struct Holder { public double asin; }")]
     public void RefusesTheNameAsinForTheDevelopersOwn(string body, string members) =>
-        CudaTestCompiler.AssertRefused(CudaTestCompiler.Transpile(Module(body, members)), "CS2CUDA010");
+        AssertRefused(Transpile(Module(body, members)), "CS2CUDA010");
 
     [Fact]
     public void WritesTheDevelopersOwnAsinUnderAnotherName()
     {
-        var result = CudaTestCompiler.Transpile(Module("a[0] = asin(a[1]);", "[CudaDevice] private static double asin(double x) => x;"));
-
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Matches(@"__device__ double \w+_asin\(double x\)", result.Source);
-        Assert.DoesNotMatch(@"\basin\(", result.Source);
+        var cuda = Translate(Module("a[0] = asin(a[1]);", "[CudaDevice] private static double asin(double x) => x;"));
+        Assert.Matches(@"__device__ double \w+_asin\(double x\)", cuda);
+        Assert.DoesNotMatch(@"\basin\(", cuda);
     }
 
     [Theory]
@@ -193,10 +175,7 @@ public sealed class CudaMathRulingTests
     [InlineData("[CudaExternalDevice(Name = \"asin\")] private static double Own(double x) => throw new NotSupportedException();", "a[0] = Own(a[1]);")]
     public void GivesTheNameAsinToADeclarationOfCudasFunction(string members, string body)
     {
-        var result = CudaTestCompiler.Transpile(Module(body, members));
-
-        Assert.True(result.Succeeded, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Contains("asin(", result.Source, StringComparison.Ordinal);
+        AssertContains(Translate(Module(body, members)), "asin(");
     }
 
     // Every System.Math, System.MathF, System.Double and System.Single entry of the catalogue has a ruling here.
@@ -347,7 +326,7 @@ public sealed class CudaMathRulingTests
 
     private static void AssertOnlyRefusal(CudaTranspilationResult result, string message)
     {
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA061");
+        AssertRefused(result, "CS2CUDA061");
         Assert.All(
             result.Diagnostics.Where(static item => item.Severity == DiagnosticSeverity.Error),
             item =>

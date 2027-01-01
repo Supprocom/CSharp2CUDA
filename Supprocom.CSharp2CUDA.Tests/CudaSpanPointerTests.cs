@@ -1,4 +1,5 @@
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -19,59 +20,15 @@ public sealed class CudaSpanPointerTests
     [InlineData("var s = new Span<int>(result[0] switch { < 1 => input, _ => input + 1 }, 1);")]
     public void TranspileRefusesAWritableSpanOverAReadOnlyPointer(string declaration)
     {
-        var result = CudaTestCompiler.Transpile(Source(declaration + " result[0] = s.Length;"));
+        var source = CudaTranslationPairs.InFrame(Pairs, declaration + " result[0] = s.Length;");
 
-        CudaTestCompiler.AssertRefused(result, "CS2CUDA031");
+        AssertRefused(Transpile(source), "CS2CUDA031");
     }
 
-    public static TheoryData<string> CaseNames() => new(Cases.Keys);
+    public static TheoryData<string> Cases() => CudaTranslationPairs.Cases(Pairs);
 
     [Theory]
-    [MemberData(nameof(CaseNames))]
-    public void TranslatesASpanOverAPointerToTheExpectedCuda(string name)
-    {
-        var body = Cases[name];
-
-        CudaTranslationPairs.AssertPair(Pairs, name, body, CudaTestCompiler.Transpile(Source(body)));
-    }
-
-    [Fact]
-    public void EveryTranslationPairIsUsed()
-    {
-        CudaTranslationPairs.AssertFrame(Pairs, Template);
-        CudaTranslationPairs.AssertEveryPairIsUsed(Pairs, Cases.Keys);
-    }
-
-    private static string Source(string body) => Template.Replace("{{body}}", body, StringComparison.Ordinal);
-
-    private const string Template = """
-        using System;
-        using Supprocom.CSharp2CUDA;
-
-        [TranspileToCUDA]
-        public static unsafe class SpanModule
-        {
-            [CudaGlobal(Name = "k")]
-            private static void K([CudaReadOnly] int* input, int* result)
-            {
-                {{body}}
-            }
-        }
-        """;
-
-    private static readonly Dictionary<string, string> Cases = new(StringComparer.Ordinal)
-    {
-        ["read_only_span_over_a_pointer"] =
-            "var s = new ReadOnlySpan<int>(input, 2); result[0] = s[0] * 10 + s[1];",
-        ["read_only_span_over_a_void_pointer_offset"] =
-            "var s = new ReadOnlySpan<int>((void*)(input + 1), 1); result[0] = s[0];",
-        ["read_only_span_over_a_conditional_pointer"] =
-            "var s = new ReadOnlySpan<int>(result[0] == 0 ? input : input + 1, 1); result[0] = s[0];",
-        ["read_only_span_over_a_switch_of_pointers"] =
-            "var s = new ReadOnlySpan<int>(result[0] switch { 0 => input, _ => input + 1 }, 1); result[0] = s[0];",
-        ["read_only_span_over_a_relational_switch_of_pointers"] =
-            "var s = new ReadOnlySpan<int>(result[0] switch { < 1 => input + 1, _ => input }, 1); result[0] = s[0];",
-        ["writable_span_over_a_byte_pointer"] =
-            "byte* bytes = (byte*)result; var s = new Span<int>(bytes, 1); s[0] = input[0] + 1;",
-    };
+    [MemberData(nameof(Cases))]
+    public void TranslatesASpanOverAPointerToTheExpectedCuda(string name) =>
+        CudaTranslationPairs.AssertPair(Pairs, name);
 }
