@@ -5,12 +5,12 @@ The C# of each case is the kernel of TrapModule in the frame below.
 using System;
 using Supprocom.CSharp2CUDA;
 
-{{declaration}}
+{{types}}
 
 [TranspileToCUDA]
 public static unsafe class TrapModule
 {
-{{kernel}}
+{{C#}}
 }
 
 === case span_read
