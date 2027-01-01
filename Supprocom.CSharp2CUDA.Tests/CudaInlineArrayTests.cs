@@ -1,5 +1,6 @@
 using Microsoft.CodeAnalysis;
 using Xunit;
+using static Supprocom.CSharp2CUDA.Tests.CudaTestCompiler;
 
 namespace Supprocom.CSharp2CUDA.Tests;
 
@@ -67,47 +68,25 @@ public sealed class CudaInlineArrayTests
     {
         var result = InlineArrayProbeSources.Transpile(InlineArrayProbeSources.UnitSource, "Unit.cs");
 
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
+        Translated(result);
         Assert.Empty(result.Diagnostics.Where(static diagnostic =>
             diagnostic.Id.StartsWith("CS2CUDA", StringComparison.Ordinal)));
-        Assert.Contains("int _e0[4];", result.Source, StringComparison.Ordinal);
-        Assert.Contains("#pragma pack(push, 4)", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(sizeof(Int4) == 16", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(alignof(Int4) == 4", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
+        AssertContains(
+            result.Source,
+            "int _e0[4];",
+            "#pragma pack(push, 4)",
+            "static_assert(sizeof(Int4) == 16",
+            "static_assert(alignof(Int4) == 4",
             "static_assert(CSHARP2CUDA_OFFSETOF(Int4, _e0) == 0",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains("static_assert(sizeof(DType) == 44", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(alignof(DType) == 4", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
+            "static_assert(sizeof(DType) == 44",
+            "static_assert(alignof(DType) == 4",
             "static_assert(CSHARP2CUDA_OFFSETOF(DType, kind) == 0",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "static_assert(CSHARP2CUDA_OFFSETOF(DType, rows) == 4",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "static_assert(CSHARP2CUDA_OFFSETOF(DType, columns) == 8",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "static_assert(CSHARP2CUDA_OFFSETOF(DType, num) == 12",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "static_assert(CSHARP2CUDA_OFFSETOF(DType, den) == 28",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "static __device__ __forceinline__ int csharp2cuda_inline_index(int index, int length)",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "._e0[csharp2cuda_inline_index(i, 4)]",
-            result.Source,
-            StringComparison.Ordinal);
+            "._e0[csharp2cuda_inline_index(i, 4)]");
         Assert.DoesNotContain("static_assert(offsetof(", result.Source, StringComparison.Ordinal);
         Assert.DoesNotContain("stddef.h", result.Source, StringComparison.Ordinal);
     }
@@ -115,39 +94,29 @@ public sealed class CudaInlineArrayTests
     [Fact]
     public void TranspileAcceptsEnumStructureAndFromEndInlineArrayAccess()
     {
-        var result = CudaTestCompiler.Transpile(ShapesSource);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("unsigned char _e0[3];", result.Source, StringComparison.Ordinal);
-        Assert.Contains("Pair _e0[2];", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(sizeof(Modes) == 3", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(alignof(Modes) == 1", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(sizeof(Pairs) == 16", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(alignof(Pairs) == 4", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(sizeof(Holder) == 32", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
+        var cuda = Translate(ShapesSource);
+        AssertContains(
+            cuda,
+            "unsigned char _e0[3];",
+            "Pair _e0[2];",
+            "static_assert(sizeof(Modes) == 3",
+            "static_assert(alignof(Modes) == 1",
+            "static_assert(sizeof(Pairs) == 16",
+            "static_assert(alignof(Pairs) == 4",
+            "static_assert(sizeof(Holder) == 32",
             "static_assert(CSHARP2CUDA_OFFSETOF(Holder, pairs) == 4",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "static_assert(CSHARP2CUDA_OFFSETOF(Holder, tail) == 24",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("static_assert(offsetof(", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
+            "static_assert(CSHARP2CUDA_OFFSETOF(Holder, tail) == 24");
+        Assert.DoesNotContain("static_assert(offsetof(", cuda, StringComparison.Ordinal);
+        AssertContains(
+            cuda,
             "csharp2cuda_inline_index(csharp2cuda_index_from_end(2, 1), 2)",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "csharp2cuda_inline_index(index, 3)",
-            result.Source,
-            StringComparison.Ordinal);
+            "csharp2cuda_inline_index(index, 3)");
     }
 
     [Fact]
     public void TranspileEmitsFixedBufferWithoutBoundsCheck()
     {
-        const string source = """
+        var cuda = Translate("""
             using Supprocom.CSharp2CUDA;
 
             public unsafe struct F
@@ -171,25 +140,20 @@ public sealed class CudaInlineArrayTests
                     output[0] = Read(value);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("int a[4];", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(sizeof(F) == 16", result.Source, StringComparison.Ordinal);
-        Assert.Contains("static_assert(alignof(F) == 4", result.Source, StringComparison.Ordinal);
-        Assert.Contains(
-            "static_assert(CSHARP2CUDA_OFFSETOF(F, a) == 0",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_inline_index", result.Source, StringComparison.Ordinal);
+            """);
+        AssertContains(
+            cuda,
+            "int a[4];",
+            "static_assert(sizeof(F) == 16",
+            "static_assert(alignof(F) == 4",
+            "static_assert(CSHARP2CUDA_OFFSETOF(F, a) == 0");
+        Assert.DoesNotContain("csharp2cuda_inline_index", cuda, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TranspileAcceptsUnreferencedTopLevelStructureInNonAttributedMode()
     {
-        const string source = """
+        var result = CudaTranspiler.Transpile(CudaTestCompiler.CreateCompilation("""
             using Supprocom.CSharp2CUDA;
 
             public struct Unreferenced
@@ -207,18 +171,16 @@ public sealed class CudaInlineArrayTests
                     output[0] = 1;
                 }
             }
-            """;
+            """));
 
-        var result = CudaTranspiler.Transpile(CudaTestCompiler.CreateCompilation(source));
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("struct Unreferenced", result.Source, StringComparison.Ordinal);
+        Translated(result);
+        AssertContains(result.Source, "struct Unreferenced");
     }
 
     [Fact]
     public void TranspileStillRejectsOtherTopLevelMembersInNonAttributedMode()
     {
-        const string source = """
+        var result = CudaTranspiler.Transpile(CudaTestCompiler.CreateCompilation("""
             using Supprocom.CSharp2CUDA;
 
             public delegate int UnsupportedCallback(int value);
@@ -232,9 +194,7 @@ public sealed class CudaInlineArrayTests
                     output[0] = 1;
                 }
             }
-            """;
-
-        var result = CudaTranspiler.Transpile(CudaTestCompiler.CreateCompilation(source));
+            """));
 
         Assert.False(result.Succeeded);
         Assert.Contains(
@@ -255,12 +215,10 @@ public sealed class CudaInlineArrayTests
     [Fact]
     public void TranspileAcceptsLargeInlineArrayWithoutArtificialLimit()
     {
-        var result = CudaTestCompiler.Transpile(CreateInlineArrayModule(
+        var cuda = Translate(CreateInlineArrayModule(
             "[InlineArray(5000)] internal struct Large { private int _e0; }",
             "Large* value"));
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains("int _e0[5000];", result.Source, StringComparison.Ordinal);
+        AssertContains(cuda, "int _e0[5000];");
     }
 
     [Fact]
@@ -279,7 +237,7 @@ public sealed class CudaInlineArrayTests
     [InlineData("Span<int> span = value[1..3]; return span[0];")]
     public void TranspileReportsInlineArrayToSpanConversion(string statements)
     {
-        var source = $$"""
+        var result = CudaTestCompiler.Transpile($$"""
             using System;
             using System.Runtime.CompilerServices;
             using Supprocom.CSharp2CUDA;
@@ -306,9 +264,7 @@ public sealed class CudaInlineArrayTests
                     output[0] = Read(value);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
+            """);
 
         AssertRejectedWith(result, "CS2CUDA045");
     }
@@ -316,7 +272,7 @@ public sealed class CudaInlineArrayTests
     [Fact]
     public void TranspileKeepsOutputWithoutInlineArraysFreeOfInlineArrayHelpers()
     {
-        const string source = """
+        var cuda = Translate("""
             using System.Runtime.InteropServices;
             using Supprocom.CSharp2CUDA;
 
@@ -347,23 +303,15 @@ public sealed class CudaInlineArrayTests
                     output[0] = Sum(plain);
                 }
             }
-            """;
-
-        var result = CudaTestCompiler.Transpile(source);
-
-        Assert.True(result.Succeeded, FormatDiagnostics(result.Diagnostics));
-        Assert.Contains(
+            """);
+        AssertContains(
+            cuda,
             "static_assert(CSHARP2CUDA_OFFSETOF(Entry, Kind) == 0",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "static_assert(CSHARP2CUDA_OFFSETOF(Entry, Value) == 4",
-            result.Source,
-            StringComparison.Ordinal);
-        Assert.DoesNotContain("stddef.h", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("static_assert(offsetof(", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("static_assert(sizeof(Plain)", result.Source, StringComparison.Ordinal);
-        Assert.DoesNotContain("csharp2cuda_inline_index", result.Source, StringComparison.Ordinal);
+            "static_assert(CSHARP2CUDA_OFFSETOF(Entry, Value) == 4");
+        Assert.DoesNotContain("stddef.h", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("static_assert(offsetof(", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("static_assert(sizeof(Plain)", cuda, StringComparison.Ordinal);
+        Assert.DoesNotContain("csharp2cuda_inline_index", cuda, StringComparison.Ordinal);
     }
 
     private static string CreateInlineArrayModule(string declaration, string parameter) => $$"""
@@ -395,8 +343,4 @@ public sealed class CudaInlineArrayTests
             result.Diagnostics,
             static diagnostic => string.Equals(diagnostic.Id, "CS2CUDA005", StringComparison.Ordinal));
     }
-
-    private static string FormatDiagnostics(IEnumerable<Diagnostic> diagnostics) =>
-        string.Join(Environment.NewLine, diagnostics.Select(static diagnostic =>
-            diagnostic.ToString()));
 }
